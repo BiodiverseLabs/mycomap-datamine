@@ -1,0 +1,246 @@
+"""Build the catalog of public fungal ITS runs from archive metadata.
+
+Inputs (see fetch.sh):
+  RAW/ncbi/*.parquet        NCBI's bulk SRA run metadata
+  RAW/ena/amplicon/*.tsv.gz ENA run records (titles, protocols, FASTQ sizes)
+  RAW/ena/studies/*.tsv.gz  ENA study records (titles, abstracts)
+  RAW/ena/fungal_taxa.tsv   ENA amplicon runs whose organism is a fungus
+  RAW/geo/admin{0,1}.geojson Natural Earth boundaries
+
+Outputs in OUT: runs, samples, studies and unscreened (Parquet), summary.json, and
+to_open.csv, the runs screen.py should open next. Pass its results back with --calls.
+"""
+import argparse
+import json
+from pathlib import Path
+
+import duckdb
+
+import geo
+import rules
+
+CORE = ("USA", "Canada", "Mexico")
+SARS2 = "Severe acute respiratory syndrome coronavirus 2"
+
+
+def load(con, raw):
+    con.execute(f"""create or replace table ena_run as
+        select run_accession acc, any_value(columns(* exclude run_accession)) from read_csv('{raw}/ena/amplicon/*.tsv.gz',
+        delim='\t', header=true, quote='', escape='', all_varchar=true, null_padding=true, strict_mode=false)
+        group by 1""")
+    con.execute(f"""create or replace table ena_study as
+        select study_accession, any_value(columns(* exclude study_accession)) from read_csv('{raw}/ena/studies/*.tsv.gz',
+        delim='\t', header=true, quote='', escape='', all_varchar=true, null_padding=true, strict_mode=false)
+        group by 1""")
+    con.execute(f"""create or replace table fungal_taxon as
+        select run_accession acc from read_csv('{raw}/ena/fungal_taxa.tsv', delim='\t', header=true, quote='',
+        all_varchar=true)""")
+    # Runs in North America, or with no country, that are public. Amplicon runs, plus
+    # runs filed under another strategy whose own labels name ITS.
+    con.execute(f"""create or replace table base as
+        select acc, assay_type, center_name, experiment, sample_name, instrument, librarylayout, librarysource,
+          platform, biosample, organism, sra_study, bioproject, releasedate, mbytes, mbases, avgspotlen, library_name,
+          collection_date_sam[1] collection_date, geo_loc_name_country_calc country_ncbi,
+          list_filter(attributes, lambda a: a.k not in ('primary_search', 'bases', 'bytes', 'run_file_create_date')
+            and not a.k like '%email%') attrs
+        from read_parquet('{raw}/ncbi/*')
+        where organism is distinct from '{SARS2}' and consent = 'public'
+          and (geo_loc_name_country_continent_calc = 'North America'
+               or coalesce(geo_loc_name_country_calc, 'uncalculated') = 'uncalculated')
+          and (assay_type = 'AMPLICON' or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
+               or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
+                   if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | '))))""")
+
+
+def evidence(con):
+    """What each run says about its marker, from its most specific label to its study's abstract."""
+    con.execute("""create or replace table txt as
+        with a as (
+          select b.*, e.experiment_title, e.library_construction_protocol protocol, e.sample_title,
+            e.sample_description, e.target_gene, e.country country_ena, e.lat lat_ena, e.lon lon_ena,
+            e.read_count, e.fastq_bytes, e.fastq_ftp, e.study_accession ena_study, e.study_title ena_title,
+            array_to_string([x.v for x in attrs if x.k similar to '.*(_exp|_run)'
+                and not x.k similar to '.*(center|date|lot|robot|barcode|tool|project).*'], ' | ') exp_attrs,
+            array_to_string([x.v for x in attrs if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'
+                and x.k like '%_sam%'], ' | ') marker_attrs,
+            array_to_string([x.v for x in attrs if x.k like '%_sam%' and x.k not like '%project%'
+                and x.k not like 'ww_%'], ' | ') sam_attrs
+          from base b left join ena_run e using (acc))
+        select * exclude (exp_attrs, marker_attrs, sam_attrs),
+          -- ENA prefixes titles with the instrument; that prefix carries no marker names
+          concat_ws(' | ', library_name, experiment_title, exp_attrs, '') t_library,
+          concat_ws(' | ', '', target_gene, marker_attrs, sample_name, sample_title, '') t_sample_marker,
+          concat_ws(' | ', '', protocol, '') t_protocol,
+          concat_ws(' | ', '', sample_description, sam_attrs, '') t_sample_other
+        from a""")
+    con.execute("""create or replace table study_txt as
+        select s.sra_study, any_value(coalesce(p.study_title, q.study_title, s.ena_title)) study_title,
+          any_value(coalesce(p.study_description, q.study_description)) study_abstract
+        from (select sra_study, any_value(bioproject) bioproject, any_value(ena_title) ena_title
+              from txt group by 1) s
+        left join ena_study p on p.study_accession = s.bioproject
+        left join (select secondary_study_accession, any_value(study_title) study_title,
+                     any_value(study_description) study_description from ena_study group by 1) q
+          on q.secondary_study_accession = s.sra_study
+        group by 1""")
+    con.execute("""create or replace table study_ev as
+        select *, is_its(t) st_its, is_fungal(t) st_fungal, is_other_marker(t) or regexp_matches(t, '(?i)bacteri|prokaryot|archaea') st_other,
+          is_non_fungal_its(t) st_nonfungal,
+          is_not_marker_study(study_title) st_not_marker, its_region(t) st_region
+        from (select *, concat_ws(' | ', study_title, study_abstract, '') t from study_txt)""")
+    levels = ["t_library", "t_sample_marker", "t_protocol", "t_sample_other"]
+    flags = ",\n".join(f"is_its({t}) i{n}, is_other_marker({t}) o{n}, is_fungal({t}) f{n}"
+                       for n, t in enumerate(levels))
+    # The first level that names any marker decides; later levels are often shared between
+    # the 16S run and the ITS run of the same sample.
+    con.execute(f"""create or replace table ev as
+        with f as (select *, {flags} from txt),
+        g as (select *, case when i0 or o0 then 0 when i1 or o1 then 1 when i2 or o2 then 2 when i3 or o3 then 3 end lvl,
+                f0 or f1 or f2 or f3 or acc in (select acc from fungal_taxon) or is_fungal(organism) run_fungal from f),
+        h as (select *, [i0, i1, i2, i3][lvl + 1] r_its, [o0, o1, o2, o3][lvl + 1] r_other,
+                [t_library, t_sample_marker, t_protocol, t_sample_other][lvl + 1] t_hit from g)
+        select h.* exclude (i0, i1, i2, i3, o0, o1, o2, o3, f0, f1, f2, f3),
+          s.study_title, s.study_abstract, s.st_its, s.st_fungal, s.st_other, s.st_nonfungal, s.st_not_marker, s.st_region,
+          acc in (select acc from fungal_taxon) organism_is_fungus,
+          case when r_its and not r_other then '1_run_names_its'
+               when r_its then '2_run_names_its_and_other_marker'
+               -- a sample named for ITS under a title that names another marker, often a copied title
+               when r_other and lvl = 0 and is_its(concat(sample_name, ' |')) and not is_other_marker(sample_name)
+                 then '2_run_names_its_and_other_marker'
+               when r_other then 'x_run_names_other_marker'
+               when st_not_marker then 'x_not_a_marker_study'
+               when run_fungal then '3_run_names_fungi'
+               when st_its and not st_other then '4_study_names_its'
+               when st_its or st_fungal then '5_study_names_its_or_fungi_among_others'
+               else 'u_unscreened' end evidence,
+          ['library name or title', 'sample marker field or name', 'library protocol', 'other sample field'][lvl + 1] evidence_field,
+          case when r_its then its_region(t_hit) when r_other is null then st_region end its_region,
+          case when is_non_fungal_its(concat_ws(' | ', t_library, t_sample_marker, t_protocol, t_sample_other, organism)) or st_nonfungal
+               then case when run_fungal or st_fungal then 'both' else 'non-fungal' end
+               when run_fungal or st_fungal then 'fungal' else 'not stated' end its_target
+        from h left join study_ev s using (sra_study)""")
+
+
+def attr(*keys):
+    """First usable value among sample attributes whose key starts with one of `keys`."""
+    alts = "|".join(keys)
+    bad = "'^(?i:|n/?a|nan|none|not .*|missing.*|unknown|restricted.*|-+|null)$'"
+    return (f"[x.v for x in attrs if regexp_matches(x.k, '^({alts})(_sam|_run|_exp)')"
+            f" and not regexp_matches(trim(x.v), {bad})][1]")
+
+
+def load_calls(con, path):
+    """Calls from screen.py: what the reads of one opened run per study and evidence group show."""
+    con.execute("""create or replace table calls (run varchar, status varchar, call varchar, region varchar,
+        fungal double, any_its double, bacterial double)""")
+    if path and path.exists():
+        con.execute(f"""insert into calls select run, status, call, region, fungal, any_its, bacterial
+            from read_csv('{path}', header=true, all_varchar=true)""")
+    con.execute("""create or replace table group_calls as
+        select e.sra_study, e.evidence, arg_max(c.run, c.fungal) opened_run, arg_max(c.call, c.fungal) read_call,
+          arg_max(c.region, c.fungal) read_region, max(c.fungal) read_fungal_share
+        from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
+
+
+def catalog(con, raw, out, calls):
+    load_calls(con, calls)
+    # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
+    con.execute("""create or replace view ev_all as
+        select e.* replace (case when evidence = 'u_unscreened' then '6_only_the_reads_show_its' else evidence end as evidence)
+        from ev e where evidence[1] in ('1', '2', '3', '4', '5') or (evidence = 'u_unscreened' and sra_study in
+          (select sra_study from group_calls where evidence = 'u_unscreened' and read_call = 'fungal ITS'))""")
+    con.execute(f"""create or replace table located as
+        select *, {attr('geo_loc_name', 'geographic_location__country_and_or_sea_', 'geographic_location', 'country')} geo_text,
+          {attr('lat_lon', 'latitude_and_longitude')} latlon_text,
+          coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
+          coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
+        from ev_all""")
+    geo.resolve(con, raw)
+    con.execute(f"""create or replace table runs as
+        select acc run, l.sra_study study, bioproject, biosample, experiment, l.evidence, evidence_field, its_region, its_target,
+          organism, organism_is_fungus, g.country, g.country_source, g.state, g.lat, g.lon, g.location_flag,
+          case when g.country in {CORE} then 'USA, Canada, Mexico' else 'Rest of North America' end region_group,
+          geo_text, try_strptime(left(collection_date, 4), '%Y') is not null has_date, collection_date,
+          {attr('isolation_source')} isolation_source, {attr('host')} host,
+          {attr('env_broad_scale', 'env_biome', 'environment__biome_', 'broad_scale_environmental_context')} env_broad,
+          {attr('env_local_scale', 'env_feature', 'environment__feature_', 'local_environmental_context')} env_local,
+          {attr('env_medium', 'env_material', 'environment__material_', 'environmental_medium')} env_medium,
+          c.read_call, c.read_region, c.opened_run, c.opened_run = acc is_opened_run,
+          assay_type, platform, instrument, librarylayout layout, try_cast(read_count as bigint) reads,
+          mbases, mbytes sra_mb, list_sum([try_cast(x as bigint) for x in string_split(fastq_bytes, ';')]) fastq_bytes, fastq_ftp,
+          releasedate released, center_name, library_name, sample_name, experiment_title, protocol, target_gene
+        from located l join run_geo g using (acc) left join group_calls c on c.sra_study = l.sra_study
+          and c.evidence = replace(l.evidence, '6_only_the_reads_show_its', 'u_unscreened')
+        where g.country is not null""")
+    # What to do with each run next. One opened run speaks for its group only when the group's
+    # labels say the runs are alike; mixed studies need every run checked.
+    con.execute("""alter table runs add column status varchar""")
+    con.execute("""update runs set status = case
+        when its_target = 'non-fungal' and coalesce(read_call, '') <> 'fungal ITS' then 'other organisms'
+        when evidence[1] in ('1', '3', '4') and (read_call in ('fungal ITS', 'some fungal ITS')
+          or (read_call = 'ITS, not clearly fungal' and its_target in ('fungal', 'both'))) then 'ready'
+        when evidence[1] in ('3', '5') and read_call = 'unclear' then 'probably not ITS'
+        else 'check each run' end""")
+    con.execute("""create or replace table samples as
+        select coalesce(biosample, study || ':' || sample_name) sample, any_value(study) study, any_value(country) country,
+          any_value(state) state, any_value(lat) lat, any_value(lon) lon, any_value(collection_date) collection_date,
+          any_value(organism) organism, any_value(isolation_source) isolation_source, any_value(host) host,
+          any_value(env_broad) env_broad, any_value(env_local) env_local, any_value(env_medium) env_medium,
+          count(*) runs, sum(reads) reads, min(evidence) best_evidence from runs group by 1""")
+    con.execute("""create or replace table studies as
+        select r.study, any_value(bioproject) bioproject, any_value(s.study_title) title, any_value(s.study_abstract) abstract,
+          min(evidence) best_evidence, count(*) runs, count(distinct biosample) samples,
+          count(*) filter (evidence[1] = '1') runs_labelled_its, count(*) filter (status = 'ready') runs_ready,
+          list_sort(list(distinct country)) countries, list_sort(list(distinct state) filter (state is not null)) states,
+          list_sort(list(distinct its_region) filter (its_region is not null)) its_regions, mode(its_target) its_target,
+          arg_min(read_call, evidence) filter (read_call is not null) read_call,
+          list_sort(list(distinct read_region) filter (read_region is not null)) read_regions,
+          list_sort(list(distinct platform)) platforms, sum(reads) reads, sum(sra_mb) sra_mb, sum(fastq_bytes) fastq_bytes,
+          round(avg((lat is not null)::int), 3) share_with_coordinates, round(avg(has_date::int), 3) share_with_date,
+          min(released) first_released, any_value(center_name) center_name
+        from runs r left join study_txt s on s.sra_study = r.study group by 1""")
+    con.execute(f"""create or replace table unscreened as
+        select sra_study study, any_value(study_title) title, any_value(country_ncbi) country, count(*) runs,
+          sum(mbytes) sra_mb, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
+        from ev left join group_calls c using (sra_study, evidence) where evidence = 'u_unscreened' and country_ncbi in {CORE}
+          and regexp_matches(coalesce(organism, ''), '(?i)metagenom') group by 1""")
+    # One run to open per study and evidence group: a middling file where there is one.
+    con.execute(f"""create or replace table to_open as
+        with r as (select run, study, evidence, sra_mb from runs where evidence[1] <> '6'
+                   union all select acc, sra_study, evidence, mbytes from ev where evidence = 'u_unscreened'
+                     and country_ncbi in {CORE} and regexp_matches(coalesce(organism, ''), '(?i)metagenom')),
+        k as (select *, sra_mb between 1 and 40 good from r where sra_mb between 1 and 300)
+        select run, study, evidence, sra_mb from k
+        qualify row_number() over (partition by study, evidence order by good desc, if(good, hash(run), sra_mb)) = 1""")
+    out.mkdir(parents=True, exist_ok=True)
+    con.execute(f"copy (select * from to_open order by hash(run)) to '{out}/to_open.csv' (header)")
+    for t in ("runs", "samples", "studies", "unscreened"):
+        con.execute(f"copy (select * from {t} order by 1) to '{out}/{t}.parquet' (compression zstd)")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--raw", type=Path, default=Path("raw"))
+    p.add_argument("--out", type=Path, default=Path("out"))
+    p.add_argument("--db", default="catalog.duckdb")
+    p.add_argument("--memory", default="11GB")
+    p.add_argument("--calls", type=Path, help="calls.csv from screen.py, once some runs have been opened")
+    p.add_argument("--from-step", choices=["load", "evidence", "catalog"], default="load")
+    a = p.parse_args()
+    con = duckdb.connect(a.db)
+    con.execute(f"set memory_limit='{a.memory}'; set preserve_insertion_order=false")
+    rules.register(con)
+    steps = ["load", "evidence", "catalog"]
+    for s in steps[steps.index(a.from_step):]:
+        {"load": lambda: load(con, a.raw), "evidence": lambda: evidence(con),
+         "catalog": lambda: catalog(con, a.raw, a.out, a.calls)}[s]()
+        print("done", s, flush=True)
+    rows = con.execute("""select region_group, status, evidence, count(distinct study) studies, count(distinct biosample) samples,
+        count(*) runs, round(sum(sra_mb) / 1e6, 2) sra_tb from runs group by all order by all""").fetchall()
+    (a.out / "summary.json").write_text(json.dumps(rows, indent=1))
+    for r in rows:
+        print(*r)
+
+
+if __name__ == "__main__":
+    main()
