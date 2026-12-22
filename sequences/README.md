@@ -1,6 +1,6 @@
 # How DataMine stores sequences
 
-Draft format 1. `schema.sql` holds the exact tables. The Python files are a reference writer: slow, but they define
+Format 1. `schema.sql` holds the exact tables. The Python files are a reference writer: slow, but they define
 what each column means.
 
 ## Layers
@@ -56,8 +56,10 @@ the version of this code, such as `flanks-2026-12-22+2`. Files labelled without 
 3. Rerun `derive.py`. Reads seen once that cannot be placed are `deferred` and cost nothing until something matches them.
 
 `flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
-pyitsx because it learned from it. Agreement with
-hand-checked boundaries has not been measured. Most repeated reads it misses at the end of 5.8S look like plant ITS.
+pyitsx because it learned from it, so it was also checked against barrnap's rRNA models, which it never saw. In the pilot, up to
+20 repeated and 20 one-time reads per study: the cut was in the model's usual place in 99.8% (SSU end), 97.7% (5.8S start),
+92.3% (5.8S end) and 95.8% (LSU start) of repeated reads, and 97.7, 97.6, 85.7 and 92.8% of one-time reads. Many of the other
+5.8S ends are whole lineages always cut in one other place, which keeps their IDs stable. No person has checked the cuts yet.
 
 ## Run it
 
@@ -84,6 +86,11 @@ Three things are missing from the shared tables, to be added with the first new 
 
 ## Keep in mind
 
+- Some runs pool many samples (about 6 of the pilot's 318, mostly 454 and Ion Torrent). They count as one sample, which can
+  only undercount. Reads are saved untrimmed, so their barcodes are kept and the runs can be split later from saved reads. Mark
+  them in `flags`. A place or habitat for such a run may be wrong for some of its reads.
+- Reads that jump between samples on one sequencer lane carry no error, so no comparison of neighbours finds them. The lane is
+  saved only when the archive kept read names.
 - Leave known faulty specimen sequences out of voucher matching. A first list of 1,558, mostly joined or chimeric, is kept
   outside this repository with the voucher export; 150 of them are in its `pilot_core` set.
 - A catalog date on the first of a month may mean only that month, or that year. Take dates and their precision from `sample_terms`.

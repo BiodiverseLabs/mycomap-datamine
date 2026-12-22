@@ -1,4 +1,4 @@
--- DataMine sequence tables, format 1 (draft). Run with DuckDB: every table is stored as Parquet.
+-- DataMine sequence tables, format 1. Run with DuckDB: every table is stored as Parquet.
 -- Read README.md first: it explains why the tables are split this way.
 
 create type read_kind    as enum ('joined', 'single', 'r1', 'r2');
@@ -45,8 +45,7 @@ create table placements (       -- one row per read
                                       -- joined: two ITS copies in one read, end to end or on opposite strands. No ITS is cut from it
   method       varchar,               -- flanks, or flanks+pyitsx
   reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
-  ssu_end integer, s58_start integer, s58_end integer, lsu_start integer,   -- 0-based cuts, null if not found
-  chimera_flag varchar);              -- unused, always null: see chimera_candidates and chimera_results
+  ssu_end integer, s58_start integer, s58_end integer, lsu_start integer);  -- 0-based cuts, null if not found
 
 create table observations (     -- the evidence: one row per run, region, trimmed sequence and pair of edges
   run varchar not null, rules varchar not null, region region not null,
@@ -62,7 +61,7 @@ create table occurrences (      -- where each complete sequence was found. total
   sequence_key uuid not null, region region not null, sample varchar not null, study varchar not null,
   control_role varchar not null, platform varchar, center varchar, copies bigint, runs integer);
 
-create table neighbours (       -- the commonest sequence one base away in the same run, when it is commoner. Computed from observations
+create table neighbours (       -- the commonest sequence one base away (changed, missing or extra) in the same run, when it is commoner. Computed from observations
   run varchar not null, region region not null, sequence_key uuid not null, copies integer,
   neighbour_key uuid not null, neighbour_copies integer);       -- lets a reader leave out runs where error could explain the sequence
 
@@ -96,7 +95,9 @@ create table partial_links (    -- how each partial sequence fits the complete o
 -- blocks for the fast tier, and a plain scan for sequences seen once.
 -- Deferred reads need no index either: each release reads through them once, looking for its newly repeated sequences.
 
-create table recuts (           -- when new boundary rules cut the same DNA elsewhere, the old ID points to the new one
+create table recuts (           -- a lookup for old IDs, made after recutting. Recutting itself always starts from the saved reads:
+                                -- the same old sequence can become several new ones, and several old ones the same new one,
+                                -- so there is one row per old and new pair, with the copies that moved
   old_key uuid not null, new_key uuid not null, region region not null, old_rules varchar, new_rules varchar, copies bigint);
 
 create table run_status (       -- the ledger: every eligible run, so a gap in DataMine is never read as absence in nature
