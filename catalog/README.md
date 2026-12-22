@@ -21,6 +21,9 @@ python build.py --raw raw --out out --calls calls.csv --from-step catalog
 python -m pytest tests
 ```
 
+For everywhere else, add `--scope world --db world.duckdb --out out-world` to each `build.py` line. It uses the same
+downloads and the same rules, and leaves out every run that the North America catalog holds.
+
 `fetch.sh` skips files it already has. To refresh, remove the newest ENA files and the `ncbi` folder first.
 
 ## Output
@@ -31,6 +34,7 @@ python -m pytest tests
 | `samples.parquet` | BioSample |
 | `studies.parquet` | study: title, abstract, counts, states, regions, share with coordinates and dates |
 | `unscreened.parquet` | study whose metadata names neither ITS nor fungi, with the result if a run was opened |
+| `na_missed.parquet` | world scope only: run that its wider reading of place text puts in North America |
 | `to_open.csv` | run to open first, one per study and evidence group |
 | `to_sort.csv` | run marked `check each run`, to open one by one |
 
@@ -71,6 +75,9 @@ of one sample. If that place names only another marker, the run is left out.
 - Places come from NCBI's country, then the submitter's text, then coordinates, then a place named in the
   study's title or abstract (`country_source`). The last is used only when the text names one country in
   scope and no other, and it can still be wrong.
+- In the world scope, `geo_world.py` also reads city-and-country text, states named alone, oceans and Antarctica. A run
+  that nothing places has no country and the region `Location unknown`. Regions follow NCBI, so Russia is in Europe and
+  Turkey in Asia. Unlabelled runs with no place at all are screened there too.
 - `location_flag` marks coordinates that disagree with the country, often a missing minus sign. They are
   corrected only when the run has no country, the study's text names the country, and flipping the
   longitude lands there.
