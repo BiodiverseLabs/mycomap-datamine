@@ -73,6 +73,8 @@ def main(tables, out):
         "date": one("select max(released) from r")[0],
         "status": [[KEYS[k], *v] for k, *v in con.execute(
             "select k, count(distinct study), count(distinct sample), count(*), round(sum(sra_mb) / 1e6, 2) from r group by 1 order by 1").fetchall()],
+        # Pairs count once. About 1 run in 20 comes without a count, so this is a little low.
+        "reads": one(f"select sum(reads)::bigint {ready}")[0],
         "coordinates_dates_states": one(f"select {share('lat is not null')}, {share('has_date')}, {share('state is not null')} {ready}"),
         "terms": one(f"select {share('material_group is not null')}, {share('habitat_term is not null')}, {share('host_group is not null')} {ready}"),
         "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),

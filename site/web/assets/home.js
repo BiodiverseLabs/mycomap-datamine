@@ -139,12 +139,19 @@ function country(facts, name) {
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
   $('pn').textContent = `These count samples in the catalog, most of them not processed yet. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
 }
+/** One of the panels under the search: a total, and what it counts. */
+const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
+const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
+
 function catalog(facts) {
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico'].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
   const ready = facts.status.find(s => s[0] === 'ready');
   $('big').innerHTML = ['studies', 'samples', 'runs ready for processing'].map((what, i) => `<li><b>${F(ready[i + 1])}</b>${what}</li>`).join('');
+  total('studies', F(ready[1]), 'found and screened in North America');
+  total('samples', F(ready[2]), 'in those studies');
+  if (facts.reads) total('reads', rounded(facts.reads), 'in their public files, waiting to be processed');
   $('all').textContent = `Browse all ${F(ready[1])} studies`;
   const years = facts.years, most = Math.max(...years.map(y => y[1]));
   $('yr').innerHTML = years.map(([, n]) => `<div>${Math.round(n / 1000) || '<1'}k<i style="height:${86 * n / most}%"></i></div>`).join('');
@@ -165,6 +172,7 @@ Promise.all([json('/data/land.json'), json('/data/pilot.json')]).then(async ([gr
   $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
+  if (p.repeated) total('asvs', F(p.repeated.ITS1 + p.repeated.ITS2), `exact ITS1 or ITS2 sequences in 2 or more samples, from the first ${F(p.runs)} samples counted`);
   if (!genus) await showExample(0);
 }).catch(noExample);
 json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });

@@ -17,11 +17,11 @@ from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
 RUNS = """select * from (values
-    ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0),
-    ('SRR2', 'SRP1', 'PRJNA1', 'SAMN2', 'other organisms', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', 10.0),
-    ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0),
-    ('SRR4', 'SRP3', 'PRJNA3', 'SAMN4', 'ready', 'Europe', 'ITS1', 'ILLUMINA', 'Spain', null, null, null, null, false, null, date '2022-01-01', 10.0)
-  ) t(run, study, bioproject, biosample, status, region_group, read_region, platform, country, state, lat, lon, location_flag, has_date, collection_date, released, sra_mb)"""
+    ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7),
+    ('SRR2', 'SRP1', 'PRJNA1', 'SAMN2', 'other organisms', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', 10.0, 100),
+    ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0, 1000),
+    ('SRR4', 'SRP3', 'PRJNA3', 'SAMN4', 'ready', 'Europe', 'ITS1', 'ILLUMINA', 'Spain', null, null, null, null, false, null, date '2022-01-01', 10.0, 5000)
+  ) t(run, study, bioproject, biosample, status, region_group, read_region, platform, country, state, lat, lon, location_flag, has_date, collection_date, released, sra_mb, reads)"""
 STUDIES = "select * from (values ('SRP1', 'PRJNA1', 'Soil of Indiana', 'Purdue'), ('SRP2', 'PRJNA2', '=cmd', 'OSU'), ('SRP3', 'PRJNA3', 'Spain', 'X')) t(study, bioproject, title, center_name)"
 TERMS = "select 'SAMN1' as sample, 'Soil' as material_group, 'Soil' as material, 'Forest' as habitat, null::varchar as host_group, null::varchar as host, 'sample' as sample_role"
 
@@ -69,7 +69,7 @@ def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_
     ready = first if first["id"] == "SRP1" else second
     assert (ready["samples"], ready["places"], ready["habitats"]) == (1, ["Indiana"], ["Forest"])
     facts = json.loads((tmp_path / "out/facts.json").read_text())
-    assert facts["date"] == "2022-01-01" and facts["states"] == [["USA", "Indiana", 1]]
+    assert facts["date"] == "2022-01-01" and facts["reads"] == 7 and facts["states"] == [["USA", "Indiana", 1]]
 
 
 def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
