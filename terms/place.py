@@ -62,4 +62,5 @@ def add_places(res, zipped, recovered=None):
     found = [names.get((a, b), (None, None)) for a, b in zip(res.lat, res.lon)]
     res["ecoregion"], res["biome"] = [f[0] for f in found], [f[1] for f in found]
     res["location_quality"] = [quality(*x) for x in zip(res.lat, res.coordinates_basis, res.location_flag, res.state, res.country, res.habitat)]
+    res.loc[res.location_quality == "coordinates in doubt", ["ecoregion", "biome"]] = None   # a wrong point names a wrong region
     return res

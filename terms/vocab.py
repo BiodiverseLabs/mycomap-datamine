@@ -157,6 +157,10 @@ HABITAT_RULES = _rules([
 NEGATIVE = re.compile(r"\b(?:(?:negative|neg|extraction|pcr|kit|reagent|no[- ]template|process|lab(?:oratory)?|swab|field|plate|library|(?:pcr|sterile|nuclease[- ]free) water)[- ]?(?:\w+ ){0,2}(?:controls?|ctrl|blanks?|negatives?)"
                       r"|blanks?\d*|blank ?extraction|ntc\d*|(?:pcr|extraction) ?neg\w*|sterile (?:water|swab)(?: \w+)?|no[- ]template|exneg\w*|pcrneg\w*|negcon\w*|negctrl\w*)\b", re.I)
 MOCK = re.compile(r"\b(?:mock(?:[- ]?(?:communit\w+|sample|dna|control|culture|\d+))?|zymo ?biomics.*|zymo mock|syn ?mock|pos(?:itive)?[- ]?(?:\w+ )?(?:controls?|ctrl)|(?:even|staggered) (?:mock|community)|spike[- ]?in control)\b(?![- ](?:inoc|infe|treat|trap|sham))", re.I)
+# In run and sample names the words are often joined: TTNegativeControl1, MKCBLANK07, Extractblanktip2, 10_8NTC.
+# Bare "neg", and NTC run into other letters, are left alone: they are also used for treatments and varieties.
+JOINED_NEGATIVE = re.compile(r"neg(?:ative)?[ _.-]*(?:control|ctrl)|extract(?:ion)?[ _.-]*(?:blank|control)|blank(?!et)|pcr[ _.-]*neg|dna[ _.-]*free[ _.-]*water|(?-i:NTC(?=Nextera|\W*$))", re.I)
+JOINED_MOCK = re.compile(r"pos(?:itive)?[ _.-]*(?:control|ctrl)|mock[ _.-]*com", re.I)
 NOT_CONTROL = re.compile(r"mock[- ]?(?:inoc|infe|treat|sham)|zymo(?:biomics)? (?:\w+ ){0,3}(?:kit|extract)|negative p control|negative control \(fert|untreated|laboratory control strain|water control (?:plot|treat)|foliar|(?:microscopy|culture) negative|mock soil|inoculated|no fungal|inoculum|regular pcr control|pyrocosm|rediversif", re.I)
 
 MISSING = re.compile(r"[\s\W]*(?:n/?\.?a\.?|nan|none|null|not[ _-]?(?:applicable|applicaple|collected|provided|available|determined|recorded|specified|measured|known|given|reported)\w*|no applicable|missing.*|unknown|un ?specified|undetermined|"
