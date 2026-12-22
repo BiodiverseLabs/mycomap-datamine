@@ -1,0 +1,4 @@
+duckdb>=1.1
+pandas
+shapely>=2
+pytest
