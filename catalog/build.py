@@ -8,8 +8,8 @@ Inputs (see fetch.sh):
   RAW/geo/admin{0,1}.geojson Natural Earth boundaries
 
 Outputs in OUT: runs, samples, studies and unscreened (Parquet), summary.json, and
-to_open.csv, one run per study and evidence group for screen.py to open first, and
-to_sort.csv, the runs that need opening one by one. Pass the results back with --calls.
+to_open.csv, the runs for screen.py to open first, and
+to_sort.csv, the runs to open next in mixed studies. Pass the results back with --calls.
 """
 import argparse
 import json
@@ -135,7 +135,7 @@ def attr(*keys):
 
 
 def load_calls(con, path):
-    """Calls from screen.py: what the reads of one opened run per study and evidence group show."""
+    """Calls from screen.py: what the reads of the opened runs show."""
     con.execute("""create or replace table calls (run varchar, status varchar, call varchar, region varchar,
         fungal double, any_its double, bacterial double)""")
     if path and path.exists():
@@ -143,7 +143,8 @@ def load_calls(con, path):
             from read_csv('{path}', header=true, all_varchar=true)""")
     con.execute("""create or replace table group_calls as
         select e.sra_study, e.evidence, min(c.run) opened_run, mode(c.call) read_call,
-          mode(c.region) read_region, count(*) opened_runs, bool_or(c.call in ('fungal ITS', 'some fungal ITS')) any_fungal_its
+          mode(c.region) read_region, count(*) opened_runs, bool_or(c.call in ('fungal ITS', 'some fungal ITS')) any_fungal_its,
+          avg((c.call in ('fungal ITS', 'some fungal ITS', 'ITS, not clearly fungal'))::int) its_share
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
@@ -182,7 +183,7 @@ def catalog(con, raw, out, calls, world):
           {attr('env_local_scale', 'env_feature', 'environment__feature_', 'local_environmental_context')} env_local,
           {attr('env_medium', 'env_material', 'environment__material_', 'environmental_medium')} env_medium,
           o.call own_read_call, coalesce(nullif(o.region, ''), if(o.call is null, c.read_region, null)) read_region,
-          c.read_call group_read_call, c.opened_runs group_opened_runs,
+          c.read_call group_read_call, c.opened_runs group_opened_runs, c.its_share group_its_share,
           assay_type, platform, instrument, librarylayout layout, try_cast(read_count as bigint) reads,
           mbases, mbytes sra_mb, list_sum([try_cast(x as bigint) for x in string_split(fastq_bytes, ';')]) fastq_bytes, fastq_ftp,
           releasedate released, center_name, library_name, sample_name, experiment_title, protocol, target_gene
@@ -198,7 +199,8 @@ def catalog(con, raw, out, calls, world):
         where evidence = 'u_unscreened' and {in_scope}
           and regexp_matches(coalesce(organism, ''), '(?i)metagenom')""")
     # What to do with each run next. A run's own reads decide. Without them, the opened runs of its
-    # group speak for it only when the labels say the group's runs are alike.
+    # group speak for it only when the labels say the group's runs are alike, or when 15 or more
+    # were opened and they agree.
     con.execute("""alter table runs add column status varchar""")
     con.execute("""update runs set status = case
         when its_target = 'non-fungal' and coalesce(own_read_call, group_read_call, '') <> 'fungal ITS' then 'other organisms'
@@ -208,9 +210,16 @@ def catalog(con, raw, out, calls, world):
         when own_read_call is not null then 'not ITS by its reads'
         when evidence[1] in ('1', '3', '4') and (group_read_call in ('fungal ITS', 'some fungal ITS')
           or (group_read_call = 'ITS, not clearly fungal' and its_target in ('fungal', 'both'))) then 'ready'
+        when group_opened_runs >= 15 and group_its_share >= 0.95
+          and (group_read_call in ('fungal ITS', 'some fungal ITS') or its_target in ('fungal', 'both')) then 'ready'
+        when group_opened_runs >= 15 and group_its_share = 0 then
+          if(evidence[1] in ('1', '2', '4') and group_read_call = 'unclear', 'labelled ITS, reads unclear', 'probably not ITS')
         when evidence[1] in ('3', '5') and group_read_call = 'unclear' then 'probably not ITS'
         else 'check each run' end""")
-    con.execute(f"copy (select run from runs where status = 'check each run' order by hash(run)) to '{out}/to_sort.csv' (header)")
+    # Runs to open next in mixed studies: up to 20 per group, then every run where those 20 disagree.
+    con.execute(f"""copy (select run from (select run, group_opened_runs opened,
+          row_number() over (partition by study, evidence order by hash(run)) n from runs where status = 'check each run')
+        where opened >= 15 or n <= 20 - coalesce(opened, 0) order by hash(run)) to '{out}/to_sort.csv' (header)""")
     con.execute("""create or replace table samples as
         select coalesce(biosample, study || ':' || sample_name) sample, any_value(study) study, any_value(country) country,
           any_value(state) state, any_value(lat) lat, any_value(lon) lon, any_value(collection_date) collection_date,

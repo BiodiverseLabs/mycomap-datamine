@@ -14,9 +14,9 @@ cd catalog
 pip install -r requirements.txt
 bash fetch.sh raw                                             # about 15 GB, metadata only
 python build.py --raw raw --out out                           # first pass, from labels
-python screen.py out/to_open.csv calls.csv --jobs 40          # reads 300 spots of one run per group
+python screen.py out/to_open.csv calls.csv --jobs 40          # reads 300 spots of the first runs to open
 python build.py --raw raw --out out --calls calls.csv --from-step catalog
-python screen.py out/to_sort.csv calls.csv --jobs 40          # then every run in the mixed studies
+python screen.py out/to_sort.csv calls.csv --jobs 40          # then the mixed studies; build and repeat until to_sort.csv lists nothing new
 python build.py --raw raw --out out --calls calls.csv --from-step catalog
 python -m pytest tests
 ```
@@ -35,8 +35,8 @@ downloads and the same rules, and leaves out every run that the North America ca
 | `studies.parquet` | study: title, abstract, counts, states, regions, share with coordinates and dates |
 | `unscreened.parquet` | study whose metadata names neither ITS nor fungi, with the result if a run was opened |
 | `na_missed.parquet` | world scope only: run that its wider reading of place text puts in North America |
-| `to_open.csv` | run to open first, one per study and evidence group |
-| `to_sort.csv` | run marked `check each run`, to open one by one |
+| `to_open.csv` | run to open first: one per labelled group, five per unlabelled study |
+| `to_sort.csv` | run marked `check each run`, to open next: up to 20 per group, then every run where those disagree |
 
 `screen.py` reads runs in place from the public bucket, about 1 MB each. It starts much faster with
 the `fastq-dump-orig` binary that sra-tools installs beside `fastq-dump`.
@@ -57,12 +57,14 @@ of one sample. If that place names only another marker, the run is left out.
 `status` says what to do next. A run's own reads decide when it has been opened (`own_read_call`).
 
 - `ready`: fungal ITS, by its own reads or by its labels plus an opened run from the same group.
+  In a mixed study it takes 15 or more opened runs, at least 95% of them ITS.
 - `ITS, organism unclear`: its reads are ITS, but neither they nor the labels point to fungi.
 - `other organisms`: ITS of plants, coral algae, parasites or oomycetes.
-- `labelled ITS, reads unclear`: opened, but the motifs were not found. Reads trimmed to the variable
+- `labelled ITS, reads unclear`: opened, or 15 or more of its group were, but the motifs were not found. Reads trimmed to the variable
   part of ITS look like this, so these need a comparison with reference sequences.
 - `not ITS by its reads`: opened, and it is 16S or something else.
-- `probably not ITS`: not opened, no label names ITS, and the group's opened runs show neither ITS nor 16S.
+- `probably not ITS`: not opened. Either no label names ITS and the group's opened run shows neither ITS
+  nor 16S, or 15 or more of the group's runs were opened and none is ITS.
 - `check each run`: not opened yet, in a study where the labels cannot tell.
 
 ## Limits
