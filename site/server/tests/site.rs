@@ -1,7 +1,7 @@
 //! The whole site over a small made-up edition: who gets in, and what each address answers.
 
 use axum::{body::Body, http::Request, Router};
-use datamine_server::{auth::Access, edition::{identify, Edition}, site};
+use datamine_server::{auth::Access, edition::{identify, Edition}, library::Library, site};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
 use serde_json::{json, Value};
@@ -77,8 +77,9 @@ fn edition(name: &str) -> PathBuf {
     }
     db.execute("insert into found values (2, ?, 0, 2)", [samples[1]]).unwrap();
     db.execute("insert into summary values (2, ?, 3, 2, 300, 1, 0), (2, ?, 1, 1, 2, 0, 0)", [samples[0], samples[1]]).unwrap();
-    for id in ["SRP1", "SRP2"] {
-        db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": []}).to_string()]).unwrap();
+    for (id, dois) in [("SRP1", vec!["10.1/held", "10.1/not-held"]), ("SRP2", vec![])] {
+        let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
+        db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": papers}).to_string()]).unwrap();
     }
     let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9});
     let flagged = json!({"id": "MM2", "source": "mycomap", "name": "Russula sp.", "genus": "Russula", "flags": "contaminated", "marks": 0});
@@ -107,7 +108,7 @@ fn edition(name: &str) -> PathBuf {
 
 fn site(name: &str, access: &str) -> Router {
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
-    site::router(Edition::open(&edition(name)).unwrap(), access, Path::new(WEB)).unwrap()
+    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), access, Path::new(WEB)).unwrap()
 }
 
 async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
@@ -187,7 +188,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         }
     }
     std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
-    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
     let before = start("assets-before");
@@ -238,6 +239,34 @@ async fn a_sequence_page_counts_samples_studies_and_specimens() {
     assert_eq!(json_of(&app, "/api/v1/sequences/hello").await.0, 400);
     let fasta = ask(&app, "GET", &format!("/api/v1/sequences/{}?format=fasta", short(&s.shared)), "").await.2;
     assert_eq!(fasta.lines().nth(1), Some(s.shared.as_str()));
+}
+
+#[tokio::test]
+async fn papers_that_library_holds_link_there_and_a_missing_or_damaged_file_breaks_nothing() {
+    let folder = edition("library");
+    let file = folder.join("works.json");
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), access, Path::new(WEB)).unwrap();
+    let address = format!("/api/v1/sequences/{}", short(&sequences().shared));
+    let numbers = || async {
+        let (status, page) = json_of(&app, &address).await;
+        assert_eq!(status, 200);
+        json!([page["studies"][0]["papers"][0]["library_id"], page["studies"][0]["papers"][1]["library_id"]])
+    };
+    // The time is set, because two writes within one tick of the clock would look like one.
+    let save = |text: &str, second: u64| {
+        std::fs::write(&file, text).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(second)).unwrap();
+    };
+    assert_eq!(numbers().await, json!([null, null]), "before the first answers");
+    save(r#"{"works": {"10.1/held": 7, "10.1/another": 8}}"#, 1);
+    assert_eq!(numbers().await, json!([7, null]), "new answers show without a restart");
+    save(r#"{"works": {"10.1/held": 9}}"#, 2);
+    assert_eq!(numbers().await, json!([9, null]));
+    save("{\"wor", 3);
+    assert_eq!(numbers().await, json!([9, null]), "a damaged file keeps the links there are");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(numbers().await, json!([9, null]));
 }
 
 #[tokio::test]

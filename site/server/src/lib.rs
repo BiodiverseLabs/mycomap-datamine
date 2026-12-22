@@ -3,4 +3,5 @@
 pub mod api;
 pub mod auth;
 pub mod edition;
+pub mod library;
 pub mod site;

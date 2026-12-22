@@ -1,6 +1,7 @@
 //! The API, version 1. The pages use these same addresses.
 
 use crate::edition::{Edition, Refusal, LONGEST, MOST_SEQUENCES, WIDEST};
+use crate::library::Library;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -79,9 +80,10 @@ fn is(v: &Value, wanted: &str) -> bool {
     }
 }
 
-pub fn sequence(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["region", "format"])?;
-    let s = e.sequence(id, region(q)?)?;
+    let mut s = e.sequence(id, region(q)?)?;
+    library.link(&mut s["studies"]);
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(s)),
         "fasta" => Ok(Answer::Text(PLAIN, format!(">DM{} {}\n{}\n", cell(&s["id"]), cell(&s["region"]), cell(&s["bases"])))),

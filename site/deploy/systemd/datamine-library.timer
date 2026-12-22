@@ -1,0 +1,11 @@
+[Unit]
+Description=Ask MycoMap Library about DataMine's papers once a day
+
+[Timer]
+# After datamine-refresh, so a new edition's papers are asked about the same day.
+OnCalendar=*-*-* 19:00:00 UTC
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
