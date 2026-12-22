@@ -121,15 +121,15 @@ create table chimera_candidates (   -- in one run, a sequence that two commoner 
   join_from integer, join_to integer,                           -- a join anywhere between them gives the same bases
   margin integer,                                               -- edits to the nearer parent
   copies integer, left_copies integer, right_copies integer,
-  copy_of uuid,                       -- a more abundant suspect one edit away, null if none
+  copy_of uuid,                       -- a more abundant suspect one edit away, null if none. If set, parents, join and margin are that suspect's
   method varchar not null, method_version varchar not null);
-create table read_shapes (      -- is the read built like one ITS copy?
+create table read_shapes (      -- is the read built like one ITS copy? Only reads placed as joined are listed
   run varchar not null, read_no integer not null,
   shape varchar not null,             -- ok, repeated, both strands, no boundary
   method varchar not null, method_version varchar not null);
 create table chimera_results (  -- the verdict per sequence and release, comparing studies
   release varchar not null, region region not null, sequence_key uuid not null,
-  result varchar not null,            -- real: specimens, suspected, cleared, too close to call, no evidence, not testable
+  result varchar not null,            -- matches specimens, suspected, disputed, seen without parents, too close to call, no evidence, not testable
   studies integer, studies_without_parents integer, voucher_release varchar,
   method varchar not null, method_version varchar not null);
 

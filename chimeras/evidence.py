@@ -5,6 +5,7 @@
    right end of another?
 3. verdict(): over many studies, how often does the sequence turn up with no possible parents in the run?
    parents_present() checks that against every sequence in the run, because a rare parent is still a parent.
+4. Pairs: in a full-length read, do voucher specimens show this ITS1 with this ITS2? Finds joins inside 5.8S.
 """
 import csv
 from collections import namedtuple
@@ -18,6 +19,8 @@ SAME_PLACE = 30            # two hits of one boundary closer than this are one b
 SKEW = 2.0                 # a parent has at least this many times the copies of the suspect
 MARGIN = 3                 # differences from the nearer parent below which a fusion looks like an error or a variant
 MIN_STUDIES = 2            # studies without parents needed to outweigh a fusion
+
+MISMATCH = 5.0             # percent from every known partner at which an ITS1 and ITS2 do not belong together
 
 Fusion = namedtuple("Fusion", "left right join_from join_to margin")
 
@@ -138,34 +141,70 @@ def fusions(sequences, copies, skew=SKEW):
     return out
 
 
+def one_edit_away(s, letters="ACGT"):
+    for i in range(len(s)):
+        yield s[:i] + s[i + 1:]
+        for c in letters:
+            if c != s[i]:
+                yield s[:i] + c + s[i + 1:]
+    for i in range(len(s) + 1):
+        for c in letters:
+            yield s[:i] + c + s[i:]
+
+
 def copies_of_suspects(sequences, copies, found):
     """Index of a more abundant suspect one edit away, or None, for each sequence that is not a suspect itself.
 
     fusions() needs an exact join, so it misses a chimera with a copying error on top. found is its output.
     """
     suspects = [i for i, f in enumerate(found) if f and f.margin >= MARGIN]
-    packed = [np.frombuffer(s.encode(), np.uint8) for s in sequences]
-    out = []
-    for i, s in enumerate(sequences):
-        out.append(None if found[i] and found[i].margin >= MARGIN else next(
-            (j for j in suspects if copies[j] > copies[i] and abs(len(sequences[j]) - len(s)) <= 1
-             and edit_distance(packed[i], packed[j]) == 1), None))
+    index = {s: i for i, s in enumerate(sequences)}
+    letters = "".join(sorted(set("ACGT").union(*map(set, sequences)))) if suspects else ""
+    out = [None] * len(sequences)
+    done = set(suspects)
+    for j in suspects:
+        for v in one_edit_away(sequences[j], letters):
+            i = index.get(v)
+            if i is not None and i not in done and copies[j] > copies[i]:
+                out[i] = j
+                done.add(i)
     return out
+
+
+@nb.njit(cache=True)
+def _ends_beyond(q, bases, ends, near):
+    """longest_ends() among sequences more than `near` edits from q."""
+    left = right = 0
+    a = b = -1
+    for j in range(len(ends) - 1):
+        start, end = ends[j], ends[j + 1]
+        m = min(end - start, len(q))
+        k = 0
+        while k < m and bases[start + k] == q[k]:
+            k += 1
+        r = 0
+        while r < m and bases[end - 1 - r] == q[len(q) - 1 - r]:
+            r += 1
+        if k <= left and r <= right:
+            continue
+        if abs(end - start - len(q)) <= near and edit_distance(q, bases[start:end]) <= near:
+            continue
+        if k > left:
+            left, a = k, j
+        if r > right:
+            right, b = r, j
+    return left, right, a, b
 
 
 def parents_present(sequence, others, near=2):
     """Could any two sequences in this run, however rare, be its parents? Give every sequence, one-time ones too.
 
     Sequences within `near` edits of it are skipped: they are its own errors and variants, not parents.
+    others is a list of sequences, or the output of pack() when many are checked against the same run.
     """
-    q = np.frombuffer(sequence.encode(), np.uint8)
-    others = [o for o in others if abs(len(o) - len(sequence)) > near
-              or edit_distance(q, np.frombuffer(o.encode(), np.uint8)) > near]
-    if len(others) < 2:
-        return False
-    bases, ends = pack(others)
-    left, right, a, b = longest_ends(q, bases, ends, np.ones(len(others)), 1.0, -1)
-    return a != b and left + right >= len(sequence)
+    bases, ends = others if isinstance(others, tuple) else pack(others)
+    left, right, a, b = _ends_beyond(np.frombuffer(sequence.encode(), np.uint8), bases, ends, near)
+    return a != b and a >= 0 and b >= 0 and left + right >= len(sequence)
 
 
 # ---------------------------------------------------------------- 3. many studies
@@ -187,3 +226,32 @@ def verdict(margins, without_parents=0, voucher_specimens=0):
     if without_parents >= MIN_STUDIES:
         return "seen without parents"
     return "disputed" if without_parents else "suspected"
+
+
+# ---------------------------------------------------------------- 4. full-length reads
+
+class Pairs:
+    """Which ITS1 belongs with which ITS2, learned from full-length voucher reads. Exact look-ups.
+
+    rows: (specimen, ITS1, ITS2). Leave out reads known to be chimeric or attached to the wrong specimen.
+    """
+    def __init__(self, rows):
+        self.partners = {}
+        for specimen, its1, its2 in rows:
+            for side, own, other in ((1, its1, its2), (2, its2, its1)):
+                self.partners.setdefault((side, own), {}).setdefault(other, set()).add(specimen)
+
+    def distance(self, its1, its2, skip=frozenset()):
+        """Percent difference from the nearest known partner. None if either half is unknown: that is no evidence."""
+        known2 = [p for p, who in self.partners.get((1, its1), {}).items() if who - skip]
+        known1 = [p for p, who in self.partners.get((2, its2), {}).items() if who - skip]
+        if not known1 or not known2:
+            return None
+        return min(min(self._percent(its2, p) for p in known2), min(self._percent(its1, p) for p in known1))
+
+    @staticmethod
+    def _percent(a, b):
+        if a == b:
+            return 0.0
+        x, y = (np.frombuffer(s.encode(), np.uint8) for s in (a, b))
+        return 100 * int(edit_distance(x, y)) / max(len(a), len(b))
