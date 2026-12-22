@@ -55,6 +55,18 @@ create table observations (     -- the evidence: one row per run, region, trimme
   copies_mate  integer not null,      -- of those, already counted through the other read of the same pair
   ee_mean float, ee_min float);       -- over the region only. ee_min is a lower bound when a read has many copies
 
+-- Planned, not built. Most Nanopore reads carry errors, so nearly every one is unique and exact matching finds no replication.
+-- A consensus is an inference from many similar reads of one run, so it never enters observations, occurrences or any count
+-- of exact copies. Recomputed from the saved reads; several methods can stand side by side. Columns are provisional.
+-- create table consensus (     -- one row per consensus sequence built inside one run
+--   run varchar not null, region region not null, sequence_key uuid not null, sequence varchar not null,
+--   reads_used integer not null,        -- reads behind it, never shown as copies
+--   read_error float,                   -- estimated error rate of those reads
+--   separates float,                    -- sequences closer than this share of bases may have been merged
+--   method varchar not null, method_version varchar not null, rules varchar not null);
+-- create table consensus_reads (run varchar, method varchar, method_version varchar, region region, read_no integer,
+--   sequence_key uuid);         -- which saved reads went into which consensus
+
 ------------------------------------------------------------------ 3. Shared, sorted by sequence_key, one segment per study, merged from time to time
 create table occurrences (      -- where each complete sequence was found. totals.py writes one sealed segment per study, and
                                 -- sequence_study and sequences are counted from it
