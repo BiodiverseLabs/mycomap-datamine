@@ -125,7 +125,7 @@ create table releases (release varchar primary key, made_at timestamp, format in
 
 ------------------------------------------------------------------ 4. Context. runs, samples and studies come from ../catalog
 -- The paper tables are made by the papers/ code, which defines them. Repeated here so everything can be joined.
-create table papers (paper_key varchar primary key,             -- the DOI in lower case, or pmid: when there is none. Never null
+create table papers (paper_key varchar primary key,             -- the DOI in lower case, else pmid:, openalex: or europepmc: with a number
   doi varchar, pmid varchar, pmcid varchar, title varchar, authors varchar, journal varchar,
   published varchar, full_text_read boolean, library_id varchar);
 create table study_papers (study varchar, paper_key varchar, relation varchar, confidence varchar, found_by varchar,
