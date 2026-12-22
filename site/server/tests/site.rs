@@ -176,6 +176,44 @@ async fn every_page_opens_once_the_site_is_public() {
 }
 
 #[tokio::test]
+async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
+    let web = std::env::temp_dir().join(format!("datamine-test-{}-web", std::process::id()));
+    let _ = std::fs::remove_dir_all(&web);
+    for d in ["pages", "assets"] {
+        std::fs::create_dir_all(web.join(d)).unwrap();
+        for f in std::fs::read_dir(Path::new(WEB).join(d)).unwrap() {
+            let f = f.unwrap();
+            std::fs::copy(f.path(), web.join(d).join(f.file_name())).unwrap();
+        }
+    }
+    std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
+
+    let before = start("assets-before");
+    let old = address(&ask(&before, "GET", "/", "").await.2);
+    std::fs::write(web.join("assets/home.css"), "body{color:red}").unwrap();
+    let after = start("assets-after");
+    let page = ask(&after, "GET", "/", "").await.2;
+    let new = address(&page);
+    assert_ne!(old, new, "a changed file has a new address");
+    let version = new.trim_end_matches("home.css");
+    for link in page.split('"').filter(|t| t.starts_with("/assets/")) {
+        assert!(link.starts_with(version), "{link} could come from an old copy");
+        assert_eq!(ask(&after, "GET", link, "").await.0, 200, "{link}");
+    }
+
+    let (status, headers, body) = ask(&after, "GET", &new, "").await;
+    assert_eq!((status, body.as_str(), headers["content-type"].to_str().unwrap()), (200, "body{color:red}", "text/css; charset=utf-8"));
+    assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
+    assert_ne!(ask(&before, "GET", &old, "").await.2, "body{color:red}", "the old program keeps its own files while a deploy replaces them");
+    for stale in [old.as_str(), "/assets/home.css"] {
+        assert_eq!(ask(&after, "GET", stale, "").await.1["cache-control"], "no-store", "{stale}");
+    }
+    assert_eq!(ask(&after, "GET", "/assets/../layout.html", "").await.0, 404);
+}
+
+#[tokio::test]
 async fn a_sequence_page_counts_samples_studies_and_specimens() {
     let app = site("sequence", "open");
     let s = sequences();
