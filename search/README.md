@@ -66,7 +66,7 @@ Needs Rust, Python 3.11+ and `duckdb`.
 ```bash
 cargo build --release
 cargo build --release --lib --target wasm32-unknown-unknown     # the engine for the web page
-python prepare_vouchers.py VOUCHERS_DIR ../sequences/flanks-2026-12-22.tsv OUT
+python prepare_vouchers.py VOUCHERS_DIR ../sequences/flanks-2026-12-22.tsv OUT [LEAVE_OUT]
 python prepare_page.py VOUCHERS_DIR OUT ../sequences/flanks-2026-12-22.tsv PAGE
 python -m http.server -d PAGE                                   # then open http://localhost:8000
 target/release/its-search find OUT/ITS2.seg 3 < pieces.tsv
@@ -75,7 +75,8 @@ cargo test --release && python -m pytest tests
 ```
 
 `VOUCHERS_DIR` holds `voucher_sequences.parquet` and `type_sequences.parquet`, made from https://mycomap.org/data-downloads.
-Neither they nor the page's data files belong in this repository.
+`LEAVE_OUT` lists records to leave
+out of the collection, one ID a line, such as suspected chimeras and reads that may sit on the wrong specimen. Neither they nor the page's data files belong in this repository.
 
 ## Not done yet
 
