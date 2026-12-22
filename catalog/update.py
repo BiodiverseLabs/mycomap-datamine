@@ -79,11 +79,13 @@ def reduce_file(key, raw, work, previous):
     else:
         known = "select '' acc, '' consent where false"
     con.execute(f"copy ({known}) to '{seen}' (format parquet)")
-    # The same choice of runs as load() in build.py, for every country.
+    # At least the runs load() in build.py takes, for every country. Small environmental runs are kept whatever
+    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq.
     part = kept.with_name(f".part.{name}")
     con.execute(f"""copy (select * exclude (jattr) from read_parquet('{full}')
         where consent = 'public' and organism is distinct from '{SARS2}'
           and (assay_type in ('AMPLICON', 'OTHER', 'POOLCLONE')
+               or (mbases <= 500 and organism ilike '%metagenom%')
                or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))))
         to '{part}' (format parquet, compression zstd)""")
     part.rename(kept)
@@ -183,13 +185,13 @@ def drop_retries(calls, runs, today):
         w.writerows(keep)
 
 
-def newest_first(todo, runs, calls, limit):
-    """Cut a list of runs to `limit` that are not opened yet, newest first."""
+def newest_first(todo, runs, calls, limit, target):
+    """Write to `target` up to `limit` runs of a list that are not opened yet, newest first. Returns how many, and how many are left."""
     done = {r["run"] for r in csv.DictReader(calls.open())} if calls.exists() else set()
     order = dict(duckdb.execute("select run, released from read_parquet(?)", [str(runs)]).fetchall())
     wanted = [r["run"] for r in csv.DictReader(todo.open()) if r["run"] not in done]
     wanted.sort(key=lambda r: order.get(r) or dt.date.max, reverse=True)
-    with todo.open("w", newline="") as fh:
+    with target.open("w", newline="") as fh:
         csv.writer(fh).writerows([["run"], *([r] for r in wanted[:limit])])
     return len(wanted[:limit]), max(len(wanted) - limit, 0)
 
@@ -316,9 +318,9 @@ def main():
                         "--calls", calls, "--from-step", step, *a.build_args.split()], check=True)
 
     def open_reads(todo, limit):
-        n, _ = newest_first(out / todo, out / "runs.parquet", calls, limit)
+        n, _ = newest_first(out / todo, out / "runs.parquet", calls, limit, work / "next.csv")
         if n:
-            subprocess.run([sys.executable, HERE / "screen.py", out / todo, calls, "--fastq-dump", a.fastq_dump,
+            subprocess.run([sys.executable, HERE / "screen.py", work / "next.csv", calls, "--fastq-dump", a.fastq_dump,
                             "--jobs", str(a.open_jobs)], check=True)
         return n
 
@@ -339,7 +341,7 @@ def main():
         second += n
         say(f"opened {second} runs of mixed groups")
         build("catalog")
-    waiting = newest_first(out / "to_sort.csv", out / "runs.parquet", calls, 0)[1]
+    waiting = newest_first(out / "to_sort.csv", out / "runs.parquet", calls, 0, work / "next.csv")[1]
     facts.update(opened=first + second, waiting=waiting)
 
     con = duckdb.connect()

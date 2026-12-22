@@ -111,5 +111,6 @@ def test_newest_first(tmp_path):
         ('SRR3', date '2026-02-01')) t(run, released)) to '{tmp_path}/r.parquet'""")
     (tmp_path / "todo.csv").write_text("run\nSRR1\nSRR2\nSRR3\n")
     (tmp_path / "calls.csv").write_text("run,status\nSRR3,ok\n")
-    assert update.newest_first(tmp_path / "todo.csv", tmp_path / "r.parquet", tmp_path / "calls.csv", 1) == (1, 1)
-    assert (tmp_path / "todo.csv").read_text().split() == ["run", "SRR2"]
+    assert update.newest_first(tmp_path / "todo.csv", tmp_path / "r.parquet", tmp_path / "calls.csv", 1, tmp_path / "next.csv") == (1, 1)
+    assert (tmp_path / "next.csv").read_text().split() == ["run", "SRR2"]
+    assert len((tmp_path / "todo.csv").read_text().split()) == 4  # the full list stays, to count what is left
