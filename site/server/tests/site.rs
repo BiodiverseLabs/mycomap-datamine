@@ -188,7 +188,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         }
     }
     std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
-    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
     let before = start("assets-before");
