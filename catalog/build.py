@@ -167,11 +167,11 @@ def catalog(con, raw, out, calls, world):
           coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
           coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
         from ev_all""")
-    geo.resolve(con, raw)
     if world:
         geo_world.resolve(con, raw)
         region = "g.region_group"
     else:
+        geo.resolve(con, raw)
         region = f"case when g.country in {CORE} then 'USA, Canada, Mexico' else 'Rest of North America' end"
     con.execute(f"""create or replace table runs as
         select acc run, l.sra_study study, bioproject, biosample, experiment, l.evidence, evidence_field, its_region, its_target,

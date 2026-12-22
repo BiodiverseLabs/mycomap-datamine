@@ -55,7 +55,7 @@ SAME = {frozenset(p) for p in geo.SAME} | {frozenset(p) for p in [
 CODES = {"Australia", "Brazil", "USA", "Canada", "Mexico"}  # state abbreviations people write
 # Country names that are also words, people, breeds or species; never read from a study's text.
 AMBIGUOUS = {"Georgia", "Jordan", "Turkey", "Guinea", "Jersey", "Guernsey", "Chad", "Niger", "Reunion", "Dominica",
-             "Palestine", "Borneo", "Holland", "Grenada", "Macedonia"}
+             "Palestine", "Borneo", "Holland", "Grenada", "Macedonia", "Anguilla"}
 # Longer names that hide a country's name.
 HIDING = re.compile(r"\b(New South Wales|Inner Mongolia|South China Sea|East China Sea|Gulf of Mexico|New Mexico|New England|"
                     r"Indian Ocean|University of (the )?[A-Z]\w+|[A-Z]\w+ University)\b")
@@ -76,7 +76,7 @@ class Names:
     def __init__(self, regions, admin1_props):
         """regions: NCBI country name -> region. admin1_props: Natural Earth states and provinces."""
         self.region = {**EXTRA_REGION, **{c: r for c, r in regions.items() if c}}
-        self.region.update({c: "North America" for c in geo.NORTH_AMERICA})
+        self.region.update({c: "North America" for c in geo.NORTH_AMERICA} | {"Jan Mayen": "Europe"})
         self.country = {plain(c): c for c in self.region} | RENAME
         self.states, owners = {}, {}
         for p in admin1_props:
@@ -137,12 +137,16 @@ class Names:
 
 
 def resolve(con, raw):
-    """Replace run_geo, made by geo.resolve, with places for runs outside North America.
+    """Make run_geo with places for runs outside North America.
 
     Runs that geo.py places in North America are left out. Table na_missed holds runs that only
     this module's wider reading puts in North America, for that catalog to take.
     """
-    con.execute("""create or replace table outside as select l.* from located l join run_geo g using (acc)
+    # Only runs without a country from NCBI can still belong to North America.
+    con.execute("""create or replace view no_country as select * from located
+        where coalesce(country_ncbi, 'uncalculated') = 'uncalculated'""")
+    geo.resolve(con, raw, "no_country")
+    con.execute("""create or replace table outside as select l.* from located l left join run_geo g using (acc)
         where g.country is null or g.country not in (select unnest(?::varchar[]))""", [sorted(geo.NORTH_AMERICA)])
     regions = dict(con.execute("select country, region from ncbi_country where country <> 'uncalculated'").fetchall())
     admin0, admin1 = geo.Places(f"{raw}/geo/admin0.geojson"), geo.Places(f"{raw}/geo/admin1.geojson")
@@ -163,12 +167,13 @@ def resolve(con, raw):
     lats, lons = [pairs[i][0] for i in have], [pairs[i][1] for i in have]
     country_at = [names.canonical(p["ADMIN"]) for p in admin0.props] + [None]
 
-    def lookup(ys, xs):
-        return dict(zip(have, (country_at[j] for j in admin0.find(ys, xs, 0.5)))) if have else {}
-
-    at = lookup(lats, lons)
-    state_at = dict(zip(have, admin1.find(lats, lons, 0.05))) if have else {}
-    flips = [(sy, sx, lookup([sy * y for y in lats], [sx * x for x in lons])) for sy, sx in ((1, -1), (-1, 1), (-1, -1))]
+    at = dict(zip(have, (country_at[j] for j in admin0.find(lats, lons, 0.5))))
+    state_at = dict(zip(have, admin1.find(lats, lons, 0.05)))
+    # The same points with a sign flipped, where only the study's text could show that one was lost.
+    turn = [i for i in have if df.study_place.iloc[i] and at[i] != df.study_place.iloc[i]]
+    flips = [(sy, sx, dict(zip(turn, (country_at[j] for j in admin0.find([sy * pairs[i][0] for i in turn],
+                                                                         [sx * pairs[i][1] for i in turn], 0.5)))))
+             for sy, sx in ((1, -1), (-1, 1), (-1, -1))]
 
     rows = []
     for i, r in enumerate(df.itertuples()):

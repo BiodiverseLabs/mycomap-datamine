@@ -6,6 +6,7 @@ coordinates, then, with neither, a place named in the study's title or abstract.
 import json
 import re
 
+import numpy as np
 import pandas as pd
 import shapely
 from shapely.geometry import shape
@@ -87,11 +88,17 @@ class Places:
 
     def find(self, lats, lons, tolerance):
         """Index of the containing polygon, else the nearest within `tolerance` degrees, else -1."""
-        pts = shapely.points(lons, lats)
-        hit = [-1] * len(pts)
-        for i, j in zip(*self.tree.query_nearest(pts, max_distance=tolerance, all_matches=False)):
-            hit[i] = int(j)
-        return hit
+        if not len(lats):
+            return []
+        places, back = np.unique(np.column_stack([lons, lats]).astype(float), axis=0, return_inverse=True)
+        pts = shapely.points(places)
+        hit = np.full(len(pts), -1)
+        i, j = self.tree.query(pts, predicate="intersects")
+        hit[i[::-1]] = j[::-1]
+        outside = np.flatnonzero(hit < 0)
+        i, j = self.tree.query_nearest(pts[outside], max_distance=tolerance, all_matches=False)
+        hit[outside[i]] = j
+        return hit[back.ravel()].tolist()
 
 
 def state_from_text(text, country, states):
@@ -112,17 +119,17 @@ def state_from_text(text, country, states):
     return None
 
 
-def study_places(con, states, other_countries):
+def study_places(con, states, other_countries, located):
     """Table study_place(sra_study, study_place) from titles and abstracts."""
-    studies = con.execute("""select sra_study, any_value(concat_ws('. ', study_title, study_abstract)) from located
+    studies = con.execute(f"""select sra_study, any_value(concat_ws('. ', study_title, study_abstract)) from {located}
         where coalesce(country_ncbi, 'uncalculated') = 'uncalculated' group by 1""").fetchall()
     rows = [(s, place_in_study_text(t, states, other_countries)) for s, t in studies]
     con.register("study_place_df", pd.DataFrame(rows, columns=["sra_study", "study_place"]).astype(object))
     con.execute("create or replace table study_place as select sra_study, study_place from study_place_df where study_place is not null")
 
 
-def resolve(con, raw):
-    """Create table run_geo(acc, country, country_source, state, lat, lon, location_flag)."""
+def resolve(con, raw, located="located"):
+    """Create table run_geo(acc, country, country_source, state, lat, lon, location_flag) for the runs in `located`."""
     admin1 = Places(f"{raw}/geo/admin1.geojson", lambda p: p["adm0_a3"] in ("USA", "CAN", "MEX"))
     admin0 = Places(f"{raw}/geo/admin0.geojson")
     iso = {"USA": "USA", "CAN": "Canada", "MEX": "Mexico"}
@@ -140,9 +147,9 @@ def resolve(con, raw):
         states[country][0].setdefault(n, name)
 
     others = {p["ADMIN"] for p in admin0.props} - {"United States of America", "Canada", "Mexico", "Georgia"}
-    study_places(con, states, others | {"England", "Scotland", "Wales", "Tibet"})
+    study_places(con, states, others | {"England", "Scotland", "Wales", "Tibet"}, located)
     keys = "country_ncbi, geo_text, country_ena, latlon_text, lat_text, lon_text, study_place"
-    df = con.execute(f"select distinct {keys} from located left join study_place using (sra_study)").df().astype(object)
+    df = con.execute(f"select distinct {keys} from {located} left join study_place using (sra_study)").df().astype(object)
     df = df.where(df.notna(), None)
 
     pairs = []
@@ -192,4 +199,4 @@ def resolve(con, raw):
     con.register("geo_df", df.astype({"lat": float, "lon": float}))
     on = " and ".join(f"l.{k} is not distinct from d.{k}" for k in keys.split(", "))
     con.execute(f"""create or replace table run_geo as select l.acc, d.country, d.country_source, d.state, d.lat, d.lon,
-        d.location_flag from (select * from located left join study_place using (sra_study)) l join geo_df d on {on}""")
+        d.location_flag from (select * from {located} left join study_place using (sra_study)) l join geo_df d on {on}""")
