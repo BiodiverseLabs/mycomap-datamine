@@ -103,3 +103,14 @@ def test_no_ecoregion_where_coordinates_are_in_doubt(monkeypatch):
     assert list(res.location_quality) == ["submitter's coordinates", "coordinates in doubt", "state only"]
     assert res.ecoregion.notna().tolist() == [True, False, False]
     assert res.biome.notna().tolist() == [True, False, False]
+
+
+def test_misreadings_found_in_the_final_catalog():
+    text = tidy("samples with numbers 180 and below are from the field, others are from microcosms. The second number is the site number")
+    assert habitat(text)[0] is None and not controlled(text)
+    assert habitat(tidy("Dynamics of the Soil Microbiome in Ginseng Gardens"))[0] == "farmland"
+    assert habitat(tidy("common garden"))[0] == "urban or garden"
+    assert habitat(tidy("fungal garden"))[0] is None and habitat(tidy("garden worker ants"))[0] is None
+    assert material(tidy("fungal garden"))[0] == "nest or hive"
+    assert material(tidy("eastern deciduous forests with variable understory vegetation"))[0] is None
+    assert role(tidy("ultrapure_water")) == "negative"
