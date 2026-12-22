@@ -3,3 +3,5 @@ __pycache__/
 raw/
 out/
 calls.csv
+terms/raw/
+terms/out/
