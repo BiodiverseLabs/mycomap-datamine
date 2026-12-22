@@ -68,6 +68,14 @@ def test_rare_parent_still_counts():
     assert not e.parents_present(FUSED, [own_error, A])
 
 
+def test_copying_error_on_a_chimera():
+    wrong = FUSED[:30] + ("A" if FUSED[30] != "A" else "C") + FUSED[31:]
+    sequences, copies = [A, B, FUSED, wrong], [100, 80, 20, 3]
+    found = e.fusions(sequences, copies)
+    assert found[3] is None
+    assert e.copies_of_suspects(sequences, copies, found) == [None, None, None, 2]
+
+
 def test_verdict():
     assert e.verdict([]) == "no evidence"
     assert e.verdict([9]) == "suspected"

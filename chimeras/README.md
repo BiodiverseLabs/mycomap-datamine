@@ -1,11 +1,12 @@
 # Chimera evidence
 
-Draft for review. Nothing in DataMine uses this yet. It records evidence about a sequence and never deletes it or lowers its count.
+Approved as a flag to show beside the raw counts; not wired into the pipeline yet. It records evidence about a sequence and never deletes it or lowers its count.
 
 | Step | Question | Needs |
 | --- | --- | --- |
 | `shape` | Is the read built like one ITS copy? Joined and reversed copies are not | One read and a flank list (`sequences/flanks-*.tsv`, pull request 2) |
 | `fusions` | In its own run, can it be built exactly from the two ends of two more abundant sequences? | One run, one region, copies per sequence |
+| `copies_of_suspects` | Is it one edit from a more abundant suspect? | The output of `fusions` |
 | `parents_present`, `verdict` | How often does it turn up in a study with no possible parents, however rare? | Every sequence in those runs, one-time ones too, and exact voucher matches |
 
 ## Results
@@ -25,7 +26,7 @@ the raw study count and let each user choose.
 ## Limits
 
 - A join inside 5.8S leaves a real ITS1 and a real ITS2. It shows only in reads that cover both spacers.
-- Joins must be exact. A chimera with a copying error on top is missed: look for sequences one edit from a more abundant suspect.
+- `fusions` needs an exact join. `copies_of_suspects` picks up chimeras with one copying error, but not more.
 - Parents can be missed by primers or shallow sequencing, so a study without parents is counter-evidence, not proof.
 - A read cut short before its boundary should not be given to `fusions`. Report it as not testable.
 - Parents absent from the run, or seen no more often than the suspect, are missed.
@@ -34,7 +35,8 @@ the raw study count and let each user choose.
   matches and 4 of 1,975 exact GenBank type matches. Nanopore is untested.
 - Against two mock communities with published member sequences (Bakker 2018, ITS1; Palmer et al. 2018, ITS2) it suspected 1,752 of
   2,025 two-parent chimeras (86.5%), called 8% too close, and suspected none of 1,151 exact members. It found 78 of 170 three-piece
-  chimeras. Soil is likely to be harder.
+  chimeras. Adding `copies_of_suspects` raises 86.5% to 92.9%, flags 33 more of 56,191 near copies of members, and flagged none of
+  the specimen or type matches in the 70 studies. Soil is likely to be harder.
 
 ## Run it
 
