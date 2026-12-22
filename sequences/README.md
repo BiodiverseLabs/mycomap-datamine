@@ -7,7 +7,7 @@ what each column means.
 
 | Layer | Tables | Rule |
 | --- | --- | --- |
-| Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
+| Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores once `read_quality` is gone |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
 | Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
@@ -106,4 +106,9 @@ Three things are missing from the shared tables, to be added with the first new 
   reports them, but does not yet turn them into observations.
 - Some gene pieces in the flank list contain an `N`. Match them as written. Skipping them leaves gene DNA in the ITS of a few reads.
 - One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
+- `read_quality` is temporary. For North America it goes to archive storage until the error, chimera and Nanopore methods settle, and
+  is then deleted. For the rest of the world it is used while a run is processed and not kept. `ee_mean` and `ee_min` stay.
+  Without it, sequences and counts can still be recut from the saved reads, and `derive.py` keeps the scores of pieces that did
+  not change. New pieces, stored reads woken later included, have only the whole read's score. Per-base scores for a new
+  Nanopore or error method would mean downloading those runs again.
 - 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.
