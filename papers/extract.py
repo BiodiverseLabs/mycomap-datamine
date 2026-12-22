@@ -375,6 +375,9 @@ def sample_ids(runs):
     return out
 
 
+COLUMNS = ["study", "pmcid", "level", "field", "value", "normalized", "quote", "where", "section", "method", "label", "site", "biosample", "lat", "lon"]
+
+
 def main():
     ap = argparse.ArgumentParser()
     for name in ("--runs", "--judged", "--papers", "--out"):
@@ -396,7 +399,7 @@ def main():
             rows += got
             if i % 200 == 0:
                 print(i, len(rows), flush=True)
-    d = pd.DataFrame(rows).drop_duplicates()
+    d = pd.DataFrame(rows, columns=COLUMNS).drop_duplicates()  # a small batch may have no value of some kind
     d.to_parquet(Path(a.out) / "found_values.parquet", index=False)
     print(len(jobs), "papers;", d.groupby(["level", "field"]).agg(rows=("study", "size"), studies=("study", "nunique")))
 

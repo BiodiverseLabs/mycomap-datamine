@@ -77,8 +77,8 @@ def main():
         def step(script, *args):
             subprocess.run([sys.executable, HERE / script, *map(str, args)], check=True)
         cache, out = work / "cache", work / "out"
-        step("search.py", "--studies", work / "studies.parquet", "--out", work / "candidates.parquet", "--cache", cache)
-        step("match.py", "--studies", work / "studies.parquet", "--candidates", work / "candidates.parquet", "--cache", cache, "--out", out)
+        step("search.py", "--studies", work / "studies.parquet", "--out", work / "candidates.parquet", "--cache", cache, "--runs", work / "runs.parquet")
+        step("match.py", "--studies", work / "studies.parquet", "--runs", work / "runs.parquet", "--candidates", work / "candidates.parquet", "--cache", cache, "--out", out)
         step("extract.py", "--runs", work / "runs.parquet", "--judged", out / "judged.parquet", "--papers", out / "papers_seen.parquet",
              "--cache", cache, "--out", out)
         step("tables.py", "--runs", work / "runs.parquet", "--studies", work / "studies.parquet", "--work", out, "--out", work / "release",

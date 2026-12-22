@@ -12,20 +12,11 @@ from pathlib import Path
 import pandas as pd
 
 from extract import PRIMERS, primers_in
+from match import paper_key
 from places import STATES
 
 GF_CREDIT = "GlobalFungi Release 6 (Vetrovsky et al. 2020, doi:10.1038/s41597-020-0567-7), from the original study"
 SAME_KM = 5
-
-
-def paper_key(paper_id, doi, pmid):
-    """DOI, else PubMed number, else the index's own number. A missing value arrives as None or NaN."""
-    if isinstance(doi, str) and doi:
-        return doi
-    if isinstance(pmid, str) and pmid:
-        return "pmid:" + pmid
-    source, number = paper_id.split(":", 1)
-    return ("openalex:" if source == "OA" else f"europepmc:{source}:") + number
 
 
 def km(a, b):
@@ -127,10 +118,13 @@ def main():
             for s in re.findall(r"[SED]RP\d+", r.archive_studies):
                 if s not in studies.index:
                     continue
-                if (s, r.doi) in known:
-                    links.loc[(links.study == s) & (links.paper_key == r.doi), "found_by"] += "; GlobalFungi"
-                    continue
                 by_name = float(r.gf_samples_matched_archive or 0) > 0 if isinstance(r.gf_samples_matched_archive, str) else False
+                if (s, r.doi) in known:
+                    same = (links.study == s) & (links.paper_key == r.doi)
+                    links.loc[same, "found_by"] += "; GlobalFungi"
+                    if by_name:
+                        links.loc[same, "confidence"] = "high"
+                    continue
                 links = links[~((links.study == s) & (links.paper_key == r.doi))]
                 extra.append(dict(study=s, paper_key=r.doi, relation="made the data", confidence="high" if by_name else "medium", found_by="GlobalFungi",
                                   reason="sample names match GlobalFungi's record of this paper" if by_name else "linked by hand in the GlobalFungi comparison",
