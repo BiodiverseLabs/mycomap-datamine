@@ -1,0 +1,16 @@
+[package]
+name = "its-search"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Near-match search over exact fungal ITS sequences"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
+
+[profile.release]
+lto = true
+strip = true

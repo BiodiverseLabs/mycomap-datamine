@@ -1,0 +1,96 @@
+//! Command line: cut sequences into ITS pieces, build segments, search them.
+
+use its_search::align::Op;
+use its_search::cut::{Edge, Flanks};
+use its_search::segment::{self, Segment};
+use its_search::{dna, search};
+use memmap2::Mmap;
+use std::io::{self, BufRead, BufWriter, Write};
+use std::path::Path;
+
+const HELP: &str = "\
+its-search cut FLANKS < sequences.tsv > pieces.tsv
+    Input: key, sequence. Output: key, status, region, left edge, right edge, bases.
+its-search build SEGMENT [--no-index] < pieces.tsv > numbers.tsv
+    Input: key, open ends (0 none, 1 left, 2 right, 3 both), bases. Output: key, number of the sequence in the segment.
+its-search find SEGMENT PERCENT [OPEN] < sequences.tsv
+    Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.";
+
+type Failure = Box<dyn std::error::Error>;
+
+fn main() -> Result<(), Failure> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let arg = |i: usize| args.get(i).map(String::as_str).ok_or(HELP);
+    let rows = io::stdin().lock().lines();
+    let mut out = BufWriter::new(io::stdout().lock());
+    match args.first().map(String::as_str) {
+        Some("cut") => {
+            let flanks = Flanks::parse(&std::fs::read_to_string(arg(1)?)?)?;
+            for row in rows {
+                let row = row?;
+                let (key, bases) = row.split_once('\t').ok_or("expected key, sequence")?;
+                let s = parse(key, bases)?;
+                let placement = flanks.place(&s);
+                let s = if placement.reversed { dna::reverse_complement(&s) } else { s };
+                if placement.pieces.is_empty() {
+                    writeln!(out, "{key}\t{}\t\t\t\t", placement.status)?;
+                }
+                for p in &placement.pieces {
+                    writeln!(out, "{key}\t{}\t{}\t{}\t{}\t{}", placement.status, p.region, edge(p.left), edge(p.right), dna::to_string(&s[p.start..p.end]))?;
+                }
+            }
+        }
+        Some("build") => {
+            let (mut keys, mut input) = (Vec::new(), Vec::new());
+            for row in rows {
+                let row = row?;
+                let mut v = row.split('\t');
+                let (Some(key), Some(open), Some(bases)) = (v.next(), v.next(), v.next()) else { return Err("expected key, open ends, bases".into()) };
+                input.push((parse(key, bases)?, open.parse()?));
+                keys.push(key.to_owned());
+            }
+            let (bytes, numbers) = segment::build(&input, args.get(2).is_none_or(|a| a != "--no-index"))?;
+            segment::save(Path::new(arg(1)?), &bytes)?;
+            for (key, number) in keys.iter().zip(numbers) {
+                writeln!(out, "{key}\t{number}")?;
+            }
+        }
+        Some("find") => {
+            let segment = load(arg(1)?)?;
+            let limit = arg(2)?.parse::<f64>()? / 100.0;
+            let open = args.get(3).map_or(Ok(0), |o| o.parse())?;
+            for row in rows {
+                let row = row?;
+                let (key, bases) = row.split_once('\t').ok_or("expected key, bases")?;
+                let mut t = Vec::new();
+                for h in search::search(&segment, &parse(key, bases)?, open, limit).0 {
+                    segment.read(segment.class_of(h.id), h.id, &mut t);
+                    let a = &h.alignment;
+                    let compatible = a.ops.iter().filter(|o| **o == Op::Compatible).count();
+                    writeln!(out, "{key}\t{}\t{}\t{compatible}\t{}\t{}\t{}", h.id, a.edits, a.span(), h.open, dna::to_string(&t))?;
+                }
+            }
+        }
+        _ => return Err(HELP.into()),
+    }
+    Ok(())
+}
+
+fn parse(key: &str, bases: &str) -> Result<Vec<u8>, String> {
+    dna::parse(bases.as_bytes()).map_err(|c| format!("{key}: '{c}' is not a base"))
+}
+
+fn edge(e: Edge) -> &'static str {
+    match e {
+        Edge::Closed => "closed",
+        Edge::Open => "open",
+        Edge::Missed => "missed",
+    }
+}
+
+fn load(path: &str) -> Result<Segment<Mmap>, Failure> {
+    let file = std::fs::File::open(path)?;
+    // Segments are sealed: they are replaced by renaming, never changed in place.
+    Ok(Segment::open(unsafe { Mmap::map(&file)? })?)
+}
+
