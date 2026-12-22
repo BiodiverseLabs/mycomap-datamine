@@ -27,7 +27,7 @@ GF_MATERIAL = {"soil": "soil", "topsoil": "soil", "root": "root", "air": "air", 
 GF_HABITAT = {"forest": "forest", "cropland": "farmland", "grassland": "grassland", "desert": "desert", "shrubland": "shrubland", "tundra": "tundra or alpine", "woodland": "woodland or savanna",
               "wetland": "wetland", "mangrove": "wetland"}                # 'aquatic' and 'anthropogenic' cover several of our terms
 GF_CREDIT = "GlobalFungi Release 6"
-TERMS_VERSION = "2026-12-22.3"                                             # change whenever a rule or term changes
+TERMS_VERSION = "2026-12-22.4"                                             # change whenever a rule or term changes
 
 
 def load(con, catalog, raw):
@@ -73,6 +73,8 @@ def study_terms(con):
             found = classify.hits(PLACE_NAME.sub(" ~ ", t), rules)
             if found:
                 term = one(found)[0]
+                if kind == "material" and term == "soil" and re.search(r"\baquatic\b", t, re.I):
+                    continue                                                # "soil and aquatic ecosystems": either could be sampled
                 if term and not (kind == "material" and term.endswith("part unstated")):
                     out[study, kind] = (term, "study title", title)
                 continue

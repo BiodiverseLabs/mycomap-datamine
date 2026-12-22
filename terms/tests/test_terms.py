@@ -1,12 +1,14 @@
 import sys
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import place
 from classify import controlled, habitat, material, one_material, role, role_in_name, tidy, when
+from clean import study_terms
 from hosts import candidates, describe
 from vocab import HABITAT_RULES, HABITATS, MATERIAL_RULES, MATERIALS
 
@@ -114,3 +116,19 @@ def test_misreadings_found_in_the_final_catalog():
     assert material(tidy("fungal garden"))[0] == "nest or hive"
     assert material(tidy("eastern deciduous forests with variable understory vegetation"))[0] is None
     assert role(tidy("ultrapure_water")) == "negative"
+
+
+def test_codes_in_sample_names():
+    for name in ("AM-TE-Ti2-20160817-Surfwat-A_ITS_S005B", "ChampSBL-20200828Surfwat-C", "ChampSBL-20211110WatPhotz-B", "0010-201707311000-filter-0.7-C"):
+        assert material(tidy(name))[0] == "water", name
+    assert material(tidy("GRDI-ECO_SM-IK-SN010-20190809-sed-A_ITS_S0138E5"))[0] == "sediment"
+    for name in ("BAT-1C-3-20171101", "GRDI-ECO_DUNG-DS1107-20171010-B_ITS_S015B7F", "1 fish in sample", "Crop Row", "high vs low water flow paths"):
+        assert material(tidy(name))[0] is None, name
+    assert material(tidy("bat swab"))[0] and habitat(tidy("Crop Row"))[0] == "farmland"
+
+
+def test_title_naming_soil_and_aquatic_gives_no_material():
+    con = duckdb.connect()
+    con.execute("create table studies as select * from (values ('A', 'Microbial biodiversity in soil and aquatic ecosystems.', 'Soil health'), ('B', 'Fungi in prairie soil', null)) t(study, title, abstract)")
+    terms = study_terms(con)
+    assert ("A", "material") not in terms and terms["B", "material"][0] == "soil"
