@@ -1,0 +1,121 @@
+import csv
+import gzip
+import hashlib
+import json
+import os
+import subprocess
+import sys
+
+import duckdb
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import catalog  # noqa: E402
+import refresh  # noqa: E402
+from geo import xy  # noqa: E402
+from layout import checksum, write_manifest  # noqa: E402
+
+RUNS = """select * from (values
+    ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0),
+    ('SRR2', 'SRP1', 'PRJNA1', 'SAMN2', 'other organisms', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', 10.0),
+    ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0),
+    ('SRR4', 'SRP3', 'PRJNA3', 'SAMN4', 'ready', 'Europe', 'ITS1', 'ILLUMINA', 'Spain', null, null, null, null, false, null, date '2022-01-01', 10.0)
+  ) t(run, study, bioproject, biosample, status, region_group, read_region, platform, country, state, lat, lon, location_flag, has_date, collection_date, released, sra_mb)"""
+STUDIES = "select * from (values ('SRP1', 'PRJNA1', 'Soil of Indiana', 'Purdue'), ('SRP2', 'PRJNA2', '=cmd', 'OSU'), ('SRP3', 'PRJNA3', 'Spain', 'X')) t(study, bioproject, title, center_name)"
+TERMS = "select 'SAMN1' as sample, 'Soil' as material_group, 'Soil' as material, 'Forest' as habitat, null::varchar as host_group, null::varchar as host, 'sample' as sample_role"
+
+
+def tables(folder, runs=RUNS):
+    folder.mkdir()
+    for name, query in (("runs", runs), ("studies", STUDIES), ("sample_terms", TERMS)):
+        duckdb.connect().execute(f"copy ({query}) to '{folder}/{name}.parquet' (format parquet)")
+    return folder
+
+
+def releases(folder, *dated, digest=None):
+    """GitHub's list of releases, with files on this disk in place of downloads."""
+    listed = [{"tag_name": "catalog-ena-copy", "draft": False, "assets": []}]
+    for date, source in dated:
+        listed.append({"tag_name": f"catalog-{date}", "draft": False, "assets": [
+            {"name": t, "browser_download_url": f"file://{source}/{t}", "digest": digest or f"sha256:{checksum(f'{source}/{t}')}"} for t in refresh.TABLES]})
+    (folder / "releases.json").write_text(json.dumps(listed))
+    return f"file://{folder}/releases.json"
+
+
+@pytest.fixture
+def live(tmp_path):
+    """An edition as build.py leaves it, of 2026-12-22."""
+    editions = tmp_path / "editions"
+    old = editions / "2026-12-22"
+    for d in ("pages", "downloads"):
+        (old / d).mkdir(parents=True)
+    (old / "datamine.sqlite").write_text("sequences")
+    (old / "pages" / "places.json").write_text("{}")
+    catalog.main(tables(tmp_path / "first"), tmp_path / "made")
+    refresh.place_catalog(tmp_path / "made", old)
+    write_manifest(str(old), "2026-12-22", {"sequence": 4}, [{"id": "a"}])
+    return old
+
+
+def content(folder):
+    return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_path):
+    assert catalog.main(tables(tmp_path / "t"), tmp_path / "out") == 2
+    first, second = json.loads((tmp_path / "out/studies.json").read_text())
+    assert {s["id"]: s["status"] for s in (first, second)} == {"SRP1": "ready", "SRP2": "check"}
+    ready = first if first["id"] == "SRP1" else second
+    assert (ready["samples"], ready["places"], ready["habitats"]) == (1, ["Indiana"], ["Forest"])
+    facts = json.loads((tmp_path / "out/facts.json").read_text())
+    assert facts["date"] == "2022-01-01" and facts["states"] == [["USA", "Indiana", 1]]
+
+
+def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
+    catalog.main(tables(tmp_path / "t"), tmp_path / "out")
+    with open(tmp_path / "out/datamine-studies.csv") as f:
+        assert "'=cmd" in [r["title"] for r in csv.DictReader(f)]
+    with gzip.open(tmp_path / "out/datamine-runs.csv.gz", "rt") as f:
+        assert "'=1+1" in [r["collection_date"] for r in csv.DictReader(f)]
+
+
+def test_the_map_puts_places_where_they_are():
+    (indiana, oregon, florida) = (xy(-86, 40), xy(-121, 44), xy(-81, 27))
+    assert oregon[0] < indiana[0] < florida[0] and florida[1] > indiana[1]
+
+
+def test_a_newer_catalog_makes_a_new_edition_and_leaves_the_old_one_alone(live, tmp_path):
+    before = content(live)
+    newer = tables(tmp_path / "newer", RUNS.replace("'ready', 'USA east'", "'ready', 'USA new'").replace("'check each run'", "'ready'"))
+    url = releases(tmp_path, ("2026-12-28", tmp_path / "first"), ("2027-01-04", newer))
+    made = refresh.refresh(str(live), str(live.parent), url)
+    assert made == f"{live.parent}/2027-01-04"
+    assert content(live) == before
+    manifest = json.load(open(f"{made}/manifest.json"))
+    assert (manifest["edition"], manifest["counts"], manifest["checks"]) == ("2027-01-04", {"sequence": 4}, [{"id": "a"}])
+    for name, facts in manifest["files"].items():
+        assert checksum(f"{made}/{name}") == facts["sha256"], name
+    assert [s["status"] for s in json.load(open(f"{made}/pages/studies.json"))] == ["ready", "ready"]
+    assert os.path.samefile(f"{made}/datamine.sqlite", live / "datamine.sqlite"), "what did not change is stored once"
+    assert refresh.refresh(made, str(live.parent), url) is None, "the same catalog is not used twice"
+    assert sorted(p.name for p in live.parent.iterdir()) == ["2026-12-22", "2027-01-04"], "nothing is left behind"
+
+
+def test_a_catalog_that_is_damaged_or_lost_its_studies_is_refused(live, tmp_path):
+    url = releases(tmp_path, ("2026-12-28", tmp_path / "first"), digest="sha256:" + "0" * 64)
+    with pytest.raises(SystemExit, match="checksum"):
+        refresh.refresh(str(live), str(live.parent), url)
+    many = RUNS.replace("('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run'", "('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'ready'")
+    catalog.main(tables(tmp_path / "many", many), tmp_path / "made")
+    refresh.place_catalog(tmp_path / "made", live)
+    with pytest.raises(SystemExit, match="down from 2"):
+        refresh.refresh(str(live), str(live.parent), releases(tmp_path, ("2026-12-28", tmp_path / "first")))
+    assert [p.name for p in live.parent.iterdir()] == ["2026-12-22"]
+
+
+def test_the_server_can_run_the_refresh_isolated(live, tmp_path):
+    """The server uses python -I, which leaves out the script's own folder."""
+    url = releases(tmp_path, ("2026-12-28", tmp_path / "first"))
+    run = subprocess.run([sys.executable, "-I", f"{HERE}/../refresh.py", live, live.parent, url], capture_output=True, text=True)
+    assert run.stdout == f"{live.parent}/2026-12-28\n", run.stderr

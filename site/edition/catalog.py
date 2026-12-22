@@ -1,0 +1,96 @@
+"""The catalog part of an edition: every study found so far, for the Studies page, the home page and the downloads.
+
+    python catalog.py TABLES_DIR OUT_DIR
+
+TABLES_DIR holds runs.parquet, studies.parquet and sample_terms.parquet, as a weekly catalog release does
+(https://github.com/BiodiverseLabs/mycomap-datamine/releases). The website's server runs this every week, so it needs only duckdb.
+
+Writes studies.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
+"""
+import json
+import os
+import sys
+
+import duckdb
+
+from geo import xy
+
+STATUS = """case when status = 'ready' then 0
+    when status in ('check each run', 'ITS, organism unclear', 'labelled ITS, reads unclear') then 1
+    when status = 'other organisms' then 2 else 3 end"""
+KEYS = ["ready", "check", "other", "not"]
+LABELS = ["Ready for processing", "Needs run-level review", "Likely not fungal", "Likely another marker"]
+PLATFORMS = {"ILLUMINA": "Illumina", "LS454": "454", "PACBIO_SMRT": "PacBio", "ION_TORRENT": "Ion Torrent", "ELEMENT": "Element",
+             "OXFORD_NANOPORE": "Nanopore", "DNBSEQ": "DNBSEQ", "BGISEQ": "BGISEQ"}
+# A cell that starts like a formula would run when the file is opened in a spreadsheet.
+SAFE = "case when regexp_matches({0}, '^[=+@-]') then '''' || {0} else {0} end"
+
+
+def dump(path, value):
+    with open(path, "w") as f:
+        json.dump(value, f, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def main(tables, out):
+    os.makedirs(out, exist_ok=True)
+    con = duckdb.connect()
+    con.execute(f"""create table r as
+        select r.*, {STATUS} as k, coalesce(r.biosample, r.run) as sample, t.material_group, t.material, t.habitat as habitat_term,
+               t.host_group, t.host as host_term, t.sample_role
+          from '{tables}/runs.parquet' r left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
+         where r.region_group like 'USA%' and r.study is not null""")
+    if not con.execute("select count(*) from r where k = 0").fetchone()[0]:
+        sys.exit("the catalog has no run ready for processing: these are not catalog tables")
+
+    con.execute(f"""create table s as
+        with a as (select *, min(k) over (partition by study) as best from r)
+        select a.study as id, any_value(s.bioproject) as bioproject, any_value(s.title) as title, any_value(s.center_name) as center,
+               any_value(best) as k, list_sort(list(distinct coalesce(a.state, a.country))) as places, list_sort(list(distinct a.country)) as countries,
+               coalesce(string_agg(distinct nullif(a.read_region, ''), ', ' order by nullif(a.read_region, '')), '') as region, list_sort(list(distinct platform)) as platforms,
+               coalesce(list_sort(list(distinct material_group) filter (material_group is not null)), []) as sampled,
+               coalesce(list_sort(list(distinct habitat_term) filter (habitat_term is not null)), []) as habitats,
+               coalesce(list_sort(list(distinct host_group) filter (host_group is not null)), []) as hosts,
+               count(distinct a.sample)::int as samples, count(*)::int as runs, round(100 * avg((lat is not null)::int))::int as coordinates,
+               round(100 * avg(has_date::int))::int as dated, year(min(released))::int as released
+          from a join '{tables}/studies.parquet' s on s.study = a.study where a.k = best group by a.study""")
+    rows = con.execute("select * from s order by samples desc, id")
+    names = [d[0] for d in rows.description]
+    studies = []
+    for row in rows.fetchall():
+        s = dict(zip(names, row))
+        s["status"] = KEYS[s.pop("k")]
+        s["platforms"] = [PLATFORMS.get(p, p) for p in s["platforms"] or []]
+        studies.append(s)
+    dump(f"{out}/studies.json", studies)
+
+    ready = "from r where k = 0"
+    points = con.execute(f"""select round(lat * 3) / 3, round(lon * 3) / 3, count(distinct sample), count(distinct study), mode(coalesce(state, country))
+        {ready} and location_flag is null and lat is not null group by 1, 2 order by 3 desc, 1, 2""").fetchall()
+    dump(f"{out}/map.json", [[*xy(lon, lat), n, m, place] for lat, lon, n, m, place in points])
+    one = lambda q: con.execute(q).fetchone()
+    share = lambda x: f"round(100 * avg(({x})::int))::int"
+    dump(f"{out}/facts.json", {
+        "date": one("select max(released) from r")[0],
+        "status": [[KEYS[k], *v] for k, *v in con.execute(
+            "select k, count(distinct study), count(distinct sample), count(*), round(sum(sra_mb) / 1e6, 2) from r group by 1 order by 1").fetchall()],
+        "coordinates_dates_states": one(f"select {share('lat is not null')}, {share('has_date')}, {share('state is not null')} {ready}"),
+        "terms": one(f"select {share('material_group is not null')}, {share('habitat_term is not null')}, {share('host_group is not null')} {ready}"),
+        "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),
+        "years": con.execute(f"select year(released), count(*) {ready} and released is not null group by 1 order by 1").fetchall(),
+    })
+
+    con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, array_to_string(places, '; ') as places, region as its_region,
+        array_to_string(platforms, '; ') as platforms, array_to_string(sampled, '; ') as sampled_from, array_to_string(habitats, '; ') as habitats,
+        array_to_string(hosts, '; ') as hosts, samples, runs, coordinates as percent_with_coordinates, dated as percent_with_date,
+        {LABELS}[k + 1] as status, released as first_released from s order by samples desc, id) to '{out}/datamine-studies.csv' (header)""")
+    con.execute(f"""copy (select run, study, bioproject, biosample, {LABELS}[k + 1] as status, read_region as its_region, platform, country, state,
+        round(lat, 4) as latitude, round(lon, 4) as longitude, {SAFE.format("collection_date")} as collection_date, released, sra_mb, material_group as sampled_from,
+        material, habitat_term as habitat, {SAFE.format("host_term")} as host, sample_role from r order by study, run)
+        to '{out}/datamine-runs.csv.gz' (header, compression gzip)""")
+    return len(studies)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    print(f"{main(*sys.argv[1:]):,} studies")

@@ -1,0 +1,6 @@
+//! The DataMine website: one program serves the pages, the sequence search and the API, all from one edition of the data.
+
+pub mod api;
+pub mod auth;
+pub mod edition;
+pub mod site;
