@@ -1,0 +1,154 @@
+use its_search::align::{align, distance, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::search::{edits_allowed, search, within, OVERRUNS};
+use its_search::segment::{build, Segment};
+use its_search::{cut, dna};
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) % n as u64) as usize
+    }
+
+    fn bases(&mut self, n: usize) -> Vec<u8> {
+        (0..n).map(|_| 1 << self.below(4)).collect()
+    }
+
+    fn edited(&mut self, s: &[u8], edits: usize, ambiguous: bool) -> Vec<u8> {
+        let mut s = s.to_vec();
+        for _ in 0..edits {
+            let at = self.below(s.len());
+            match self.below(4) {
+                0 => { s.remove(at); }
+                1 => s.insert(at, 1 << self.below(4)),
+                _ => s[at] = if ambiguous { 1 + self.below(15) as u8 } else { 1 << self.below(4) },
+            }
+        }
+        s
+    }
+}
+
+/// The textbook table, with nothing left out.
+fn plain_distance(q: &[u8], t: &[u8]) -> usize {
+    let mut row: Vec<usize> = (0..=t.len()).collect();
+    for (i, a) in q.iter().enumerate() {
+        let mut corner = row[0];
+        row[0] = i + 1;
+        for (j, b) in t.iter().enumerate() {
+            let next = (corner + usize::from(a & b == 0)).min(row[j] + 1).min(row[j + 1] + 1);
+            corner = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[t.len()]
+}
+
+#[test]
+fn three_ways_to_count_edits_agree() {
+    let mut r = Random(1);
+    for _ in 0..4000 {
+        let n = 1 + r.below(260);
+        let q = r.bases(n);
+        let edits = r.below(14).min(n / 2);
+        let t = r.edited(&q, edits, true);
+        let k = r.below(36);
+        let expected = Some(plain_distance(&q, &t)).filter(|d| *d <= k);
+        assert_eq!(distance(&q, &t, k), expected);
+        assert_eq!(Pattern::new(&q).distance(&t, k), expected);
+        assert_eq!(align(&q, 0, &t, 0, 0, k).map(|a| a.edits).filter(|d| *d <= k), expected);
+    }
+}
+
+#[test]
+fn search_finds_everything_within_the_limit() {
+    let mut r = Random(2);
+    let mut all = Vec::new();
+    for _ in 0..12 {
+        // Families that share their first half, as related species do, at lengths down to 40 bases.
+        let n = 20 + r.below(130);
+        let half = r.bases(n);
+        for _ in 0..6 {
+            let mut s = half.clone();
+            s.extend(r.bases(n));
+            for _ in 0..15 {
+                let edits = r.below(9);
+                all.push((r.edited(&s, edits, false), 0));
+                all.push((r.edited(&s, edits, true), 0));
+            }
+        }
+    }
+    let (with, numbers) = build(&all, true).unwrap();
+    let (without, _) = build(&all, false).unwrap();
+    let (with, without) = (Segment::open(&with[..]).unwrap(), Segment::open(&without[..]).unwrap());
+    let again = without.indexed().unwrap();
+    let again = Segment::open(&again[..]).unwrap();
+    let mut t = Vec::new();
+    for ((s, _), &id) in all.iter().zip(&numbers) {
+        with.read(with.class_of(id as usize), id as usize, &mut t);
+        assert_eq!(&t, s);
+    }
+    for i in (0..all.len()).step_by(23) {
+        let q = r.edited(&all[i].0, i % 5, i % 2 == 0);
+        let truth: Vec<(usize, usize, usize)> = (0..with.len).map(|id| {
+            with.read(with.class_of(id), id, &mut t);
+            (id, t.len(), plain_distance(&q, &t))
+        }).collect();
+        for limit in [0.0, 0.01, 0.03, 0.1] {
+            let mut expected: Vec<usize> = truth.iter()
+                .filter(|(_, n, d)| *d <= edits_allowed(q.len(), limit) && *d as f64 <= limit * q.len().max(*n) as f64 + 1e-9)
+                .map(|x| x.0).collect();
+            // Matches that rest on too many ambiguity codes are left out on purpose.
+            expected.retain(|&id| {
+                with.read(with.class_of(id), id, &mut t);
+                within(&align(&q, 0, &t, 0, 0, edits_allowed(q.len(), limit)).unwrap(), limit)
+            });
+            for segment in [&with, &without, &again] {
+                let mut found: Vec<usize> = search(segment, &q, 0, limit).0.iter().map(|h| h.id).collect();
+                found.sort_unstable();
+                assert_eq!(found, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_end_costs_nothing_but_a_closed_one_does() {
+    let mut r = Random(3);
+    let whole = r.bases(200);
+    let all = vec![(whole.clone(), 0), (whole[..120].to_vec(), RIGHT_OPEN), (whole[80..].to_vec(), LEFT_OPEN), (r.bases(200), 0)];
+    let (bytes, numbers) = build(&all, true).unwrap();
+    let s = Segment::open(&bytes[..]).unwrap();
+    let found = |q: &[u8], open| -> Vec<(usize, usize, usize)> {
+        let mut v: Vec<_> = search(&s, q, open, 0.03).0.iter()
+            .map(|h| (numbers.iter().position(|&n| n as usize == h.id).unwrap(), h.alignment.edits, h.alignment.span())).collect();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(found(&whole, 0), [(0, 0, 200), (1, 0, 120), (2, 0, 120)]);
+    assert_eq!(found(&whole[..150], RIGHT_OPEN), [(0, 0, 150), (1, 0, 120), (2, 0, 70)]);
+    assert_eq!(found(&whole[..150], 0), [(1, 0, 120)]); // its end is a real boundary, so the longer ones differ
+    assert_eq!(found(&whole[30..190], LEFT_OPEN | RIGHT_OPEN), [(0, 0, 160), (1, 0, 90), (2, 0, 110)]);
+    let uncut = [&r.bases(30)[..], &whole, &r.bases(30)].concat();
+    assert_eq!(found(&uncut, 0), []);
+    assert_eq!(found(&uncut, (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS)), [(0, 0, 200), (1, 0, 120), (2, 0, 120)]);
+}
+
+#[test]
+fn cutting_finds_both_spacers_on_either_strand() {
+    let mut r = Random(4);
+    let (ssu, start, end, lsu) = (r.bases(16), r.bases(16), r.bases(16), r.bases(16));
+    let (its1, middle, its2) = (r.bases(180), r.bases(125), r.bases(200));
+    let list = format!("boundary\tflank\treach\tshift\tsupport\nssu_end\t{}\t0\t0\t9\ns58_start\t{}\t0\t0\t9\ns58_end\t{}\t0\t0\t9\nlsu_start\t{}\t0\t0\t9\n",
+        dna::to_string(&ssu), dna::to_string(&start), dna::to_string(&end), dna::to_string(&lsu));
+    let flanks = cut::Flanks::parse(&list).unwrap();
+    let mut near = ssu.clone();
+    near[5] = if near[5] == 1 { 2 } else { 1 }; // one base off a listed flank still counts
+    let read = [&r.bases(20)[..], &near, &its1, &start, &middle, &end, &its2, &lsu].concat();
+    for s in [read.clone(), dna::reverse_complement(&read)] {
+        let p = flanks.place(&s);
+        let s = if p.reversed { dna::reverse_complement(&s) } else { s };
+        assert_eq!(p.status, "placed");
+        assert_eq!(p.pieces.iter().map(|x| &s[x.start..x.end]).collect::<Vec<_>>(), [&its1[..], &its2[..]]);
+    }
+}

@@ -28,7 +28,7 @@ jobs:
           df -h /
       - name: Install tools
         run: |
-          pip install --user --break-system-packages -r catalog/requirements.txt -r papers/requirements.txt
+          pip install --user --break-system-packages -r catalog/requirements.txt -r papers/requirements.txt -r terms/requirements.txt
           mkdir "$RUNNER_TEMP/mamba"
           curl -sSfL --retry 5 https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 | tar xj -C "$RUNNER_TEMP/mamba"
           "$RUNNER_TEMP/mamba/bin/micromamba" create -yq -r "$RUNNER_TEMP/mamba" -n sra -c conda-forge -c bioconda sra-tools=3.4.1
@@ -44,6 +44,7 @@ jobs:
             cp seed/*.csv seed/*.parquet state/   # the first update starts from the runs opened and papers found before it
           fi
           mkdir -p state/papers
+          rm -f state/DATA_LICENSE.md
           rm -f state/papers_update.json
           for t in papers study_papers recovered_values study_status; do
             for e in parquet csv; do [ ! -e "state/$t.$e" ] || mv "state/$t.$e" state/papers/; done
@@ -51,7 +52,7 @@ jobs:
           if gh release download catalog-ena-copy --pattern ena.tar --output - | tar x -C state; then
             echo "Found ENA's records from $(cat state/raw/ena/date.txt)"
           else
-            rm -rf state/raw   # everything is downloaded again
+            rm -rf state/raw state/terms-raw   # everything is downloaded again
           fi
       - name: Update
         run: python3 catalog/update.py --state state --work work --max-open "$MAX_OPEN" --fastq-dump "$FASTQ_DUMP"
@@ -68,17 +69,29 @@ jobs:
           print(f"\n## Papers\n\nSearched for {p['new_studies_searched']} new studies and again for {p['searched_again']} without a paper; "
                 f"found one for {p['papers_found_for']}. Not searched yet: {p['never_searched']}.")
           PY
+      - name: Put habitat, host and location into consistent terms
+        id: terms
+        continue-on-error: true
+        run: |
+          # fetch.py asks only for new samples, so once a month ask for all of them, to pick up corrected records
+          [ "$(date +%-d)" -gt 7 ] || rm -rf state/terms-raw/samples
+          python3 terms/fetch.py --runs state/runs.parquet --raw state/terms-raw
+          python3 terms/clean.py --catalog state --raw state/terms-raw --out work-terms --recovered state/papers/recovered_values.parquet
+          cp work-terms/{sample_terms.parquet,run_roles.parquet,vocabulary.csv} state/
       - name: Publish
         run: |
           [ "${{ steps.papers.outcome }}" = success ] || printf '\n## Papers\n\nThe paper search failed this week, so the paper links are those of the last update.\n' >> state/changes.md
+          [ "${{ steps.terms.outcome }}" = success ] || printf '\n## Sample terms\n\nThis step failed this week, so new samples have no cleaned habitat or host yet.\n' >> state/changes.md
+          printf '\n## License\n\nData: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit MycoMap DataMine and the original studies; see DATA_LICENSE.md.\n' >> state/changes.md
           cat state/changes.md >> "$GITHUB_STEP_SUMMARY"
           today=$(python3 -c 'import json; print(json.load(open("state/update.json"))["date"])')
-          tar cf ena.tar -C state raw
+          mkdir -p state/terms-raw
+          tar cf ena.tar -C state raw terms-raw
           gh release view catalog-ena-copy > /dev/null 2>&1 ||
             gh release create catalog-ena-copy --prerelease --title "Copy of ENA's records" --notes "Used by the weekly update. Not the catalog: see the newest catalog release."
           gh release upload catalog-ena-copy ena.tar --clobber
           gh release delete "catalog-$today" --yes --cleanup-tag 2> /dev/null || true
-          gh release create "catalog-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* \
+          gh release create "catalog-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* DATA_LICENSE.md \
             --title "Catalog, $today" --notes-file state/changes.md --latest
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity

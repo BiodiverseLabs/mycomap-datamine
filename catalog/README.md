@@ -103,6 +103,8 @@ A release holds the tables above and:
 | `added_runs.parquet` | runs that were not in the last catalog |
 | `changed_fields.parquet` | run, field, old value, new value |
 | `withdrawn.parquet` | every run that has left the catalog, with the date we noticed and why: withdrawn, no longer public, or its record changed and no longer matches |
+| `sample_terms`, `run_roles`, `vocabulary.csv` | cleaned habitat, host and location, described in [`terms/`](../terms/README.md) |
 | `papers`, `study_papers`, `recovered_values`, `study_status` | the tables described in [`papers/`](../papers/README.md) |
 
 The release `catalog-ena-copy` is the workflow's own copy of ENA's records.
+The data is under [CC BY 4.0](../DATA_LICENSE.md).
