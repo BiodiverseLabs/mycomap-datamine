@@ -14,3 +14,14 @@ jobs:
       - run: python3 -m pytest -q catalog/tests
       - run: python3 -m pytest -q papers/tests
       - run: python3 -m pytest -q terms/tests
+      - run: python3 -m pytest -q site/edition/tests
+      - run: for f in site/deploy/*.sh; do bash -n "$f"; done
+  site:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: site/server
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.97 --profile minimal && rustup default 1.97
+      - run: cargo test --locked

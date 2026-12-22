@@ -6,6 +6,7 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 - [`papers/`](papers/README.md): linking each study to the papers behind it.
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
 - [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.
+- [`site/`](site/README.md): the website, its search and API, and the server it runs on.
 
 ## Weekly updates
 

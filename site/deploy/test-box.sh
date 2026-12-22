@@ -26,7 +26,7 @@ echo "== a fresh Ubuntu 24.04"
 docker build -q -t datamine-box - >/dev/null <<DOCKERFILE || exit 1
 FROM $base
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus sudo curl git openssl ca-certificates >/dev/null
-RUN for t in swapon sysctl fallocate mkswap; do printf '#!/bin/sh\nfor f; do :; done\n[ $t = fallocate ] && : > "\$f"\nexit 0\n' > /usr/local/sbin/\$t; chmod 755 /usr/local/sbin/\$t; done
+RUN for t in swapon sysctl fallocate mkswap; do printf '#!/bin/sh\\nexit 0\\n' > /usr/local/sbin/\$t; chmod 755 /usr/local/sbin/\$t; done; touch /swapfile
 RUN systemctl mask systemd-networkd systemd-resolved systemd-timesyncd getty.target console-getty.service unattended-upgrades apt-daily.timer apt-daily-upgrade.timer
 CMD ["/sbin/init"]
 DOCKERFILE
@@ -41,22 +41,25 @@ run 'chmod -R a+rX /test; git config --system --add safe.directory "*"'
 
 echo "== setup"
 check "setup-box.sh runs to the end" 'bash /test/checkout/site/deploy/setup-box.sh'
+[ "$failures" = 0 ] || exit 1  # nothing after this would mean anything
 run 'sha256sum /etc/datamine/datamine.env > /test/env'
 check "and runs again, keeping the settings" 'bash /test/checkout/site/deploy/setup-box.sh --claude-key="ssh-ed25519 AAAA test" && sha256sum -c /test/env'
-check "the units are valid" 'systemd-analyze verify /etc/systemd/system/datamine*.service /etc/systemd/system/datamine*.timer'
 check "only root and the site read the settings" '[ "$(stat -c %U:%G:%a /etc/datamine/datamine.env)" = root:datamine:640 ] && ! runuser -u datamine-data -- cat /etc/datamine/datamine.env && ! runuser -u datamine-build -- cat /etc/datamine/datamine.env && ! runuser -u claude -- cat /etc/datamine/datamine.env'
 check "a session secret was made" 'grep -qE "^DATAMINE_SESSION_SECRET=[0-9a-f]{64}$" /etc/datamine/datamine.env'
 check "the uptime check waits until there is a site" 'systemctl start datamine-uptime && [ -z "$(/usr/local/lib/datamine/alert.sh --summary)" ]'
 run 'openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout > /test/key.pem
      key="$(sed ":a;N;\$!ba;s/\n/\\\\\\\\n/g" /test/key.pem)"; sed -i "s|^DATAMINE_BRIDGE_PUBLIC_KEY=.*|DATAMINE_BRIDGE_PUBLIC_KEY='"'"'$key'"'"'|" /etc/datamine/datamine.env
      openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=datamine.mycomap.org -keyout /etc/ssl/datamine/origin.key -out /etc/ssl/datamine/origin.pem 2>/dev/null
-     systemctl reload-or-restart nginx'
+     [ -e /proc/net/if_inet6 ] || sed -i /\\[::\\]/d /etc/nginx/sites-available/datamine  # a container may have no IPv6
+     systemctl restart nginx'
 
 echo "== deploy and editions"
 tools=/usr/local/lib/datamine
 check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
-check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64) && rm -rf /srv/datamine/editions/*"
+check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
+run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -66,7 +69,8 @@ check "deploying the same commit again compiles nothing and works" "$tools/deplo
 
 echo "== a release or an edition that does not work"
 run "cp -r /srv/datamine/editions/$name /srv/datamine/editions/broken && rm /srv/datamine/editions/broken/flanks.tsv"
-check "a damaged edition is refused and the site stays up" "! $tools/edition.sh use broken && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'; rm -rf /srv/datamine/editions/broken"
+check "a damaged edition is refused and the site stays up" "! $tools/edition.sh use broken && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
+run 'rm -rf /srv/datamine/editions/broken'
 bad=0000000000000000000000000000000000000bad
 run "cp -r /srv/datamine/releases/$sha /srv/datamine/releases/$bad && rm /srv/datamine/releases/$bad/web/layout.html"
 check "a release that does not start is taken back" "! DATAMINE_START_TRIES=5 $tools/deploy.sh $bad && [ \"\$(readlink /srv/datamine/release)\" = /srv/datamine/releases/$sha ] && curl -fsS http://127.0.0.1:5200/healthz"
