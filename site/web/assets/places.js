@@ -21,24 +21,79 @@
       'Tropical & Subtropical Moist Broadleaf Forests': 'Tropical moist forest',
     },
     bn = (b) => BN[b] || b;
-  const need = (k) => Math.ceil(Math.log(0.05) / Math.log(1 - 1 / k) - 1e-9),
-    oneIn = (n) => Math.floor(1 / (1 - Math.pow(0.05, 1 / n)));
   let D,
-    R,
-    at = 0,
+    at = [0, 0],
+    zoom = 1,
     country = 'USA',
-    all = false;
+    all = false,
+    ex = 0;
   const mat = () => +$('mat').value,
     reg = () => +$('reg').value;
-  const row = (c, m) => R[c]?.[m],
-    num = (c, m) => row(c, m)?.[2][reg()] || [0, 0, 0];
-  const side = () => D.side,
-    hex = (x, y, k = 1) => {
-      let d = '';
-      for (let i = 0; i < 6; i++) d += (i ? 'L' : 'M') + (x + k * side() * Math.sin((i * Math.PI) / 3)).toFixed(1) + ' ' + (y + k * side() * Math.cos((i * Math.PI) / 3)).toFixed(1);
-      return d + 'Z';
+  // The map's projection: Albers equal-area, 1 map unit = 9.95 km, Hawaii moved closer. places.json is drawn in the same projection.
+  const rad = Math.PI / 180,
+    N1 = (Math.sin(20 * rad) + Math.sin(60 * rad)) / 2,
+    C1 = Math.cos(20 * rad) ** 2 + 2 * N1 * Math.sin(20 * rad),
+    rho = (p) => Math.sqrt(Math.max(C1 - 2 * N1 * Math.sin(p * rad), 0)) / N1,
+    KM = 6371 / 640;
+  const raw = (lat, lon) => {
+      let d = lon + 98;
+      d += d < -180 ? 360 : d > 180 ? -360 : 0;
+      const t = N1 * d * rad;
+      return [530 + rho(lat) * Math.sin(t) * 640, 430 - (rho(45) - rho(lat) * Math.cos(t)) * 640];
+    },
+    HX = raw(20.5, -157);
+  const inv = (x, y) => {
+    const a = (x - 530) / 640,
+      b = rho(45) - (430 - y) / 640;
+    return [Math.asin((C1 - (N1 * Math.hypot(a, b)) ** 2) / (2 * N1)) / rad, Math.atan2(a, b) / N1 / rad - 98];
+  };
+  const isH = (lat, lon) => lat < 24 && lon < -154,
+    xy = (lat, lon, h = isH(lat, lon)) => {
+      const p = raw(lat, lon);
+      return h ? [p[0] - HX[0] + 230, p[1] - HX[1] + 640] : p;
     };
-  const name = (c) => list(D.cells[c][5]) || 'Offshore';
+  const toLL = (x, y) => {
+    const h = inv(x + HX[0] - 230, y + HX[1] - 640);
+    return h[0] > 17.5 && h[0] < 23.5 && h[1] > -161.5 && h[1] < -154 ? h : inv(x, y);
+  };
+  const dist = (a, b) => {
+    const h = Math.sin(((b[0] - a[0]) * rad) / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(((b[1] - a[1]) * rad) / 2) ** 2;
+    return 12742 * Math.asin(Math.sqrt(h));
+  };
+  const circle = (c, km) => {
+    const d = km / 6371,
+      p = c[0] * rad,
+      h = isH(...c);
+    let s = '';
+    for (let i = 0; i < 72; i++) {
+      const b = i * 5 * rad,
+        q = Math.asin(Math.sin(p) * Math.cos(d) + Math.cos(p) * Math.sin(d) * Math.cos(b)),
+        l = c[1] + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p), Math.cos(d) - Math.sin(p) * Math.sin(q)) / rad;
+      s +=
+        (i ? 'L' : 'M') +
+        xy(q / rad, l, h)
+          .map((v) => v.toFixed(2))
+          .join(' ');
+    }
+    return s + 'Z';
+  };
+  const km = () => +$('area').value,
+    stateAt = (c) => {
+      const [x, y] = xy(...c),
+        p = new DOMPoint(x, y),
+        i = [...$('states-g').children].findIndex((e) => e.isPointInFill(p));
+      if (i >= 0) return i;
+      let b = 0,
+        d = 1e9;
+      for (const s of D.sites) {
+        const q = (s[0] - x) ** 2 + (s[1] - y) ** 2;
+        if (q < d) {
+          d = q;
+          b = s[6];
+        }
+      }
+      return b;
+    };
   function draw() {
     const m = mat(),
       w = NOUN[m],
@@ -47,9 +102,7 @@
     let sm = 0,
       si = 0,
       dots = '';
-    D.cells.forEach((c, i) => {
-      for (const [b, v] of c[4]) (bio[b] ??= { land: 0, sm: 0, si: 0 }).land += v;
-    });
+    D.land.forEach((v, b) => (bio[b] = { land: v, sm: 0, si: 0 }));
     for (const [x, y, b, v] of D.sites) {
       const n = v.find((q) => q[0] === m)?.[1 + g];
       if (!n) continue;
@@ -62,7 +115,8 @@
       }
     }
     $('dots').setAttribute('d', dots);
-    $('h').textContent = `Each dot is a site: ${pl(sm, w + ' sample')} from ${pl(si, 'site')} in the USA, Canada and Mexico${g ? `, counting only samples that read ITS${g}` : ''}. `;
+    $('h').textContent =
+      `Each dot is a mapped site: ${pl(sm, w + ' sample')} from ${pl(si, 'site')} in the USA, Canada and Mexico${g ? `, counting only samples that read ITS${g}` : ''}. `;
     const per = (v) => (1e5 * v.si) / v.land,
       L = Object.entries(bio)
         .map(([b, v]) => [D.biomes[b], v])
@@ -70,7 +124,8 @@
         .sort((a, b) => per(b[1]) - per(a[1])),
       mx = Math.max(...L.map((b) => per(b[1]))) || 1,
       dn = (x) => (!x ? '0' : x < 0.1 ? '<0.1' : x < 10 ? x.toFixed(1) : F(Math.round(x)));
-    $('bs').textContent = `Sites with ${w} samples for every 100,000 km² of land, an area about the size of Kentucky. The most sampled biomes come first.`;
+    $('bs').textContent =
+      `Sites with ${w} samples for every 100,000 km² of land, an area about the size of Kentucky. The highest density of mapped sites comes first. It does not say how evenly the sites are spread.`;
     $('bl').innerHTML = L.map(
       ([b, v]) =>
         `<div class="bi"><span>${E(bn(b))}<small>${(v.land / 1e6).toFixed(1)} million km²</small></span><div class="t" aria-hidden="true"><i class="w" style="width:${(100 * per(v)) / mx}%"></i></div><span>${dn(per(v))}<small>${pl(v.si, 'site')}, ${pl(v.sm, 'sample')}</small></span></div>`,
@@ -78,30 +133,87 @@
     card();
     states();
   }
+  function view() {
+    const [x, y] = xy(...at),
+      w = 800 / zoom,
+      h = 780 / zoom,
+      cl = (v, a, b) => Math.min(Math.max(v, a), b),
+      X = cl(x - w / 2, 90, 890 - w),
+      Y = cl(y - h / 2, 10, 790 - h);
+    $('map').setAttribute('viewBox', `${X} ${Y} ${w} ${h}`);
+    $('zi').disabled = zoom >= 16;
+    $('zo').disabled = zoom <= 1;
+  }
+  const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function card() {
-    const c = D.cells[at],
-      m = mat(),
+    const m = mat(),
       w = NOUN[m],
-      [n, s, p] = num(at, m),
-      r = n ? row(at, m) : null,
-      o = p ? oneIn(p) : 0;
-    $('pick').setAttribute('d', hex(c[0], c[1]));
-    const v = !n
-      ? ['No samples', `DataMine has no ${w} samples from here${reg() ? ` that read ITS${reg()}` : ''}, so it cannot say that any ${w} fungus is absent.`]
-      : o < 3
-        ? ['Too few sites to say', `With ${pl(n, 'sample')} from ${pl(p, 'site')}, even a widespread ${w} fungus could be missed.`]
-        : [
-            `Enough to notice a widespread fungus`,
-            `A ${w} fungus living at 1 of every ${F(o)} sites or more would probably have turned up at one of these ${F(p)}. Less widespread ones could easily be missed.`,
-          ];
-    const ms = D.mats
-        .map((t, i) => [t, i, num(at, i)[0]])
+      g = reg(),
+      R = km(),
+      st = stateAt(at),
+      [px, py] = xy(...at),
+      e = $('states-g').children[st];
+    const d = R ? circle(at, R) : e.getAttribute('d');
+    for (const i of ['halo', 'pick']) $(i).setAttribute('d', d);
+    $('spot').setAttribute('d', R ? `M${px} ${py}h0` : '');
+    const S = D.sites.filter((s) => (R ? dist(at, [s[4], s[5]]) <= R : s[6] === st)),
+      tot = D.mats.map(() => 0),
+      by = {},
+      mo = Array(12).fill(0),
+      bi = {},
+      sts = {};
+    let n = 0,
+      p = 0,
+      top = 0,
+      y0 = 9999,
+      y1 = 0;
+    for (const s of S)
+      for (const q of s[3]) {
+        tot[q[0]] += q[1 + g];
+        if (q[0] !== m || !q[1 + g]) continue;
+        n += q[1 + g];
+        p++;
+        top = Math.max(top, q[1 + g]);
+        sts[s[6]] = (sts[s[6]] || 0) + 1;
+        if (s[2] >= 0) bi[s[2]] = (bi[s[2]] || 0) + 1;
+        for (const k of q[4]) if (k[1 + g]) by[k[0]] = (by[k[0]] || 0) + k[1 + g];
+        if (q[5]) q[5].forEach((v, i) => (mo[i] += v));
+        if (q[6]) {
+          y0 = Math.min(y0, q[6]);
+          y1 = Math.max(y1, q[7]);
+        }
+      }
+    const best = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]),
+      L = best(by),
+      bs = best(bi),
+      ss = best(sts),
+      ms = D.mats
+        .map((t, i) => [t, i, tot[i]])
         .sort((a, b) => b[2] - a[2])
         .filter((x) => x[2]),
       mx = ms[0]?.[2] || 1;
-    let h = `<h2>${E(name(at))}</h2><p class="eco">${E([c[3], c[4][0] && bn(D.biomes[c[4][0][0]]).toLowerCase()].filter(Boolean).join(', '))}</p><p class="ver ${o < 3 ? 'n' : 'w'}"><b>${v[0]}</b>${v[1]}</p>`;
-    if (n)
-      h += `<div class="tri"><div><b>${F(n)}</b>${w} ${n === 1 ? 'sample' : 'samples'}</div><div><b>${F(s)}</b>${s === 1 ? 'study' : 'studies'}</div><div><b>${F(p)}</b>${p === 1 ? 'site' : 'sites'}</div></div>`;
+    const where = R ? `Within ${R} km of the picked spot` : D.names[st],
+      sub = [
+        R && (ss.length ? list(ss.slice(0, 3).map((x) => D.names[x[0]])) + (ss.length > 3 ? ' and others' : '') : `In or near ${D.names[st]}`),
+        bs.length && `mostly ${bn(D.biomes[bs[0][0]]).replace(/^(?!Med)./, (c) => c.toLowerCase())}`,
+      ]
+        .filter(Boolean)
+        .join(', ');
+    let h = `<h2>${E(where)}</h2><p class="eco">${E(sub ? sub[0].toUpperCase() + sub.slice(1) : '')}</p>`;
+    if (n) {
+      const dated = mo.reduce((a, b) => a + b),
+        three = mo.map((v, i) => v + mo[(i + 1) % 12] + mo[(i + 2) % 12]),
+        k = three.indexOf(Math.max(...three)),
+        notes = [];
+      if (p > 1 && top / n >= 0.3) notes.push(`${pc(top / n)} of the samples come from one site.`);
+      if (dated >= 20 && three[k] / dated >= 0.6)
+        notes.push(
+          `Of the ${F(dated)} ${w} samples with a month${g ? ', whichever region they read' : ''}, ${three[k] === dated ? 'all' : pc(three[k] / dated)} were collected from ${MON[k]} to ${MON[(k + 2) % 12]}.`,
+        );
+      h += `<div class="tri"><div><b>${F(p)}</b>${p === 1 ? 'mapped site' : 'mapped sites'}</div><div><b>${F(n)}</b>${w} ${n === 1 ? 'sample' : 'samples'}</div><div><b>${F(L.length)}</b>${L.length === 1 ? 'study' : 'studies'}</div></div>`;
+      h += `<p class="ver"><b>What these samples can tell us</b>They show where ${w} samples were taken, not which fungi are absent. ${notes.join(' ')} Most samples in the catalog have not been searched for sequences yet.</p>`;
+    } else
+      h += `<p class="ver"><b>No ${w} samples mapped here</b>DataMine has no mapped ${w} samples from this area${g ? ` that read ITS${g}` : ''}, so it cannot say anything about which ${w} fungi live here.</p>`;
     h += ms.length
       ? `<h3>Everything sampled here</h3>` +
         ms
@@ -110,17 +222,17 @@
               `<button type="button" class="mm" data-m="${i}" aria-pressed="${i === m}"${i === 9 ? ' disabled' : ''}><span>${E(t)}</span><i class="${i === 9 ? 'n' : 'w'}" style="width:${(100 * q) / mx}%"></i><span>${F(q)}</span></button>`,
           )
           .join('')
-      : '<p class="small">DataMine has no outdoor samples of any kind from this hexagon.</p>';
-    if (r) {
-      const mo = r[3],
-        q = Math.max(...mo);
-      if (q)
-        h += `<h3>When ${w} samples were collected${r[4] ? `, ${r[4][0] === r[4][1] ? r[4][0] : r[4].join(' to ')}` : ''}</h3><div class="mo" role="img" aria-label="Samples by month: ${mo.map((x, i) => 'JFMAMJJASOND'[i] + ' ' + x).join(', ')}">${mo.map((x, i) => `<div title="${pl(x, 'sample')}"><i style="height:${x ? Math.max(3, (40 * x) / q) : 0}px"></i>${'JFMAMJJASOND'[i]}</div>`).join('')}</div>`;
-      h += `<h3>Largest ${w} studies here</h3><ul class="std">${r[5]
-        .slice(0, 3)
-        .map(([a, q]) => `<li><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(a)}">${E(D.titles[a] || a)}</a>, ${pl(q, 'sample')}</li>`)
-        .join('')}</ul>`;
-    }
+      : '<p class="small">There are no mapped outdoor samples of any kind here.</p>';
+    const q = Math.max(...mo);
+    if (n && q)
+      h += `<h3>When ${w} samples were collected${y1 ? `, ${y0 === y1 ? y0 : `${y0} to ${y1}`}` : ''}</h3><div class="mo" role="img" aria-label="Samples by month: ${mo.map((x, i) => MON[i] + ' ' + x).join(', ')}">${mo.map((x, i) => `<div title="${pl(x, 'sample')}"><i style="height:${x ? Math.max(3, (40 * x) / q) : 0}px"></i>${MON[i][0]}</div>`).join('')}</div><p class="small" style="margin:6px 0 0">Only samples whose submitter gave a month${g ? ', whichever region they read' : ''}.</p>`;
+    if (n && L.length)
+      h += `<h3>Largest ${w} studies here</h3><ul class="std">${L.slice(0, 3)
+        .map(([a, q]) => {
+          const [id, t] = D.studies[a];
+          return `<li><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
+        })
+        .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS runs are counted, even when its title names another marker.</p>`;
     $('card').innerHTML = h;
     for (const b of $('card').querySelectorAll('.mm'))
       b.onclick = () => {
@@ -145,22 +257,33 @@
     $('more').hidden = q || L.length <= 10;
     $('more').textContent = all ? 'Show the top 10' : `Show all ${L.length}`;
   }
-  const move = (x, y) => {
-    let b = -1,
-      d = 1e9;
-    D.cells.forEach((c, i) => {
-      const q = (c[0] - x) ** 2 + (c[1] - y) ** 2;
-      if (q < d) {
-        d = q;
-        b = i;
-      }
-    });
-    return d < (side() * 1.6) ** 2 ? b : -1;
-  };
+  function example() {
+    const e = D.ex[ex];
+    for (const b of $('ex').children) b.setAttribute('aria-pressed', +b.dataset.i === ex);
+    $('es').textContent = `Sequence ${e.sid}, ITS2, matched exactly.`;
+    $('ab').innerHTML = Object.entries(D.checked)
+      .sort((a, b) => b[1][0] - a[1][0])
+      .map(([b, [si, sm]]) => {
+        const g = e.found[b];
+        return `<tr><td>${E(bn(b))}</td><td class="r" data-l="Soil sites searched">${si}</td><td class="r" data-l="Detected at">${g ? g[0] : 0}</td><td class="r" data-l="Samples searched">${sm}</td><td class="wh">${g ? `<b>Detected</b> in ${pl(g[1], 'sample')} from ${pl(g[0], 'site')}` : 'Not detected in the samples searched. It may still occur here'}</td></tr>`;
+      })
+      .join('');
+  }
   const point = (e) => {
-    const s = $('map'),
-      p = new DOMPoint(e.clientX, e.clientY).matrixTransform(s.getScreenCTM().inverse());
-    return move(p.x, p.y);
+    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform($('map').getScreenCTM().inverse());
+    return [p.x, p.y];
+  };
+  const near = (x, y, r) => {
+    let b = null,
+      d = r * r;
+    for (const s of D.sites) {
+      const q = (s[0] - x) ** 2 + (s[1] - y) ** 2;
+      if (q < d && s[3].some((v) => v[0] === mat() && v[1 + reg()])) {
+        d = q;
+        b = s;
+      }
+    }
+    return b;
   };
   // The same behaviour as MycoMap.org's species search box: 2 letters, a short pause, names that start with them, applied only when picked or on Enter.
   function complete(id, find, pick) {
@@ -351,7 +474,7 @@
       $('ct').textContent =
         `We added up ${F(a.n)} soil samples from ${a.studies} studies across North America. They hold about ${f(a.S)} kinds of fungal sequence. The last samples each still added about ${a.nextnew} new kinds, and ${pc(a.once)} of all kinds turned up in only one sample.`;
       $('cn').textContent =
-        `A standard estimate (Chao2) puts the total at ${f(a.chao2)} or more, so at most about half has been seen. Sequences at least 97% alike are counted as one kind, and only those with 5 or more reads in a sample. Up to 20,000 reads per run, ITS2 only. Undetected chimeras would make these numbers too high.`;
+        `A kind is a group of sequences at least 97% alike, which is not the same as a species. Counted here: ITS2 only, up to 20,000 reads per run, runs with at least 2,000 ITS2 reads, and sequences with 5 or more reads in a sample. Chimeras and contaminants have not been removed, so the numbers run high and some of the rise is error.`;
       const s = $('cv');
       s.setAttribute('aria-label', `Curve of kinds found against samples added, reaching ${F(a.S)} at ${a.n} samples and still rising.`);
       const cvd = () => {
@@ -373,7 +496,9 @@
           `<path d="M${X(0)} ${Y(0)}${a.curve.map((p) => `L${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('')}" fill="none" stroke="#96c43f" stroke-width="3"/>` +
           a.curve
             .filter((p) => p[0] % 100 === 0 || p[0] === a.n)
-            .map((p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="5" fill="#96c43f" stroke="#4a3728" stroke-width="2"><title>${F(p[1])} kinds in ${p[0]} samples</title></circle>`)
+            .map(
+              (p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="5" fill="#96c43f" stroke="#4a3728" stroke-width="2"><title>${F(p[1])} kinds in ${p[0]} samples</title></circle>`,
+            )
             .join('');
       };
       const ro = new ResizeObserver(cvd);
@@ -387,15 +512,21 @@
     })
     .then((d) => {
       D = d;
-      R = {};
-      for (const r of d.rows) (R[r[0]] ??= {})[r[1]] = r;
       $('mat').innerHTML = d.mats
         .slice(0, 9)
         .map((t, i) => `<option value="${i}">${E(t)}</option>`)
         .join('');
-      const land = d.paths.join('');
-      $('map').innerHTML = `<path id="land" d="${land}"/><path class="st" d="${land}"/><path id="dots"/><path id="pick"/>`;
-      at = d.cells.reduce((b, c, i) => ((R[i]?.[0]?.[2][0][1] || 0) > (R[b]?.[0]?.[2][0][1] || 0) ? i : b), 0);
+      const outline = d.paths.join('');
+      $('map').innerHTML =
+        `<g id="states-g">${d.paths.map((p) => `<path class="ld" d="${p}"/>`).join('')}</g><path class="st" d="${outline}"/><path id="dots"/><path id="halo"/><path id="pick"/><path id="spot"/>`;
+      const start = d.sites.reduce(
+        (b, s) => {
+          const v = s[3].find((q) => q[0] === 0)?.[4].length || 0;
+          return v > b[0] ? [v, s] : b;
+        },
+        [0, d.sites[0]],
+      )[1];
+      at = [start[4], start[5]];
       $('cc').innerHTML = ['USA', 'Canada', 'Mexico'].map((c) => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
       for (const b of $('cc').children)
         b.onclick = () => {
@@ -404,13 +535,26 @@
           $('find').value = '';
           states();
         };
+      const lab = { voucher: 'Matches vouchers', none: 'Widespread, no voucher', once: 'Seen once' };
+      $('ex').innerHTML = d.ex.map((e, i) => `<button type="button" class="pill" data-i="${i}">${lab[e.why]}</button>`).join('');
+      for (const b of $('ex').children)
+        b.onclick = () => {
+          ex = +b.dataset.i;
+          example();
+        };
+      $('as').textContent = 'Pick one of three example sequences. Each biome lists the soil sites searched, where the sequence was detected, and where it was not.';
+      $('an').textContent =
+        `Only a test slice has been searched so far: ${F(d.slice[2])} outdoor soil samples from ${F(d.slice[1])} studies, with at least 500 ITS2 reads in a run and up to 20,000 used. The curve above needs 2,000 reads, so it uses slightly fewer samples. Contaminants and chimeras have not been checked. Once every run is processed, the map can show any sequence as detected, not detected, or not searched.`;
       const s = d.n.setting,
         l = d.n.loc;
       $('lp').textContent =
         `${F(d.n.mapped)} of ${F(d.n.samples)} samples are on the map. ${F(d.n.notstated)} of those do not say what was sampled, or name something without a map of its own, so they count toward no material. The rest are left off because:`;
       $('lo').innerHTML = [
         ['No coordinates given', l['none given']],
-        ['Coordinates in another country, at sea, or only a state centre', (l['conflicts with the stated country'] || 0) + (l['state centre'] || 0) + (l['country centre'] || 0) + d.n.off],
+        [
+          'Coordinates in another country, at sea, or only a state centre',
+          (l['conflicts with the stated country'] || 0) + (l['state centre'] || 0) + (l['country centre'] || 0) + d.n.off,
+        ],
         ['From people or lab animals', s['people and lab animals']],
         ['Grown in a greenhouse or lab', s['greenhouse or lab']],
         ['Indoors, food or waste', s['indoors, food and waste']],
@@ -418,43 +562,60 @@
       ]
         .map(([a, b]) => `<div class="lo"><span>${a}</span><span>${F(b)}</span></div>`)
         .join('');
+      view();
       draw();
+      example();
       species();
       const S = $('map'),
         tip = $('tip');
+      const go = (x, y) => {
+        at = toLL(x, y);
+        view();
+        card();
+      };
       S.addEventListener('click', (e) => {
-        const i = point(e);
-        if (i >= 0) {
-          at = i;
-          card();
-        }
+        const r = S.getScreenCTM().a,
+          [x, y] = point(e),
+          s = near(x, y, 10 / r);
+        go(...(s || [x, y]));
       });
       S.addEventListener('pointermove', (e) => {
         if (e.pointerType !== 'mouse') return;
-        const i = point(e);
-        if (i < 0) {
+        const r = S.getScreenCTM().a,
+          [x, y] = point(e),
+          s = near(x, y, 10 / r);
+        if (!s) {
           tip.style.display = 'none';
           return;
         }
-        const [n, s] = num(i, mat()),
-          b = S.parentNode.getBoundingClientRect(),
-          x = e.clientX - b.left;
-        tip.innerHTML = `<b>${E(name(i))}</b><br>${n ? `${pl(n, NOUN[mat()] + ' sample')}, ${pl(s, 'study', 'studies')}` : 'No samples'}`;
+        const v = s[3].find((q) => q[0] === mat()),
+          b = S.closest('figure').getBoundingClientRect(),
+          n = v[1 + reg()],
+          k = v[4].filter((q) => q[1 + reg()]).length;
+        tip.innerHTML = `<b>${E(d.names[s[6]])}</b><br>${pl(n, NOUN[mat()] + ' sample')}, ${pl(k, 'study', 'studies')}`;
         tip.style.display = 'block';
-        tip.style.left = Math.min(x + 14, b.width - 235) + 'px';
+        tip.style.left = Math.min(e.clientX - b.left + 14, b.width - 235) + 'px';
         tip.style.top = e.clientY - b.top + 16 + 'px';
       });
       S.addEventListener('pointerleave', () => (tip.style.display = 'none'));
+      const zm = (k) => {
+        zoom = Math.min(16, Math.max(1, zoom * k));
+        view();
+      };
+      $('zi').onclick = () => zm(2);
+      $('zo').onclick = () => zm(0.5);
+      $('area').addEventListener('change', card);
       S.addEventListener('keydown', (e) => {
+        if (e.key === '+' || e.key === '=') return zm(2);
+        if (e.key === '-') return zm(0.5);
         const v = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
         if (!v) return;
         e.preventDefault();
-        const c = D.cells[at],
-          i = move(c[0] + v[0] * side() * 1.73 + (v[1] ? 0.1 : 0), c[1] + v[1] * side() * 1.5);
-        if (i >= 0 && i !== at) {
-          at = i;
-          card();
-        }
+        const [x, y] = xy(...at),
+          k = 16 / zoom,
+          X = x + v[0] * k,
+          Y = y + v[1] * k;
+        if (X > 90 && X < 890 && Y > 10 && Y < 790) go(X, Y);
       });
       for (const i of ['mat', 'reg']) $(i).addEventListener('change', draw);
       $('find').addEventListener('input', states);

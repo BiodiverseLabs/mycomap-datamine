@@ -210,7 +210,9 @@ def pilot_facts(con, listed, examples):
         counts = dict(con.execute("""select studies, count(*) from (select sequence, count(distinct r.study) as studies from observed o join runs r using (run)
             where r.role = 'sample' and o.region = ? group by sequence having bool_or(whole)) group by 1""", [region]).fetchall())
         bins[region] = [[lo, hi, sum(n for k, n in counts.items() if lo <= k and (hi is None or k <= hi))] for lo, hi in BINS]
-    return {"runs": len(listed), "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
+    # Never add up counts of samples or reads across the regions; these are two lists of different sequences.
+    repeated = {region: con.execute("select count(distinct sequence) from found where region = ?", [region]).fetchone()[0] for region in REGIONS}
+    return {"runs": len(listed), "repeated": repeated, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
             "studies": len({s["study"] for s in listed}), "bins": bins, "examples": examples,
             "negatives": con.execute("select count(*) from runs where role = 'negative' and run in (select run from totals)").fetchone()[0],
             "mocks": con.execute("select count(*) from runs where role = 'mock' and run in (select run from totals)").fetchone()[0]}
