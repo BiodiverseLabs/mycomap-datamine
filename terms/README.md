@@ -45,7 +45,7 @@ Columns of `sample_terms`:
 - `country`, `state`, `lat`, `lon`: from the catalog. Missing coordinates are filled from papers and GlobalFungi only where they are tied to that sample
   (`coordinates_basis`, `coordinates_paper`). `coordinates_differ` marks samples whose archive coordinates disagree with those sources.
   `location_quality` says what a map can trust: plot `submitter's coordinates` and `recovered coordinates`.
-- `ecoregion` and `biome`: from the coordinates. They describe the region, not the spot: a corn field in Iowa has a grassland biome.
+- `ecoregion` and `biome`: from the coordinates. Empty when the coordinates are in doubt. They describe the region, not the spot: a corn field in Iowa has a grassland biome.
 - `collected_from`, `collected_to`, `collected_precision` (day, month, year, range) and `collected_original`. Never more exact than the submitter was.
 - `terms_version`: which rules made the row.
 

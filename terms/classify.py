@@ -2,7 +2,7 @@
 import re
 from functools import lru_cache
 
-from vocab import (ANIMAL, BOILERPLATE, HABITAT_RULES, MASK, MASK_MATERIAL_ONLY, MATERIAL_RULES, MATERIALS, MISSING, MOCK, NEGATIVE,
+from vocab import (ANIMAL, BOILERPLATE, HABITAT_RULES, JOINED_MOCK, JOINED_NEGATIVE, MASK, MASK_MATERIAL_ONLY, MATERIAL_RULES, MATERIALS, MISSING, MOCK, NEGATIVE,
                    NOT_CONTROL, PLACE_NAME, PLANT_ORGANS)
 
 CODE = re.compile(r"\b(ENVO|ENV0|PO|UBERON|FOODON|EO|BTO|NCIT|OHMI)\s*[:_ ]\s*0*(\d{2,9})\b", re.I)
@@ -124,6 +124,14 @@ def role(text, title=False):
     if m and not (title and re.fullmatch(r"mock\W*\d*", m[0], re.I) and not re.search(r"fung\w*[- ]mock", text, re.I)):
         return "mock"
     return "negative" if NEGATIVE.search(text) else None
+
+
+def role_in_name(name):
+    """As role(), for run, library and sample names, where words are joined together."""
+    found = role(tidy(name))
+    if found or not name or NOT_CONTROL.search(name) or len(name) > 120:
+        return found
+    return "mock" if JOINED_MOCK.search(name) else "negative" if JOINED_NEGATIVE.search(name) else None
 
 
 def refines(old, new):
