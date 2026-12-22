@@ -31,7 +31,10 @@ the raw study count and let each user choose.
 - Parents absent from the run, or seen no more often than the suspect, are missed.
 - Tag jumping can carry a chimera into a run without its parents. Studies are compared, not runs, for that reason.
 - The margin of 3 was chosen on 60 studies, then tested unchanged on 70 others: it wrongly suspected 1 of 1,423 exact specimen
-  matches and 4 of 1,975 exact GenBank type matches. That does not say how many chimeras it misses. Nanopore is untested.
+  matches and 4 of 1,975 exact GenBank type matches. Nanopore is untested.
+- Against two mock communities with published member sequences (Bakker 2018, ITS1; Palmer et al. 2018, ITS2) it suspected 1,752 of
+  2,025 two-parent chimeras (86.5%), called 8% too close, and suspected none of 1,151 exact members. It found 78 of 170 three-piece
+  chimeras. Soil is likely to be harder.
 
 ## Run it
 
