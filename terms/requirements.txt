@@ -1,0 +1,6 @@
+duckdb
+pandas
+pyarrow
+pyshp
+shapely
+pytest
