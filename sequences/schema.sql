@@ -57,6 +57,15 @@ create table observations (     -- the evidence: one row per run, region, trimme
   ee_mean float, ee_min float);       -- over the region only. ee_min is a lower bound when a read has many copies
 
 ------------------------------------------------------------------ 3. Shared, sorted by sequence_key, one segment per study, merged from time to time
+create table occurrences (      -- where each complete sequence was found. totals.py writes one sealed segment per study, and
+                                -- sequence_study and sequences are counted from it
+  sequence_key uuid not null, region region not null, sample varchar not null, study varchar not null,
+  control_role varchar not null, platform varchar, center varchar, copies bigint, runs integer);
+
+create table neighbours (       -- the commonest sequence one base away in the same run, when it is commoner. Computed from observations
+  run varchar not null, region region not null, sequence_key uuid not null, copies integer,
+  neighbour_key uuid not null, neighbour_copies integer);       -- lets a reader leave out runs where error could explain the sequence
+
 create table sequence_study (   -- one row per sequence, region, completeness and study; adding a study adds a segment
   sequence_key uuid not null,         -- first 128 bits of sequence_id. Never store it as HUGEINT: DuckDB writes that to Parquet as DOUBLE
   region region not null, complete boolean not null, study varchar not null, rules varchar not null,
@@ -154,3 +163,14 @@ create table study_status (study varchar, title varchar, ready boolean,
   confidence varchar, best_paper varchar, papers bigint, last_searched varchar, primers_found varchar,
   region_from_primers varchar, region_from_reads varchar, primers_fit_reads boolean, archive_lacks_coordinates boolean,
   coordinates_found varchar, archive_lacks_collection_date boolean, collection_date_found varchar);
+
+------------------------------------------------------------------ 5. Planned, not built: groups and names, each with its own version
+-- They attach by sequence_key and never change the tables above. "How many species of Psathyrella are in Indiana" would read
+-- group_places alone: one row per group and place, for groups above the replication level the reader sets.
+-- create table groups (grouping varchar, sequence_key uuid, region region, group_id varchar);
+--   A group must be able to hold ITS1 and ITS2 sequences together, linked by whole-ITS reads and specimens. Otherwise a species
+--   found by its ITS1 in one study and its ITS2 in another counts twice.
+-- create table group_names (naming varchar, group_id varchar, name varchar, genus varchar, basis varchar);
+-- create table group_places (grouping varchar, naming varchar, genus varchar, country varchar, state varchar, group_id varchar,
+--   evidence varchar, samples integer, studies integer, samples_everywhere integer, studies_everywhere integer);
+--   evidence: survey or specimen, never added together.

@@ -9,7 +9,7 @@ what each column means.
 | --- | --- | --- |
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
-| Shared | `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -37,7 +37,8 @@ what each column means.
 | Search blocks | Added | Recomputed from the totals | Recomputed for those sequences |
 | Releases | A frozen, dated copy | Never edited. The previous one stays available | Stay as published |
 
-Adding, replacing and dropping a study must give the same tables as building from nothing. That test comes with the merge code.
+Adding, replacing and dropping a study must give the same tables as building from nothing. `totals.py` does this, and
+`tests/test_totals.py` checks it. On the pilot, dropping 8 of 202 studies and adding them back matched clean builds row for row.
 
 ## Boundaries
 
@@ -66,6 +67,7 @@ Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_merge
 python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq
 python derive.py RUN out --flanks flanks-2026-12-22.tsv
 python match_partials.py links.parquet --observations 'out/*.observations.parquet' --runs runs.csv --release test
+python totals.py segments shared --observations 'out/*.observations.parquet' --runs runs.csv && python totals.py build shared sequences.parquet
 python -m pytest tests
 ```
 
@@ -88,8 +90,8 @@ Three things are missing from the shared tables, to be added with the first new 
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
-- Near-match search and its index live in `../search`. Waking deferred reads is not written or tested yet: it is an exact search
-  for each newly repeated sequence inside the stored reads, on both strands, in one pass per release.
+- Near-match search and its index live in `../search`. `wake.py` finds stored reads that hold a newly repeated sequence whole. It
+  reports them, but does not yet turn them into observations.
 - Some gene pieces in the flank list contain an `N`. Match them as written. Skipping them leaves gene DNA in the ITS of a few reads.
 - One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
 - 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.
