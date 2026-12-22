@@ -1,0 +1,271 @@
+"""Build an edition: every file the website reads, in one folder that never changes once it is made.
+
+    python build.py --out OUT --name 2026-12-22 --catalog DIR --terms DIR --papers DIR --vouchers DIR --leave-out FILE
+                    --observations observations.parquet --pilot-runs pilot_runs.csv --places DIR
+
+--catalog    runs.parquet and studies.parquet (catalog/, or a weekly release)
+--terms      sample_terms.parquet (terms/)
+--papers     papers.parquet and study_papers.parquet (papers/)
+--vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads
+--leave-out  voucher records to leave out, one ID a line: suspected chimeras and reads on the wrong specimen
+--places     places.json, genera.json and accumulation.json, the data behind the Places page
+
+Needs `cargo build --release` in search/ first. OUT gets:
+
+    manifest.json                    what the edition holds, checksums, and the questions it must answer before it is switched on
+    flanks.tsv, vouchers.ITS1.seg, vouchers.ITS2.seg, samples.ITS1.seg, samples.ITS2.seg      the search
+    datamine.sqlite                  what is known about each sequence, sample, study and voucher
+    pages/*.json, downloads/*        what the pages load, and the files people download
+
+No voucher coordinates are copied: the pages need only the state or country.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+import duckdb
+
+import catalog
+from geo import xy
+from layout import place_catalog, write_manifest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO, "search"))
+import prepare_studies  # noqa: E402
+import prepare_vouchers  # noqa: E402
+
+FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-22.tsv")
+REGIONS = {"ITS1": 1, "ITS2": 2}
+VOUCHERS, SAMPLES = 0, 1
+# NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).
+VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
+BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
+MAPPED = "('submitter''s coordinates', 'recovered coordinates')"
+
+SCHEMA = """
+create table sequence (id blob, region int, collection int, number int, open_ends int, primary key (id, region, collection, number)) without rowid;
+create table summary (region int, number int, samples int, studies int, reads int, negatives int, mocks int, primary key (region, number)) without rowid;
+create table found (region int, number int, sample int, reads int, primary key (region, number, sample)) without rowid;
+create table sample (number integer primary key, id text unique, run text, study text, facts text);
+create table study (id text primary key, facts text) without rowid;
+create table record (number integer primary key, id text unique, facts text);
+create table marks (region int, number int, marks int, primary key (region, number)) without rowid;
+create table link (region int, number int, record int, primary key (region, number, record)) without rowid;
+create index link_record on link (record);
+"""
+
+
+def rows(con, query, *args):
+    """Query results as dictionaries, without the empty fields."""
+    found = con.execute(query, *args)
+    names = [d[0] for d in found.description]
+    for row in found.fetchall():
+        yield {k: v for k, v in zip(names, row) if v not in (None, "") and v == v}
+
+
+def text(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def segment(pieces, path):
+    """Builds an indexed segment from ID, open ends and bases. Returns (key, number) pairs."""
+    with open(pieces) as i:
+        listed = subprocess.run([prepare_vouchers.TOOL, "build", path], stdin=i, stdout=subprocess.PIPE, check=True, text=True).stdout
+    return [(k, int(n)) for k, n in (line.split("\t") for line in listed.splitlines())]
+
+
+def bases_of(pieces):
+    with open(pieces) as f:
+        for line in f:
+            key, open_ends, bases = line.rstrip("\n").split("\t")
+            yield key, int(open_ends), bases
+
+
+def sequences(con, db, a, work):
+    """The two collections: voucher and type records, and the sequences found in two or more public samples."""
+    prepare_vouchers.main(a.vouchers, FLANKS, f"{work}/v", a.leave_out)
+    prepare_studies.main(a.observations, a.pilot_runs, f"{a.catalog}/runs.parquet", f"{a.terms}/sample_terms.parquet", f"{a.catalog}/studies.parquet", f"{work}/s")
+    con.execute(f"create table links as select * from '{work}/v/links.parquet'")
+    numbers = {}
+    for region, r in REGIONS.items():
+        shutil.copy(f"{work}/v/{region}.seg", f"{a.out}/vouchers.{region}.seg")
+        of_record = dict(con.execute("select record, number from links where region = ?", [region]).fetchall())
+        ids = {(hashlib.sha256(b.encode()).digest(), r, VOUCHERS, of_record[k], o) for k, o, b in bases_of(f"{work}/v/work/{region}.pieces.tsv")}
+        db.executemany("insert into sequence values (?, ?, ?, ?, ?)", ids)
+        pieces = f"{work}/s/{region}.pieces.tsv"
+        numbers[region] = dict(segment(pieces, f"{a.out}/samples.{region}.seg"))
+        db.executemany("insert into sequence values (?, ?, ?, ?, ?)", ((bytes.fromhex(k), r, SAMPLES, numbers[region][k], o) for k, o, _ in bases_of(pieces)))
+    return numbers
+
+
+def samples_and_studies(con, db, a, work, numbers):
+    con.execute(f"create table runs as select * from read_csv('{a.pilot_runs}')")
+    con.execute(f"create table observed as select run, region, sequence, left_edge = 'closed' and right_edge = 'closed' as whole, copies from '{a.observations}' where region in ('ITS1', 'ITS2')")
+    con.execute(f"""create table samples as
+        select row_number() over (order by sample) - 1 as number, s.sample as id, any_value(r.run) as run, any_value(r.study) as study from '{work}/s/samples.parquet' s
+          join '{a.catalog}/runs.parquet' k on coalesce(nullif(k.biosample, ''), k.run) = s.sample join runs r on r.run = k.run and r.role = 'sample' group by s.sample""")
+    con.execute("create table totals as select run, region, sum(copies)::int as reads from observed group by all")
+    listed = list(rows(con, f"""
+        select s.number, s.id, s.run, s.study, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
+               t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
+               case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
+               (select reads from totals x where x.run = s.run and x.region = 'ITS1') as its1_reads, (select reads from totals x where x.run = s.run and x.region = 'ITS2') as its2_reads
+          from samples s join '{a.catalog}/runs.parquet' k using (run) left join '{a.terms}/sample_terms.parquet' t on t.sample = s.id order by s.number"""))
+    for s in listed:
+        if "latitude" in s:
+            s["map"] = xy(s["longitude"], s["latitude"])
+        number, sid = s.pop("number"), s["id"]
+        db.execute("insert into sample values (?, ?, ?, ?, ?)", (number, sid, s["run"], s["study"], text(s)))
+        s["number"] = number
+
+    con.execute(f"create table found as select f.region, f.sequence, s.number as sample, s.study, f.copies from '{work}/s/found.parquet' f join samples s on s.id = f.sample")
+    for region, sid, sample, copies in con.execute("select region, sha256(sequence), sample, copies from found").fetchall():
+        db.execute("insert into found values (?, ?, ?, ?)", (REGIONS[region], numbers[region][sid], sample, copies))
+    for region, sid, n, studies, reads, negatives, mocks in con.execute("""
+            with c as (select region, sequence, count(distinct run) filter (role = 'negative') as negatives, count(distinct run) filter (role = 'mock') as mocks
+                         from observed join runs using (run) where role in ('negative', 'mock') group by all)
+            select f.region, sha256(f.sequence), count(distinct sample), count(distinct study), sum(copies)::int, coalesce(any_value(negatives), 0), coalesce(any_value(mocks), 0)
+              from found f left join c using (region, sequence) group by f.region, f.sequence""").fetchall():
+        db.execute("insert into summary values (?, ?, ?, ?, ?, ?, ?)", (REGIONS[region], numbers[region][sid], n, studies, reads, negatives, mocks))
+
+    said = json.load(open(f"{HERE}/study_places.json"))
+    papers = {}
+    for p in rows(con, f"""select l.study, l.confidence, p.title, p.authors, p.journal, p.published, p.doi, p.library_id, p.full_text_read as read
+            from '{a.papers}/study_papers.parquet' l join '{a.papers}/papers.parquet' p using (paper_key)
+           where p.doi is not null and l.relation in ('made the data', 'probably made the data') and l.study in (select study from samples)
+           order by l.study, case l.confidence when 'high' then 0 when 'medium' then 1 else 2 end, p.published"""):
+        papers.setdefault(p.pop("study"), []).append(paper(p))
+    for s in rows(con, f"select study as id, title, center_name as center, bioproject from '{a.catalog}/studies.parquet' where study in (select study from samples) order by 1"):
+        s["papers"] = papers.get(s["id"], [])
+        # Written by hand in our own words. The sentences publishers wrote are never copied here.
+        s["sample_places"] = said.get(s["id"], [])
+        db.execute("insert into study values (?, ?)", (s["id"], text(s)))
+    return listed
+
+
+def paper(p):
+    authors = [x.strip().rstrip(".") for x in p.get("authors", "").split(",") if x.strip()]
+    journal = re.sub(r"\s*\(.*\)$", "", p.get("journal", "")).rstrip(".")
+    if p["doi"].startswith(("10.64898/", "10.1101/")):
+        journal = "bioRxiv preprint"
+    if p["doi"].startswith("10.21203/"):
+        journal = "Research Square preprint"
+    return {"title": re.sub(r"<[^>]+>|\s+", " ", p.get("title", p["doi"])).strip().rstrip("."), "authors": authors[:3], "author_count": len(authors),
+            "journal": journal, "year": str(p.get("published", ""))[:4], "doi": p["doi"], "confirmed": p["confidence"] != "low",
+            "read": bool(p.get("read")), "library_id": p.get("library_id")}
+
+
+def records(con, db, a):
+    con.execute(f"""create table records as
+        select row_number() over (order by id) - 1 as number, * from (
+        select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, observation_url as url, record_number, observed_on as collected,
+               genbank_accession as genbank, flags, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
+          from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
+        union all by name
+        select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
+               collection_date as collected, type_status, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
+          from '{a.vouchers}/type_sequences.parquet' where accession in (select record from links))""")
+    for r in rows(con, "select * from records order by number"):
+        db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(r)))
+    db.executemany("insert into link values (?, ?, ?)", ((REGIONS[g], n, r) for g, n, r in con.execute(
+        "select distinct region, l.number, r.number from links l join records r on r.id = l.record").fetchall()))
+    # Which voucher sequences have a named or a type record at all, so that a search for the nearest need not open every record.
+    db.executemany("insert into marks values (?, ?, ?)", ((REGIONS[g], n, m) for g, n, m in con.execute(
+        "select region, l.number, bit_or(marks) from links l join records r on r.id = l.record group by all").fetchall()))
+
+
+def home_genera(con, a, listed):
+    """Species on vouchers by genus and place, from the one file every page counts from, and the public sequences identical to a genus's vouchers."""
+    base = json.load(open(f"{a.places}/genera.json"))
+    country = {"US": "USA", "CA": "Canada", "MX": "Mexico"}
+    places = {name: i for i, (_, name, *_) in enumerate(base["places"])}
+    names, voucher = {}, {}
+    for genus, species in base["genera"].items():
+        voucher[genus] = {names.setdefault(f"{genus} {n}", len(names)): [x for pair in v for x in pair] for n, v in species.items()}
+    con.execute(f"""create table same as select f.region, f.sequence, any_value(r.genus) as genus, any_value(l.number) as n
+        from (select region, sequence from found group by all) f join sequence_ids i on i.region = f.region and i.id = sha256(f.sequence)
+        join links l on l.region = i.region and l.number = i.number join records r on r.id = l.record
+       where r.marks & {NAMED} > 0 group by all having count(distinct r.genus) = 1""")
+    public = {}
+    for genus, region, sid, studies, found in con.execute("""select genus, region, substr(sha256(sequence), 1, 32), count(distinct study), list_sort(list(distinct sample))
+            from same join found using (region, sequence) group by genus, region, sequence order by 4 desc, 3""").fetchall():
+        public.setdefault(genus, []).append([sid, region, studies, found])
+    state = {s["number"]: places.get(s.get("state"), -1) for s in listed}
+    return {"places": [[p[1], country[p[0]]] for p in base["places"]], "names": list(names),
+            "samples": [[*s.get("map", [None, None]), state[s["number"]]] for s in listed],
+            "genera": {g: [voucher.get(g, {}), public.get(g, [])] for g in sorted(set(voucher) | set(public))}}
+
+
+def pilot_facts(con, listed, examples):
+    """The samples whose sequences have been counted, for the maps and for "found in n of N"."""
+    bins = {}
+    for region in REGIONS:
+        counts = dict(con.execute("""select studies, count(*) from (select sequence, count(distinct r.study) as studies from observed o join runs r using (run)
+            where r.role = 'sample' and o.region = ? group by sequence having bool_or(whole)) group by 1""", [region]).fetchall())
+        bins[region] = [[lo, hi, sum(n for k, n in counts.items() if lo <= k and (hi is None or k <= hi))] for lo, hi in BINS]
+    return {"runs": len(listed), "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
+            "studies": len({s["study"] for s in listed}), "bins": bins, "examples": examples,
+            "negatives": con.execute("select count(*) from runs where role = 'negative' and run in (select run from totals)").fetchone()[0],
+            "mocks": con.execute("select count(*) from runs where role = 'mock' and run in (select run from totals)").fetchone()[0]}
+
+
+def main(a):
+    if os.path.exists(a.out):
+        sys.exit(f"{a.out} exists. An edition is never changed: choose a new folder.")
+    work = a.out + ".work"
+    shutil.rmtree(work, ignore_errors=True)
+    for d in ("v", "s", "t"):
+        os.makedirs(f"{work}/{d}")
+    for d in ("pages", "downloads"):
+        os.makedirs(f"{a.out}/{d}")
+    shutil.copy(FLANKS, f"{a.out}/flanks.tsv")
+    con, db = duckdb.connect(), sqlite3.connect(f"{a.out}/datamine.sqlite")
+    db.executescript("pragma journal_mode = off; pragma synchronous = off;" + SCHEMA)
+    numbers = sequences(con, db, a, work)
+    listed = samples_and_studies(con, db, a, work, numbers)
+    records(con, db, a)
+    con.execute("create table sequence_ids (id varchar, region varchar, number int)")
+    ids = f"{work}/ids.csv"
+    with open(ids, "w") as f:
+        f.writelines(f"{i.hex()},ITS{r},{n}\n" for i, r, n in db.execute("select id, region, number from sequence where collection = ? and open_ends = 0", [VOUCHERS]))
+    con.execute(f"copy sequence_ids from '{ids}' (header false)")
+
+    examples = json.load(open(f"{HERE}/examples.json"))
+    for x in examples:
+        known = db.execute("select 1 from sequence where hex(substr(id, 1, 16)) = upper(?) and collection = ?", (x["id"], SAMPLES)).fetchone()
+        if not known:
+            sys.exit(f"example {x['id']} is not in this edition: choose another in examples.json")
+    pages = f"{a.out}/pages"
+    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples))
+    catalog.dump(f"{pages}/names.json", home_genera(con, a, listed))
+    shutil.copy(f"{HERE}/land.json", pages)
+    for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):
+        shutil.copy(f"{a.places}/{source}", f"{pages}/{target}")
+    for name, folder in (("runs", a.catalog), ("studies", a.catalog), ("sample_terms", a.terms)):
+        os.symlink(os.path.abspath(f"{folder}/{name}.parquet"), f"{work}/t/{name}.parquet")
+    catalog.main(f"{work}/t", f"{work}/c")
+    place_catalog(f"{work}/c", a.out)
+    for name in ("README.md", "repeated_sequences.parquet", "repeated_counts.parquet", "runs.csv", "credits.csv"):
+        shutil.copy(f"{REPO}/preview/{name}", f"{a.out}/downloads/preview-{name}")
+    db.commit()
+    db.executescript("analyze; vacuum;")
+    counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("sequence", "summary", "found", "sample", "study", "record", "link")}
+    checks = [{"id": x["id"], **dict(zip(("samples", "studies"), db.execute(
+        "select samples, studies from summary join sequence using (region, number) where collection = ? and hex(substr(id, 1, 16)) = upper(?)", (SAMPLES, x["id"])).fetchone()))} for x in examples]
+    db.close()
+    write_manifest(a.out, a.name, counts, checks)
+    shutil.rmtree(work)
+    print(json.dumps(counts))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for x in ("out", "name", "catalog", "terms", "papers", "vouchers", "leave-out", "observations", "pilot-runs", "places"):
+        p.add_argument(f"--{x}", required=True)
+    main(p.parse_args())

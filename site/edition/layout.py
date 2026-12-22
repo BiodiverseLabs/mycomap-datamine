@@ -1,0 +1,35 @@
+"""How an edition is laid out on the disk, shared by build.py and refresh.py."""
+import datetime
+import hashlib
+import json
+import os
+import shutil
+
+
+def checksum(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def write_manifest(out, name, counts, checks, catalog=None):
+    """`catalog` is the date of the weekly catalog release the studies come from, if they come from one."""
+    files = {}
+    for folder, _, names in os.walk(out):
+        for n in names:
+            path = os.path.join(folder, n)
+            if (rel := os.path.relpath(path, out)) != "manifest.json":
+                files[rel] = {"bytes": os.path.getsize(path), "sha256": checksum(path)}
+    manifest = {"edition": name, "format": 1, "made": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"), "counts": counts, "checks": checks, "files": dict(sorted(files.items()))}
+    if catalog:
+        manifest["catalog"] = catalog
+    with open(f"{out}/manifest.json", "w") as f:
+        json.dump(manifest, f, indent=1)
+
+
+def place_catalog(made, out):
+    """Puts what catalog.py wrote where the site looks for it."""
+    for n in sorted(os.listdir(made)):
+        target = f"{out}/{'pages' if n.endswith('.json') else 'downloads'}/{n}"
+        if os.path.exists(target):
+            os.remove(target)  # it may be a hard link to an older edition's file
+        shutil.copy(f"{made}/{n}", target)

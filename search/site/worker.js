@@ -36,6 +36,13 @@ async function identify(bases) {
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Where ITS1 and ITS2 lie in what is in the box, for the map under it. */
+async function place({ job, bases }) {
+  let map;
+  try { map = ask(new TextEncoder().encode(bases), engine.place); } catch (e) { map = { error: e.message }; }
+  send('placed', { job, map });
+}
+
 async function find({ job, sequences, limit }) {
   for (const [i, bases] of sequences.entries()) {
     const began = performance.now();
@@ -54,6 +61,6 @@ async function find({ job, sequences, limit }) {
 }
 
 onmessage = ({ data }) => {
-  const work = data.type === 'start' ? start(data) : find(data);
+  const work = { start, place, find }[data.type](data);
   work.catch(e => send('failed', { message: e.message }));
 };

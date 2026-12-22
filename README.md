@@ -5,6 +5,8 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 
 - [`papers/`](papers/README.md): linking each study to the papers behind it.
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
+- [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.
+- [`site/`](site/README.md): the website, its search and API, and the server it runs on.
 
 ## Weekly updates
 
@@ -14,4 +16,4 @@ and which runs were withdrawn. [`catalog/README.md`](catalog/README.md#weekly-up
 
 ## License
 
-The code is under the [BSD 3-Clause license](LICENSE). The data in the releases is under [CC BY 4.0](DATA_LICENSE.md).
+The code is under the [BSD 3-Clause license](LICENSE). The data in the releases and in `preview/` is under [CC BY 4.0](DATA_LICENSE.md).

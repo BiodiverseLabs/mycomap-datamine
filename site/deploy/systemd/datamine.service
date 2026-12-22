@@ -1,0 +1,27 @@
+# The DataMine site: pages, search and API over the edition that is switched on. It can read the data and change nothing.
+[Unit]
+Description=MycoMap DataMine
+After=network.target
+# Nothing to run until deploy.sh and edition.sh have both been used once.
+ConditionPathExists=/srv/datamine/release
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+User=datamine
+EnvironmentFile=/etc/datamine/datamine.env
+ExecStart=/srv/datamine/release/datamine-server serve /srv/datamine/current/ /srv/datamine/release/web 127.0.0.1:5200
+Restart=always
+RestartSec=5
+TimeoutStopSec=40
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,34 @@
+title: Places
+section: places
+css: places.css
+js: places.js
+---
+<main>
+<div class="hero" id="top"><div class="in">
+<h1>Where people have looked for fungi</h1>
+<p class="lead"><span id="h"></span>Even the busiest places are undersampled, so not finding a fungus somewhere is a clue, never proof.</p>
+<div class="ctl"><label for="mat">What was sampled<select id="mat"></select></label>
+<label for="reg">ITS region<select id="reg"><option value="0">ITS1 or ITS2</option><option value="1">ITS1</option><option value="2">ITS2</option></select></label></div>
+<div class="main"><figure><svg id="map" viewBox="90 10 800 780" role="application" tabindex="0" aria-label="Map of sampling in the USA, Canada and Mexico. Arrow keys move between hexagons."></svg><div id="tip"></div>
+<p class="small" style="margin:8px 0 0">Pick anywhere on the map to list the samples around it. The hexagon that appears is only a way to select dots, about 215 km across. Dots are drawn larger than the sites. Hawaii is moved closer.</p></figure>
+<div class="card" id="card" aria-live="polite"></div></div></div></div>
+
+<section id="species"><div class="in"><h2>Species of a genus in a place</h2><p class="sub">Pick a genus and a state or province to see the species found there so far. For now the names come from MycoMap's sequenced specimens.</p>
+<div class="ctl" style="margin:20px 0 0"><div class="ac"><label for="genus">Genus</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="genus" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="genus-l" autocomplete="off" spellcheck="false" placeholder="Start typing a genus"><button type="button" class="x" aria-label="Clear genus">×</button></div><ul id="genus-l" role="listbox" aria-label="Genus" hidden></ul></div><div class="ac"><label for="place">State or province</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="place" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="place-l" autocomplete="off" spellcheck="false" placeholder="Anywhere in North America"><button type="button" class="x" aria-label="Clear state or province">×</button></div><ul id="place-l" role="listbox" aria-label="State or province" hidden></ul></div></div>
+<div class="gen"><div id="gr" aria-live="polite"></div><div class="next"><h3>With DataMine's names, later</h3><p id="gn"></p></div></div></div></section>
+
+<section class="cream" id="biomes"><div class="in"><h2>Sampling by biome</h2><p class="sub" id="bs"></p><div id="bl" style="margin-top:22px"></div></div></section>
+
+<section class="dark" id="curve"><div class="in"><h2>New fungi keep turning up as samples are added</h2><p id="ct" style="max-width:66ch;margin:12px 0 20px"></p><svg id="cv" role="img" height="300"></svg><p id="cn" class="small" style="max-width:86ch"></p></div></section>
+<section class="cream" id="states"><div class="in"><h2>States and provinces</h2><p class="sub">Outdoor samples. Unlike the map, this counts samples that name a state but give no coordinates.</p>
+<div class="seg"><div id="cc" role="group" aria-label="Country" style="display:flex;flex-wrap:wrap;gap:8px"></div><label for="find" class="small">Find a state or province<input type="search" id="find" autocomplete="off"></label></div>
+<table class="stack"><thead><tr><th>Place</th><th class="r">Samples</th><th class="r" id="mh"></th><th class="r">Studies</th><th class="r">Sites with coordinates</th></tr></thead><tbody id="tb"></tbody></table><p><button class="pill" id="more"></button></p></div></section>
+
+<section class="dark" id="rules"><div class="in"><h2>How to read the map</h2><div class="two"><ul class="rules">
+<li><b>One material at a time</b>Leaf samples say nothing about soil fungi from the same forest, so each material has its own map.</li>
+<li><b>Sites count more than samples</b>A site is a spot about 1 km across. A thousand samples from one field describe that field, so the map judges an absence by the number of sites.</li>
+<li><b>What the sites could show</b>With 59 sites, a fungus living at 1 of every 20 would turn up 95% of the time. With 10 sites, only one living at 1 of every 3 or 4 would. This assumes the sites are picked at random and the fungus is read wherever it lives, which is never fully true.</li>
+<li><b>The right ITS region</b>A study that read only ITS1 cannot show an ITS2 sequence, so pick the region that matches yours.</li>
+<li><b>What it does not say</b>The map never says that most of a place's fungi have been found. The samples are not a random draw, and a fungus can be present but too rare to be read. A missing fungus is a clue, not proof.</li></ul>
+<div><h3>Left off the map</h3><p id="lp" style="margin:8px 0 14px"></p><div id="lo"></div></div></div></div></section>
+</main>

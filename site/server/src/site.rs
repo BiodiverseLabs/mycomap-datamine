@@ -1,0 +1,190 @@
+//! Addresses, who may open them, and the pages.
+
+use crate::api::{self, Answer, Query};
+use crate::auth::{now, Access, Reply};
+use crate::edition::{Edition, Failure, Refusal};
+use axum::body::{Body, Bytes};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use serde_json::json;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Semaphore;
+use tower_http::compression::CompressionLayer;
+use tower_http::services::ServeDir;
+
+pub struct Site {
+    edition: Edition,
+    access: Access,
+    pages: HashMap<String, String>,
+    /// Searches and look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
+    turns: Semaphore,
+}
+
+type Shared = Arc<Site>;
+
+const WAIT: Duration = Duration::from_secs(30);
+/// 100 sequences of 5,000 bases, with their names.
+const LARGEST_REQUEST: usize = 1 << 20;
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
+
+/// Puts each page into the shared layout. A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
+fn read_pages(web: &Path, edition: &str, preview: bool) -> Result<HashMap<String, String>, Failure> {
+    let layout = std::fs::read_to_string(web.join("layout.html"))?;
+    let mut pages = HashMap::new();
+    for file in std::fs::read_dir(web.join("pages"))? {
+        let path = file?.path();
+        let text = std::fs::read_to_string(&path)?;
+        let (head, main) = text.split_once("\n---\n").ok_or_else(|| format!("{} has no --- line", path.display()))?;
+        let of = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim();
+        let css: String = of("css").split_whitespace().map(|f| format!("<link rel=\"stylesheet\" href=\"/assets/{f}\">\n")).collect();
+        let js: String = of("js").split_whitespace().map(|f| format!("<script src=\"/assets/{f}\" defer></script>\n")).collect();
+        let html = layout.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
+            .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
+            .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
+        pages.insert(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), html);
+    }
+    Ok(pages)
+}
+
+pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Failure> {
+    let preview = matches!(access, Access::SignedIn(_));
+    let pages = read_pages(web, edition.name(), preview)?;
+    for name in ["home", "search", "sequence", "places", "studies", "downloads", "methods", "signin", "missing"] {
+        if !pages.contains_key(name) {
+            return Err(format!("web/pages has no {name}.html").into());
+        }
+    }
+    let data = ServeDir::new(edition.folder.join("pages"));
+    let files = ServeDir::new(edition.folder.join("downloads"));
+    let site = Arc::new(Site { edition, access, pages, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let v1 = Router::new()
+        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
+        .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &id, &q))))
+        .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
+        .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
+        .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
+        .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition, &id))))
+        .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition)))))
+        .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
+    let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
+    Ok(Router::new()
+        .route("/", page("home")).route("/search", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
+        .route("/studies", page("studies")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/signin", page("signin"))
+        .route("/robots.txt", get(|State(s): State<Shared>| async move {
+            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
+        }))
+        .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition.name()})) }))
+        .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))
+        .route("/auth/dev-bridge/start", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| async move {
+            reply(s.access.start(q.get("return_to").map_or("/", String::as_str), now()))
+        }))
+        .route("/auth/dev-bridge/callback", get(|State(s): State<Shared>, headers: HeaderMap, InQuery(q): InQuery<Query>| async move {
+            reply(s.access.callback(cookies(&headers), q.get("token").map_or("", String::as_str), now()))
+        }))
+        .nest("/api/v1", v1)
+        .nest_service("/assets", ServeDir::new(web.join("assets")))
+        .nest_service("/data", data)
+        .nest_service("/files", files)
+        .fallback(|State(s): State<Shared>| async move { s.page("missing", StatusCode::NOT_FOUND) })
+        .layer(DefaultBodyLimit::max(LARGEST_REQUEST))
+        .layer(CompressionLayer::new())
+        .layer(middleware::from_fn_with_state(site.clone(), gate))
+        .with_state(site))
+}
+
+impl Site {
+    fn page(&self, name: &str, status: StatusCode) -> Response {
+        (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], self.pages[name].clone()).into_response()
+    }
+}
+
+fn cookies(headers: &HeaderMap) -> &str {
+    headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+/// What a person can open before signing in: the sign-in page and what it needs, and the health check.
+fn is_public(path: &str) -> bool {
+    ["/signin", "/robots.txt", "/healthz"].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+}
+
+/// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
+async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
+    let (path, open) = (uri.path().to_owned(), matches!(site.access, Access::Open));
+    let mut response = if is_public(&path) || site.access.lets_in(cookies(request.headers()), now()) {
+        next.run(request).await
+    } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
+        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first.")
+    } else {
+        let to = uri.path_and_query().map_or("/", |p| p.as_str());
+        let to: String = to.bytes().map(|c| if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
+        (StatusCode::FOUND, [(header::LOCATION, format!("/signin?to={to}"))]).into_response()
+    };
+    let headers = response.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
+    if open && path.starts_with("/api/") {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+    }
+    if !open {
+        headers.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
+    }
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        // Checked again each time, so a new edition shows at once. "private" keeps Cloudflare from storing what needs a sign-in.
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(if path.starts_with("/assets/") { "public, no-cache" } else { "private, no-cache" }));
+    }
+    response
+}
+
+fn error(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, axum::Json(json!({"error": {"code": code, "message": message}}))).into_response()
+}
+
+/// Works out an answer on a thread of its own, when a turn is free.
+async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal> + Send + 'static) -> Response {
+    let s = site.clone();
+    let Ok(Ok(turn)) = tokio::time::timeout(WAIT, s.turns.acquire()).await else {
+        let mut busy = error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Too many searches are running. Try again in a moment.");
+        busy.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
+        return busy;
+    };
+    let result = tokio::task::spawn_blocking(move || work(&site)).await;
+    drop(turn);
+    match result {
+        Ok(Ok(Answer::Json(value))) => axum::Json(value).into_response(),
+        Ok(Ok(Answer::Text(kind, text))) => ([(header::CONTENT_TYPE, kind)], Body::from(text)).into_response(),
+        Ok(Err(Refusal::Bad(message))) => error(StatusCode::BAD_REQUEST, "bad_request", &message),
+        Ok(Err(Refusal::Missing(message))) => error(StatusCode::NOT_FOUND, "not_found", &message),
+        Ok(Err(Refusal::Several(ids))) => (StatusCode::CONFLICT, axum::Json(json!({"error": {"code": "several", "message": "Several sequences start with that ID. Use more of it.", "ids": ids}}))).into_response(),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
+async fn me(State(site): State<Shared>, headers: HeaderMap) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    axum::Json(json!({"signed_in": person.is_some(), "name": person.and_then(|p| p.name)})).into_response()
+}
+
+async fn sign_out(State(site): State<Shared>, headers: HeaderMap) -> Response {
+    reply(site.access.sign_out(headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())))
+}
+
+fn reply(r: Reply) -> Response {
+    let mut response = (StatusCode::from_u16(r.status).expect("a status"), [(header::CACHE_CONTROL, "no-store")], r.message).into_response();
+    let headers = response.headers_mut();
+    if let Some(to) = r.location.and_then(|l| HeaderValue::from_str(&l).ok()) {
+        headers.insert(header::LOCATION, to);
+    }
+    for c in r.cookies {
+        headers.append(header::SET_COOKIE, HeaderValue::from_str(&c).expect("a cookie of plain characters"));
+    }
+    response
+}

@@ -1,0 +1,594 @@
+//! One edition: a folder that site/edition/build.py made and that never changes. Every answer comes from it.
+
+use its_search::align::{Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::cut::{Edge, Flanks};
+use its_search::search::{search, Hit, OVERRUNS};
+use its_search::{dna, segment::Segment};
+use memmap2::Mmap;
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// Shortest and longest sequence a search takes, and the most sequences in one request.
+pub const SHORTEST: usize = 50;
+pub const LONGEST: usize = 5000;
+pub const MOST_SEQUENCES: usize = 100;
+/// Largest share of differing bases a search takes.
+pub const WIDEST: f64 = 0.05;
+/// Most matches listed for one region. The total is always given.
+const MOST_LISTED: usize = 1000;
+
+/// Most specimens named as the closest ones.
+const MOST_NEAR: usize = 5;
+
+const VOUCHERS: usize = 0;
+const SAMPLES: usize = 1;
+const REGIONS: [&str; 2] = ["ITS1", "ITS2"];
+
+const VALIDATED: i64 = 1;
+const TYPE: i64 = 2;
+const FUNGARIUM: i64 = 4;
+/// Validated, unflagged and named to a genus: the records whose names are counted.
+const NAMED: i64 = 8;
+
+pub struct Edition {
+    pub folder: PathBuf,
+    pub manifest: Value,
+    /// Every study in the catalog, as pages/studies.json lists them.
+    pub studies: Vec<Value>,
+    flanks: Flanks,
+    segments: [[Segment<Mmap>; 2]; 2], // by region, then collection
+    /// All marks of the records behind each voucher sequence, by region and number.
+    marks: [Vec<u8>; 2],
+    connections: Mutex<Vec<Connection>>,
+    /// How many samples had their reads of each region counted.
+    checked: [i64; 2],
+}
+
+/// What a person asked for cannot be answered, and why.
+#[derive(Debug, PartialEq)]
+pub enum Refusal {
+    Bad(String),
+    Missing(String),
+    /// A short ID that fits several sequences.
+    Several(Vec<String>),
+}
+
+impl From<rusqlite::Error> for Refusal {
+    fn from(e: rusqlite::Error) -> Self {
+        // The database is read-only and was checked before it was switched on, so this is a damaged disk or a bug.
+        panic!("the edition's database failed: {e}")
+    }
+}
+
+fn map_file(path: PathBuf) -> Result<Mmap, Failure> {
+    let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    // An edition's files are replaced as a whole, never changed in place.
+    Ok(unsafe { Mmap::map(&file)? })
+}
+
+fn read_json(path: PathBuf) -> Result<Value, Failure> {
+    let text = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(serde_json::from_slice(&text)?)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap_or(0)).collect()
+}
+
+/// The DataMine ID of a sequence: SHA-256 of its bases.
+pub fn identify(bases: &str) -> [u8; 32] {
+    Sha256::digest(bases.as_bytes()).into()
+}
+
+/// An ID as people write it: "DM a11a 9e76 e9fd", or the first 12 to 64 characters of the SHA-256.
+pub fn parse_id(text: &str) -> Option<String> {
+    let mut id: String = text.chars().filter(|c| !c.is_whitespace() && *c != '_' && *c != '-').collect::<String>().to_ascii_lowercase();
+    if let Some(rest) = id.strip_prefix("dm") {
+        id = rest.to_owned();
+    }
+    ((12..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_hexdigit())).then_some(id)
+}
+
+fn edge(e: Edge) -> &'static str {
+    match e {
+        Edge::Closed => "closed",
+        Edge::Open => "open",
+        Edge::Missed => "missed",
+    }
+}
+
+fn round(value: f64) -> f64 {
+    (value * 1e6).round() / 1e6
+}
+
+struct Found {
+    collection: usize,
+    hit: Hit,
+}
+
+impl Edition {
+    pub fn open(folder: &Path) -> Result<Edition, Failure> {
+        // The real folder, so that switching the "current" link never mixes two editions in one process.
+        let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+        let manifest = read_json(folder.join("manifest.json"))?;
+        if manifest["format"] != 1 {
+            return Err(format!("this program reads edition format 1, not {}", manifest["format"]).into());
+        }
+        let segment = |region: &str, collection: &str| -> Result<_, Failure> { Ok(Segment::open(map_file(folder.join(format!("{collection}.{region}.seg")))?)?) };
+        let segments = [
+            [segment("ITS1", "vouchers")?, segment("ITS1", "samples")?],
+            [segment("ITS2", "vouchers")?, segment("ITS2", "samples")?],
+        ];
+        let studies = match read_json(folder.join("pages/studies.json"))? {
+            Value::Array(list) => list,
+            _ => return Err("pages/studies.json is not a list".into()),
+        };
+        let mut edition = Edition {
+            flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
+            marks: [vec![0; segments[0][VOUCHERS].len], vec![0; segments[1][VOUCHERS].len]],
+            folder, manifest, studies, segments, connections: Mutex::new(Vec::new()), checked: [0, 0],
+        };
+        for (i, name) in ["its1_reads", "its2_reads"].iter().enumerate() {
+            edition.checked[i] = edition.with(|db| db.query_row(&format!("select count(*) from sample where json_extract(facts, '$.{name}') > 0"), [], |r| r.get(0)))?;
+        }
+        let marks: Vec<(usize, usize, u8)> = edition.with(|db| db.prepare("select region, number, marks from marks")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())?;
+        for (region, number, m) in marks {
+            *edition.marks[region - 1].get_mut(number).ok_or("the marks name a sequence that is not in the segment")? = m;
+        }
+        Ok(edition)
+    }
+
+    pub fn name(&self) -> &str {
+        self.manifest["edition"].as_str().unwrap_or("")
+    }
+
+    /// Runs `f` with a connection of its own, so that searches never wait for each other.
+    fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let waiting = self.connections.lock().unwrap().pop();
+        let db = match waiting {
+            Some(db) => db,
+            None => {
+                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+                let path = self.folder.join("datamine.sqlite");
+                let db = Connection::open_with_flags(format!("file:{}?immutable=1", path.display()), flags)?;
+                db.execute_batch("pragma mmap_size = 4000000000; pragma query_only = on;")?;
+                db
+            }
+        };
+        let answer = f(&db);
+        self.connections.lock().unwrap().push(db);
+        answer
+    }
+
+    /// Everything the manifest promises: each file's size and checksum, row counts, and the answers to known questions.
+    pub fn check(&self) -> Result<(), Failure> {
+        for (name, expected) in self.manifest["files"].as_object().ok_or("the manifest lists no files")? {
+            let mut file = std::fs::File::open(self.folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            let mut hash = Sha256::new();
+            std::io::copy(&mut file, &mut hash)?;
+            if hex(&hash.finalize()) != expected["sha256"].as_str().unwrap_or("") {
+                return Err(format!("{name} does not match its checksum").into());
+            }
+        }
+        for (table, expected) in self.manifest["counts"].as_object().ok_or("the manifest has no counts")? {
+            if !table.bytes().all(|c| c.is_ascii_lowercase()) {
+                return Err(format!("{table} is not a table").into());
+            }
+            let rows: i64 = self.with(|db| db.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0)))?;
+            if Some(rows) != expected.as_i64() {
+                return Err(format!("table {table} has {rows} rows, not {expected}").into());
+            }
+        }
+        let questions = self.manifest["checks"].as_array().filter(|c| !c.is_empty()).ok_or("the manifest has no test questions")?;
+        for q in questions {
+            let id = q["id"].as_str().unwrap_or("");
+            let page = self.sequence(id, None).map_err(|e| format!("sequence {id}: {e:?}"))?;
+            if page["counts"]["samples"] != q["samples"] || page["counts"]["studies"] != q["studies"] {
+                return Err(format!("sequence {id} has counts {}, not {q}", page["counts"]).into());
+            }
+            let bases = page["bases"].as_str().unwrap_or("");
+            let answer = self.find(bases, 0.03).map_err(|e| format!("searching {id}: {e:?}"))?;
+            let hit = answer["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().unwrap()).any(|h| h["id"] == page["id"] && h["differences"] == 0);
+            if !hit {
+                return Err(format!("searching for the bases of {id} does not find it").into());
+            }
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ search
+
+    fn parse(bases: &str) -> Result<Vec<u8>, Refusal> {
+        let s = dna::parse(bases.as_bytes()).map_err(|c| Refusal::Bad(format!("'{c}' is not a DNA letter")))?;
+        if s.len() < SHORTEST {
+            return Err(Refusal::Bad(format!("the sequence has {} bases; a search needs at least {SHORTEST}", s.len())));
+        }
+        if s.len() > LONGEST {
+            return Err(Refusal::Bad(format!("the sequence has {} bases; a search takes at most {LONGEST}", s.len())));
+        }
+        Ok(s)
+    }
+
+    /// Where ITS1 and ITS2 lie in a sequence, before anything is searched.
+    pub fn place(&self, bases: &str) -> Result<Value, Refusal> {
+        let s = Self::parse(bases)?;
+        let placed = self.flanks.place(&s);
+        let pieces: Vec<Value> = placed.pieces.iter().map(|p| json!({"region": p.region, "start": p.start, "end": p.end, "left": edge(p.left), "right": edge(p.right)})).collect();
+        Ok(json!({"status": placed.status, "reversed": placed.reversed, "pieces": pieces}))
+    }
+
+    fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Vec<Found> {
+        let mut all = Vec::new();
+        for collection in [VOUCHERS, SAMPLES] {
+            all.extend(search(&self.segments[region][collection], q, ends, limit).0.into_iter().map(|hit| Found { collection, hit }));
+        }
+        all
+    }
+
+    /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit`, a share of the bases, of each.
+    pub fn find(&self, bases: &str, limit: f64) -> Result<Value, Refusal> {
+        let s = Self::parse(bases)?;
+        let placed = self.flanks.place(&s);
+        let turned = dna::reverse_complement(&s);
+        let mut pieces = Vec::new();
+        if placed.pieces.is_empty() {
+            // No boundary found: try the whole sequence, both ways round, against both regions.
+            let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
+            for region in 0..2 {
+                let (one, two) = (self.find_in(region, &s, ends, limit), self.find_in(region, &turned, ends, limit));
+                let (q, found) = if two.len() > one.len() { (&turned, two) } else { (&s, one) };
+                pieces.push(self.piece(region, q, 0, ["open", "open"], found)?);
+            }
+        } else {
+            let s = if placed.reversed { &turned } else { &s };
+            for p in &placed.pieces {
+                let side = |found, bit| match found {
+                    Edge::Closed => 0,
+                    Edge::Open => bit,
+                    Edge::Missed => bit * OVERRUNS,
+                };
+                let (region, q) = (usize::from(p.region == "ITS2"), &s[p.start..p.end]);
+                let found = self.find_in(region, q, side(p.left, LEFT_OPEN) | side(p.right, RIGHT_OPEN), limit);
+                pieces.push(self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found)?);
+            }
+        }
+        Ok(json!({"length": s.len(), "status": placed.status, "reversed": placed.reversed, "pieces": pieces}))
+    }
+
+    /// The matches of one region. A sequence held by both collections is one match.
+    fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], found: Vec<Found>) -> Result<Value, Refusal> {
+        let mut order: Vec<[u8; 32]> = Vec::new();
+        let mut merged: HashMap<[u8; 32], ([Option<usize>; 2], Found, String)> = HashMap::new();
+        let mut t = Vec::new();
+        for f in found {
+            let segment = &self.segments[region][f.collection];
+            segment.read(segment.class_of(f.hit.id), f.hit.id, &mut t);
+            let bases = dna::to_string(&t);
+            let id = identify(&bases);
+            match merged.get_mut(&id) {
+                None => {
+                    let mut at = [None; 2];
+                    at[f.collection] = Some(f.hit.id);
+                    order.push(id);
+                    merged.insert(id, (at, f, bases));
+                }
+                Some(was) => {
+                    // The same bases can be whole in one collection and cut short in the other. The whole one says more.
+                    let better = f.hit.open < was.1.hit.open;
+                    if was.0[f.collection].is_none() || better {
+                        was.0[f.collection] = Some(f.hit.id);
+                    }
+                    if better {
+                        was.1 = f;
+                    }
+                }
+            }
+        }
+        let total = order.len();
+        order.sort_by_key(|id| {
+            let a = &merged[id].1.hit.alignment;
+            (a.edits, a.compatible, std::cmp::Reverse(a.span()), *id)
+        });
+        let mut matches = Vec::new();
+        for id in order.iter().take(MOST_LISTED) {
+            let (at, f, bases) = &merged[id];
+            let a = &f.hit.alignment;
+            // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
+            let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
+            let samples = match at[SAMPLES] {
+                Some(n) => self.with(|db| found_in(db, region, n))?,
+                None => Vec::new(),
+            };
+            let vouchers = match at[VOUCHERS] {
+                Some(n) => self.with(|db| records_of(db, region, n))?.iter().map(brief).collect(),
+                None => Vec::new(),
+            };
+            matches.push(json!({
+                "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
+                "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
+                "studies": samples.iter().map(|s| &s.study).collect::<HashSet<_>>().len(),
+                "samples": samples.iter().map(|s| json!([s.id, s.reads])).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
+            }));
+        }
+        Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total, "matches": matches}))
+    }
+
+    // ------------------------------------------------------------ one sequence
+
+    /// Which sequence an ID means. The same bases can stand for both regions, in theory; then the caller's region decides.
+    fn look_up(&self, id: &str, region: Option<usize>) -> Result<([u8; 32], usize, Vec<(usize, usize, u8)>), Refusal> {
+        let id = parse_id(id).ok_or_else(|| Refusal::Bad("an ID is DM and 12 characters, or the first 12 to 64 characters of the sequence's SHA-256".into()))?;
+        let low = unhex(&format!("{id:0<64}"));
+        let high = unhex(&format!("{id:f<64}"));
+        type Row = (Vec<u8>, usize, usize, usize, u8);
+        let rows: Vec<Row> = self.with(|db| {
+            db.prepare_cached("select id, region, collection, number, open_ends from sequence where id between ? and ? order by id, region, collection desc, open_ends")?
+                .query_map(params![low, high], |r| Ok((r.get(0)?, r.get::<_, usize>(1)? - 1, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
+        })?;
+        let rows: Vec<Row> = rows.into_iter().filter(|r| region.is_none_or(|x| x == r.1)).collect();
+        let ids: Vec<String> = rows.iter().map(|r| hex(&r.0)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        match ids.len() {
+            0 => Err(Refusal::Missing("no sequence in this edition has that ID".into())),
+            1 => {
+                // The region it was found in most plainly: public samples first.
+                let first = rows.iter().find(|r| r.2 == SAMPLES).unwrap_or(&rows[0]).1;
+                let at = rows.iter().filter(|r| r.1 == first).map(|r| (r.2, r.3, r.4)).collect();
+                Ok((rows[0].0.clone().try_into().expect("32 bytes"), first, at))
+            }
+            _ => Err(Refusal::Several(ids.into_iter().take(20).collect())),
+        }
+    }
+
+    pub fn sequence(&self, id: &str, region: Option<usize>) -> Result<Value, Refusal> {
+        let (id, region, at) = self.look_up(id, region)?;
+        let (collection, number, _) = at[0];
+        let open = at.iter().map(|a| a.2).min().unwrap_or(0);
+        let segment = &self.segments[region][collection];
+        let mut bases = Vec::new();
+        segment.read(segment.class_of(number), number, &mut bases);
+        let length = bases.len();
+        let in_samples = at.iter().find(|a| a.0 == SAMPLES).map(|a| a.1);
+
+        let samples = in_samples.map_or(Ok(Vec::new()), |n| self.with(|db| found_in(db, region, n)))?;
+        let [reads, negatives, mocks] = match in_samples {
+            Some(n) => self.with(|db| db.prepare_cached("select reads, negatives, mocks from summary where region = ? and number = ?")?
+                .query_row(params![region + 1, n], |r| Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?])))?,
+            None => [0; 3],
+        };
+
+        // Records with exactly these bases, cut at both boundaries. A page about a partial copy lists the records it comes from.
+        let mut vouchers = Vec::new();
+        for (_, n, o) in at.iter().filter(|a| a.0 == VOUCHERS) {
+            if *o == 0 || open != 0 {
+                vouchers.extend(self.with(|db| records_of(db, region, *n))?);
+            }
+        }
+        vouchers.sort_by_key(|r| (marks(r) & NAMED == 0, marks(r) & TYPE == 0));
+
+        let near = self.near(region, &bases, open)?;
+        let similar = self.similar(region, &bases, open, &id, &samples)?;
+        let studies = self.studies_of(&samples)?;
+        let share_name = ["its1_reads", "its2_reads"][region];
+        let sample_rows: Vec<Value> = samples.iter().map(|s| {
+            let mut facts: Map<String, Value> = serde_json::from_str(&s.facts).expect("facts are JSON");
+            let of = facts.get(share_name).and_then(Value::as_i64).unwrap_or(0).max(1);
+            facts.remove("its1_reads");
+            facts.remove("its2_reads");
+            facts.insert("reads".into(), s.reads.into());
+            facts.insert("region_reads".into(), of.into());
+            facts.insert("share".into(), round(s.reads as f64 / of as f64).into());
+            Value::Object(facts)
+        }).collect();
+        Ok(json!({
+            "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
+            "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
+            "counts": {"samples": samples.len(), "samples_checked": self.checked[region], "studies": studies.len(), "reads": reads},
+            "checks": {
+                "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
+                "chimera": Value::Null, "known_contaminant": Value::Null,
+            },
+            "samples": sample_rows, "studies": studies,
+            "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
+            "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
+        }))
+    }
+
+    /// The closest named specimens and the closest type record, looking up to 20% away.
+    fn near(&self, region: usize, bases: &[u8], open: u8) -> Result<(Vec<Value>, Value), Refusal> {
+        let segment = &self.segments[region][VOUCHERS];
+        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
+        // Number, differing bases, bases compared. Partial vouchers count too, so widen the search first;
+        // beyond 10% only complete ones are compared, one by one.
+        let hits = |difference| -> Vec<(usize, usize, usize)> { search(segment, bases, open, difference).0.iter().map(|h| (h.id, h.alignment.edits, h.alignment.span())).collect() };
+        let mut near = hits(0.03);
+        if [NAMED, TYPE].iter().any(|m| !near.iter().any(|n| holds(n.0, *m))) {
+            near = hits(0.1);
+        }
+        for mark in [NAMED, TYPE] {
+            if open == 0 && !near.iter().any(|n| holds(n.0, mark)) {
+                let widest = bases.len() / 5;
+                let mut found = self.far(region, bases, widest.min(31), |id| holds(id, mark));
+                if found.is_empty() && widest > 31 {
+                    found = self.far(region, bases, widest, |id| holds(id, mark));
+                }
+                near.extend(found);
+            }
+        }
+        near.sort_by(|a, b| (a.1 * b.2).cmp(&(b.1 * a.2)).then(a.0.cmp(&b.0)));
+
+        let (mut specimens, mut kind, mut names) = (Vec::new(), Value::Null, HashSet::new());
+        for (id, edits, compared) in near {
+            if !(specimens.len() < MOST_NEAR && holds(id, NAMED) || kind.is_null() && holds(id, TYPE)) {
+                continue;
+            }
+            for r in self.with(|db| records_of(db, region, id))? {
+                let with = |r: &Value| {
+                    let mut r = plain(r);
+                    r["identity"] = ((1000.0 * (1.0 - edits as f64 / compared as f64)).round() / 10.0).into();
+                    r["differences"] = edits.into();
+                    r
+                };
+                if kind.is_null() && marks(&r) & TYPE != 0 {
+                    kind = with(&r);
+                }
+                // One specimen per name and distance: ten collections of one species say it once.
+                if specimens.len() < MOST_NEAR && marks(&r) & NAMED != 0 && names.insert((r["name"].to_string(), edits)) {
+                    specimens.push(with(&r));
+                }
+            }
+        }
+        Ok((specimens, kind))
+    }
+
+    /// The few closest complete voucher sequences up to `k` bases away, by comparing with every one that `wanted` picks.
+    fn far(&self, region: usize, bases: &[u8], mut k: usize, wanted: impl Fn(usize) -> bool) -> Vec<(usize, usize, usize)> {
+        let segment = &self.segments[region][VOUCHERS];
+        let (pattern, mut t) = (Pattern::new(bases), Vec::new());
+        let mut best: Vec<(usize, usize, usize)> = Vec::new();
+        for id in segment.complete_ids(bases.len() - k..bases.len() + k + 1) {
+            if !wanted(id) {
+                continue;
+            }
+            segment.read(segment.class_of(id), id, &mut t);
+            if let Some(d) = pattern.distance(&t, k) {
+                best.push((id, d, bases.len().max(t.len())));
+                if best.len() >= 4 * MOST_NEAR {
+                    best.sort_by_key(|b| b.1);
+                    best.truncate(MOST_NEAR);
+                    k = best[MOST_NEAR - 1].1; // nothing farther can still be among the closest
+                }
+            }
+        }
+        best
+    }
+
+    /// Sequences of public samples up to three bases away, and in how many samples a neighbour one base away is ten times commoner.
+    fn similar(&self, region: usize, bases: &[u8], open: u8, id: &[u8; 32], samples: &[InSample]) -> Result<(Value, usize), Refusal> {
+        let segment = &self.segments[region][SAMPLES];
+        let hits = search(segment, bases, open, 3.0 / bases.len() as f64).0;
+        let here: HashMap<&str, i64> = samples.iter().map(|s| (s.id.as_str(), s.reads)).collect();
+        let (mut list, mut apart, mut errors) = (Vec::new(), BTreeMap::from([(1, 0), (2, 0), (3, 0)]), HashSet::new());
+        let mut t = Vec::new();
+        for h in hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)) {
+            *apart.get_mut(&h.alignment.edits).unwrap() += 1;
+            let found = self.with(|db| found_in(db, region, h.id))?;
+            if h.alignment.edits == 1 {
+                errors.extend(found.iter().filter(|s| here.get(s.id.as_str()).is_some_and(|n| s.reads >= 10 * n)).map(|s| s.id.clone()));
+            }
+            segment.read(segment.class_of(h.id), h.id, &mut t);
+            let other = identify(&dna::to_string(&t));
+            if other != *id {
+                list.push((found.iter().map(|s| &s.study).collect::<HashSet<_>>().len(), found.len(), h.alignment.edits, other));
+            }
+        }
+        list.sort_by_key(|x| (std::cmp::Reverse(x.0), x.2, x.3));
+        let nearest: Vec<Value> = list.iter().take(6).map(|(studies, samples, edits, id)| json!({"id": hex(id), "differences": edits, "samples": samples, "studies": studies})).collect();
+        Ok((json!({"by_differences": {"1": apart[&1], "2": apart[&2], "3": apart[&3]}, "most_widespread": nearest}), errors.len()))
+    }
+
+    fn studies_of(&self, samples: &[InSample]) -> Result<Vec<Value>, Refusal> {
+        let ids: std::collections::BTreeSet<&str> = samples.iter().map(|s| s.study.as_str()).collect();
+        Ok(self.with(|db| {
+            let mut one = db.prepare_cached("select facts from study where id = ?")?;
+            ids.iter().map(|id| Ok(one.query_row([id], |r| r.get::<_, String>(0)).optional()?.map_or_else(|| json!({"id": id}), |t| serde_json::from_str(&t).expect("facts are JSON")))).collect()
+        })?)
+    }
+
+    // ------------------------------------------------------------ samples and vouchers
+
+    /// Every sample whose sequences have been counted.
+    pub fn samples(&self) -> Vec<Value> {
+        self.with(|db| db.prepare_cached("select facts from sample order by number")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>())
+            .expect("the edition's database answers").iter().map(|t| serde_json::from_str(t).expect("facts are JSON")).collect()
+    }
+
+    /// One voucher or type record, with the public samples that hold exactly its ITS1 or ITS2.
+    pub fn voucher(&self, id: &str) -> Result<Value, Refusal> {
+        let found = self.with(|db| {
+            db.prepare_cached("select number, facts from record where id = ?")?.query_row([id.trim().to_ascii_uppercase()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()
+        })?;
+        let (number, facts) = found.ok_or_else(|| Refusal::Missing("no voucher record in this edition has that ID".into()))?;
+        let mut out = plain(&serde_json::from_str(&facts).expect("facts are JSON"));
+        let rows: Vec<(Vec<u8>, usize, u8, Option<usize>)> = self.with(|db| db.prepare_cached(
+            "select s.id, s.region, s.open_ends, (select p.number from sequence p where p.id = s.id and p.region = s.region and p.collection = 1)
+               from link l join sequence s on s.region = l.region and s.collection = 0 and s.number = l.number where l.record = ? order by s.region")?
+            .query_map([number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;
+        let mut list = Vec::new();
+        for (id, region, open, at) in rows {
+            let samples = at.map_or(Ok(Vec::new()), |n| self.with(|db| found_in(db, region - 1, n)))?;
+            list.push(json!({"id": hex(&id), "region": REGIONS[region - 1], "complete": open == 0,
+                "studies": samples.iter().map(|s| &s.study).collect::<HashSet<_>>().len(),
+                "samples": samples.iter().map(|s| json!({"sample": s.id, "study": s.study, "reads": s.reads})).collect::<Vec<_>>()}));
+        }
+        out["sequences"] = list.into();
+        out["edition"] = self.name().into();
+        Ok(out)
+    }
+}
+
+struct InSample {
+    id: String,
+    study: String,
+    facts: String,
+    reads: i64,
+}
+
+/// The samples a sequence was found in, the largest share of the sample's reads first.
+fn found_in(db: &Connection, region: usize, number: usize) -> rusqlite::Result<Vec<InSample>> {
+    let share = ["its1_reads", "its2_reads"][region];
+    db.prepare_cached(&format!("select s.id, s.study, s.facts, f.reads from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?
+            order by 1.0 * f.reads / max(1, json_extract(s.facts, '$.{share}')) desc, s.id"))?
+        .query_map(params![region + 1, number], |r| Ok(InSample { id: r.get(0)?, study: r.get(1)?, facts: r.get(2)?, reads: r.get(3)? }))?.collect()
+}
+
+fn records_of(db: &Connection, region: usize, number: usize) -> rusqlite::Result<Vec<Value>> {
+    let texts: Vec<String> = db.prepare_cached("select r.facts from link l join record r on r.number = l.record where l.region = ? and l.number = ? order by r.number")?
+        .query_map(params![region + 1, number], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(texts.iter().map(|t| serde_json::from_str(t).expect("facts are JSON")).collect())
+}
+
+fn marks(record: &Value) -> i64 {
+    record["marks"].as_i64().unwrap_or(0)
+}
+
+fn place_of(r: &Value) -> String {
+    [&r["state"], &r["country"]].iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// A record with its marks spelled out.
+fn plain(r: &Value) -> Value {
+    let (m, mut out) = (marks(r), r.clone());
+    let fields = out.as_object_mut().expect("a record");
+    fields.remove("marks");
+    for (name, bit) in [("type", TYPE), ("validated", VALIDATED), ("in_fungarium", FUNGARIUM), ("name_counted", NAMED)] {
+        fields.insert(name.into(), (m & bit != 0).into());
+    }
+    out
+}
+
+/// What a list of matches needs to know about a record.
+fn brief(r: &Value) -> Value {
+    let m = marks(r);
+    let mut out = json!({"id": r["id"], "name": r["name"], "place": place_of(r), "observation": r["observation"]});
+    let fields = out.as_object_mut().expect("a record");
+    fields.retain(|_, v| !v.is_null() && v != "");
+    for (name, bit) in [("type", TYPE), ("validated", VALIDATED), ("in_fungarium", FUNGARIUM)] {
+        if m & bit != 0 {
+            fields.insert(name.into(), true.into());
+        }
+    }
+    if let Some(flags) = r["flags"].as_str() {
+        fields.insert("flags".into(), flags.into());
+    }
+    out
+}

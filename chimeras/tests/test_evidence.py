@@ -83,3 +83,44 @@ def test_verdict():
     assert e.verdict([9], without_parents=2) == "seen without parents"
     assert e.verdict([1, 2], without_parents=1) == "too close to call"
     assert e.verdict([9], voucher_specimens=2) == "matches specimens"
+
+
+def test_parents_present_accepts_a_packed_run():
+    assert e.parents_present(FUSED, e.pack([A, B]))
+    assert not e.parents_present(FUSED, e.pack([A]))
+    near = FUSED[:30] + FUSED[31:]
+    assert not e.parents_present(FUSED, [A, near])
+
+
+def test_pairs():
+    c, d = dna(200), dna(200)
+    pairs = e.Pairs([("s1", A, c), ("s2", A, c), ("s3", B, d), ("s4", B, d)])
+    assert pairs.distance(A, c) == 0
+    assert pairs.distance(A, d) >= e.MISMATCH
+    assert pairs.distance(A, dna(200)) is None
+    assert pairs.distance(A, c, skip={"s1", "s2"}) is None
+
+
+def test_flag_runs(tmp_path):
+    import duckdb
+    import flag_runs
+    con = duckdb.connect()
+    con.execute("create table o (run varchar, region varchar, sequence varchar, left_edge varchar, right_edge varchar, copies integer)")
+    copied = FUSED[:20] + ("A" if FUSED[20] != "A" else "C") + FUSED[21:]
+    held = {"r1": [(A, 100), (B, 80), (FUSED, 5), (copied, 1)], "r2": [(A, 9), (B, 1), (copied, 9)],
+            "r3": [(FUSED, 5), (A, 9)], "n1": [(dna(200), 1)]}
+    for run, rows in held.items():
+        for s, n in rows:
+            con.execute("insert into o values (?, 'ITS1', ?, 'closed', 'closed', ?)", [run, s, n])
+    con.execute(f"copy o to '{tmp_path}/o.parquet' (format parquet)")
+    (tmp_path / "runs.csv").write_text("run,study,control_role,platform\nr1,s1,sample,ILLUMINA\nr2,s2,sample,ILLUMINA\n"
+                                       "r3,s3,sample,ILLUMINA\nn1,s4,sample,OXFORD_NANOPORE\n")
+    sys.argv = ["x", "--observations", f"{tmp_path}/o.parquet", "--runs", f"{tmp_path}/runs.csv", "--out", str(tmp_path)]
+    flag_runs.main()
+    got = {k: (r, n, w) for k, r, n, w in con.execute(
+        f"select sequence_key, result, studies, studies_without_parents from '{tmp_path}/chimera_results.parquet'").fetchall()}
+    key = flag_runs.sequence_key
+    assert got[key(FUSED)] == ("disputed", 2, 1)         # r3 holds no possible right parent
+    assert got[key(copied)] == ("suspected", 2, 0)       # r2 holds the parents of the sequence it copies
+    assert got[key(A)][0] == "no evidence"
+    assert got[key(held["n1"][0][0])][0] == "not testable"

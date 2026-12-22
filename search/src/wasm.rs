@@ -71,6 +71,24 @@ pub unsafe extern "C" fn load_part(region: usize, set: usize, at: *mut u8, size:
     })
 }
 
+fn edge(e: Edge) -> &'static str {
+    match e { Edge::Closed => "closed", Edge::Open => "open", Edge::Missed => "missed" }
+}
+
+/// Where ITS1 and ITS2 lie in a pasted sequence, before anything is searched. Positions run along the usual strand.
+#[no_mangle]
+pub unsafe extern "C" fn place(at: *mut u8, size: usize) -> usize {
+    let bytes = take(at, size);
+    reply(|state| {
+        let s = dna::parse(&bytes).map_err(|c| format!("'{c}' is not a DNA letter"))?;
+        let placement = state.flanks.as_ref().ok_or("no flank list")?.place(&s);
+        let pieces: Vec<String> = placement.pieces.iter().map(|p| {
+            format!("{{\"region\":\"{}\",\"start\":{},\"end\":{},\"left\":\"{}\",\"right\":\"{}\"}}", p.region, p.start, p.end, edge(p.left), edge(p.right))
+        }).collect();
+        Ok(format!("{{\"status\":\"{}\",\"reversed\":{},\"pieces\":[{}]}}", placement.status, placement.reversed, pieces.join(",")))
+    })
+}
+
 /// Cuts a pasted sequence and searches each piece in its region.
 #[no_mangle]
 pub unsafe extern "C" fn find(at: *mut u8, size: usize, limit: f64) -> usize {
@@ -78,7 +96,7 @@ pub unsafe extern "C" fn find(at: *mut u8, size: usize, limit: f64) -> usize {
     reply(|state| {
         let s = dna::parse(&bytes).map_err(|c| format!("'{c}' is not a DNA letter"))?;
         let placement = state.flanks.as_ref().ok_or("no flank list")?.place(&s);
-        let mut out = format!("{{\"status\":\"{}\",\"pieces\":[", placement.status);
+        let mut out = format!("{{\"status\":\"{}\",\"reversed\":{},\"pieces\":[", placement.status, placement.reversed);
         let turned = dna::reverse_complement(&s);
         if placement.pieces.is_empty() {
             // No boundary found: try the whole sequence, both ways round, against both regions.
@@ -93,14 +111,13 @@ pub unsafe extern "C" fn find(at: *mut u8, size: usize, limit: f64) -> usize {
             let s = if placement.reversed { &turned } else { &s };
             for p in &placement.pieces {
                 let q = &s[p.start..p.end];
-                let side = |edge, bit| match edge {
+                let side = |found, bit| match found {
                     Edge::Closed => 0,
                     Edge::Open => bit,
                     Edge::Missed => bit * OVERRUNS,
                 };
                 let found = find_in(&state.parts, p.region, q, side(p.left, LEFT_OPEN) | side(p.right, RIGHT_OPEN), limit);
-                let name = |edge| match edge { Edge::Closed => "closed", Edge::Open => "open", Edge::Missed => "missed" };
-                write_piece(&mut out, p.region, q, p.start, [name(p.left), name(p.right)], &found);
+                write_piece(&mut out, p.region, q, p.start, [edge(p.left), edge(p.right)], &found);
             }
         }
         out.push_str("]}");

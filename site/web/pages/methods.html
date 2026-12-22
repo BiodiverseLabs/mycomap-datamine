@@ -1,0 +1,35 @@
+title: Methods
+section: methods
+css: plain.css
+js:
+---
+<main class="text"><h1>What counts as evidence</h1>
+<p class="lead">DataMine treats a DNA sequence as real to the degree that it recurs, within studies and above all between them. It keeps every sequence it reads, including those seen once. It does not name fungi: names are a later layer, built on this evidence and kept apart from it.</p>
+<p class="draft"><b>This is a working draft.</b> Rules marked <i>proposed</i> are not settled, and the numbers come from a first pilot of 318 runs from 205 North American studies. The runs were chosen for variety and include many controls, so they are not a random sample.</p>
+<h2>What counts as one sequence</h2>
+<p><b>A sequence is its exact bases, cut at the ITS boundaries. Two sequences one base apart are two sequences.</b> DataMine never merges them, so you can group near matches with whatever threshold suits your question.</p>
+<p>Exact sequences can be compared between studies processed separately, which clusters built inside one study cannot (<a href="https://doi.org/10.1038/ismej.2017.119">Callahan et al. 2017</a>). They are not species. One fungus can carry several ITS versions (<a href="https://doi.org/10.1016/j.isci.2023.107317">Bradshaw et al. 2023</a>), and clusters can recover fungal diversity better than exact variants do (<a href="https://doi.org/10.1111/mec.16460">Tedersoo et al. 2022</a>). So a count of DataMine sequences is not a count of species.</p>
+<ul><li><b>Regions are counted separately.</b> ITS1 and ITS2 have equal standing, and counts are never added across regions.</li>
+<li><b>Boundaries matter.</b> Reads are cut at the same conserved stretches beside ITS1 and ITS2, because a cut one base off would create a new sequence. The cuts have not yet been checked by an outside expert.</li></ul>
+<h2>Replication</h2>
+<p>Real sequences should gather independent detections faster than errors do as data are added. The pilot supports this in general, with one clear exception: errors one base from a very common sequence replicate easily. No number of detections has been set at which a sequence becomes real.</p>
+<p>Repeated reads are the weakest form of replication, because thousands of copies in one run can descend from one molecule. DataMine records several counts and does not combine them into one score (<i>proposed</i>).</p>
+<table class="stack"><thead><tr><th>Count</th><th>What a high value helps rule out</th></tr></thead><tbody><tr><td>Reads in a run</td><td>Random sequencing error</td></tr><tr><td>Samples</td><td>A chance event in one sample</td></tr><tr><td>Studies</td><td>Problems confined to one project</td></tr><tr><td>Laboratories</td><td>Local contamination and habits</td></tr><tr><td>Places and dates</td><td>One source sampled repeatedly</td></tr></tbody></table>
+<p>Mock communities (known mixtures) and negative controls are counted apart and never add support (<i>proposed</i>).</p>
+<h2>Sequences seen once</h2>
+<p><b>A sequence seen once is “not yet replicated”. It is never labeled false, and it is never removed.</b> Later data may replicate it. A rare fungus from one remote valley could stay unreplicated for decades.</p>
+<p>The label stays the same, but the odds change as data accumulate. A sequence that has not recurred across thousands of datasets that could have shown it is almost certainly noise. This preview holds only sequences found in two or more samples, and those of vouchers.</p>
+<h2>Voucher matches</h2>
+<p><b>An exact match to a vouchered specimen raises a sequence's standing at once, even if it was seen only once.</b> The specimen is separate physical evidence that the sequence exists in a fungus. Every sequenced MycoMap specimen counts as vouchered. Specimen matches are reported beside environmental detections and never added to them (<i>proposed</i>).</p>
+<ul><li><b>No match is not evidence against a sequence.</b> The specimens are mostly macrofungi, so many microfungi cannot match.</li><li><b>A match is not an identification.</b> Related species can share an identical ITS2.</li><li><b>Specimen records can be wrong.</b> When one sequence matches specimens under different names, the names are shown and the conflict is left for a taxonomist.</li></ul>
+<h2>Absence</h2>
+<p><b>An absence is a clue, never proof.</b> Most blanks on a map reflect a lack of sampling, not a lack of the fungus. Even heavily sampled areas are probably undersampled for fungi. DataMine shows the sites that were sampled, for one material and one ITS region at a time, and judges an absence by the number of sites, not samples (<i>proposed</i>).</p>
+<p>If a fungus lives at a share <i>p</i> of sites, the chance of catching it at least once in <i>n</i> sites is 1 − (1 − <i>p</i>)<sup><i>n</i></sup>. So 59 sites give a 95% chance of catching a fungus that lives at 1 in 20 of them. This assumes that sites were picked at random and that the fungus is always detected where it lives. Neither is ever fully true, so the real chance is usually lower.</p>
+<h2>Errors that can replicate</h2>
+<table class="stack"><thead><tr><th>Source of error</th><th>Why it can recur</th><th>How DataMine handles it</th></tr></thead><tbody>
+<tr><td>Copying and sequencing errors</td><td>A very common fungus can produce the same mistake in many runs.</td><td>Sequence pages count the samples where a sequence one base away is at least 10 times as common. For replication, the draft rule leaves out runs where it is at least 50 times as common (<i>proposed</i>, not applied in this preview).</td></tr>
+<tr><td>Chimeras, two templates joined during PCR</td><td>The same fungi growing together can produce the same join again.</td><td>Not checked yet. A method is under review. Its verdict would be shown beside the counts, and nothing would be deleted.</td></tr>
+<tr><td>Reads assigned to the wrong sample</td><td>Samples sequenced together can swap reads.</td><td>Studies are counted as well as samples.</td></tr>
+<tr><td>Contamination</td><td>DNA in kits and reagents turns up in unrelated projects (<a href="https://doi.org/10.1186/s12915-014-0087-z">Salter et al. 2014</a>, on bacteria).</td><td>Negative controls that hold a sequence are counted on its page.</td></tr>
+<tr><td>The same data deposited twice</td><td>One sample can look like two studies.</td><td>No check designed yet.</td></tr></tbody></table>
+</main>

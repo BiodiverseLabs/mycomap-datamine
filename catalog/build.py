@@ -233,8 +233,10 @@ def catalog(con, raw, out, calls, world):
         when evidence[1] in ('3', '5') and group_read_call = 'unclear' then 'probably not ITS'
         else 'check each run' end""")
     # Runs to open next in mixed studies: up to 20 per group, then every run where those 20 disagree.
+    # Runs already tried are left out, so that ones with too few reads don't use up a group's 20.
     con.execute(f"""copy (select run from (select run, group_opened_runs opened,
-          row_number() over (partition by study, evidence order by hash(run)) n from runs where status = 'check each run')
+          row_number() over (partition by study, evidence order by hash(run)) n from runs
+          where status = 'check each run' and run not in (select run from calls))
         where opened >= 15 or n <= 20 - coalesce(opened, 0) order by hash(run)) to '{out}/to_sort.csv' (header)""")
     con.execute("""create or replace table samples as
         select coalesce(biosample, study || ':' || sample_name) sample, any_value(study) study, any_value(country) country,
