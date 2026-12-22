@@ -3,7 +3,8 @@
 1. shape():  is one read built like a single ITS copy? No other sequence is needed.
 2. fusions(): in one run, can a sequence be built exactly from the left end of one more abundant sequence and the
    right end of another?
-3. verdict(): over many studies, does the sequence ever turn up without such parents? A chimera cannot.
+3. verdict(): over many studies, how often does the sequence turn up with no possible parents in the run?
+   parents_present() checks that against every sequence in the run, because a rare parent is still a parent.
 """
 import csv
 from collections import namedtuple
@@ -16,7 +17,7 @@ BEFORE = {"ssu_end", "s58_end"}
 SAME_PLACE = 30            # two hits of one boundary closer than this are one boundary
 SKEW = 2.0                 # a parent has at least this many times the copies of the suspect
 MARGIN = 3                 # differences from the nearer parent below which a fusion looks like an error or a variant
-MIN_STUDIES = 2            # studies needed before other studies can count for or against
+MIN_STUDIES = 2            # studies without parents needed to outweigh a fusion
 
 Fusion = namedtuple("Fusion", "left right join_from join_to margin")
 
@@ -137,24 +138,37 @@ def fusions(sequences, copies, skew=SKEW):
     return out
 
 
+def parents_present(sequence, others, near=2):
+    """Could any two sequences in this run, however rare, be its parents? Give every sequence, one-time ones too.
+
+    Sequences within `near` edits of it are skipped: they are its own errors and variants, not parents.
+    """
+    q = np.frombuffer(sequence.encode(), np.uint8)
+    others = [o for o in others if abs(len(o) - len(sequence)) > near
+              or edit_distance(q, np.frombuffer(o.encode(), np.uint8)) > near]
+    if len(others) < 2:
+        return False
+    bases, ends = pack(others)
+    left, right, a, b = longest_ends(q, bases, ends, np.ones(len(others)), 1.0, -1)
+    return a != b and left + right >= len(sequence)
+
+
 # ---------------------------------------------------------------- 3. many studies
 
-def verdict(margins, voucher_specimens=0):
-    """Weigh one sequence over studies.
+def verdict(margins, without_parents=0, voucher_specimens=0):
+    """Weigh one sequence over studies. The labels are provisional and the counts behind them must be kept.
 
-    margins: for each study holding it, the fusion margin there, or 0 if no parents explain it in that study.
+    margins: the largest fusion margin in each study where parents explain it.
+    without_parents: studies where parents_present() is False. Studies with parents present but not abundant enough
+        belong in neither number.
     voucher_specimens: specimens with exactly these bases, not counting reads listed as chimeric.
     """
     if voucher_specimens >= 2:
-        return "real: specimens"
-    strong = [m >= MARGIN for m in margins]
-    if not any(strong):
-        return "too close to call" if any(margins) else "no evidence"
-    if len(margins) >= MIN_STUDIES and not all(margins):
-        return "cleared: seen without parents"
-    return "suspected"
-
-
-def studies_without_parents(margins):
-    """The support to show beside the raw count: studies where nothing explains the sequence away."""
-    return sum(m == 0 for m in margins)
+        return "matches specimens"
+    if not margins:
+        return "no evidence"
+    if max(margins) < MARGIN:
+        return "too close to call"
+    if without_parents >= MIN_STUDIES:
+        return "seen without parents"
+    return "disputed" if without_parents else "suspected"

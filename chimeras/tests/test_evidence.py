@@ -61,12 +61,17 @@ def test_shape():
     assert e.shape(dna(200), flanks) == "no boundary"
 
 
+def test_rare_parent_still_counts():
+    assert e.parents_present(FUSED, [A, B])
+    assert not e.parents_present(FUSED, [A, dna(300)])
+    own_error = FUSED[:-1] + ("A" if FUSED[-1] != "A" else "C")
+    assert not e.parents_present(FUSED, [own_error, A])
+
+
 def test_verdict():
+    assert e.verdict([]) == "no evidence"
     assert e.verdict([9]) == "suspected"
-    assert e.verdict([9, 7, 5]) == "suspected"
-    assert e.verdict([9, 0]) == "cleared: seen without parents"
-    assert e.verdict([9, 2]) == "suspected"
-    assert e.verdict([1, 0]) == "too close to call"
-    assert e.verdict([0, 0]) == "no evidence"
-    assert e.verdict([9], voucher_specimens=2) == "real: specimens"
-    assert e.studies_without_parents([9, 0, 0]) == 2
+    assert e.verdict([9, 7], without_parents=1) == "disputed"
+    assert e.verdict([9], without_parents=2) == "seen without parents"
+    assert e.verdict([1, 2], without_parents=1) == "too close to call"
+    assert e.verdict([9], voucher_specimens=2) == "matches specimens"
