@@ -14,7 +14,7 @@ data. It starts as a preview that needs a MycoMap account to open.
 
 ```bash
 (cd search && cargo build --release)
-python site/edition/build.py --help          # what goes into an edition
+python site/edition/build.py --help          # what goes into an edition; use seed/ for --papers
 cd site/server
 cargo run --release -- check EDITION
 DATAMINE_ACCESS=open cargo run --release -- serve EDITION ../web   # http://127.0.0.1:5200

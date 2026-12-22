@@ -20,6 +20,7 @@ Needs `cargo build --release` in search/ first. OUT gets:
 No voucher coordinates are copied: the pages need only the state or country.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
