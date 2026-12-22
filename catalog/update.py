@@ -1,0 +1,381 @@
+"""Bring the catalog up to date: find new, changed and withdrawn runs and say what changed.
+
+    python update.py --state state --work work --date 2026-12-29
+
+STATE is what one update hands to the next: ENA records (raw/ena), calls.csv, the last catalog tables
+and withdrawn.parquet. Without earlier ENA records, everything is downloaded once.
+WORK can be deleted afterwards. Nothing in STATE is replaced until the whole update has succeeded.
+
+NCBI publishes its run metadata only as one full copy, so each file is downloaded, reduced to the rows
+build.py can use, and deleted. ENA is asked only for records that changed since the last update.
+"""
+import argparse
+import csv
+import datetime as dt
+import gzip
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import duckdb
+
+import rules
+
+HERE = Path(__file__).resolve().parent
+BUCKET = "https://sra-pub-metadata-us-east-1.s3.amazonaws.com"
+ENA = "https://www.ebi.ac.uk/ena/portal/api/search"
+SARS2 = "Severe acute respiratory syndrome coronavirus 2"
+OVERLAP_DAYS = 7       # ENA is asked again for the days before the last update,
+LATE_DAYS = 60         # and for everything released this recently, because it copies NCBI's records with a delay
+ROUNDS = 8             # most times to open runs of mixed groups and rebuild
+RETRY_DAYS = 60        # a new run whose reads could not be opened is tried again for this long
+MAX_WITHDRAWN = 0.02   # more than this share gone at once means a broken download, not withdrawals
+TABLES = ("runs", "samples", "studies", "unscreened")
+# Record fields worth reporting. Sizes and links are left out: archives recompute them.
+FIELDS = ("study", "bioproject", "biosample", "organism", "country", "state", "lat", "lon", "collection_date",
+          "isolation_source", "host", "env_broad", "env_local", "env_medium", "its_region", "its_target", "evidence",
+          "library_name", "sample_name", "experiment_title", "protocol", "target_gene", "status")
+
+
+def curl(*args, tries=5):
+    for n in range(tries):
+        r = subprocess.run(["curl", "-sSf", *map(str, args)], capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout
+        time.sleep(10 * (n + 1))
+    raise RuntimeError(f"download failed: {r.stderr.strip()[:300]}")
+
+
+# ---------------------------------------------------------------- NCBI
+
+def ncbi_keys():
+    listing = curl(f"{BUCKET}/?list-type=2&prefix=sra/metadata/&max-keys=1000")
+    if "<IsTruncated>true" in listing:
+        raise RuntimeError("NCBI's file listing no longer fits on one page")
+    keys = sorted(k for k in re.findall(r"<Key>([^<]+)</Key>", listing) if not k.endswith("/"))
+    if not keys:
+        raise RuntimeError("NCBI's bulk metadata folder is empty")
+    return keys
+
+
+def reduce_file(key, raw, work, previous):
+    """Download one bulk file, keep the rows build.py can use, and note which known runs are still public."""
+    name = key.rsplit("/", 1)[-1]
+    kept, seen, full = raw / "ncbi" / name, work / "seen" / f"{name}.parquet", work / f"{name}.full"
+    if kept.exists() and seen.exists():
+        return name
+    curl("-o", full, f"{BUCKET}/{key}")
+    con = duckdb.connect()
+    con.execute("set threads=1")
+    rules.register(con)
+    if previous:
+        known = f"select f.acc, f.consent from read_parquet('{full}') f semi join read_parquet('{previous}') p on p.run = f.acc"
+    else:
+        known = "select '' acc, '' consent where false"
+    con.execute(f"copy ({known}) to '{seen}' (format parquet)")
+    # At least the runs load() in build.py takes, for every country. Small environmental runs are kept whatever
+    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq.
+    part = kept.with_name(f".part.{name}")
+    con.execute(f"""copy (select * exclude (jattr) from read_parquet('{full}')
+        where consent = 'public' and organism is distinct from '{SARS2}'
+          and (assay_type in ('AMPLICON', 'OTHER', 'POOLCLONE')
+               or (mbases <= 500 and organism ilike '%metagenom%')
+               or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))))
+        to '{part}' (format parquet, compression zstd)""")
+    part.rename(kept)
+    full.unlink()
+    return name
+
+
+def fetch_ncbi(raw, work, previous, jobs):
+    keys = ncbi_keys()
+    (raw / "ncbi").mkdir(parents=True, exist_ok=True)
+    (work / "seen").mkdir(exist_ok=True)
+    names = {k.rsplit("/", 1)[-1] for k in keys}
+    for old in (raw / "ncbi").iterdir():  # left by an interrupted update from an earlier copy
+        if old.name not in names:
+            old.unlink()
+    with ProcessPoolExecutor(jobs) as pool:
+        list(pool.map(reduce_file, keys, *([x] * len(keys) for x in (raw, work, previous))))
+    if ncbi_keys() != keys:
+        raise RuntimeError("NCBI replaced its files during the download; run the update again")
+
+
+# ---------------------------------------------------------------- ENA
+
+def fetch_script_fields():
+    """The fields fetch.sh asks ENA for, so that both always ask for the same ones."""
+    text = (HERE / "fetch.sh").read_text()
+    runs = re.search(r"^\s+(run_accession,\S+)$", text, re.M).group(1)
+    studies = re.search(r"^\s+(study_accession,\S+)$", text, re.M).group(1)
+    return runs, studies
+
+
+def ena(result, query, fields, path):
+    curl("-m", 1500, "--compressed", ENA, "-d", f"result={result}", "--data-urlencode", f"query={query}",
+         "-d", f"fields={fields}", "-d", "format=tsv", "-d", "limit=0", "-o", path)
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        if fields.split(",")[0] not in fh.readline().split("\t")[0]:
+            raise RuntimeError(f"ENA did not answer with a table for: {query}")
+
+
+def replace_records(folder, new, name):
+    """Put the records in `new` into `folder` as NAME.tsv.gz and drop older copies of them from the other files."""
+    with open(new, "rb") as fh:
+        header = fh.readline()
+        fresh = {line.split(b"\t", 1)[0].strip() for line in fh}
+    if not fresh:
+        return 0
+    for old in sorted(folder.glob("*.tsv.gz")):
+        with gzip.open(old, "rb") as fh:
+            if fh.readline() != header:
+                raise RuntimeError(f"{old.name} has other columns than ENA's answer; start again without raw/ena")
+            lines = fh.readlines()
+        keep = [x for x in lines if x.split(b"\t", 1)[0].strip() not in fresh]
+        if len(keep) < len(lines):
+            write_gz(old, [header, *keep])
+    with open(new, "rb") as fh:
+        write_gz(folder / f"{name}.tsv.gz", fh)
+    return len(fresh)
+
+
+def write_gz(path, lines):
+    part = path.with_suffix(".part")
+    with gzip.open(part, "wb", compresslevel=5) as out:
+        out.writelines(lines)
+    part.rename(path)
+
+
+def fetch_ena(raw, work, since, today):
+    """Changed records since the last update, or everything when there is no earlier copy."""
+    run_fields, study_fields = fetch_script_fields()
+    if since is None:
+        subprocess.run(["bash", HERE / "fetch.sh", raw], check=True, env={**os.environ, "SKIP_NCBI": "1"})
+        return {"ena_runs_changed": None, "ena_studies_changed": None}
+    recent = f"(last_updated>={since - dt.timedelta(OVERLAP_DAYS)} OR first_public>={since - dt.timedelta(LATE_DAYS)})"
+    ena("read_run", f'library_strategy="AMPLICON" AND NOT tax_id=2697049 AND {recent}', run_fields, work / "ena_runs.tsv")
+    ena("study", recent[1:-1], study_fields, work / "ena_studies.tsv")
+    ena("read_run", 'library_strategy="AMPLICON" AND tax_tree(4751)', "run_accession,scientific_name", work / "fungal_taxa.tsv")
+    shutil.move(work / "fungal_taxa.tsv", raw / "ena/fungal_taxa.tsv")
+    return {"ena_runs_changed": replace_records(raw / "ena/amplicon", work / "ena_runs.tsv", f"update-{today}"),
+            "ena_studies_changed": replace_records(raw / "ena/studies", work / "ena_studies.tsv", f"update-{today}")}
+
+
+# ---------------------------------------------------------------- opening reads
+
+def drop_retries(calls, runs, today):
+    """Forget failed attempts on recent runs: reads can reach the public bucket after the metadata does."""
+    if not calls.exists() or not runs.exists():
+        return
+    recent = {r for (r,) in duckdb.execute("select run from read_parquet(?) where released >= ?",
+                                           [str(runs), today - dt.timedelta(days=RETRY_DAYS)]).fetchall()}
+    with calls.open(newline="") as fh:
+        reader = csv.DictReader(fh)
+        rows, names = list(reader), reader.fieldnames
+    keep = [r for r in rows if r["status"] in ("ok", "bad accession") or r["run"] not in recent]
+    with calls.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, names)
+        w.writeheader()
+        w.writerows(keep)
+
+
+def newest_first(todo, runs, calls, limit, target):
+    """Write to `target` up to `limit` runs of a list that are not opened yet, newest first. Returns how many, and how many are left."""
+    done = {r["run"] for r in csv.DictReader(calls.open())} if calls.exists() else set()
+    order = dict(duckdb.execute("select run, released from read_parquet(?)", [str(runs)]).fetchall())
+    wanted = [r["run"] for r in csv.DictReader(todo.open()) if r["run"] not in done]
+    wanted.sort(key=lambda r: order.get(r) or dt.date.max, reverse=True)
+    with target.open("w", newline="") as fh:
+        csv.writer(fh).writerows([["run"], *([r] for r in wanted[:limit])])
+    return len(wanted[:limit]), max(len(wanted) - limit, 0)
+
+
+# ---------------------------------------------------------------- what changed
+
+def compare(con, old, new, seen, today):
+    """Tables `added`, `gone` and `changed` between two runs.parquet files."""
+    con.execute(f"create or replace view o as from read_parquet('{old}')")
+    con.execute(f"create or replace view n as from read_parquet('{new}')")
+    con.execute("create or replace table added as select n.* from n anti join o using (run)")
+    con.execute(f"""create or replace table gone as
+        select o.run, o.study, o.bioproject, o.biosample, o.status, o.released, date '{today}' noticed,
+          case when s.acc is null then 'withdrawn' when s.consent <> 'public' then 'no longer public'
+               else 'record changed, no longer matches' end reason
+        from o anti join n using (run) left join (select acc, any_value(consent) consent
+          from read_parquet('{seen}/*.parquet') group by 1) s on s.acc = o.run""")
+    have = [set(r[0] for r in con.execute(f"describe {t}").fetchall()) for t in ("o", "n")]
+    fields = [f for f in FIELDS if f in have[0] and f in have[1]]
+    con.execute("create or replace table changed as " + " union all ".join(
+        f"""select run, n.study study, '{f}' field, o."{f}"::varchar old, n."{f}"::varchar new
+            from o join n using (run) where o."{f}" is distinct from n."{f}" """ for f in fields))
+
+
+def check(con, old_count):
+    withdrawn = con.execute("select count(*) from gone where reason <> 'record changed, no longer matches'").fetchone()[0]
+    if old_count and withdrawn > max(50, MAX_WITHDRAWN * old_count):
+        raise RuntimeError(f"{withdrawn} of {old_count} runs look withdrawn, which is too many to believe. Nothing was replaced.")
+
+
+def report(con, new, today, since, facts):
+    one = lambda q: con.execute(q).fetchone()[0]
+    con.execute(f"create or replace view st as from read_parquet('{new}/studies.parquet')")
+    # Only runs that need the archive's record to have changed; a new status usually comes from opening reads.
+    r = {
+        "date": str(today), "since": str(since) if since else None, **facts,
+        "runs": one("select count(*) from n"), "ready_runs": one("select count(*) from n where status = 'ready'"),
+        "ready_studies": one("select count(distinct study) from n where status = 'ready'"),
+        "added_runs": one("select count(*) from added"),
+        "added_ready_runs": one("select count(*) from added where status = 'ready'"),
+        "new_studies": one("select count(*) from (select distinct study from added) anti join o using (study)"),
+        "new_ready_studies": one("""select count(*) from (select distinct study from added where status = 'ready')
+            anti join o using (study)"""),
+        "newly_ready_runs": one("select count(*) from changed where field = 'status' and new = 'ready'"),
+        "changed_runs": one("select count(distinct run) from changed where field <> 'status'"),
+        "changed_fields": dict(con.execute("select field, count(*) from changed group by 1 order by 2 desc").fetchall()),
+        "gone": dict(con.execute("select reason, count(*) from gone group by 1 order by 1").fetchall()),
+    }
+    studies = con.execute("""select a.study, st.title, count(*) filter (a.status = 'ready') ready, count(*) runs,
+          list_sort(list(distinct a.country)) countries
+        from added a left join st using (study) where a.study not in (select study from o where study is not null)
+        group by 1, 2 order by ready desc, runs desc""").fetchall()
+    gone = con.execute("select study, reason, count(*) c from gone group by all order by c desc").fetchall()
+    clean = lambda s: re.sub(r"[\s|]+", " ", s or "no title").strip()[:160]
+    lines = [f"# Catalog update, {today}", "",
+             f"Compared with the catalog of {since}." if since else "First catalog; nothing to compare with.", "",
+             f"- Ready: {r['ready_runs']:,} runs in {r['ready_studies']:,} studies",
+             f"- Added: {r['added_runs']:,} runs, {r['added_ready_runs']:,} of them ready; {r['new_studies']:,} new studies",
+             f"- Became ready after opening reads or a changed record: {r['newly_ready_runs']:,} runs",
+             f"- Records changed: {r['changed_runs']:,} runs",
+             f"- Left the catalog: {sum(r['gone'].values()):,} runs"
+             + (f" ({', '.join(f'{n:,} {k}' for k, n in r['gone'].items())})" if r["gone"] else ""),
+             f"- Runs opened: {facts['opened']:,}; still waiting to be opened: {facts['waiting']:,}"]
+    if studies and since:
+        lines += ["", "## New studies", "", "| Study | Title | Ready runs | Runs | Countries |", "| --- | --- | --- | --- | --- |"]
+        lines += [f"| [{s}](https://www.ncbi.nlm.nih.gov/sra/?term={s}) | {clean(t)} | {a:,} | {b:,} | {', '.join(c)} |"
+                  for s, t, a, b, c in studies[:200]]
+        if len(studies) > 200:
+            lines += ["", f"{len(studies) - 200} more are in added_runs.parquet."]
+    if gone:
+        lines += ["", "## Left the catalog", "", "| Study | Why | Runs |", "| --- | --- | --- |"]
+        lines += [f"| {s} | {why} | {c:,} |" for s, why, c in gone[:100]]
+    if r["changed_fields"]:
+        lines += ["", "## Changed fields", "", "| Field | Runs |", "| --- | --- |"]
+        lines += [f"| {f} | {c:,} |" for f, c in r["changed_fields"].items()]
+    return r, "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------- the update
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--state", type=Path, default=Path("state"))
+    p.add_argument("--work", type=Path, default=Path("work"))
+    p.add_argument("--date", type=dt.date.fromisoformat, default=dt.date.today())
+    p.add_argument("--jobs", type=int, default=4, help="bulk files to reduce at a time; each needs about 1 GB of disk and memory")
+    p.add_argument("--open-jobs", type=int, default=40)
+    p.add_argument("--max-open", type=int, default=5000, help="most runs to open one by one in one update")
+    p.add_argument("--fastq-dump", default="fastq-dump")
+    p.add_argument("--build-args", default="", help="more options for build.py")
+    a = p.parse_args()
+    state, work, out = a.state.resolve(), a.work.resolve(), a.work.resolve() / "out"
+    state.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    clock = time.time()
+
+    def say(what):
+        print(f"[{(time.time() - clock) / 60:.1f} min] {what}", flush=True)
+
+    info = json.loads((state / "update.json").read_text()) if (state / "update.json").exists() else {}
+    since = dt.date.fromisoformat(info["date"]) if "date" in info else None
+    previous = state / "runs.parquet"
+    ena_date = state / "raw/ena/date.txt"
+    ena_since = dt.date.fromisoformat(ena_date.read_text().strip()) if ena_date.exists() else None
+
+    # Work on copies, so that a failed update leaves STATE as it was.
+    raw = work / "raw"
+    raw.mkdir(exist_ok=True)
+    if ena_since and not (raw / "ena").exists():
+        shutil.copytree(state / "raw", raw, dirs_exist_ok=True)
+    calls = work / "calls.csv"
+    if (state / "calls.csv").exists() and not calls.exists():
+        shutil.copy(state / "calls.csv", calls)
+    drop_retries(calls, previous, a.date)
+
+    facts = fetch_ena(raw, work, ena_since, a.date)
+    (raw / "ena/date.txt").write_text(f"{a.date}\n")
+    say("ENA records are up to date")
+    fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
+    say("NCBI's bulk files are reduced")
+
+    def build(step):
+        subprocess.run([sys.executable, HERE / "build.py", "--raw", raw, "--out", out, "--db", work / "catalog.duckdb",
+                        "--calls", calls, "--from-step", step, *a.build_args.split()], check=True)
+
+    def open_reads(todo, limit):
+        n, _ = newest_first(out / todo, out / "runs.parquet", calls, limit, work / "next.csv")
+        if n:
+            subprocess.run([sys.executable, HERE / "screen.py", work / "next.csv", calls, "--fastq-dump", a.fastq_dump,
+                            "--jobs", str(a.open_jobs)], check=True)
+        return n
+
+    build("load")
+    shutil.rmtree(raw / "ncbi")  # now in the database; frees about 3 GB
+    say("built from labels")
+    first = open_reads("to_open.csv", 10**9)
+    say(f"opened {first} runs in new groups")
+    if first:
+        build("catalog")
+    # Opening some runs of a mixed group can settle it or show that more must be opened, so build.py
+    # lists what to open next each time. Stop when it lists nothing new or the week's limit is reached.
+    second = 0
+    for _ in range(ROUNDS):
+        n = open_reads("to_sort.csv", a.max_open - second)
+        if not n:
+            break
+        second += n
+        say(f"opened {second} runs of mixed groups")
+        build("catalog")
+    waiting = newest_first(out / "to_sort.csv", out / "runs.parquet", calls, 0, work / "next.csv")[1]
+    facts.update(opened=first + second, waiting=waiting)
+
+    con = duckdb.connect()
+    old = previous if previous.exists() else work / "nothing.parquet"
+    if not previous.exists():
+        con.execute(f"copy (select * from read_parquet('{out}/runs.parquet') limit 0) to '{old}'")
+    compare(con, old, out / "runs.parquet", work / "seen", a.date)
+    check(con, con.execute("select count(*) from o").fetchone()[0])
+    summary, text = report(con, out, a.date, since, facts)
+
+    changes = work / "changes"
+    changes.mkdir(exist_ok=True)
+    con.execute(f"copy (select * from changed order by study, run, field) to '{changes}/changed_fields.parquet' (compression zstd)")
+    con.execute(f"copy (select * from added order by study, run) to '{changes}/added_runs.parquet' (compression zstd)")
+    # Withdrawn runs stay listed, with the date we noticed. A run that comes back is taken off the list.
+    earlier = state / "withdrawn.parquet"
+    if earlier.exists():
+        con.execute(f"insert into gone select w.* from read_parquet('{earlier}') w anti join n using (run) anti join gone using (run)")
+    con.execute(f"copy (select * from gone order by noticed, run) to '{work}/withdrawn.parquet' (compression zstd)")
+    (changes / "changes.md").write_text(text)
+    (changes / "update.json").write_text(json.dumps(summary, indent=1))
+
+    shutil.rmtree(state / "raw", ignore_errors=True)
+    shutil.copytree(raw / "ena", state / "raw/ena")
+    shutil.copytree(raw / "geo", state / "raw/geo")
+    for t in TABLES:
+        shutil.copy(out / f"{t}.parquet", state)
+    shutil.copy(calls, state)
+    shutil.copy(work / "withdrawn.parquet", state)
+    for f in changes.iterdir():
+        shutil.copy(f, state)
+    say("done")
+    print(text)
+
+
+if __name__ == "__main__":
+    main()

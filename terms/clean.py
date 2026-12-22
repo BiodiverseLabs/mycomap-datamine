@@ -27,7 +27,7 @@ GF_MATERIAL = {"soil": "soil", "topsoil": "soil", "root": "root", "air": "air", 
 GF_HABITAT = {"forest": "forest", "cropland": "farmland", "grassland": "grassland", "desert": "desert", "shrubland": "shrubland", "tundra": "tundra or alpine", "woodland": "woodland or savanna",
               "wetland": "wetland", "mangrove": "wetland"}                # 'aquatic' and 'anthropogenic' cover several of our terms
 GF_CREDIT = "GlobalFungi Release 6"
-TERMS_VERSION = "2026-12-22.1"                                             # change whenever a rule or term changes
+TERMS_VERSION = "2026-12-22.2"                                             # change whenever a rule or term changes
 
 
 def load(con, catalog, raw):
@@ -296,7 +296,7 @@ def run_roles(con, out, words):
     for run, sample, *names in con.execute("select run, coalesce(biosample, run), library_name, sample_name, experiment_title from runs").fetchall():
         role = field = text = None
         for field, text in zip(("library_name", "sample_name", "experiment_title"), names):
-            role = classify.role(words(text), title=field == "experiment_title") if text else None
+            role = (classify.role(words(text), title=True) if field == "experiment_title" else classify.role_in_name(text)) if text else None
             if role:
                 break
         by_sample[sample].append((role, field, text))
