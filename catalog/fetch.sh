@@ -1,13 +1,14 @@
 #!/bin/bash
 # Download every input for build.py into RAW (default ./raw). About 15 GB; no account needed.
 # Finished pieces are skipped, so it can be re-run after an interruption.
+# SKIP_NCBI=1 leaves out NCBI's bulk files, which update.py fetches and reduces by itself.
 set -euo pipefail
 RAW=${1:-raw}
 mkdir -p "$RAW"/{ncbi,geo} "$RAW"/ena/{amplicon,studies}
 BUCKET=https://sra-pub-metadata-us-east-1.s3.amazonaws.com
 export ENA=https://www.ebi.ac.uk/ena/portal/api/search RAW BUCKET
 
-curl -sSf "$BUCKET/?list-type=2&prefix=sra/metadata/&max-keys=1000" | grep -o '<Key>[^<]*' | sed 's/<Key>//' |
+[ -n "${SKIP_NCBI:-}" ] || curl -sSf "$BUCKET/?list-type=2&prefix=sra/metadata/&max-keys=1000" | grep -o '<Key>[^<]*' | sed 's/<Key>//' |
   xargs -P 8 -I{} sh -c '[ -s "$RAW/ncbi/$(basename "$1")" ] ||
     { curl -sSf --retry 5 -o "$RAW/ncbi/.part.$(basename "$1")" "$BUCKET/$1" &&
       mv "$RAW/ncbi/.part.$(basename "$1")" "$RAW/ncbi/$(basename "$1")"; }' _ {}

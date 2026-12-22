@@ -4,3 +4,4 @@ pyarrow
 pyogrio
 shapely
 pytest
+pyogrio
