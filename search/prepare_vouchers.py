@@ -1,10 +1,12 @@
 """Turn the MycoMap voucher and type files into ITS1 and ITS2 search segments, with a table of which record has which.
 
-    python prepare_vouchers.py VOUCHERS_DIR FLANKS OUT_DIR
+    python prepare_vouchers.py VOUCHERS_DIR FLANKS OUT_DIR [LEAVE_OUT]
 
 Writes ITS1.seg, ITS2.seg and links.parquet (region, number, open_ends, cut, record). `number` is the sequence's place in the
 segment. `cut` says how the boundary was found: flanks (the list that also cuts the reads) or motifs (the voucher file's
 own, less exact cut, used where the list finds nothing; both ends then count as open).
+
+LEAVE_OUT is a file with one record ID a line, such as reads suspected of being chimeras or of sitting on the wrong specimen.
 """
 import os
 import subprocess
@@ -31,7 +33,7 @@ def cut(rows, flanks, out):
     return [f"{out}.{i:02}" for i in range(parts)]
 
 
-def main(vouchers, flanks, out):
+def main(vouchers, flanks, out, leave_out=None):
     work = os.path.join(out, "work")
     os.makedirs(work, exist_ok=True)
     con = duckdb.connect()
@@ -41,6 +43,12 @@ def main(vouchers, flanks, out):
         union all
         select accession, sequence, start_58S, end_58S, ssu_end, lsu_start, its1, its2
           from '{vouchers}/type_sequences.parquet' where length(sequence) < 10000""")
+    if leave_out:
+        listed = [(line.strip(),) for line in open(leave_out) if line.strip()]
+        con.execute("create table leave_out (record varchar)")
+        con.executemany("insert into leave_out values (?)", listed)
+        gone = con.execute("delete from records where record in (select record from leave_out)").fetchone()[0]
+        print(f"{gone:,} of {len(listed):,} listed records left out")
     raw = os.path.join(work, "raw.tsv")
     con.execute(f"copy (select record, sequence from records) to '{raw}' (header false, delimiter '\t', quote '')")
     names = "{'record': 'varchar', 'status': 'varchar', 'region': 'varchar', 'left_edge': 'varchar', 'right_edge': 'varchar', 'bases': 'varchar'}"
@@ -70,6 +78,6 @@ def main(vouchers, flanks, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     main(*sys.argv[1:])

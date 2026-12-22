@@ -1,10 +1,12 @@
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from classify import controlled, habitat, material, one_material, role, tidy, when
+import place
+from classify import controlled, habitat, material, one_material, role, role_in_name, tidy, when
 from hosts import candidates, describe
 from vocab import HABITAT_RULES, HABITATS, MATERIAL_RULES, MATERIALS
 
@@ -34,6 +36,14 @@ def test_habitat(text, term):
 ])
 def test_role(text, term):
     assert role(tidy(text)) == term
+
+
+@pytest.mark.parametrize("name, term", [
+    ("TTPositivecontrol2", "mock"), ("TTNegativeControl1", "negative"), ("MKCBLANK07.2_ITS", "negative"), ("Extractblanktip1.redo", "negative"), ("10_8NTC", "negative"),
+    ("NTCP5", None), ("BeanSeedVariability_PlantC", None), ("Misc_pret_ITS_17_neg3", None), ("Blanket_flower_2", None), ("Mock_inoculated_3", None), ("Control_4", None),
+])
+def test_role_in_joined_names(name, term):
+    assert role_in_name(name) == term
 
 
 def test_a_bare_mock_in_a_title_may_be_a_treatment():
@@ -82,3 +92,14 @@ def test_describe():
 
 def test_every_rule_leads_to_a_listed_term():
     assert {t for t, _ in MATERIAL_RULES} <= MATERIALS.keys() and {t for t, _ in HABITAT_RULES} <= HABITATS.keys()
+
+
+def test_no_ecoregion_where_coordinates_are_in_doubt(monkeypatch):
+    monkeypatch.setattr(place, "ecoregions", lambda zipped, lats, lons: [("Some forests", "Some biome")] * len(lats))
+    rows = pd.DataFrame({"sample": ["a", "b", "c"], "lat_archive": [44.1, 45.2, None], "lon_archive": [-90.1, -91.2, None],
+                         "location_flag": [None, "coordinates at sea", None], "state": ["Wisconsin"] * 3,
+                         "country": ["USA"] * 3, "habitat": ["forest"] * 3})
+    res = place.add_places(rows, None)
+    assert list(res.location_quality) == ["submitter's coordinates", "coordinates in doubt", "state only"]
+    assert res.ecoregion.notna().tolist() == [True, False, False]
+    assert res.biome.notna().tolist() == [True, False, False]

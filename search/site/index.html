@@ -63,7 +63,7 @@ footer{background:linear-gradient(#8a5c3a,var(--brown));border-top:4px solid var
 const $ = id => document.getElementById(id), F = n => Number(n).toLocaleString('en-US');
 const E = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const many = (n, one, more = one + 's') => `${F(n)} ${n === 1 ? one : more}`;
-const VALIDATED = 1, TYPE = 2, FUNGARIUM = 4, HAS = { ITS1: 8, ITS2: 16 }, LONGEST_LIST = 100, SHORTEST = 50;
+const VALIDATED = 1, TYPE = 2, FUNGARIUM = 4, HAS = { ITS1: 8, ITS2: 16 }, LOST = ['unplaced', 'conflict', 'joined'], LONGEST_LIST = 100, SHORTEST = 50;
 const COLLECTIONS = [['ITS1', 1], ['ITS2', 2]].map(([name, region]) => ({ region, set: 0, path: `data/${name}-sequences.json` }));
 let names, places, about, job = 0, results = [], shown = 0, region = '', cut = null, page = 25;
 
@@ -176,12 +176,12 @@ function draw() {
   const bins = Array.from({ length: widest + 1 }, () => 0);
   p.hits.forEach(h => bins[h.edits]++);
   const tallest = Math.max(1, ...bins);
-  const inside = p.hits.filter(h => h.edits <= upTo).sort((a, b) => a.edits - b.edits || a.unsure - b.unsure || b.records.length - a.records.length);
+  const inside = p.hits.filter(h => h.edits <= upTo).sort((a, b) => a.edits - b.edits || a.unsure - b.unsure || (b.span >= p.bases.length) - (a.span >= p.bases.length) || b.records.length - a.records.length);
   const records = inside.flatMap(h => h.records), species = bySpecimen(records.filter(x => x.name), 'name');
-  const lost = ['unplaced', 'conflict', 'joined'].includes(r.status);
+  const lost = LOST.includes(r.status);
   $('out').innerHTML = `<div class="head"><h2>${E(one.name)}</h2>${picker}
 <div class="tabs">${r.pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region}: ${many(x.total, 'match', 'matches')}</button>`).join('')}</div></div>
-${lost ? `<p class="warn">${r.status === 'joined' ? 'This looks like two ITS copies joined together' : 'The ITS boundaries were not recognised in this sequence'}, so all ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>` : `<p class="note">Found in it: ${r.pieces.map(x => `${x.region}, ${many(x.bases.length, 'base')}, ${ends(x)}`).join('. ')}. The two are searched separately.</p>`}
+${lost ? `<p class="note">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>` : `<p class="note">Found in it: ${r.pieces.map(x => `${x.region}, ${many(x.bases.length, 'base')}, ${ends(x)}`).join('. ')}. The two are searched separately.</p>`}
 ${p.total ? `<div class="chart" role="group" aria-label="Matching sequences by number of differences">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'difference')}. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 100 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <p class="axis">Bases that differ from your ${p.region}. Choose a number to set your own cutoff.</p>
@@ -202,7 +202,7 @@ function changes(h) {
 function other(h, p, r) {
   const twin = r.pieces.find(x => x !== p), name = p.region === 'ITS1' ? 'ITS2' : 'ITS1';
   const have = h.records.filter(x => x.marks & HAS[name]);
-  if (!twin || !h.records.length) return '';
+  if (!twin || !h.records.length || LOST.includes(r.status)) return ''; // without boundaries, the query's other spacer is unknown
   if (!have.length) return `No ${name} on record`;
   const near = have.map(x => twin.at.get(x.record)).filter(x => x !== undefined);
   return near.length ? `${name}: ${Math.min(...near) ? `${Math.min(...near)}${Math.max(...near) > Math.min(...near) ? ` to ${Math.max(...near)}` : ''} apart` : Math.max(...near) ? `0 to ${Math.max(...near)} apart` : 'identical'}${near.length < have.length ? `<small>${many(have.length - near.length, 'record')} further</small>` : ''}` : `${name}: further than your limit`;
@@ -210,7 +210,7 @@ function other(h, p, r) {
 
 function row(h, i, p, r) {
   const labels = bySpecimen(h.records, 'name'), where = bySpecimen(h.records.filter(x => x.place), 'place'), type = h.records.some(x => x.marks & TYPE);
-  return `<li><div class="m"><div class="d">${h.edits || h.unsure ? `${h.edits} apart` : 'Identical'}<small>${changes(h)}</small>${h.open || h.span < p.bases.length * .95 ? `<small>over ${h.span} bases</small>` : ''}</div>
+  return `<li><div class="m"><div class="d">${h.edits || h.unsure ? `${h.edits} apart` : 'Identical'}<small>${changes(h)}</small>${h.span < p.bases.length || (!h.edits && h.bases !== p.bases && !h.unsure) ? `<small>over ${h.span} bases</small>` : ''}</div>
 <div class="n">${labels.slice(0, 3).map(([n, c]) => `${styled(n)}${labels.length > 1 ? ` (${F(c)})` : ''}`).join(', ')}${labels.length > 3 ? ` and ${many(labels.length - 3, 'other name')}` : ''}${type ? '<span class="tag">Type</span>' : ''}<br><span class="id" title="${E(h.id)}">${short(h.id)}</span></div>
 <div class="w">${many(specimens(h.records), 'specimen')}<small>${where.slice(0, 3).map(x => E(x[0])).join('; ')}${where.length > 3 ? ` and ${where.length - 3} more places` : ''}</small></div>
 <div class="o">${other(h, p, r)}</div>
@@ -271,7 +271,7 @@ if (EXAMPLES.length) $('bases').value = EXAMPLES[0].fasta;
 function describe([its1, its2]) {
   $('about').innerHTML = [
     ['MycoMap vouchers and types', `${F(about.records)} records hold ${F(its1)} distinct ITS1 and ${F(its2)} distinct ITS2 sequences. ITS1 and ITS2 count equally, and a record with only one of them is searched the same way.`],
-    ['Names are the vouchers’ own', 'Each name, including temporary code names, is the label on that voucher’s record. It is not an identification of your sequence.'],
+    ['Names are the vouchers’ own', 'Each name, including temporary code names, is the label on that voucher’s record. It is not an identification of your sequence. Reads suspected of being chimeras, or of sitting on the wrong specimen, are left out until they are reviewed.'],
     ['How the search works', 'Sequences one base apart stay separate. Between whole regions, no match inside your limit is skipped. When a sequence stops partway, only the shared stretch is compared, and it must be at least 50 bases.'],
     ['Still to come', 'Sequences collected from public studies, first from the pilot. Sequences seen only once would be a slower search in the background.'],
   ].map(([a, b]) => `<li><strong>${a}</strong>${b}</li>`).join('');
