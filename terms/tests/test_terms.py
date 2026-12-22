@@ -1,0 +1,84 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from classify import controlled, habitat, material, one_material, role, tidy, when
+from hosts import candidates, describe
+from vocab import HABITAT_RULES, HABITATS, MATERIAL_RULES, MATERIALS
+
+
+@pytest.mark.parametrize("text, term", [
+    ("leaf litter", "litter"), ("roots and rhizospheric soil from crop", "root and soil"), ("non-rhizosphere soil", "soil"), ("Decomposing leaf", "litter"),
+    ("piglet feces", "gut or feces"), ("Whole fly", "whole animal"), ("T1KBGR4_Roots_ITS_S147", "root"), ("bat guano", "gut or feces"), ("poultry litter", "manure or compost"),
+    ("soil health of root-knot nematode fields", None), ("Tree_or_neighboring_soil", None), ("Soil and Surface Litter", None), ("Montane cloud forest", None),
+    ("fruit fly", None), ("mushroom", "fungus"), ("Citrus nursery potting mix", "soil"), ("grape berry surface", "fruit"), ("surface seawater", "water"),
+])
+def test_material(text, term):
+    assert material(tidy(text))[0] == term
+
+
+@pytest.mark.parametrize("text, term", [
+    ("temperate deciduous forest", "forest"), ("Baskins Creek high burn", None), ("Yosemite National Park, California", None), ("Small River Biome", "freshwater"),
+    ("soil from corn field in a greenhouse", "greenhouse or laboratory"), ("dryland wheat", None), ("salt marsh", "wetland"), ("forested wetland", "wetland"),
+    ("Hays Agricultural Research Center", None), ("Industrial hemp", None), ("tallgrass prairie", "grassland"), ("Common garden", "urban or garden"), ("Hemlock grove", "forest"),
+])
+def test_habitat(text, term):
+    assert habitat(tidy(text))[0] == term
+
+
+@pytest.mark.parametrize("text, term", [
+    ("13114.BLANK7.7G.ITS", "negative"), ("NTC2_ITS", "negative"), ("negative PCR control", "negative"), ("ZymoBIOMICS Microbial Community Standard I", "mock"),
+    ("12201.mock.community.d2", "mock"), ("Control plot", None), ("Mock-inoculated leaves", None), ("negative P control (fertilizer without phosphate)", None), ("control", None),
+])
+def test_role(text, term):
+    assert role(tidy(text)) == term
+
+
+def test_a_bare_mock_in_a_title_may_be_a_treatment():
+    assert role("Microbiome of Arabidopsis mutants: Mock", title=True) is None
+    assert role("plant mock community", title=True) == "mock"
+
+
+def test_codes_are_read_only_when_no_words_stand_beside_them():
+    names = {"ENVO:00001998": "soil", "ENVO:00000446": "terrestrial biome"}
+    assert tidy("ENVO_00001998", names) == "soil"
+    assert tidy("leaf [ENVO:00001998]", names) == "leaf"
+    assert tidy("not applicable") == tidy("MISSING") == ""
+
+
+def test_several_parts():
+    assert one_material(["root", "leaf"])[0] == "plant, part unstated"
+    assert one_material(["soil", "leaf"])[0] is None
+
+
+def test_dates_keep_only_what_was_given():
+    assert when("2021-07") == ("2021-07", "2021-07", "month")
+    assert when("2021") == ("2021", "2021", "year")
+    assert when("2013-12-09/2014-01-02") == ("2013-12-09", "2014-01-02", "range")
+    assert when("5/29/12 0:00") == ("2012-05-29", "2012-05-29", "day")
+    assert when("01/02/2015") == ("2015", "2015", "year")
+    assert when("missing") == when("0212-05-01") == (None, None, None)
+
+
+def test_controlled_conditions():
+    assert controlled("forest soil mesocosm") and not controlled("forest soil")
+
+
+def test_host_names():
+    assert candidates("Acer.rubrum")[0] == "Acer rubrum"
+    assert "Buxus sempervirens" in candidates("Buxus sempervirens 'Vardar Valley'")
+    assert "Sorghum bicolor" in candidates("Cultivar_t430;Sorghum bicolor;Cultivar t430")
+    assert candidates("Populus trichocarpa x deltoides") == ["Populus"]
+    assert candidates("Avena fatua and Plantago erecta") == candidates("Not applicable") == []
+
+
+def test_describe():
+    maple = describe({"taxId": "45314", "scientificName": "Acer rubrum", "commonName": "red maple", "rank": "species",
+                      "lineage": "Eukaryota; Viridiplantae; Embryophyta; Magnoliopsida; Sapindaceae; Acer; "})
+    assert (maple["host_group"], maple["host_family"], maple["host_species"], maple["host_kingdom"]) == ("flowering plant", "Sapindaceae", "Acer rubrum", "plant")
+
+
+def test_every_rule_leads_to_a_listed_term():
+    assert {t for t, _ in MATERIAL_RULES} <= MATERIALS.keys() and {t for t, _ in HABITAT_RULES} <= HABITATS.keys()
