@@ -1,7 +1,7 @@
 """Places for the part of the world that geo.py leaves out.
 
-geo.py decides what is in North America. This module takes every other run and gives it a country,
-state and region, in the same columns. Country names follow NCBI's spelling where NCBI has one.
+geo.py decides what is in North America. This module takes the runs it leaves out and gives each
+a country, state and region, in the same columns. Country names follow NCBI's spelling where NCBI has one.
 A run that nothing places keeps an empty country and the region "Location unknown".
 """
 import re
@@ -136,18 +136,26 @@ class Names:
         return found.pop() if len(found) == 1 and not found & AMBIGUOUS else None
 
 
-def resolve(con, raw):
-    """Make run_geo with places for runs outside North America.
+# Places read here that the North America catalog takes. One named only in a study's title is not enough.
+TAKEN = "region_group = 'North America' and country_source in ('place text', 'coordinates')"
 
-    Runs that geo.py places in North America are left out. Table na_missed holds runs that only
-    this module's wider reading puts in North America, for that catalog to take.
+
+def resolve(con, raw, world):
+    """Make run_geo for one catalog: the world outside North America, or North America.
+
+    Both start with geo.resolve, then read again the runs it leaves without a country. The two
+    catalogs never share a run, and no run falls between them.
     """
-    # Only runs without a country from NCBI can still belong to North America.
-    con.execute("""create or replace view no_country as select * from located
-        where coalesce(country_ncbi, 'uncalculated') = 'uncalculated'""")
-    geo.resolve(con, raw, "no_country")
-    con.execute("""create or replace table outside as select l.* from located l left join run_geo g using (acc)
-        where g.country is null or g.country not in (select unnest(?::varchar[]))""", [sorted(geo.NORTH_AMERICA)])
+    if world:  # only runs without a country from NCBI can still belong to North America
+        con.execute("""create or replace view no_country as select * from located
+            where coalesce(country_ncbi, 'uncalculated') = 'uncalculated'""")
+        geo.resolve(con, raw, "no_country")
+        rest, named = "g.country is null or g.country not in (select unnest(?::varchar[]))", [sorted(geo.NORTH_AMERICA)]
+    else:
+        geo.resolve(con, raw)
+        rest, named = "g.country is null", []
+    con.execute(f"create or replace table outside as select l.* from located l left join run_geo g using (acc) where {rest}",
+                named)
     regions = dict(con.execute("select country, region from ncbi_country where country <> 'uncalculated'").fetchall())
     admin0, admin1 = geo.Places(f"{raw}/geo/admin0.geojson"), geo.Places(f"{raw}/geo/admin1.geojson")
     names = Names(regions, admin1.props)
@@ -215,5 +223,8 @@ def resolve(con, raw):
     on = " and ".join(f"l.{k} is not distinct from d.{k}" for k in keys.split(", "))
     con.execute(f"""create or replace table world_geo as select l.acc, {', '.join('d.' + c for c in cols)}
         from (select * from outside left join study_place using (sra_study)) l join world_geo_df d on {on}""")
-    con.execute("create or replace table na_missed as select * from world_geo where region_group = 'North America'")
-    con.execute("create or replace table run_geo as select * from world_geo where region_group <> 'North America'")
+    if world:
+        con.execute(f"create or replace table run_geo as select * from world_geo where not coalesce({TAKEN}, false)")
+    else:
+        con.execute(f"""create or replace table run_geo as select * from run_geo where acc not in (select acc from world_geo where {TAKEN})
+            union all by name select * exclude (region_group) from world_geo where {TAKEN}""")

@@ -17,7 +17,6 @@ from pathlib import Path
 
 import duckdb
 
-import geo
 import geo_world
 import rules
 
@@ -167,11 +166,10 @@ def catalog(con, raw, out, calls, world):
           coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
           coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
         from ev_all""")
+    geo_world.resolve(con, raw, world)
     if world:
-        geo_world.resolve(con, raw)
         region = "g.region_group"
     else:
-        geo.resolve(con, raw)
         region = f"case when g.country in {CORE} then 'USA, Canada, Mexico' else 'Rest of North America' end"
     con.execute(f"""create or replace table runs as
         select acc run, l.sra_study study, bioproject, biosample, experiment, l.evidence, evidence_field, its_region, its_target,
@@ -254,7 +252,7 @@ def catalog(con, raw, out, calls, world):
     # Every study's first run comes before any second one, so a part-finished screen still covers them all.
     con.execute(f"""copy (select * from to_open order by row_number() over (partition by study, evidence order by hash(run)),
         evidence = 'u_unscreened', hash(run)) to '{out}/to_open.csv' (header)""")
-    for t in ("runs", "samples", "studies", "unscreened") + (("na_missed",) if world else ()):
+    for t in ("runs", "samples", "studies", "unscreened"):
         con.execute(f"copy (select * from {t} order by 1) to '{out}/{t}.parquet' (compression zstd)")
 
 
