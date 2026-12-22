@@ -1,0 +1,111 @@
+-- DataMine sequence tables, format 1 (draft). Run with DuckDB: every table is stored as Parquet.
+-- Read README.md first: it explains why the tables are split this way.
+
+create type read_kind    as enum ('joined', 'single', 'r1', 'r2');
+create type region       as enum ('ITS1', 'ITS2', 'ITS');          -- ITS = ITS1, 5.8S and ITS2 together
+create type edge         as enum ('closed', 'open', 'missed');
+  -- closed: the boundary was found. open: the read ends first. missed: a boundary further out was found,
+  -- so this one must be in the read but was not recognised.
+
+------------------------------------------------------------------ 1. Written once per run, never changed
+create table reads (            -- one row per distinct untrimmed read in a run
+  run          varchar not null,
+  read_no      integer not null,      -- 1..n inside the run, by kind, then copies, then sequence
+  kind         read_kind not null,
+  sequence     varchar not null,      -- upper case; the smaller of the read and its reverse complement
+  copies       integer not null,
+  copies_reversed integer not null,   -- copies that were reverse complemented to get here
+  ee_mean      float,                 -- expected errors over the whole read, mean of the copies
+  ee_min       float,                 -- and the best copy. Both null if the archive holds no real qualities
+  primary key (run, read_no));
+
+create table read_quality (     -- same order as reads; kept in cheaper storage
+  run varchar not null, read_no integer not null,
+  quality7 varchar not null);         -- per base '0'..'6' = mean quality 0-5, 6-11, 12-17, 18-23, 24-29, 30-35, 36+
+
+create table pairs (            -- which two reads of an unjoined pair occurred together
+  run varchar not null, r1_no integer not null, r2_no integer not null, copies integer not null);
+
+create table run_reports (      -- one row per run, written LAST: its presence means the run is complete
+  run varchar primary key, study varchar, format integer not null, pipeline varchar not null, tools varchar not null,
+  sra_bytes bigint, sra_md5 varchar, finished_at timestamp,
+  control_role varchar,               -- sample, mock, negative, unknown
+  pairs_in bigint, singles_in bigint, joined bigint, unjoined bigint, distinct_reads bigint, seen_once bigint,
+  quality_kind varchar,               -- full, binned, constant, none
+  length_quantiles integer[],         -- 0, 5, 25, 50, 75, 95, 100% of joined and single reads
+  unjoined_length_quantiles integer[],
+  flowcells varchar[],                -- instrument:flowcell:lane when the archive kept read names, else empty
+  first_bases varchar[],              -- commonest first 20 bases of forward reads, to infer primers
+  notes varchar);
+
+------------------------------------------------------------------ 2. Derived from 1; replaced when the boundary rules improve
+create table placements (       -- one row per read
+  run varchar not null, read_no integer not null, rules varchar not null,
+  status       varchar not null,      -- placed, incomplete, unplaced, deferred, conflict
+  method       varchar,               -- flanks, or flanks+pyitsx
+  reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
+  ssu_end integer, s58_start integer, s58_end integer, lsu_start integer,   -- 0-based cuts, null if not found
+  chimera_flag varchar);              -- tool that called it, null if none
+
+create table observations (     -- the evidence: one row per run, region, trimmed sequence and pair of edges
+  run varchar not null, rules varchar not null, region region not null,
+  sequence     varchar not null,      -- oriented 5'->3', cut at the boundaries
+  left_edge edge not null, right_edge edge not null,
+  copies       integer not null,      -- read pairs or single reads
+  copies_mate  integer not null,      -- of those, already counted through the other read of the same pair
+  ee_mean float, ee_min float);       -- over the region only. ee_min is a lower bound when a read has many copies
+
+------------------------------------------------------------------ 3. Shared, sorted by sequence_key, one segment per study, merged from time to time
+create table sequence_study (   -- one row per sequence, region, completeness and study; adding a study adds a segment
+  sequence_key uuid not null,         -- first 128 bits of sequence_id. Never store it as HUGEINT: DuckDB writes that to Parquet as DOUBLE
+  region region not null, complete boolean not null, study varchar not null, rules varchar not null,
+  sequence varchar not null,
+  copies bigint, runs integer, samples integer, control_copies bigint, control_runs integer,
+  primer_sets varchar[], platforms varchar[], centers varchar[], places varchar[], first_date date, last_date date);
+
+create table sequences (        -- one row per distinct trimmed sequence and region; summed from sequence_study
+  sequence_key uuid not null, sequence_id varchar not null,     -- SHA-256 hex of sequence
+  region region not null, sequence varchar not null, length integer not null,
+  tier varchar not null,              -- replicated, voucher, once
+  full_copies bigint, full_samples integer, full_studies integer, full_centers integer, full_primer_sets integer,
+  full_platforms integer, control_copies bigint, control_studies integer,
+  studies_primer_unknown integer, studies_center_unknown integer,
+  partial_samples integer, partial_studies integer,             -- partials that fit this sequence and no other candidate
+  shared_partial_studies integer,                               -- partials that also fit others. Never added to the above
+  first_release varchar);
+
+create table partial_links (    -- how each partial sequence fits the complete ones, per release
+  partial_key uuid not null, region region not null, release varchar not null,
+  fits_all bigint, fits_2_samples integer, fits_2_studies integer,   -- candidates judged on full observations only
+  candidate_level varchar,            -- the level support was credited at
+  sequence_key uuid,                  -- the one that fits, null if none or several
+  overhang integer);                  -- bases the complete sequence has beyond the partial; 0 = same string
+
+create table seeds (            -- consecutive 32-base blocks: finds near matches, and wakes deferred reads
+  block bigint not null, target varchar not null,               -- replicated tier, or deferred reads
+  sequence_key uuid, run varchar, read_no integer, position smallint);
+
+create table voucher_matches (
+  sequence_key uuid not null, region region not null, voucher_release varchar not null,
+  mm_id varchar not null, observation varchar, fungarium_specimen boolean, is_type boolean,
+  match varchar not null);            -- exact, sequence inside voucher, voucher inside sequence, compatible (ambiguous bases)
+
+create table flags (            -- never deletes anything; each reader chooses which flags to act on
+  target varchar not null, target_id varchar not null, flag varchar not null, tool varchar not null,
+  tool_version varchar, score float, release varchar, note varchar);
+
+create table effort (           -- what each sample could have shown; needed before absence means anything
+  sample varchar not null, study varchar not null, region region not null, runs integer,
+  complete_copies bigint, partial_copies bigint, unjoined_share float, max_joined_length integer,
+  primer_forward varchar, primer_reverse varchar, primer_source varchar,   -- reads, archive, paper, unknown
+  platform varchar, control_role varchar, lat double, lon double, collected date, habitat varchar);
+
+create table releases (release varchar primary key, made_at timestamp, format integer, rules varchar, voucher_release varchar,
+  runs bigint, note varchar);
+
+------------------------------------------------------------------ 4. Context. runs, samples and studies come from ../catalog
+create table papers (doi varchar primary key, pmid varchar, pmcid varchar, title varchar, authors varchar, journal varchar,
+  published date, full_text_read boolean, library_id varchar);
+create table study_papers (study varchar, doi varchar, relation varchar, confidence varchar, found_by varchar, evidence varchar);
+create table recovered_values (level varchar, study varchar, biosample varchar, field varchar, value_as_written varchar,
+  value varchar, archive_value varchar, agrees varchar, source varchar, quote varchar, method varchar);
