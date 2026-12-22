@@ -18,6 +18,16 @@ GF_CREDIT = "GlobalFungi Release 6 (Vetrovsky et al. 2020, doi:10.1038/s41597-02
 SAME_KM = 5
 
 
+def paper_key(paper_id, doi, pmid):
+    """DOI, else PubMed number, else the index's own number. A missing value arrives as None or NaN."""
+    if isinstance(doi, str) and doi:
+        return doi
+    if isinstance(pmid, str) and pmid:
+        return "pmid:" + pmid
+    source, number = paper_id.split(":", 1)
+    return ("openalex:" if source == "OA" else f"europepmc:{source}:") + number
+
+
 def km(a, b):
     (p1, l1), (p2, l2) = ((math.radians(x), math.radians(y)) for x, y in (a, b))
     h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin((l2 - l1) / 2) ** 2
@@ -102,7 +112,7 @@ def main():
     seen = pd.read_parquet(work / "papers_seen.parquet").set_index("paper_id")
     links = judged[(judged.relation != "unclear") | (judged.found_by != "similar words")].copy()
     info = seen.loc[links.paper_id.unique()].copy()
-    info["paper_key"] = [d or (f"pmid:{p}" if p else i) for i, d, p in zip(info.index, info.doi.where(info.doi.notna(), None), info.pmid.where(info.pmid.notna(), None))]
+    info["paper_key"] = [paper_key(*x) for x in zip(info.index, info.doi, info.pmid)]
     links["paper_key"] = links.paper_id.map(info.paper_key)
     links["evidence"] = links.sentence.where(links.sentence != "", links.reason)
     read = set(judged[judged.is_mention_checked].paper_id)
@@ -192,6 +202,7 @@ def main():
         s[f"{field}_found"] = [("each sample" if i in x else "study or site" if i in y else None) for x, y in
                                [(set(got[got.level == "sample"].study), set(got.study))] for i in s.index]
 
+    papers["library_id"] = papers.library_id.astype("string")
     for name, d in (("papers", papers), ("study_papers", links), ("recovered_values", values), ("study_status", s.reset_index())):
         d.to_parquet(out / f"{name}.parquet", index=False)
         if name != "recovered_values":

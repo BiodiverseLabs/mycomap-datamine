@@ -25,7 +25,7 @@ Answers are cached, so to look again for studies that had no paper, delete `cach
 
 | File | One row per |
 | --- | --- |
-| `papers` | paper. `paper_key` is the DOI in lower case, or `pmid:` when there is no DOI. `library_id` is empty, for the link to MycoMap Library |
+| `papers` | paper. `paper_key` is the DOI in lower case, or `pmid:`, `openalex:` or `europepmc:` and a number when there is no DOI. `library_id` is empty, for the link to MycoMap Library |
 | `study_papers` | study and paper: relation, confidence, how it was found, and the sentence or reason |
 | `recovered_values` | value found: study, sample when known, field, value as written, archive value, whether they agree, source, quote |
 | `study_status` | study: matched, probable, possible or unmatched, date last searched, and which gaps were filled |

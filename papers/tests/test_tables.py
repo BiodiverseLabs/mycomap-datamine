@@ -24,3 +24,11 @@ def test_region_from_primers():
     assert t.region(["fITS7", "ITS4"]) == "ITS2"
     assert t.region(["ITS1F", "ITS4"]) == "ITS1-5.8S-ITS2"
     assert t.region(["ITS1F", "fITS7", "ITS4"]) is None
+
+
+def test_every_paper_gets_a_key():
+    nan = float("nan")
+    assert t.paper_key("MED:1", "10.1/x", "1") == "10.1/x"
+    assert t.paper_key("MED:1", nan, "1") == "pmid:1"
+    assert t.paper_key("OA:W12", nan, nan) == "openalex:W12"
+    assert t.paper_key("AGR:IND5", None, None) == "europepmc:AGR:IND5"
