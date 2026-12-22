@@ -1,0 +1,108 @@
+{
+ "SRP103512": [
+  {
+   "where": "Coweeta Hydrologic Laboratory in the southern Appalachians, North Carolina. Collected December 2013.",
+   "covers": "sample",
+   "source": null
+  }
+ ],
+ "SRP238030": [
+  {
+   "where": "Cedar Creek Ecosystem Science Reserve, Minnesota. Collected September 12, 2017.",
+   "covers": "sample",
+   "source": null
+  }
+ ],
+ "SRP336445": [
+  {
+   "where": "Cleveland National Forest, Southern California. Collected October 17, 2018.",
+   "covers": "sample",
+   "source": null
+  }
+ ],
+ "SRP252571": [
+  {
+   "where": "University of Wisconsin-Madison Arboretum in Madison, Wisconsin.",
+   "covers": "study",
+   "source": null
+  }
+ ],
+ "SRP419029": [
+  {
+   "where": "Streamside sediment at Chiques Creek, Pennsylvania. Collected August 30 and November 6, 2019. The archive gives November 21 where the paper gives August 30.",
+   "covers": "sample",
+   "source": "10.3389/fmicb.2023.1161043"
+  }
+ ],
+ "SRP421292": [
+  {
+   "where": "Caribou droppings from seven places in Manitoba and Saskatchewan, picked up between January and March. The supplement lists the years 2013 to 2015 and 2017.",
+   "covers": "study",
+   "source": "10.1038/s41598-024-76594-5"
+  }
+ ],
+ "SRP442718": [
+  {
+   "where": "Soil from the Valcartier Forestry Research Station, Saint-Gabriel-de-Valcartier, Quebec.",
+   "covers": "study",
+   "source": "10.1038/s41598-023-50541-2"
+  },
+  {
+   "where": "The same station, plus aspen leaves from three sites around Québec City: Base de plein air de Sainte-Foy, Parc des Chutes-de-la-Chaudière and Saint-Étienne-de-Lauzon.",
+   "covers": "study",
+   "source": "10.1038/s41598-024-82367-x"
+  }
+ ],
+ "SRP488033": [
+  {
+   "where": "University of Tennessee Anthropology Research Facility, Knoxville (35.941, -83.940).",
+   "covers": "study",
+   "source": "10.1093/femsec/fiaf126"
+  },
+  {
+   "where": "Sampling dates run from May 2018 to February 2020.",
+   "covers": "study",
+   "source": "10.1093/femsec/fiae119"
+  }
+ ],
+ "SRP513693": [
+  {
+   "where": "Surfaces and cultured dairy products at three dairy plants in New York State, July 2022 to June 2023.",
+   "covers": "study",
+   "source": "10.1128/spectrum.00413-26"
+  }
+ ],
+ "SRP586346": [
+  {
+   "where": "A cover crop experiment at the University of Tennessee research center in Jackson (35.633, -88.860), sampled from fall 2020 to fall 2024.",
+   "covers": "study",
+   "source": "10.3389/fmicb.2025.1664417"
+  }
+ ],
+ "SRP422029": [
+  {
+   "where": "Nova Scotia: six mature apple orchards, September 2019 to September 2020, and undisturbed forest soil near Debert and Collingwood, August 2015.",
+   "covers": "study",
+   "source": "10.3390/microorganisms11061372"
+  }
+ ],
+ "SRP425120": [
+  {
+   "where": "Kellogg Biological Station long-term research site, southwest Michigan. Soil collected February 2012. The archive dates the samples here November 2014.",
+   "covers": "study",
+   "source": "10.1371/journal.pone.0123999"
+  },
+  {
+   "where": "The same station: a conventional and a cover-cropped corn, soybean and wheat rotation.",
+   "covers": "study",
+   "source": "10.3389/fmicb.2023.1172862"
+  }
+ ],
+ "SRP437250": [
+  {
+   "where": "Apple orchards in Nova Scotia.",
+   "covers": "study",
+   "source": "10.1038/s41598-025-17349-8"
+  }
+ ]
+}

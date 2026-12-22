@@ -1,0 +1,7 @@
+# Started by OnFailure=datamine-alert@%N.service, so %i is the failed unit's name without ".service".
+[Unit]
+Description=Record that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/alert.sh %i "%i.service failed: journalctl -u %i"

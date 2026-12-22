@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for a new MycoMap DataMine catalog once a day
+
+[Timer]
+# The catalog is published on Mondays. Looking every day picks it up when it is late, and costs one small request.
+OnCalendar=*-*-* 18:00:00 UTC
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

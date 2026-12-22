@@ -1,0 +1,264 @@
+//! The whole site over a small made-up edition: who gets in, and what each address answers.
+
+use axum::{body::Body, http::Request, Router};
+use datamine_server::{auth::Access, edition::{identify, Edition}, site};
+use http_body_util::BodyExt;
+use its_search::{dna, segment};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use tower::ServiceExt;
+
+const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web");
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A made-up sequence, always the same for one seed.
+fn bases(mut seed: u64, length: usize) -> String {
+    (0..length).map(|_| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        "ACGT".as_bytes()[(seed >> 33) as usize % 4] as char
+    }).collect()
+}
+
+fn change(s: &str, at: usize) -> String {
+    let mut b = s.as_bytes().to_vec();
+    b[at] = if b[at] == b'A' { b'C' } else { b'A' };
+    String::from_utf8(b).unwrap()
+}
+
+struct Sequences {
+    /// In three samples of two studies, and on a named specimen.
+    shared: String,
+    /// One base from `shared`, in one of the same samples with far fewer reads. No specimen.
+    neighbour: String,
+    /// Only on a flagged specimen, cut short at its end.
+    partial: String,
+}
+
+fn sequences() -> Sequences {
+    let shared = bases(1, 200);
+    Sequences { neighbour: change(&shared, 100), shared, partial: bases(2, 180) }
+}
+
+/// Writes the edition the way site/edition/build.py does, with its own table definitions.
+fn edition(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("datamine-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    for d in ["pages", "downloads"] {
+        std::fs::create_dir_all(folder.join(d)).unwrap();
+    }
+    let s = sequences();
+    let save = |file: &str, list: &[(&str, u8)]| -> Vec<u32> {
+        let input: Vec<_> = list.iter().map(|(b, open)| (dna::parse(b.as_bytes()).unwrap(), *open)).collect();
+        let (made, numbers) = segment::build(&input, true).unwrap();
+        std::fs::write(folder.join(file), made).unwrap();
+        numbers
+    };
+    let samples = save("samples.ITS2.seg", &[(&s.shared, 0), (&s.neighbour, 0)]);
+    let vouchers = save("vouchers.ITS2.seg", &[(&s.shared, 0), (&s.partial, 2)]);
+    save("samples.ITS1.seg", &[]);
+    save("vouchers.ITS1.seg", &[]);
+
+    let build = include_str!("../../edition/build.py");
+    let schema = build.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap();
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch(schema).unwrap();
+    for (b, collection, number, open) in [(&s.shared, 1, samples[0], 0), (&s.neighbour, 1, samples[1], 0), (&s.shared, 0, vouchers[0], 0), (&s.partial, 0, vouchers[1], 2)] {
+        db.execute("insert into sequence values (?, 2, ?, ?, ?)", rusqlite::params![identify(b).to_vec(), collection, number, open]).unwrap();
+    }
+    for (n, study, state) in [(0, "SRP1", "Indiana"), (1, "SRP1", "Ohio"), (2, "SRP2", "Ohio")] {
+        let id = format!("SAMN{n}");
+        let facts = json!({"id": id, "run": format!("SRR{n}"), "study": study, "country": "USA", "state": state, "its2_reads": 1000});
+        db.execute("insert into sample values (?, ?, ?, ?, ?)", rusqlite::params![n, id, format!("SRR{n}"), study, facts.to_string()]).unwrap();
+        db.execute("insert into found values (2, ?, ?, 100)", [samples[0], n]).unwrap();
+    }
+    db.execute("insert into found values (2, ?, 0, 2)", [samples[1]]).unwrap();
+    db.execute("insert into summary values (2, ?, 3, 2, 300, 1, 0), (2, ?, 1, 1, 2, 0, 0)", [samples[0], samples[1]]).unwrap();
+    for id in ["SRP1", "SRP2"] {
+        db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": []}).to_string()]).unwrap();
+    }
+    let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9});
+    let flagged = json!({"id": "MM2", "source": "mycomap", "name": "Russula sp.", "genus": "Russula", "flags": "contaminated", "marks": 0});
+    for (n, r) in [(0, &named), (1, &flagged)] {
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, r["id"].as_str(), r.to_string()]).unwrap();
+        db.execute("insert into link values (2, ?, ?)", [vouchers[n as usize], n]).unwrap();
+        db.execute("insert into marks values (2, ?, ?)", rusqlite::params![vouchers[n as usize], r["marks"].as_i64()]).unwrap();
+    }
+    drop(db);
+
+    let studies = json!([{"id": "SRP1", "title": "Soil fungi of Indiana", "bioproject": "PRJNA1", "status": "ready", "places": ["Indiana", "Ohio"], "countries": ["USA"], "region": "ITS2", "platforms": ["Illumina"]},
+        {"id": "SRP2", "title": "Oak leaves", "bioproject": "PRJNA2", "status": "check", "places": ["Ohio"], "countries": ["USA"], "region": "ITS1, ITS2", "platforms": ["PacBio"]}]);
+    std::fs::write(folder.join("pages/studies.json"), studies.to_string()).unwrap();
+    std::fs::write(folder.join("downloads/datamine-studies.csv"), "title\n").unwrap();
+    let flanks = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sequences")).unwrap().map(|f| f.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
+    std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
+
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+        .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
+    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": 4, "found": 4, "record": 2}, "files": files,
+        "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    folder
+}
+
+fn site(name: &str, access: &str) -> Router {
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
+    site::router(Edition::open(&edition(name)).unwrap(), access, Path::new(WEB)).unwrap()
+}
+
+async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
+    let request = Request::builder().method(method).uri(path).header("content-type", "application/json").body(Body::from(body.to_owned())).unwrap();
+    let r = app.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (r.status().as_u16(), r.headers().clone());
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+async fn json_of(app: &Router, path: &str) -> (u16, Value) {
+    let (status, _, body) = ask(app, "GET", path, "").await;
+    (status, serde_json::from_str(&body).unwrap_or_else(|_| panic!("{path}: {body}")))
+}
+
+fn short(b: &str) -> String {
+    hex(&identify(b)[..6])
+}
+
+#[tokio::test]
+async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
+    let app = site("signin", "signin");
+    let id = short(&sequences().shared);
+    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/no-such-page", &format!("/sequences/{id}")] {
+        let (status, headers, _) = ask(&app, "GET", page, "").await;
+        assert!((302..=303).contains(&status), "{page} answered {status}");
+        assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
+    }
+    for closed in ["/api/v1/studies", "/api/v1/releases", "/api/v1/nothing", &format!("/api/v1/sequences/{id}"), "/data/studies.json"] {
+        let (status, headers, body) = ask(&app, "GET", closed, "").await;
+        assert_eq!(status, 401, "{closed}");
+        assert!(!headers.contains_key("access-control-allow-origin"), "{closed}");
+        assert!(!body.contains("SRP1"), "{closed}");
+    }
+    assert_ne!(ask(&app, "GET", "/files/datamine-studies.csv", "").await.0, 200);
+    assert_eq!(ask(&app, "POST", "/api/v1/search", "{}").await.0, 401);
+    // Ways around the gate by spelling the address differently.
+    for odd in ["//api/v1/studies", "/assets/../data/studies.json", "/assets/%2e%2e/data/studies.json", "/API/v1/studies"] {
+        let (status, _, body) = ask(&app, "GET", odd, "").await;
+        assert!(status != 200 && !body.contains("SRP1"), "{odd} answered {status}");
+    }
+    for open in ["/signin", "/robots.txt", "/healthz", "/assets/base.css"] {
+        assert_eq!(ask(&app, "GET", open, "").await.0, 200, "{open}");
+    }
+    assert!(ask(&app, "GET", "/robots.txt", "").await.2.contains("Disallow: /\n"));
+}
+
+#[tokio::test]
+async fn every_page_opens_once_the_site_is_public() {
+    let app = site("open", "open");
+    let id = short(&sequences().shared);
+    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", &format!("/sequences/{id}")] {
+        let (status, headers, body) = ask(&app, "GET", page, "").await;
+        assert_eq!(status, 200, "{page}");
+        assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
+        assert!(headers["content-security-policy"].to_str().unwrap().contains("script-src 'self'"), "{page}");
+        // Everything a page loads from this site is there.
+        for link in body.split(['"', '\'']).filter(|l| l.starts_with("/assets/")) {
+            assert_eq!(ask(&app, "GET", link, "").await.0, 200, "{page} loads {link}");
+        }
+    }
+    let (status, _, body) = ask(&app, "GET", "/no-such-page", "").await;
+    assert!(status == 404 && body.contains("<html"));
+    assert_eq!(json_of(&app, "/api/v1/no-such-thing").await.0, 404);
+    assert_eq!(json_of(&app, "/healthz").await.1, json!({"ok": true, "edition": "open"}));
+}
+
+#[tokio::test]
+async fn a_sequence_page_counts_samples_studies_and_specimens() {
+    let app = site("sequence", "open");
+    let s = sequences();
+    let (status, page) = json_of(&app, &format!("/api/v1/sequences/DM{}", short(&s.shared))).await;
+    assert_eq!(status, 200);
+    assert_eq!(page["counts"], json!({"samples": 3, "samples_checked": 3, "studies": 2, "reads": 300}));
+    assert_eq!(page["checks"]["negative_controls"], 1);
+    assert_eq!(page["vouchers"][0]["name"], "Psathyrella candolleana");
+    assert_eq!(page["bases"], s.shared);
+
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.neighbour))).await;
+    assert_eq!(page["vouchers"], json!([]), "one base apart is another sequence");
+    assert_eq!(page["nearest_vouchers"][0]["differences"], 1);
+    assert_eq!(page["checks"]["possible_copying_error"], 1, "its one-base neighbour is fifty times commoner in the same sample");
+
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.partial))).await;
+    assert_eq!((&page["complete"], &page["open_ends"]), (&json!(false), &json!([false, true])));
+    assert_eq!(page["vouchers"][0]["id"], "MM2", "a partial sequence lists the record it comes from");
+    assert_eq!(page["nearest_vouchers"], json!([]), "a flagged record gives no name");
+
+    assert_eq!(json_of(&app, "/api/v1/sequences/DM000000000000").await.0, 404);
+    assert_eq!(json_of(&app, "/api/v1/sequences/hello").await.0, 400);
+    let fasta = ask(&app, "GET", &format!("/api/v1/sequences/{}?format=fasta", short(&s.shared)), "").await.2;
+    assert_eq!(fasta.lines().nth(1), Some(s.shared.as_str()));
+}
+
+#[tokio::test]
+async fn a_search_lists_what_is_within_the_cutoff_and_says_what_it_refuses() {
+    let app = site("search", "open");
+    let s = sequences();
+    let search = |body: Value| { let app = app.clone(); async move {
+        let (status, _, body) = ask(&app, "POST", "/api/v1/search", &body.to_string()).await;
+        (status, serde_json::from_str::<Value>(&body).unwrap())
+    }};
+    let differences = |answer: &Value| -> Vec<i64> {
+        answer.to_string().split("\"differences\":").skip(1).map(|x| x.split([',', '}']).next().unwrap().parse().unwrap()).collect()
+    };
+    let (status, found) = search(json!({"sequences": format!(">a\n{}", s.shared), "difference": 0.03})).await;
+    assert_eq!((status, differences(&found)), (200, vec![0, 1]), "{found}");
+    let (_, found) = search(json!({"sequences": [s.shared], "difference": 0})).await;
+    assert_eq!(differences(&found), [0], "at 0% only identical sequences are listed");
+    let turned = String::from_utf8(dna::parse(s.shared.as_bytes()).map(|b| dna::to_string(&dna::reverse_complement(&b)).into_bytes()).unwrap()).unwrap();
+    let (_, found) = search(json!({"sequences": [turned]})).await;
+    assert_eq!(differences(&found), [0, 1], "a sequence read from the other strand is turned round");
+
+    for refused in [json!({}), json!({"sequences": ""}), json!({"sequences": [s.shared], "difference": 0.5}), json!({"sequences": [s.shared], "diference": 0.01}), json!({"sequences": vec!["ACGT"; 101]})] {
+        let (status, body) = search(refused.clone()).await;
+        assert_eq!(status, 400, "{refused}");
+        assert!(body["error"].to_string().len() > 10, "{body}");
+    }
+    let (status, body) = search(json!({"sequences": ["ACGT", s.shared]})).await;
+    assert!(status == 200 && body.to_string().contains("at least 50") && differences(&body) == [0, 1], "a sequence that is too short does not stop the others");
+}
+
+#[tokio::test]
+async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
+    let app = site("lists", "open");
+    assert_eq!(json_of(&app, "/api/v1/studies").await.1["total"], 2);
+    assert_eq!(json_of(&app, "/api/v1/studies?state=indiana").await.1["studies"][0]["id"], "SRP1");
+    assert_eq!(json_of(&app, "/api/v1/studies?region=ITS1").await.1["total"], 1);
+    assert_eq!(json_of(&app, "/api/v1/studies/PRJNA2").await.1["id"], "SRP2");
+    assert_eq!(json_of(&app, "/api/v1/studies?stat=ohio").await.0, 400, "a misspelled filter is refused, not ignored");
+    assert_eq!(json_of(&app, "/api/v1/samples?state=Ohio").await.1["total"], 2);
+    let (_, voucher) = json_of(&app, "/api/v1/vouchers/mm1/matches").await;
+    assert_eq!(voucher["sequences"][0]["samples"].as_array().unwrap().len(), 3);
+    assert_eq!(json_of(&app, "/api/v1/vouchers/MM9/matches").await.0, 404);
+}
+
+#[test]
+fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
+    let folder = edition("check");
+    Edition::open(&folder).unwrap().check().unwrap();
+    let manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut m = manifest.clone();
+        change(&mut m);
+        std::fs::write(folder.join("manifest.json"), m.to_string()).unwrap();
+        Edition::open(&folder).and_then(|e| e.check()).map_err(|e| e.to_string())
+    };
+    assert!(with(&|m| m["counts"]["found"] = 5.into()).unwrap_err().contains("table found"));
+    assert!(with(&|m| m["checks"][0]["samples"] = 4.into()).unwrap_err().contains("has counts"));
+    assert!(with(&|m| m["checks"] = json!([])).unwrap_err().contains("no test questions"));
+    assert!(with(&|m| m["format"] = 2.into()).unwrap_err().contains("format 1"));
+    std::fs::write(folder.join("pages/studies.json"), "[]").unwrap();
+    assert!(with(&|_| ()).unwrap_err().contains("checksum"));
+}

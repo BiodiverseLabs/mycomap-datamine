@@ -1,0 +1,11 @@
+[Unit]
+Description=Check that MycoMap DataMine answers
+OnFailure=datamine-alert@%N.service
+ConditionPathExists=/srv/datamine/release
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/uptime.sh
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=5min

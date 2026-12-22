@@ -1,0 +1,15 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. The site keeps the edition it has.
+[Unit]
+Description=Bring MycoMap DataMine's study catalog up to date
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/datamine/release
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/refresh.sh
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=1h
+MemoryMax=4G

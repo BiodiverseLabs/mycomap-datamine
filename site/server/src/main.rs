@@ -1,0 +1,42 @@
+//! datamine-server serve EDITION WEB [ADDRESS]    serves the site, on 127.0.0.1:5200 unless told otherwise
+//! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong
+
+use datamine_server::{auth::Access, edition::{Edition, Failure}, site};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> Result<(), Failure> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["check", folder] => {
+            let edition = Edition::open(Path::new(folder))?;
+            edition.check()?;
+            println!("edition {} is complete and answers its test questions", edition.name());
+        }
+        ["serve", folder, web, ref rest @ ..] if rest.len() < 2 => {
+            let edition = Edition::open(Path::new(folder))?;
+            let (access, alerts) = Access::from_env(|name| std::env::var(name).ok());
+            for alert in alerts {
+                eprintln!("[CONFIG-ALERT] {alert}");
+            }
+            let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
+            let listener = tokio::net::TcpListener::bind(address).await?;
+            println!("edition {} on http://{address}", edition.name());
+            axum::serve(listener, site::router(edition, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+        }
+        _ => {
+            eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION");
+            std::process::exit(64);
+        }
+    }
+    Ok(())
+}
+
+/// Finishes the requests under way when systemd or a keyboard stops the server.
+async fn stopped() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signals can be heard");
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}

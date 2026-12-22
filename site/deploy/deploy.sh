@@ -1,0 +1,50 @@
+#!/bin/bash
+# Deploy one commit of this repository to the server.
+#
+#   sudo /usr/local/lib/datamine/deploy.sh <full commit sha>
+#
+# Compiles the program here, puts it and the pages in /srv/datamine/releases/<sha>, checks that it can read the edition in
+# use, then restarts the site. If the site does not come back, the release before it is switched on again.
+# Roll back by deploying the earlier commit: a release still on the disk is not compiled again.
+set -euo pipefail
+
+sha="${1:-}"
+if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then echo "usage: deploy.sh <full 40-character commit sha>" >&2; exit 64; fi
+if [ "$(id -u)" -ne 0 ]; then echo "Run with sudo." >&2; exit 1; fi
+. "$(dirname "$0")/lib.sh"
+one_at_a_time
+repository="${DATAMINE_REPOSITORY:-https://github.com/BiodiverseLabs/mycomap-datamine.git}"
+source="$root/source/repository"
+release="$root/releases/$sha"
+build() { runuser -u datamine-build -- "$@"; }
+
+if [ ! -d "$release" ]; then
+  echo "== fetching $sha"
+  cd "$root/source"
+  [ -d "$source" ] || build git clone -q --no-checkout "$repository" "$source"
+  build git -C "$source" fetch -q origin
+  build git -C "$source" checkout -q --force --detach "$sha"
+  echo "== compiling (several minutes the first time)"
+  build env RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet --manifest-path "$source/site/server/Cargo.toml"
+  rm -rf "$release.next"
+  install -d -m 755 "$release.next"
+  install -m 755 "$source/site/server/target/release/datamine-server" "$release.next/"
+  cp -r "$source/site/web" "$source/site/edition" "$release.next/"
+  chown -R root:root "$release.next"
+  chmod -R u=rwX,go=rX "$release.next"
+  mv "$release.next" "$release"
+fi
+
+if [ -e "$root/current" ]; then
+  echo "== checking it reads the edition in use"
+  runuser -u datamine -- "$release/datamine-server" check "$root/current/"
+fi
+before="$(readlink "$root/release" || true)"
+switch "$root/release" "$release"
+echo "release $sha is switched on"
+[ -e "$root/current" ] || echo "no edition is installed yet: run edition.sh install next"
+
+# Keep this release and the one before it.
+for old in "$root"/releases/*; do
+  [ "$old" = "$release" ] || [ "$old" = "$before" ] || rm -rf "$old"
+done
