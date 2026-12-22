@@ -152,7 +152,7 @@ CONTROLLED = re.compile(r"\b(?:green ?houses?|glass ?houses?|growth (?:chambers?
 @lru_cache(maxsize=None)
 def controlled(text):
     """Whether the text says the sample was grown or kept under controlled conditions."""
-    return bool(CONTROLLED.search(text))
+    return bool(CONTROLLED.search(MASK.sub(" ~ ", text)))
 
 
 def when(text):
