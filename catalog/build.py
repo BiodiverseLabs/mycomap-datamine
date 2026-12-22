@@ -39,12 +39,18 @@ def load(con, raw, world):
     con.execute(f"""create or replace table ncbi_country as
         select geo_loc_name_country_calc country, mode(geo_loc_name_country_continent_calc) region
         from read_parquet('{raw}/ncbi/*') group by 1""")
-    # Runs in the scope, or with no country, that are public. Amplicon runs, plus
-    # runs filed under another strategy whose own labels name ITS.
+    # Studies whose title or abstract names ITS, or whose title names fungi.
+    con.execute("""create or replace table its_study as
+        select distinct unnest([study_accession, secondary_study_accession]) study from ena_study
+        where is_its(concat_ws(' | ', study_title, study_description, '')) or is_fungal(study_title)""")
+    # Runs in the scope, or with no country, that are public. Amplicon runs, plus runs filed under
+    # another strategy whose own labels name ITS, and amplicon-sized runs of environmental samples
+    # filed under another strategy in the studies above (other_strategy).
     con.execute(f"""create or replace table base as
         select acc, assay_type, center_name, experiment, sample_name, instrument, librarylayout, librarysource,
           platform, biosample, organism, sra_study, bioproject, releasedate, mbytes, mbases, avgspotlen, library_name,
           collection_date_sam[1] collection_date, geo_loc_name_country_calc country_ncbi,
+          assay_type <> 'AMPLICON' other_strategy,
           list_filter(attributes, lambda a: a.k not in ('primary_search', 'bases', 'bytes', 'run_file_create_date')
             and not a.k like '%email%') attrs
         from read_parquet('{raw}/ncbi/*')
@@ -53,7 +59,9 @@ def load(con, raw, world):
                or coalesce(geo_loc_name_country_calc, 'uncalculated') = 'uncalculated')
           and (assay_type = 'AMPLICON' or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
-                   if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | '))))""")
+                   if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | ')))
+               or (mbases <= 500 and regexp_matches(coalesce(organism, ''), '(?i)metagenom')
+                   and (bioproject in (from its_study) or sra_study in (from its_study))))""")
 
 
 def evidence(con):
@@ -113,6 +121,7 @@ def evidence(con):
                  then '2_run_names_its_and_other_marker'
                when r_other then 'x_run_names_other_marker'
                when st_not_marker then 'x_not_a_marker_study'
+               when other_strategy then '7_filed_as_another_strategy'
                when run_fungal then '3_run_names_fungi'
                when st_its and not st_other then '4_study_names_its'
                when st_its or st_fungal then '5_study_names_its_or_fungi_among_others'
@@ -123,6 +132,15 @@ def evidence(con):
                then case when run_fungal or st_fungal then 'both' else 'non-fungal' end
                when run_fungal or st_fungal then 'fungal' else 'not stated' end its_target
         from h left join study_ev s using (sra_study)""")
+    # A study that names ITS or fungi, but whose every run is labelled with another marker, may
+    # carry copied labels. Its runs are treated as unlabelled, so that some are opened.
+    con.execute("""update ev set evidence = 'u_unscreened' where evidence = 'x_run_names_other_marker'
+        and (st_its or st_fungal) and not coalesce(st_nonfungal, false)
+        and not exists (select 1 from ev o where o.sra_study = ev.sra_study and o.evidence[1] in ('1', '2', '3', '4', '5', '7'))""")
+    # Unlabelled runs worth opening: environmental samples, or a host's name on a study of its microbes.
+    con.execute("""alter table ev add column may_hold_its boolean""")
+    con.execute("""update ev set may_hold_its = regexp_matches(coalesce(organism, ''), '(?i)metagenom') or coalesce(st_its or st_fungal, false)
+        or is_environmental(concat_ws(' | ', study_title, study_abstract)) where evidence = 'u_unscreened'""")
 
 
 def attr(*keys):
@@ -155,11 +173,11 @@ def catalog(con, raw, out, calls, world):
         select e.* replace (case when evidence = 'u_unscreened' and sra_study in
             (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
           then '6_only_the_reads_show_its' else evidence end as evidence)
-        from ev e where evidence[1] in ('1', '2', '3', '4', '5') or (evidence = 'u_unscreened' and sra_study in
+        from ev e where evidence[1] in ('1', '2', '3', '4', '5', '7') or (evidence = 'u_unscreened' and sra_study in
           (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
           -- unlabelled runs with no country are placed too, so that they can be opened
           or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
-            and regexp_matches(coalesce(organism, ''), '(?i)metagenom'))""")
+            and may_hold_its)""")
     con.execute(f"""create or replace table located as
         select *, {attr('geo_loc_name', 'geographic_location__country_and_or_sea_', 'geographic_location', 'country')} geo_text,
           {attr('lat_lon', 'latitude_and_longitude')} latlon_text,
@@ -195,7 +213,7 @@ def catalog(con, raw, out, calls, world):
     con.execute(f"""create or replace view u as
         select e.*, coalesce(g.country, country_ncbi) country from ev e left join run_geo g using (acc)
         where evidence = 'u_unscreened' and {in_scope}
-          and regexp_matches(coalesce(organism, ''), '(?i)metagenom')""")
+          and may_hold_its""")
     # What to do with each run next. A run's own reads decide. Without them, the opened runs of its
     # group speak for it only when the labels say the group's runs are alike, or when 15 or more
     # were opened and they agree.

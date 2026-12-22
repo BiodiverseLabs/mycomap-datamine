@@ -65,6 +65,9 @@ NON_FUNGAL_ITS = (
 # Amplicon studies of viruses and engineered genes mention yeast or fungi but hold no ITS.
 NOT_MARKER_STUDY = r"(?i:sars-?cov|sars-related|coronavirus|covid-?19 (surveil|sequenc)|deep mutational|base edit|crispr|yeast (surface )?display)"
 
+# Studies of the microbes on or around a host, whose runs carry the host's name as organism.
+ENVIRONMENTAL = r"(?i:microb|rhizo|endophy|soil|litter|(^|[^a-z])roots?([^a-z]|$)|phyllo|wood|lichen|mycob|ferment)"
+
 FULL_LENGTH = r"(?i:full[ _-]?(length )?its|full[ _-]length[^|]{0,40}its|its1-?f?[^a-z0-9]{1,12}its4([^0-9]|$)|its5[^a-z0-9]{1,12}its4([^0-9]|$)|its1-5\.8s-its2)"
 REGION_ITS2 = r"(?i:its3|[fg]its[79]|its86f|its9([^0-9]|$)|5\.8s[ _-]?fun|58a[12]f|GCATCGATGAAGAACGCAGC|TCCTCCGCTTATTGATATGC|its2 (region|amplicon|sequenc|rrna|rdna))"
 REGION_ITS1 = r"(?i:its1[ _-]?f|CTTGGTCATTTAGAGGAAGTAA|its1 (region|amplicon|sequenc|rrna|rdna))"
@@ -77,6 +80,7 @@ ALL = {
     "is_other_marker": OTHER_MARKER,
     "is_non_fungal_its": NON_FUNGAL_ITS,
     "is_not_marker_study": NOT_MARKER_STUDY,
+    "is_environmental": ENVIRONMENTAL,
     "_full": FULL_LENGTH,
     "_r2": REGION_ITS2,
     "_r1": REGION_ITS1,
