@@ -8,7 +8,8 @@ Inputs (see fetch.sh):
   RAW/geo/admin{0,1}.geojson Natural Earth boundaries
 
 Outputs in OUT: runs, samples, studies and unscreened (Parquet), summary.json, and
-to_open.csv, the runs screen.py should open next. Pass its results back with --calls.
+to_open.csv, one run per study and evidence group for screen.py to open first, and
+to_sort.csv, the runs that need opening one by one. Pass the results back with --calls.
 """
 import argparse
 import json
@@ -137,18 +138,24 @@ def load_calls(con, path):
         con.execute(f"""insert into calls select run, status, call, region, fungal, any_its, bacterial
             from read_csv('{path}', header=true, all_varchar=true)""")
     con.execute("""create or replace table group_calls as
-        select e.sra_study, e.evidence, arg_max(c.run, c.fungal) opened_run, arg_max(c.call, c.fungal) read_call,
-          arg_max(c.region, c.fungal) read_region, max(c.fungal) read_fungal_share
+        select e.sra_study, e.evidence, min(c.run) opened_run, mode(c.call) read_call,
+          mode(c.region) read_region, count(*) opened_runs, bool_or(c.call in ('fungal ITS', 'some fungal ITS')) any_fungal_its
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
 def catalog(con, raw, out, calls):
+    out.mkdir(parents=True, exist_ok=True)
     load_calls(con, calls)
     # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
     con.execute("""create or replace view ev_all as
-        select e.* replace (case when evidence = 'u_unscreened' then '6_only_the_reads_show_its' else evidence end as evidence)
+        select e.* replace (case when evidence = 'u_unscreened' and sra_study in
+            (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
+          then '6_only_the_reads_show_its' else evidence end as evidence)
         from ev e where evidence[1] in ('1', '2', '3', '4', '5') or (evidence = 'u_unscreened' and sra_study in
-          (select sra_study from group_calls where evidence = 'u_unscreened' and read_call = 'fungal ITS'))""")
+          (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
+          -- unlabelled runs with no country are placed too, so that they can be opened
+          or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
+            and regexp_matches(coalesce(organism, ''), '(?i)metagenom'))""")
     con.execute(f"""create or replace table located as
         select *, {attr('geo_loc_name', 'geographic_location__country_and_or_sea_', 'geographic_location', 'country')} geo_text,
           {attr('lat_lon', 'latitude_and_longitude')} latlon_text,
@@ -165,22 +172,33 @@ def catalog(con, raw, out, calls):
           {attr('env_broad_scale', 'env_biome', 'environment__biome_', 'broad_scale_environmental_context')} env_broad,
           {attr('env_local_scale', 'env_feature', 'environment__feature_', 'local_environmental_context')} env_local,
           {attr('env_medium', 'env_material', 'environment__material_', 'environmental_medium')} env_medium,
-          c.read_call, c.read_region, c.opened_run, c.opened_run = acc is_opened_run,
+          o.call own_read_call, coalesce(nullif(o.region, ''), if(o.call is null, c.read_region, null)) read_region,
+          c.read_call group_read_call, c.opened_runs group_opened_runs,
           assay_type, platform, instrument, librarylayout layout, try_cast(read_count as bigint) reads,
           mbases, mbytes sra_mb, list_sum([try_cast(x as bigint) for x in string_split(fastq_bytes, ';')]) fastq_bytes, fastq_ftp,
           releasedate released, center_name, library_name, sample_name, experiment_title, protocol, target_gene
         from located l join run_geo g using (acc) left join group_calls c on c.sra_study = l.sra_study
           and c.evidence = replace(l.evidence, '6_only_the_reads_show_its', 'u_unscreened')
-        where g.country is not null""")
-    # What to do with each run next. One opened run speaks for its group only when the group's
-    # labels say the runs are alike; mixed studies need every run checked.
+          left join (select * from calls where status = 'ok') o on o.run = l.acc
+        where g.country is not null and l.evidence <> 'u_unscreened'""")
+    con.execute(f"""create or replace view u as
+        select e.*, coalesce(g.country, country_ncbi) country from ev e left join run_geo g using (acc)
+        where evidence = 'u_unscreened' and coalesce(g.country, country_ncbi) in {CORE}
+          and regexp_matches(coalesce(organism, ''), '(?i)metagenom')""")
+    # What to do with each run next. A run's own reads decide. Without them, the opened runs of its
+    # group speak for it only when the labels say the group's runs are alike.
     con.execute("""alter table runs add column status varchar""")
     con.execute("""update runs set status = case
-        when its_target = 'non-fungal' and coalesce(read_call, '') <> 'fungal ITS' then 'other organisms'
-        when evidence[1] in ('1', '3', '4') and (read_call in ('fungal ITS', 'some fungal ITS')
-          or (read_call = 'ITS, not clearly fungal' and its_target in ('fungal', 'both'))) then 'ready'
-        when evidence[1] in ('3', '5') and read_call = 'unclear' then 'probably not ITS'
+        when its_target = 'non-fungal' and coalesce(own_read_call, group_read_call, '') <> 'fungal ITS' then 'other organisms'
+        when own_read_call in ('fungal ITS', 'some fungal ITS') then 'ready'
+        when own_read_call = 'ITS, not clearly fungal' then if(its_target in ('fungal', 'both'), 'ready', 'ITS, organism unclear')
+        when own_read_call = 'unclear' and evidence[1] in ('1', '2', '4') then 'labelled ITS, reads unclear'
+        when own_read_call is not null then 'not ITS by its reads'
+        when evidence[1] in ('1', '3', '4') and (group_read_call in ('fungal ITS', 'some fungal ITS')
+          or (group_read_call = 'ITS, not clearly fungal' and its_target in ('fungal', 'both'))) then 'ready'
+        when evidence[1] in ('3', '5') and group_read_call = 'unclear' then 'probably not ITS'
         else 'check each run' end""")
+    con.execute(f"copy (select run from runs where status = 'check each run' order by hash(run)) to '{out}/to_sort.csv' (header)")
     con.execute("""create or replace table samples as
         select coalesce(biosample, study || ':' || sample_name) sample, any_value(study) study, any_value(country) country,
           any_value(state) state, any_value(lat) lat, any_value(lon) lon, any_value(collection_date) collection_date,
@@ -193,26 +211,25 @@ def catalog(con, raw, out, calls):
           count(*) filter (evidence[1] = '1') runs_labelled_its, count(*) filter (status = 'ready') runs_ready,
           list_sort(list(distinct country)) countries, list_sort(list(distinct state) filter (state is not null)) states,
           list_sort(list(distinct its_region) filter (its_region is not null)) its_regions, mode(its_target) its_target,
-          arg_min(read_call, evidence) filter (read_call is not null) read_call,
+          arg_min(group_read_call, evidence) filter (group_read_call is not null) read_call,
           list_sort(list(distinct read_region) filter (read_region is not null)) read_regions,
           list_sort(list(distinct platform)) platforms, sum(reads) reads, sum(sra_mb) sra_mb, sum(fastq_bytes) fastq_bytes,
           round(avg((lat is not null)::int), 3) share_with_coordinates, round(avg(has_date::int), 3) share_with_date,
           min(released) first_released, any_value(center_name) center_name
         from runs r left join study_txt s on s.sra_study = r.study group by 1""")
     con.execute(f"""create or replace table unscreened as
-        select sra_study study, any_value(study_title) title, any_value(country_ncbi) country, count(*) runs,
-          sum(mbytes) sra_mb, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
-        from ev left join group_calls c using (sra_study, evidence) where evidence = 'u_unscreened' and country_ncbi in {CORE}
-          and regexp_matches(coalesce(organism, ''), '(?i)metagenom') group by 1""")
-    # One run to open per study and evidence group: a middling file where there is one.
+        select sra_study study, any_value(study_title) title, any_value(country) country, count(*) runs,
+          sum(mbytes) sra_mb, any_value(c.opened_runs) opened_runs, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
+        from u left join group_calls c using (sra_study, evidence) group by 1""")
+    # Runs to open first, middling files where there are any: one per study and evidence group, and
+    # five where nothing is labelled, because such a study may still mix 16S and ITS runs.
     con.execute(f"""create or replace table to_open as
         with r as (select run, study, evidence, sra_mb from runs where evidence[1] <> '6'
-                   union all select acc, sra_study, evidence, mbytes from ev where evidence = 'u_unscreened'
-                     and country_ncbi in {CORE} and regexp_matches(coalesce(organism, ''), '(?i)metagenom')),
+                   union all select acc, sra_study, evidence, mbytes from u),
         k as (select *, sra_mb between 1 and 40 good from r where sra_mb between 1 and 300)
         select run, study, evidence, sra_mb from k
-        qualify row_number() over (partition by study, evidence order by good desc, if(good, hash(run), sra_mb)) = 1""")
-    out.mkdir(parents=True, exist_ok=True)
+        qualify row_number() over (partition by study, evidence order by good desc, if(good, hash(run), sra_mb))
+          <= if(evidence = 'u_unscreened', 5, 1)""")
     con.execute(f"copy (select * from to_open order by hash(run)) to '{out}/to_open.csv' (header)")
     for t in ("runs", "samples", "studies", "unscreened"):
         con.execute(f"copy (select * from {t} order by 1) to '{out}/{t}.parquet' (compression zstd)")

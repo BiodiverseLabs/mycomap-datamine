@@ -1,7 +1,7 @@
 """Give each run a country, state and coordinates, and say where each came from.
 
 Order for country: NCBI's own country value, then the submitter's place text, then the
-coordinates. The original place text is always kept in the catalog.
+coordinates, then, with neither, a place named in the study's title or abstract. The original place text is always kept in the catalog.
 """
 import json
 import re
@@ -41,6 +41,35 @@ def parse_pair(text):
     if abs(lat) > 90 or abs(lon) > 180 or (lat == 0 and lon == 0):
         return None
     return lat, lon
+
+
+BLANK = re.compile(r"\s*(n/?a|nan|none|null|not .*|missing.*|unknown|restricted.*|-*)\s*", re.I)
+NOT_PLACES = re.compile(r"\b(gulf of mexico|new england|university of \w+|\w+ state university)\b", re.I)
+
+
+def place_in_study_text(text, states, other_countries):
+    """The one North American country that a title and abstract name, or None if unsure.
+
+    Used only for runs with no country and no coordinates. Any other country in the text
+    makes it None, and Georgia never counts, since it is both a state and a country.
+    """
+    text = NOT_PLACES.sub(" ", text or "")
+    found = set()
+    for country, (names, _) in states.items():
+        for name in sorted(names, key=len, reverse=True):
+            if name in ("georgia", "m\u00e9xico", "mexico", "victoria", "washington"):
+                continue
+            text, n = re.subn(rf"\b{re.escape(name)}\b", " ", text, flags=re.I)
+            if n:
+                found.add(country)
+    for pattern, country in ((r"\b(USA|U\.S\.A?\.?|United States( of America)?)(?!\w)", "USA"), (r"\bCanad(a|ian)\b", "Canada"),
+                             (r"\bM[e\u00e9]xic(o|an)\b", "Mexico")):
+        text, n = re.subn(pattern, " ", text)
+        if n:
+            found.add(country)
+    if len(found) != 1 or any(re.search(rf"\b{re.escape(c)}\b", text) for c in other_countries):
+        return None
+    return found.pop()
 
 
 def country_from_text(text):
@@ -83,11 +112,17 @@ def state_from_text(text, country, states):
     return None
 
 
+def study_places(con, states, other_countries):
+    """Table study_place(sra_study, study_place) from titles and abstracts."""
+    studies = con.execute("""select sra_study, any_value(concat_ws('. ', study_title, study_abstract)) from located
+        where coalesce(country_ncbi, 'uncalculated') = 'uncalculated' group by 1""").fetchall()
+    rows = [(s, place_in_study_text(t, states, other_countries)) for s, t in studies]
+    con.register("study_place_df", pd.DataFrame(rows, columns=["sra_study", "study_place"]).astype(object))
+    con.execute("create or replace table study_place as select sra_study, study_place from study_place_df where study_place is not null")
+
+
 def resolve(con, raw):
     """Create table run_geo(acc, country, country_source, state, lat, lon, location_flag)."""
-    keys = "country_ncbi, geo_text, country_ena, latlon_text, lat_text, lon_text"
-    df = con.execute(f"select distinct {keys} from located").df().astype(object)
-    df = df.where(df.notna(), None)
     admin1 = Places(f"{raw}/geo/admin1.geojson", lambda p: p["adm0_a3"] in ("USA", "CAN", "MEX"))
     admin0 = Places(f"{raw}/geo/admin0.geojson")
     iso = {"USA": "USA", "CAN": "Canada", "MEX": "Mexico"}
@@ -104,6 +139,12 @@ def resolve(con, raw):
     for (country, n), name in english.items():  # never over a real name: DC's English name is "Washington"
         states[country][0].setdefault(n, name)
 
+    others = {p["ADMIN"] for p in admin0.props} - {"United States of America", "Canada", "Mexico", "Georgia"}
+    study_places(con, states, others | {"England", "Scotland", "Wales", "Tibet"})
+    keys = "country_ncbi, geo_text, country_ena, latlon_text, lat_text, lon_text, study_place"
+    df = con.execute(f"select distinct {keys} from located left join study_place using (sra_study)").df().astype(object)
+    df = df.where(df.notna(), None)
+
     pairs = []
     for r in df.itertuples():
         pair = parse_pair(r.latlon_text)
@@ -114,6 +155,8 @@ def resolve(con, raw):
     lats, lons = [pairs[i][0] for i in have], [pairs[i][1] for i in have]
     c_at = dict(zip(have, admin0.find(lats, lons, 0.5)))  # 0.5 degrees keeps near-shore samples
     s_at = dict(zip(have, admin1.find(lats, lons, 0.05)))
+    # The same points with the longitude sign flipped, for places that lost their minus sign.
+    flip_at = dict(zip(have, admin1.find(lats, [-x for x in lons], 0.05)))
 
     rows = []
     for i, r in enumerate(df.itertuples()):
@@ -122,24 +165,31 @@ def resolve(con, raw):
         j = c_at.get(i, -1)
         coord = NE_NAMES.get(admin0.props[j]["ADMIN"], admin0.props[j]["ADMIN"]) if j >= 0 else None
         # A place given in words outside North America wins over coordinates.
-        elsewhere = ncbi is None and text is None and bool(r.geo_text or r.country_ena)
+        elsewhere = ncbi is None and text is None and any(t and not BLANK.fullmatch(t) for t in (r.geo_text, r.country_ena))
         country, source = next(((c, s) for c, s in [(ncbi, "NCBI"), (text, "place text"),
                                 (coord if coord in NORTH_AMERICA and not elsewhere else None, "coordinates")] if c),
                                (None, None))
         lat, lon = pairs[i] or (None, None)
         flag = None
-        if country and lat is not None:
+        k = s_at.get(i, -1)
+        if country is None and not elsewhere and r.study_place:
+            flipped = flip_at.get(i, -1)
+            if lat is None:
+                country, source = r.study_place, "study title or abstract"
+            elif lon > 0 and flipped >= 0 and iso[admin1.props[flipped]["adm0_a3"]] == r.study_place:
+                country, source, lon, k, coord = r.study_place, "coordinates", -lon, flipped, r.study_place
+                flag = "longitude sign corrected"
+        if flag is None and country and lat is not None:
             if coord is None:
                 flag = "coordinates at sea"
             elif coord != country and (country, coord) not in SAME:
                 flag = f"coordinates fall in {coord}"
-        k = s_at.get(i, -1)
         state = state_from_text(r.geo_text or r.country_ena, country, states)
-        if state is None and flag is None and k >= 0 and iso[admin1.props[k]["adm0_a3"]] == country:
+        if state is None and flag in (None, "longitude sign corrected") and k >= 0 and iso[admin1.props[k]["adm0_a3"]] == country:
             state = admin1.props[k]["name"]
         rows.append((country, source, state, lat, lon, flag))
     df[["country", "country_source", "state", "lat", "lon", "location_flag"]] = pd.DataFrame(rows, index=df.index)
     con.register("geo_df", df.astype({"lat": float, "lon": float}))
     on = " and ".join(f"l.{k} is not distinct from d.{k}" for k in keys.split(", "))
     con.execute(f"""create or replace table run_geo as select l.acc, d.country, d.country_source, d.state, d.lat, d.lon,
-        d.location_flag from located l join geo_df d on {on}""")
+        d.location_flag from (select * from located left join study_place using (sra_study)) l join geo_df d on {on}""")

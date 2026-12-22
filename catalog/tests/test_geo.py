@@ -28,3 +28,13 @@ def test_state():
     assert geo.state_from_text("USA: Ann Arbor, MI", "USA", states) == "Michigan"
     assert geo.state_from_text("USA: southern West Virginia", "USA", states) == "West Virginia"
     assert geo.state_from_text("USA", "USA", states) is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Fungi of Alaskan forests in Alaska", "USA"), ("Soils of Canada and China", None), ("Forests of New Mexico", "USA"),
+    ("Soils of Mexico", "Mexico"), ("Sediment from the Gulf of Mexico", None), ("Soil in the USA and Canada", None),
+    ("Trees of Georgia", None), ("", None), (None, None),
+])
+def test_study_text(text, expected):
+    states = {"USA": ({"alaska": "Alaska", "new mexico": "New Mexico", "georgia": "Georgia"}, {}), "Canada": ({}, {}), "Mexico": ({}, {})}
+    assert geo.place_in_study_text(text, states, {"China"}) == expected
