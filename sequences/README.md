@@ -9,7 +9,7 @@ what each column means.
 | --- | --- | --- |
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
-| Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -88,5 +88,8 @@ Three things are missing from the shared tables, to be added with the first new 
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
+- Near-match search and its index live in `../search`. Waking deferred reads is not written or tested yet: it is an exact search
+  for each newly repeated sequence inside the stored reads, on both strands, in one pass per release.
+- Some gene pieces in the flank list contain an `N`. Match them as written. Skipping them leaves gene DNA in the ITS of a few reads.
 - One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
 - 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.

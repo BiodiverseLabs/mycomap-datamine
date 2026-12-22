@@ -83,10 +83,9 @@ create table partial_links (    -- how each partial sequence fits the complete o
   sequence_key uuid,                  -- the one that fits, null if none or several
   overhang integer);                  -- bases the complete sequence has beyond the partial; 0 = same string
 
-create table seeds (            -- consecutive 32-base blocks: finds near matches, and wakes deferred reads
-                                -- a sequence of b whole blocks is always found at up to b - 1 edits. Disposable
-  block bigint not null, target varchar not null,               -- replicated tier, or deferred reads
-  sequence_key uuid, run varchar, read_no integer, position smallint);
+-- The search index is not a table here. ../search builds it from `sequences` and can rebuild it at any time: consecutive 16-base
+-- blocks for the fast tier, and a plain scan for sequences seen once.
+-- Deferred reads need no index either: each release reads through them once, looking for its newly repeated sequences.
 
 create table recuts (           -- when new boundary rules cut the same DNA elsewhere, the old ID points to the new one
   old_key uuid not null, new_key uuid not null, region region not null, old_rules varchar, new_rules varchar, copies bigint);
