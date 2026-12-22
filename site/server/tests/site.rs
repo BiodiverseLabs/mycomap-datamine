@@ -224,10 +224,12 @@ async fn a_sequence_page_counts_samples_studies_and_specimens() {
     assert_eq!(page["checks"]["negative_controls"], 1);
     assert_eq!(page["vouchers"][0]["name"], "Psathyrella candolleana");
     assert_eq!(page["bases"], s.shared);
+    assert_eq!(page["nearest_vouchers"], json!([]), "a name with exactly these bases is not also a near one");
 
     let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.neighbour))).await;
     assert_eq!(page["vouchers"], json!([]), "one base apart is another sequence");
-    assert_eq!(page["nearest_vouchers"][0]["differences"], 1);
+    let near = &page["nearest_vouchers"][0];
+    assert_eq!((&near["name"], &near["differences"], &near["positions"], &near["specimens"]), (&json!("Psathyrella candolleana"), &json!(1), &json!([100]), &json!(1)));
     assert_eq!(page["checks"]["possible_copying_error"], 1, "its one-base neighbour is fifty times commoner in the same sample");
 
     let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.partial))).await;

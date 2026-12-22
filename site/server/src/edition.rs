@@ -1,6 +1,6 @@
 //! One edition: a folder that site/edition/build.py made and that never changes. Every answer comes from it.
 
-use its_search::align::{Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
 use its_search::search::{search, Hit, OVERRUNS};
 use its_search::{dna, segment::Segment};
@@ -23,8 +23,11 @@ pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
 const MOST_LISTED: usize = 1000;
 
-/// Most specimens named as the closest ones.
-const MOST_NEAR: usize = 5;
+/// Most names listed as the closest ones, and how many are enough to stop looking farther away.
+const MOST_NAMES: usize = 6;
+const ENOUGH_NAMES: usize = 4;
+/// Most voucher sequences kept when every one is compared.
+const MOST_FAR: usize = 40;
 
 const VOUCHERS: usize = 0;
 const SAMPLES: usize = 1;
@@ -114,6 +117,36 @@ fn round(value: f64) -> f64 {
 struct Found {
     collection: usize,
     hit: Hit,
+}
+
+/// A voucher sequence near another one, and where along that other one its bases differ.
+struct Neighbour {
+    id: usize,
+    edits: usize,
+    compared: usize,
+    at: Vec<usize>,
+}
+
+impl Neighbour {
+    fn new(id: usize, a: &Alignment) -> Neighbour {
+        let (mut here, mut at) = (a.q_start, Vec::new());
+        for op in &a.ops {
+            if matches!(op, Op::Changed | Op::OnlyQuery | Op::OnlyTarget) {
+                at.push(here);
+            }
+            here += usize::from(!matches!(op, Op::OnlyTarget));
+        }
+        Neighbour { id, edits: a.edits, compared: a.span(), at }
+    }
+}
+
+/// One name among the neighbours, at its closest.
+struct Name {
+    name: String,
+    edits: usize,
+    record: Value,
+    specimens: HashSet<String>,
+    places: Vec<String>,
 }
 
 impl Edition {
@@ -375,7 +408,8 @@ impl Edition {
         }
         vouchers.sort_by_key(|r| (marks(r) & NAMED == 0, marks(r) & TYPE == 0));
 
-        let near = self.near(region, &bases, open)?;
+        let exact = vouchers.iter().filter(|r| marks(r) & NAMED != 0).filter_map(|r| r["name"].as_str().map(str::to_owned)).collect();
+        let near = self.near(region, &bases, open, &exact)?;
         let similar = self.similar(region, &bases, open, &id, &samples)?;
         let studies = self.studies_of(&samples)?;
         let share_name = ["its1_reads", "its2_reads"][region];
@@ -403,73 +437,122 @@ impl Edition {
         }))
     }
 
-    /// The closest named specimens and the closest type record, looking up to 20% away.
-    fn near(&self, region: usize, bases: &[u8], open: u8) -> Result<(Vec<Value>, Value), Refusal> {
+    /// The closest names on specimens without exactly these bases, and the closest type record, looking up to 20% away.
+    /// `exact` holds the names of the specimens that do have them: a name is listed once, at its closest.
+    fn near(&self, region: usize, bases: &[u8], open: u8, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
         let segment = &self.segments[region][VOUCHERS];
-        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
-        // Number, differing bases, bases compared. Partial vouchers count too, so widen the search first;
-        // beyond 10% only complete ones are compared, one by one.
-        let hits = |difference| -> Vec<(usize, usize, usize)> { search(segment, bases, open, difference).0.iter().map(|h| (h.id, h.alignment.edits, h.alignment.span())).collect() };
-        let mut near = hits(0.03);
-        if [NAMED, TYPE].iter().any(|m| !near.iter().any(|n| holds(n.0, *m))) {
-            near = hits(0.1);
-        }
-        for mark in [NAMED, TYPE] {
-            if open == 0 && !near.iter().any(|n| holds(n.0, mark)) {
-                let widest = bases.len() / 5;
-                let mut found = self.far(region, bases, widest.min(31), |id| holds(id, mark));
-                if found.is_empty() && widest > 31 {
-                    found = self.far(region, bases, widest, |id| holds(id, mark));
-                }
-                near.extend(found);
+        // Partial vouchers count too, so widen the search first; beyond 10% only complete ones are compared, one by one.
+        let mut answer = (Vec::new(), Value::Null);
+        for difference in [0.03, 0.1] {
+            let hits = search(segment, bases, open, difference).0.iter().map(|h| Neighbour::new(h.id, &h.alignment)).collect();
+            answer = self.names_among(region, bases.len(), hits, exact)?;
+            if answer.0.len() >= ENOUGH_NAMES && !answer.1.is_null() {
+                return Ok(answer);
             }
         }
-        near.sort_by(|a, b| (a.1 * b.2).cmp(&(b.1 * a.2)).then(a.0.cmp(&b.0)));
+        if open != 0 {
+            return Ok(answer);
+        }
+        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
+        let widest = bases.len() / 5;
+        if answer.0.len() < ENOUGH_NAMES {
+            let far = self.names_among(region, bases.len(), self.far(region, bases, widest, |id| holds(id, NAMED)), exact)?.0;
+            let known: HashSet<String> = answer.0.iter().map(|n| n["name"].to_string()).collect();
+            answer.0.extend(far.into_iter().filter(|n| !known.contains(&n["name"].to_string())));
+            answer.0.truncate(MOST_NAMES);
+        }
+        if answer.1.is_null() {
+            answer.1 = self.names_among(region, bases.len(), self.far(region, bases, widest, |id| holds(id, TYPE)), exact)?.1;
+        }
+        Ok(answer)
+    }
 
-        let (mut specimens, mut kind, mut names) = (Vec::new(), Value::Null, HashSet::new());
-        for (id, edits, compared) in near {
-            if !(specimens.len() < MOST_NEAR && holds(id, NAMED) || kind.is_null() && holds(id, TYPE)) {
+    /// The closest names in a list of voucher sequences, with how many specimens carry each at its closest, and the closest type record.
+    fn names_among(&self, region: usize, length: usize, mut near: Vec<Neighbour>, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
+        near.sort_by(|a, b| (a.edits * b.compared).cmp(&(b.edits * a.compared)).then(a.id.cmp(&b.id)));
+        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
+        let (mut names, mut kind): (Vec<Name>, _) = (Vec::new(), Value::Null);
+        for n in &near {
+            // The last name found may still gain specimens at the same distance.
+            let full = names.len() >= MOST_NAMES && names.last().is_some_and(|l| l.edits != n.edits);
+            if !(holds(n.id, NAMED) && !full || kind.is_null() && holds(n.id, TYPE)) {
                 continue;
             }
-            for r in self.with(|db| records_of(db, region, id))? {
+            for r in self.with(|db| records_of(db, region, n.id))? {
                 let with = |r: &Value| {
                     let mut r = plain(r);
-                    r["identity"] = ((1000.0 * (1.0 - edits as f64 / compared as f64)).round() / 10.0).into();
-                    r["differences"] = edits.into();
+                    r["identity"] = ((1000.0 * (1.0 - n.edits as f64 / n.compared as f64)).round() / 10.0).into();
+                    r["differences"] = n.edits.into();
+                    r["compared"] = n.compared.into();
+                    r["positions"] = n.at.iter().map(|p| (*p).min(length - 1)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().into();
                     r
                 };
                 if kind.is_null() && marks(&r) & TYPE != 0 {
                     kind = with(&r);
                 }
-                // One specimen per name and distance: ten collections of one species say it once.
-                if specimens.len() < MOST_NEAR && marks(&r) & NAMED != 0 && names.insert((r["name"].to_string(), edits)) {
-                    specimens.push(with(&r));
+                let Some(name) = r["name"].as_str().filter(|name| marks(&r) & NAMED != 0 && !exact.contains(*name)) else { continue };
+                let specimen = r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned();
+                let place = r["state"].as_str().or(r["country"].as_str()).map(str::to_owned);
+                match names.iter().position(|x| x.name == name) {
+                    Some(i) => {
+                        let x = &mut names[i];
+                        if x.edits == n.edits && x.specimens.insert(specimen) {
+                            x.places.extend(place);
+                        }
+                    }
+                    None if names.len() < MOST_NAMES => names.push(Name { name: name.to_owned(), edits: n.edits, record: with(&r), specimens: HashSet::from([specimen]), places: place.into_iter().collect() }),
+                    None => {}
                 }
             }
         }
-        Ok((specimens, kind))
+        let list = names.into_iter().map(|mut n| {
+            let mut places: BTreeMap<String, usize> = BTreeMap::new();
+            for p in n.places {
+                *places.entry(p).or_default() += 1;
+            }
+            let mut places: Vec<_> = places.into_iter().collect();
+            places.sort_by_key(|p| std::cmp::Reverse(p.1));
+            n.record["specimens"] = n.specimens.len().into();
+            n.record["places"] = places.into_iter().take(4).map(|p| p.0).collect::<Vec<_>>().into();
+            n.record
+        }).collect();
+        Ok((list, kind))
     }
 
-    /// The few closest complete voucher sequences up to `k` bases away, by comparing with every one that `wanted` picks.
-    fn far(&self, region: usize, bases: &[u8], mut k: usize, wanted: impl Fn(usize) -> bool) -> Vec<(usize, usize, usize)> {
+    /// The closest complete voucher sequences up to `k` bases away, by comparing with every one that `wanted` picks.
+    fn far(&self, region: usize, bases: &[u8], mut k: usize, wanted: impl Fn(usize) -> bool) -> Vec<Neighbour> {
         let segment = &self.segments[region][VOUCHERS];
         let (pattern, mut t) = (Pattern::new(bases), Vec::new());
-        let mut best: Vec<(usize, usize, usize)> = Vec::new();
-        for id in segment.complete_ids(bases.len() - k..bases.len() + k + 1) {
-            if !wanted(id) {
-                continue;
-            }
-            segment.read(segment.class_of(id), id, &mut t);
-            if let Some(d) = pattern.distance(&t, k) {
-                best.push((id, d, bases.len().max(t.len())));
-                if best.len() >= 4 * MOST_NEAR {
-                    best.sort_by_key(|b| b.1);
-                    best.truncate(MOST_NEAR);
-                    k = best[MOST_NEAR - 1].1; // nothing farther can still be among the closest
+        let mut best: Vec<(usize, usize)> = Vec::new();
+        // Distances up to 31 are quick to measure, so go farther only when nothing is that close.
+        let widest = k;
+        k = k.min(31);
+        loop {
+            for id in segment.complete_ids(bases.len() - k..bases.len() + k + 1) {
+                if !wanted(id) {
+                    continue;
+                }
+                segment.read(segment.class_of(id), id, &mut t);
+                if let Some(d) = pattern.distance(&t, k) {
+                    best.push((id, d));
+                    if best.len() >= 4 * MOST_FAR {
+                        best.sort_by_key(|b| b.1);
+                        best.truncate(MOST_FAR);
+                        k = best[MOST_FAR - 1].1; // nothing farther can still be among the closest
+                    }
                 }
             }
+            if !best.is_empty() || k >= widest {
+                break;
+            }
+            k = widest;
         }
-        best
+        best.sort_by_key(|b| b.1);
+        best.truncate(MOST_FAR);
+        best.into_iter().filter_map(|(id, d)| {
+            segment.read(segment.class_of(id), id, &mut t);
+            align(bases, 0, &t, 0, 0, d.max(1)).map(|a| Neighbour::new(id, &a))
+        }).collect()
     }
 
     /// Sequences of public samples up to three bases away, and in how many samples a neighbour one base away is ten times commoner.

@@ -49,6 +49,13 @@ VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
 BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
 MAPPED = "('submitter''s coordinates', 'recovered coordinates')"
 
+# A record's page. MycoMap's download gives one for iNaturalist and Mushroom Observer; the others follow from the record's key, as on MycoMap.org.
+RECORD_URL = r"""case when observation_url <> '' then observation_url
+    when regexp_full_match(observation, 'mp:\d+') then 'https://www.mycoportal.org/portal/collections/individual/index.php?occid=' || substr(observation, 4)
+    when regexp_full_match(observation, 'gb:[A-Z0-9_.]+') then 'https://www.ncbi.nlm.nih.gov/nuccore/' || substr(observation, 4)
+    when regexp_full_match(observation, 'seq:\d+') then 'https://mycomap.org/sequences/' || substr(observation, 5)
+    when regexp_full_match(mm_id, 'MM\d+') then 'https://mycomap.org/sequences/' || substr(mm_id, 3) end"""
+
 SCHEMA = """
 create table sequence (id blob, region int, collection int, number int, open_ends int, primary key (id, region, collection, number)) without rowid;
 create table summary (region int, number int, samples int, studies int, reads int, negatives int, mocks int, primary key (region, number)) without rowid;
@@ -143,11 +150,34 @@ def samples_and_studies(con, db, a, work, numbers):
            order by l.study, case l.confidence when 'high' then 0 when 'medium' then 1 else 2 end, p.published"""):
         papers.setdefault(p.pop("study"), []).append(paper(p))
     for s in rows(con, f"select study as id, title, center_name as center, bioproject from '{a.catalog}/studies.parquet' where study in (select study from samples) order by 1"):
+        if "center" in s:
+            s["center"] = center(s["center"])
         s["papers"] = papers.get(s["id"], [])
         # Written by hand in our own words. The sentences publishers wrote are never copied here.
         s["sample_places"] = said.get(s["id"], [])
         db.execute("insert into study values (?, ?)", (s["id"], text(s)))
     return listed
+
+
+SMALL = {"of", "and", "the", "for", "in", "at", "de", "del", "la", "du", "des", "et", "y"}
+ACRONYMS = set("""USDA ARS ETH USGS USFWS UC US USA UNH DOE JGI LLC UNAM NOAA NIH CSIC INRS SUNY CUNY UBC UCLA UMN IRD CNRS INRAE NCSU NRC UCSD MIT II AAFC CIIDIR
+    IPN UFZ US-EPA EPA INECOL CICY KAUST UTEP LSU MSU UGA OSU UW NASA MPG AREC""".split())
+
+
+def center(name):
+    """An institution's name in ordinary capitals. The archive writes most of them in capitals only."""
+    if not name or name.upper() != name:
+        return name
+    words = name.split()
+
+    def one(i, word):
+        bare = word.strip(",.()")
+        if bare in ACRONYMS or len(words) == 1 and len(bare) <= 6:
+            return word
+        if i and bare.lower() in SMALL:
+            return word.lower()
+        return re.sub(r"[^\W\d_]+('[^\W\d_]+)?", lambda m: m[0] if m[0] in ACRONYMS else m[0].capitalize(), word)
+    return " ".join(one(i, w) for i, w in enumerate(words)).replace("Mcmaster", "McMaster").replace("Mcgill", "McGill")
 
 
 def paper(p):
@@ -165,7 +195,7 @@ def paper(p):
 def records(con, db, a):
     con.execute(f"""create table records as
         select row_number() over (order by id) - 1 as number, * from (
-        select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, observation_url as url, record_number, observed_on as collected,
+        select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, {RECORD_URL} as url, record_number, observed_on as collected,
                genbank_accession as genbank, flags, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
           from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
         union all by name
