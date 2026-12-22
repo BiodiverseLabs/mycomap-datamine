@@ -10,7 +10,7 @@ what each column means.
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
 | Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `chimera_assessments`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
-| Context | catalog, `papers`, `study_papers`, `recovered_values` | The archive's value and each paper's value sit side by side |
+| Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
 
@@ -78,6 +78,8 @@ Three things are missing from the shared tables, to be added with the first new 
 
 ## Keep in mind
 
+- A catalog date on the first of a month may mean only that month, or that year. Use `effort.collected_precision` before
+  comparing seasons.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
 - One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
 - 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.

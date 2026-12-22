@@ -116,14 +116,27 @@ create table effort (           -- what each sample could have shown; needed bef
   sample varchar not null, study varchar not null, region region not null, runs integer,
   complete_copies bigint, partial_copies bigint, unjoined_share float, max_joined_length integer,
   primer_forward varchar, primer_reverse varchar, primer_source varchar,   -- reads, archive, paper, unknown
-  platform varchar, control_role varchar, lat double, lon double, collected date, habitat varchar);
+  platform varchar, control_role varchar, lat double, lon double, collected date,
+  collected_precision varchar,        -- day, month, year, unknown. The catalog writes a bare month or year as its first day
+  habitat varchar);
 
 create table releases (release varchar primary key, made_at timestamp, format integer, rules varchar, voucher_release varchar,
   runs bigint, note varchar);
 
 ------------------------------------------------------------------ 4. Context. runs, samples and studies come from ../catalog
-create table papers (doi varchar primary key, pmid varchar, pmcid varchar, title varchar, authors varchar, journal varchar,
-  published date, full_text_read boolean, library_id varchar);
-create table study_papers (study varchar, doi varchar, relation varchar, confidence varchar, found_by varchar, evidence varchar);
-create table recovered_values (level varchar, study varchar, biosample varchar, field varchar, value_as_written varchar,
-  value varchar, archive_value varchar, agrees varchar, source varchar, quote varchar, method varchar);
+-- The paper tables are made by the papers/ code, which defines them. Repeated here so everything can be joined.
+create table papers (paper_key varchar primary key,             -- the DOI in lower case, or pmid: when there is none. Never null
+  doi varchar, pmid varchar, pmcid varchar, title varchar, authors varchar, journal varchar,
+  published varchar, full_text_read boolean, library_id varchar);
+create table study_papers (study varchar, paper_key varchar, relation varchar, confidence varchar, found_by varchar,
+  reason varchar, evidence varchar, similarity double, projects_named double);
+create table recovered_values (study varchar,
+  level varchar,                      -- sample, study, or site in paper (a table row not tied to a sample)
+  biosample varchar, label varchar, field varchar, value varchar, normalized varchar, lat double, lon double,
+  archive_value varchar, agrees varchar, note varchar, paper_key varchar, source varchar, section varchar, quote varchar,
+  method varchar, credit varchar);
+create table study_status (study varchar, title varchar, ready boolean,
+  match_status varchar,               -- matched, probable, possible, unmatched
+  confidence varchar, best_paper varchar, papers bigint, last_searched varchar, primers_found varchar,
+  region_from_primers varchar, region_from_reads varchar, primers_fit_reads boolean, archive_lacks_coordinates boolean,
+  coordinates_found varchar, archive_lacks_collection_date boolean, collection_date_found varchar);
