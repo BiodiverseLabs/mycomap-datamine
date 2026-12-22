@@ -4,6 +4,9 @@
 
 Reads the flank list cannot fully place are left for pyitsx: status "incomplete" or "unplaced" when the read was seen
 2 or more times in the run, "deferred" when it was seen once. DIR/RUN.todo.fa lists the first kind.
+
+If the run's read_quality file was not kept, expected errors are carried over from the observations already in DIR for
+every piece whose sequence, edges and copies did not change, and left empty for the rest.
 """
 import argparse
 import json
@@ -63,6 +66,14 @@ def observe(reads, pairs, quality, flanks):
     return placements, totals
 
 
+def kept_errors(con, path):
+    """Expected errors in an earlier observations file, by piece and copies."""
+    if not path.exists():
+        return {}
+    return {tuple(row[:5]): row[5:] for row in con.execute(
+        f"select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from '{path}'").fetchall()}
+
+
 def derive(run, directory, flanks_path):
     d = Path(directory)
     flanks = boundaries.load(flanks_path)
@@ -71,13 +82,16 @@ def derive(run, directory, flanks_path):
     con.execute(SCHEMA)
     read = lambda name, cols: con.execute(f"select {cols} from '{d / run}.{name}.parquet'").fetchall()
     reads = {no: (k, s, n) for no, k, s, n in read("reads", "read_no, kind, sequence, copies")}
-    quality = dict(read("read_quality", "read_no, quality7"))
+    has_quality = (d / f"{run}.read_quality.parquet").exists()
+    quality = dict(read("read_quality", "read_no, quality7")) if has_quality else {}
+    kept = {} if has_quality else kept_errors(con, d / f"{run}.observations.parquet")
     placements, totals = observe(reads, read("pairs", "r1_no, r2_no, copies"), quality, flanks)
     load(con, "placements", "run, read_no, rules, status, method, reversed, ssu_end, s58_start, s58_end, lsu_start",
          [(run, no, rules, status, "flanks" if cuts else "", "" if rev is None else rev,
            *(cuts.get(b, "") for b in boundaries.ORDER)) for no, (status, rev, cuts) in placements.items()])
     load(con, "observations", "run, rules, region, sequence, left_edge, right_edge, copies, copies_mate, ee_mean, ee_min",
-         [(run, rules, *key, n, mate, ee / n if low is not None else "", "" if low is None else low)
+         [(run, rules, *key, n, mate, *(("" if v is None else v for v in kept.get((*key, n), (None, None)))
+                                        if low is None else (ee / n, low)))
           for key, (n, mate, ee, low) in sorted(totals.items(), key=lambda x: (x[0][0], -x[1][0], x[0][1]))])
     write_table(con, "placements", str(d / f"{run}.placements.parquet"))
     write_table(con, "observations", str(d / f"{run}.observations.parquet"))

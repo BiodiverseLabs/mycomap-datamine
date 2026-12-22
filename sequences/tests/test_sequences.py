@@ -121,3 +121,26 @@ def test_an_unjoined_pair_counts_once(run):
 
 def test_unplaced_single_read_is_deferred(run):
     assert ("deferred", 1) in run("placements", "status, count(*) over (partition by status)")
+
+
+def test_recutting_without_base_quality_keeps_scores_that_still_apply(tmp_path):
+    flanks = tmp_path / "t.tsv"
+    lines = [f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items()]
+    flanks.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(lines))
+    s = S58 + ITS2 + LSU
+    (tmp_path / "m").write_text("".join(f"@r.{i} x\n{s}\n+\n{('5I?+' * len(s))[i:len(s) + i]}\n" for i in range(3)))
+    write_run.write_run("Q", tmp_path, joined=str(tmp_path / "m"))
+    get = lambda: duckdb.sql("select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min "
+                             f"from '{tmp_path}/Q.observations.parquet' order by all").fetchall()
+    derive.derive("Q", tmp_path, flanks)
+    before = get()
+    assert before and all(r[5] is not None for r in before)
+    (tmp_path / "Q.read_quality.parquet").unlink()
+    derive.derive("Q", tmp_path, flanks)
+    assert get() == before
+    moved = [x.replace("\t0\t0\t9", "\t0\t1\t9") if x.startswith("lsu_start") else x for x in lines]
+    flanks.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(moved))
+    derive.derive("Q", tmp_path, flanks)
+    after = get()
+    assert [r[:2] for r in after] != [r[:2] for r in before]
+    assert all((r in before) or r[5] is None for r in after)

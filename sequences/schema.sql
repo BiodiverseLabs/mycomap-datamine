@@ -19,7 +19,8 @@ create table reads (            -- one row per distinct untrimmed read in a run
   ee_min       float,                 -- and the best copy. Both null if the archive holds no real qualities
   primary key (run, read_no));
 
-create table read_quality (     -- same order as reads; kept in cheaper storage
+create table read_quality (     -- same order as reads. North America only: kept in archive storage until the error, chimera and
+                                -- Nanopore methods settle, then deleted. For the rest of the world, used while a run is processed and not kept
   run varchar not null, read_no integer not null,
   quality7 varchar not null);         -- per base '0'..'6' = mean quality 0-5, 6-11, 12-17, 18-23, 24-29, 30-35, 36+
 
