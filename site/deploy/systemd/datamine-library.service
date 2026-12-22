@@ -1,0 +1,21 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. The site keeps the answers it has.
+[Unit]
+Description=Ask MycoMap Library which of DataMine's papers it holds
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/datamine/release/edition/library.py
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+User=datamine-data
+ExecStart=/srv/datamine/python/bin/python -I /srv/datamine/release/edition/library.py /srv/datamine/current /srv/datamine/library/works.json
+# "+" runs it as root, which owns the health directory.
+ExecStartPost=+/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=15min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/datamine/library
+ProtectHome=yes
+PrivateTmp=yes

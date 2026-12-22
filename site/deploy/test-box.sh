@@ -59,7 +59,7 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -89,6 +89,22 @@ check "a newer catalog becomes a new edition" "systemctl start datamine-refresh 
 check "the edition before it is kept, and sharing files takes little room" "[ -d /srv/datamine/editions/$name ] && [ \"\$(stat -c %h /srv/datamine/editions/$name/datamine.sqlite)\" = 2 ]"
 check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 check "a refresh that fails is in the login banner" "! systemctl start datamine-refresh; sleep 1; run-parts /etc/update-motd.d 2>/dev/null | grep 'DATAMINE: datamine-refresh failing' && curl -fsS http://127.0.0.1:5200/healthz"
+
+echo "== papers in MycoMap Library"
+run "cat > /test/library.py <<'PY'
+import http.server, json
+class Library(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        ids = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['ids']
+        self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({'works': {doi: n + 1 for n, doi in enumerate(ids)}}).encode())
+http.server.HTTPServer(('127.0.0.1', 5299), Library).serve_forever()
+PY
+systemd-run --unit=test-library python3 /test/library.py; sleep 1
+mkdir -p /run/systemd/system/datamine-library.service.d
+(echo '[Service]'; echo ExecStart=; sed -n 's|^ExecStart=.*|& http://127.0.0.1:5299|p' /etc/systemd/system/datamine-library.service) > /run/systemd/system/datamine-library.service.d/test.conf; systemctl daemon-reload"
+check "the answers are saved where the site reads them" 'systemctl start datamine-library && runuser -u datamine -- grep -q "\"10\." /srv/datamine/library/works.json && systemctl show -p Environment datamine | grep -qF DATAMINE_LIBRARY=/srv/datamine/library/works.json'
+check "without Library the answers stay, and the login banner says so" 'before="$(sha256sum /srv/datamine/library/works.json)"; systemctl stop test-library; ! systemctl start datamine-library; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-library failing" && [ "$(sha256sum /srv/datamine/library/works.json)" = "$before" ]'
 
 echo "== nginx"
 web="curl -sk --noproxy '*' --resolve datamine.mycomap.org:443:127.0.0.1 --resolve datamine.mycomap.org:80:127.0.0.1"

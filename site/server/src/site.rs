@@ -3,6 +3,7 @@
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::edition::{Edition, Failure, Refusal};
+use crate::library::Library;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -11,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,8 +23,10 @@ use tower_http::services::ServeDir;
 
 pub struct Site {
     edition: Edition,
+    library: Library,
     access: Access,
     pages: HashMap<String, String>,
+    assets: Assets,
     /// Searches and look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
     turns: Semaphore,
 }
@@ -34,8 +38,50 @@ const WAIT: Duration = Duration::from_secs(30);
 const LARGEST_REQUEST: usize = 1 << 20;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
+/// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
+/// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
+/// They are read once at the start, because a deploy replaces the folder while the old program still runs.
+struct Assets {
+    version: String,
+    files: BTreeMap<String, Bytes>,
+}
+
+impl Assets {
+    fn read(folder: &Path) -> Result<Assets, Failure> {
+        let mut files = BTreeMap::new();
+        for file in std::fs::read_dir(folder)? {
+            let file = file?;
+            files.insert(file.file_name().to_string_lossy().into_owned(), Bytes::from(std::fs::read(file.path())?));
+        }
+        let mut all = Sha256::new();
+        for (name, content) in &files {
+            all.update(name);
+            all.update((content.len() as u64).to_be_bytes());
+            all.update(content);
+        }
+        Ok(Assets { version: all.finalize()[..6].iter().map(|b| format!("{b:02x}")).collect(), files })
+    }
+
+    fn answer(&self, path: &str) -> Response {
+        let (version, name) = path.split_once('/').map_or((None, path), |(v, n)| (Some(v), n));
+        let Some(content) = self.files.get(name) else {
+            return error(StatusCode::NOT_FOUND, "not_found", "There is no such file.");
+        };
+        let kind = match name.rsplit('.').next() {
+            Some("css") => "text/css; charset=utf-8",
+            Some("js") => "text/javascript; charset=utf-8",
+            Some("png") => "image/png",
+            Some("woff2") => "font/woff2",
+            _ => "text/plain; charset=utf-8",
+        };
+        // Only the current version may be kept: an old address answers with today's file, which must not be stored under it.
+        let keep = if version == Some(self.version.as_str()) { "public, max-age=31536000, immutable" } else { "no-store" };
+        ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, keep)], content.clone()).into_response()
+    }
+}
+
 /// Puts each page into the shared layout. A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, edition: &str, preview: bool) -> Result<HashMap<String, String>, Failure> {
+fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let mut pages = HashMap::new();
     for file in std::fs::read_dir(web.join("pages"))? {
@@ -47,15 +93,17 @@ fn read_pages(web: &Path, edition: &str, preview: bool) -> Result<HashMap<String
         let js: String = of("js").split_whitespace().map(|f| format!("<script src=\"/assets/{f}\" defer></script>\n")).collect();
         let html = layout.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
+            .replace("\"/assets/", &format!("\"/assets/{version}/"))
             .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
         pages.insert(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), html);
     }
     Ok(pages)
 }
 
-pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Failure> {
+pub fn router(edition: Edition, library: Library, access: Access, web: &Path) -> Result<Router, Failure> {
     let preview = matches!(access, Access::SignedIn(_));
-    let pages = read_pages(web, edition.name(), preview)?;
+    let assets = Assets::read(&web.join("assets"))?;
+    let pages = read_pages(web, &assets.version, edition.name(), preview)?;
     for name in ["home", "search", "sequence", "places", "studies", "downloads", "methods", "signin", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
@@ -63,11 +111,11 @@ pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Fa
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, access, pages, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
-        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &id, &q))))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
@@ -90,7 +138,7 @@ pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Fa
             reply(s.access.callback(cookies(&headers), q.get("token").map_or("", String::as_str), now()))
         }))
         .nest("/api/v1", v1)
-        .nest_service("/assets", ServeDir::new(web.join("assets")))
+        .route("/assets/{*path}", get(|State(s): State<Shared>, InPath(path): InPath<String>| async move { s.assets.answer(&path) }))
         .nest_service("/data", data)
         .nest_service("/files", files)
         .fallback(|State(s): State<Shared>| async move { s.page("missing", StatusCode::NOT_FOUND) })
@@ -139,7 +187,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
     }
     if !headers.contains_key(header::CACHE_CONTROL) {
         // Checked again each time, so a new edition shows at once. "private" keeps Cloudflare from storing what needs a sign-in.
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(if path.starts_with("/assets/") { "public, no-cache" } else { "private, no-cache" }));
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     }
     response
 }

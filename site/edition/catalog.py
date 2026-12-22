@@ -18,6 +18,9 @@ from geo import xy
 STATUS = """case when status = 'ready' then 0
     when status in ('check each run', 'ITS, organism unclear', 'labelled ITS, reads unclear') then 1
     when status = 'other organisms' then 2 else 3 end"""
+# What a run's opened reads covered. "full" is ITS1, 5.8S and ITS2 from one molecule, in one read or as the two ends of a pair.
+REGION = """case read_region when 'ITS1' then 'ITS1' when 'ITS2' then 'ITS2' when 'ITS1-5.8S-ITS2' then 'full' else 'unknown' end"""
+REGIONS = ["ITS1", "ITS2", "full", "unknown"]
 KEYS = ["ready", "check", "other", "not"]
 LABELS = ["Ready for processing", "Needs run-level review", "Likely not fungal", "Likely another marker"]
 PLATFORMS = {"ILLUMINA": "Illumina", "LS454": "454", "PACBIO_SMRT": "PacBio", "ION_TORRENT": "Ion Torrent", "ELEMENT": "Element",
@@ -68,15 +71,29 @@ def main(tables, out):
         {ready} and location_flag is null and lat is not null group by 1, 2 order by 3 desc, 1, 2""").fetchall()
     dump(f"{out}/map.json", [[*xy(lon, lat), n, m, place] for lat, lon, n, m, place in points])
     one = lambda q: con.execute(q).fetchone()
+
+    def usage(region):
+        """The ready runs of one region, or of all: totals, runs per year of release, and the studies with the most samples."""
+        runs = ready + (f" and {REGION} = '{region}'" if region else "")
+        n = one(f"select count(distinct study), count(distinct sample), count(*), coalesce(sum(reads), 0)::bigint {runs}")
+        years = con.execute(f"select year(released), count(*) {runs} and released is not null group by 1 order by 1").fetchall()
+        largest = con.execute(f"""select s.id, s.title, s.places, s.region, s.released, a.samples
+            from (select study, count(distinct sample)::int as samples {runs} group by 1) a join s on s.id = a.study order by a.samples desc, s.id limit 5""")
+        names = [d[0] for d in largest.description]
+        return {"studies": n[0], "samples": n[1], "runs": n[2], "reads": n[3], "years": years, "largest": [dict(zip(names, row)) for row in largest.fetchall()]}
+
     share = lambda x: f"round(100 * avg(({x})::int))::int"
     dump(f"{out}/facts.json", {
         "date": one("select max(released) from r")[0],
         "status": [[KEYS[k], *v] for k, *v in con.execute(
             "select k, count(distinct study), count(distinct sample), count(*), round(sum(sra_mb) / 1e6, 2) from r group by 1 order by 1").fetchall()],
+        # Pairs count once. About 1 run in 20 comes without a count, so this is a little low.
+        "reads": one(f"select sum(reads)::bigint {ready}")[0],
         "coordinates_dates_states": one(f"select {share('lat is not null')}, {share('has_date')}, {share('state is not null')} {ready}"),
         "terms": one(f"select {share('material_group is not null')}, {share('habitat_term is not null')}, {share('host_group is not null')} {ready}"),
         "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),
-        "years": con.execute(f"select year(released), count(*) {ready} and released is not null group by 1 order by 1").fetchall(),
+        # A study can use several regions, so studies and samples do not add up to the total. Runs do.
+        "regions": {"all": usage(None), **{g: usage(g) for g in REGIONS}},
     })
 
     con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, array_to_string(places, '; ') as places, region as its_region,

@@ -139,21 +139,71 @@ function country(facts, name) {
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
   $('pn').textContent = `These count samples in the catalog, most of them not processed yet. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
 }
+/** One of the panels under the search: a total, and what it counts. */
+const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
+const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
+
 function catalog(facts) {
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico'].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
-  const ready = facts.status.find(s => s[0] === 'ready');
-  $('big').innerHTML = ['studies', 'samples', 'runs ready for processing'].map((what, i) => `<li><b>${F(ready[i + 1])}</b>${what}</li>`).join('');
-  $('all').textContent = `Browse all ${F(ready[1])} studies`;
-  const years = facts.years, most = Math.max(...years.map(y => y[1]));
-  $('yr').innerHTML = years.map(([, n]) => `<div>${Math.round(n / 1000) || '<1'}k<i style="height:${86 * n / most}%"></i></div>`).join('');
-  $('yl').innerHTML = years.map(y => `<span>${y[0]}</span>`).join('');
-  $('yr').setAttribute('aria-label', `Runs released per year, from ${F(years[0][1])} in ${years[0][0]} to ${F(years.at(-1)[1])} in ${years.at(-1)[0]}`);
+  const { studies, samples, reads } = facts.regions.all;
+  total('studies', F(studies), 'found and screened in North America');
+  total('samples', F(samples), 'in those studies');
+  total('reads', rounded(reads), 'in their public files, waiting to be processed');
+  regions = facts.regions;
+  $('ir').innerHTML = Object.entries({ all: 'All', ...USED }).map(([g, name]) => `<button type="button" class="pill" data-g="${g}">${name}</button>`).join('');
+  $('ym').innerHTML = '<button type="button" class="pill" data-m="runs">Runs</button><button type="button" class="pill" data-m="share">Share of each year</button>';
+  for (const b of $('ir').children) b.onclick = () => { region = b.dataset.g; usage(); };
+  for (const b of $('ym').children) b.onclick = () => { asShare = b.dataset.m === 'share'; usage(); };
+  usage();
 }
-const largest = list => {
-  $('tb').innerHTML = list.map(s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E(s.region || 'not read')}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
-};
+
+// ---------------------------------------------------------------- the studies, by ITS region
+
+const USED = { ITS1: 'ITS1', ITS2: 'ITS2', full: 'Full-length ITS' }, NAMED = { ...USED, unknown: 'Not determined' };
+const FEW = 100; // A year with fewer runs than this is one or two studies, so its shares say nothing.
+let regions, region = 'all', asShare = false;
+const portion = (n, of) => n && n / of < .01 ? '<1%' : `${Math.round(100 * n / of)}%`;
+
+function usage() {
+  const now = regions[region], chosen = region === 'all' ? '' : NAMED[region];
+  press($('ir'), b => b.dataset.g === region);
+  press($('ym'), b => (b.dataset.m === 'share') === asShare);
+  $('big').innerHTML = [[F(now.studies), 'studies'], [F(now.samples), 'samples'], [F(now.runs), 'runs ready for processing'], [rounded(now.reads), 'reads']].map(([n, what]) => `<li><b>${n}</b>${what}</li>`).join('');
+  $('ut').innerHTML = Object.entries(NAMED).map(([g, name]) => {
+    const r = regions[g];
+    return `<tr${g === region ? ' class="on"' : ''}><td><i class="sw ${g}"></i>${name}</td><td class="r">${F(r.runs)}</td><td class="r">${portion(r.runs, regions.all.runs)}</td><td class="r">${F(r.samples)}</td><td class="r">${F(r.studies)}</td></tr>`;
+  }).join('');
+
+  const by = Object.fromEntries(Object.entries(regions).map(([g, r]) => [g, new Map(r.years)])), first = regions.all.years[0][0], last = regions.all.years.at(-1)[0];
+  const years = Array.from({ length: last - first + 1 }, (_, i) => first + i), all = y => by.all.get(y) || 0, most = Math.max(...years.map(all));
+  const runsIn = (g, y) => by[g].get(y) || 0;
+  // The chosen region stands on the baseline, where years are easy to compare, and the others fade above it.
+  const order = region === 'all' ? Object.keys(NAMED) : [region, 'rest'], count = (g, y) => g === 'rest' ? all(y) - runsIn(region, y) : runsIn(g, y);
+  const label = y => { const n = region === 'all' ? all(y) : count(region, y); return !all(y) || (asShare && all(y) < FEW) ? '' : asShare ? (region === 'all' ? '' : portion(n, all(y))) : n && n < 500 ? '<1k' : `${Math.round(n / 1000)}k`; };
+  $('yr').innerHTML = years.map(y => {
+    const height = asShare ? (all(y) < FEW ? 0 : 88) : 88 * all(y) / most;
+    return `<div data-y="${y}"><span>${label(y)}</span>${height ? `<div class="col" style="height:${height}%">${[...order].reverse().filter(g => count(g, y)).map(g => `<i class="${g}" style="flex-grow:${count(g, y)}"></i>`).join('')}</div>` : ''}</div>`;
+  }).join('');
+  $('yl').innerHTML = years.map(y => `<span>${y}</span>`).join('');
+  $('yk').innerHTML = order.map(g => `<span><i class="sw ${g}"></i>${NAMED[g] || 'Other regions'}</span>`).join('');
+  $('yr').setAttribute('aria-label', `${chosen || 'All'} runs by year of release, ${first} to ${last}. The numbers are in the table below.`);
+  const hint = asShare ? `Years with fewer than ${FEW} runs are left blank.` : 'Point at a year for its numbers.';
+  $('yt').textContent = hint;
+  for (const c of $('yr').children) {
+    const y = Number(c.dataset.y);
+    c.onpointerenter = c.onclick = () => { $('yt').textContent = `${y}: ${all(y) ? `${many(all(y), 'run')}. ${Object.keys(NAMED).filter(g => runsIn(g, y)).map(g => `${NAMED[g]} ${F(runsIn(g, y))} (${portion(runsIn(g, y), all(y))})`).join(', ')}` : 'no runs'}`; };
+    c.onpointerleave = () => { $('yt').textContent = hint; };
+  }
+  $('nh').innerHTML = `<tr><th>Year</th>${Object.values(NAMED).map(n => `<th class="r">${n}</th>`).join('')}<th class="r">All</th></tr>`;
+  $('nb').innerHTML = years.filter(all).map(y => `<tr><td>${y}</td>${Object.keys(NAMED).map(g => `<td class="r">${F(runsIn(g, y))}</td>`).join('')}<td class="r">${F(all(y))}</td></tr>`).join('');
+
+  $('lh').textContent = chosen ? `Largest studies with ${chosen.replace('Full', 'full')}` : 'Largest studies';
+  $('all').textContent = `Browse ${chosen ? '' : 'all '}${F(now.studies)} studies`;
+  $('all').href = chosen ? `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}` : '/studies';
+  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
+}
 
 // ---------------------------------------------------------------- loading
 
@@ -165,10 +215,10 @@ Promise.all([json('/data/land.json'), json('/data/pilot.json')]).then(async ([gr
   $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
+  if (p.repeated) total('asvs', F(p.repeated.ITS1 + p.repeated.ITS2), `exact ITS1 or ITS2 sequences in 2 or more samples, from the first ${F(p.runs)} samples counted`);
   if (!genus) await showExample(0);
 }).catch(noExample);
 json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
-json('/api/v1/studies?status=ready&limit=5').then(r => largest(r.studies)).catch(() => {});
 json('/data/names.json').then(n => {
   names = n;
   genera = Object.entries(n.genera).map(([g, [byName]]) => [g, Object.values(byName).flatMap(v => v.filter((_, i) => i % 2)).reduce((a, b) => a + b, 0)]);
