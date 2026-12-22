@@ -113,12 +113,14 @@ create table chimera_assessments (  -- DataMine's own method, still to be develo
   breakpoint integer, evidence varchar, release varchar);
 
 create table effort (           -- what each sample could have shown; needed before absence means anything
+                                -- one row per sample, study, region and control_role. The role comes from each run, because
+                                -- some BioSamples hold a whole study, its mock communities included
   sample varchar not null, study varchar not null, region region not null, runs integer,
   complete_copies bigint, partial_copies bigint, unjoined_share float, max_joined_length integer,
   primer_forward varchar, primer_reverse varchar, primer_source varchar,   -- reads, archive, paper, unknown
   platform varchar, control_role varchar, lat double, lon double, collected date,
   collected_precision varchar,        -- day, month, year, unknown. The catalog writes a bare month or year as its first day
-  habitat varchar);
+  material varchar, habitat varchar, terms_version varchar);   -- from sample_terms, joined on sample
 
 create table releases (release varchar primary key, made_at timestamp, format integer, rules varchar, voucher_release varchar,
   runs bigint, note varchar);
