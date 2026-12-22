@@ -23,17 +23,32 @@ what each column means.
   shared partial support stay apart, and unknown values are counted as unknown.
 - Nothing is deleted. Flags mark suspected chimeras, contaminants and controls.
 
+## What a rebuild means
+
+| Layer | New runs | Better method or bug fix | Withdrawn study |
+| --- | --- | --- | --- |
+| Reads | Added | Never rebuilt for a better method. A writer bug means fetching the affected runs again as a new version | Marked withdrawn in `run_status`, left out of the next release |
+| Evidence | Added | Recomputed from saved reads, with no download. IDs change where a cut moves, and `recuts` links old to new | Left out |
+| Totals | One sealed segment per study, merged on a schedule | Recomputed from the evidence | That study's segment is dropped, and the sequences in it are summed again |
+| Search blocks | Added | Recomputed from the totals | Recomputed for those sequences |
+| Releases | A frozen, dated copy | Never edited. The previous one stays available | Stay as published |
+
+Adding, replacing and dropping a study must give the same tables as building from nothing. That test comes with the merge code.
+
 ## Boundaries
 
-`flanks-*.tsv` lists the exact 16 bases seen beside each boundary. The cut depends only on those bases, so the same DNA is
-always cut at the same place, which pyitsx does not guarantee. pyitsx is used to extend the list, not to cut:
+`flanks-*.tsv` lists the exact 16 bases seen beside each boundary, one-base variants of them, and anchors up to 40 bases
+further inside the gene. The cut depends only on those nearby bases, which pyitsx does not guarantee. It also lists pieces from
+inside SSU, 5.8S and LSU: an ITS piece that contains one is marked `missed`, so gene DNA is not stored as ITS. pyitsx is used to
+extend the list, not to cut:
 
 1. `derive.py` places what it can and writes the repeated reads it could not finish to `RUN.todo.fa`.
 2. Run pyitsx on those, then `learn_flanks.py` over the old and new training sets to make the next list.
 3. Rerun `derive.py`. Reads seen once that cannot be placed are `deferred` and cost nothing until something matches them.
 
 `flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
-pyitsx because it learned from it. Agreement with hand-checked boundaries has not been measured.
+pyitsx because it learned from it. Agreement with
+hand-checked boundaries has not been measured. Most repeated reads it misses at the end of 5.8S look like plant ITS.
 
 ## Run it
 

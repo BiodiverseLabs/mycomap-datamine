@@ -12,7 +12,11 @@ from collections import Counter, defaultdict
 from boundaries import BEFORE, K, ORDER
 from common import reverse_complement
 
+MIN_GENE_SUPPORT = 5
 MIN_SUPPORT = 2        # distinct reads that must show a flank
+REACH = range(4, 41, 4)  # how far inside the gene an anchor may sit
+MIN_ANCHOR_SUPPORT = 5
+MIN_ANCHOR_SHARE = 0.95
 MAX_SHIFT = 6
 MAX_MISMATCH = {True: 3, False: 1}     # same cut, moved cut
 
@@ -74,8 +78,29 @@ def read_fasta(path):
     return seqs
 
 
+def gene_pieces(s, row, genes, spacers):
+    """Count 16-base pieces inside trusted genes, and note every piece seen inside a spacer."""
+    cuts = trusted_cuts(row)
+    a, b, c, d = (cuts.get(x) for x in ORDER)
+    inside = {"SSU": (0, a), "LSU": (d, len(s))}
+    if b is not None and c is not None:
+        inside["5.8S"] = (b, c)
+    for gene, (start, end) in inside.items():
+        if start is not None and end is not None:
+            genes[gene].update({s[i:i + K] for i in range(start, end - K + 1)})
+    for start, end in ((a, b), (c, d)):
+        if start is not None and end is not None:
+            spacers.update(s[i:i + K] for i in range(start, end - K + 1))
+
+
+def window(s, cut, boundary, reach=0):
+    start = cut - K - reach if boundary in BEFORE else cut + reach
+    w = s[start:start + K] if start >= 0 else ""
+    return w if len(w) == K and not set(w) - set("ACGT") else None
+
+
 def collect(pairs):
-    counts = defaultdict(Counter)
+    counts, genes, spacers, cuts = defaultdict(Counter), defaultdict(Counter), Counter(), []
     for pair in pairs:
         fasta, regions = pair.split("=")
         seqs = read_fasta(fasta)
@@ -85,11 +110,31 @@ def collect(pairs):
                     continue
                 s = seqs[row["seq_id"]]
                 s = reverse_complement(s) if row["strand"] == "-" else s
+                gene_pieces(s, row, genes, spacers)
                 for boundary, cut in trusted_cuts(row).items():
-                    flank = s[cut - K:cut] if boundary in BEFORE else s[cut:cut + K]
-                    if cut >= 0 and len(flank) == K and not set(flank) - set("ACGT"):
+                    if flank := window(s, cut, boundary):
                         counts[boundary][flank] += 1
-    return counts
+                        cuts.append((s, boundary, cut, flank))
+    for gene in genes:
+        genes[gene] = {x: n for x, n in genes[gene].items() if n >= MIN_GENE_SUPPORT and x not in spacers}
+    return counts, genes, cuts
+
+
+def anchors(cuts, snapped):
+    """{(boundary, piece): (reach, support)} for pieces that nearly always sit at one distance from the snapped cut."""
+    seen = defaultdict(Counter)
+    for s, boundary, cut, flank in cuts:
+        if flank in snapped[boundary]:
+            cut += snapped[boundary][flank][0]
+            for reach in range(REACH[0] - 3, REACH[-1] + 1):
+                if w := window(s, cut, boundary, reach):
+                    seen[boundary, w][reach] += 1
+    out = {}
+    for key, c in seen.items():
+        (reach, n), total = c.most_common(1)[0], sum(c.values())
+        if reach in REACH and total >= MIN_ANCHOR_SUPPORT and n / total >= MIN_ANCHOR_SHARE:
+            out[key] = (reach, n)
+    return out
 
 
 def main():
@@ -97,13 +142,18 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("pairs", nargs="+")
     a = p.parse_args()
-    counts = collect(a.pairs)
+    counts, genes, cuts = collect(a.pairs)
+    snapped = {b: snap({x: n for x, n in counts[b].items() if n >= MIN_SUPPORT}, b) for b in ORDER}
     with open(a.out, "w") as f:
-        f.write("boundary\tflank\tshift\tsupport\n")
+        f.write("boundary\tflank\treach\tshift\tsupport\n")
         for boundary in ORDER:
-            known = {x: n for x, n in counts[boundary].items() if n >= MIN_SUPPORT}
-            for flank, (shift, support) in snap(known, boundary).items():
-                f.write(f"{boundary}\t{flank}\t{shift}\t{support}\n")
+            for flank, (shift, support) in snapped[boundary].items():
+                f.write(f"{boundary}\t{flank}\t0\t{shift}\t{support}\n")
+        for (boundary, piece), (reach, support) in sorted(anchors(cuts, snapped).items()):
+            f.write(f"{boundary}\t{piece}\t{reach}\t0\t{support}\n")
+        for gene in ("SSU", "5.8S", "LSU"):
+            for piece, support in sorted(genes[gene].items(), key=lambda x: (-x[1], x[0])):
+                f.write(f"{gene}\t{piece}\t0\t0\t{support}\n")
 
 
 if __name__ == "__main__":

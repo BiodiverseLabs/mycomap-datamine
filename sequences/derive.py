@@ -36,7 +36,8 @@ def observe(reads, pairs, quality, flanks):
         placements[no] = (status, p.reversed, p.cuts)
         oriented = reverse_complement(s) if p.reversed else s
         pieces[no] = [(name, oriented[i:j], left, right, i, j)
-                      for name, i, j, left, right in boundaries.regions(len(s), p.cuts) if "missed" not in (left, right)]
+                      for name, i, j, left, right in boundaries.regions(oriented, p.cuts, flanks)
+                      if "missed" not in (left, right)]
     totals = {}
 
     def count(no, piece, copies, mate):

@@ -17,14 +17,16 @@ rand = lambda n: "".join(random.choice("ACGT") for _ in range(n))
 SSU, S58, LSU = rand(40), rand(158), rand(40)
 ITS1, ITS2 = rand(200), rand(180)
 FULL = SSU + ITS1 + S58 + ITS2 + LSU
-FLANKS = {SSU[-16:]: [("ssu_end", 0, 9)], S58[:16]: [("s58_start", 0, 9)],
+KNOWN = {SSU[-16:]: [("ssu_end", 0, 9)], S58[:16]: [("s58_start", 0, 9)],
           S58[-16:]: [("s58_end", 0, 9)], LSU[:16]: [("lsu_start", 0, 9)]}
+GENES = {"5.8S": {S58[i:i + 16] for i in range(143)}}
+FLANKS = boundaries.Flanks(KNOWN, GENES)
 
 
 def pieces(s):
     p = boundaries.place(s, FLANKS)
     s = reverse_complement(s) if p.reversed else s
-    return p.status, {(n, s[i:j], l, r) for n, i, j, l, r in boundaries.regions(len(s), p.cuts)}
+    return p.status, {(n, s[i:j], l, r) for n, i, j, l, r in boundaries.regions(s, p.cuts, FLANKS)}
 
 
 def test_full_read_gives_three_regions_on_either_strand():
@@ -40,11 +42,23 @@ def test_partial_reads_say_which_end_is_open():
 
 
 def test_unrecognised_inner_boundary_is_missed_not_guessed():
-    broken = SSU + ITS1 + "T" + S58[:5] + "A" + S58[6:] + ITS2 + LSU
+    broken = SSU + ITS1 + "T" + S58[:5] + "NN" + S58[7:] + ITS2 + LSU
     status, got = pieces(broken)
     assert status == "incomplete"
     assert ("ITS2", ITS2, "closed", "closed") in got
     assert all("missed" in p for p in got if p[0] == "ITS1")
+
+
+def test_58s_is_never_stored_as_its2():
+    # The end of 5.8S is too different to recognise, and nothing before it was found (reported by the pilot thread).
+    status, got = pieces(S58[60:-12] + rand(12) + ITS2 + LSU)
+    assert status == "incomplete"
+    assert [p[2:] for p in got] == [("missed", "closed")]
+
+
+def test_flank_one_base_away_is_accepted():
+    changed = S58[:-5] + ("A" if S58[-5] != "A" else "C") + S58[-4:]
+    assert ("ITS2", ITS2, "closed", "closed") in pieces(SSU + ITS1 + changed + ITS2 + LSU)[1]
 
 
 def test_read_without_flanks_is_unplaced():
@@ -76,7 +90,8 @@ def fastq(path, seqs):
 @pytest.fixture
 def run(tmp_path):
     flanks = tmp_path / "t.tsv"
-    flanks.write_text("boundary\tflank\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t9\n" for k, v in FLANKS.items()))
+    flanks.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items())
+                      + "".join(f"5.8S\t{x}\t0\t0\t9\n" for x in GENES["5.8S"]))
     noise = rand(200)
     r1, r2 = S58[-60:] + ITS2[:120], reverse_complement(ITS2[90:] + LSU)
     write_run.write_run("R", tmp_path, joined=fastq(tmp_path / "m", [S58 + ITS2 + LSU] * 3 + [noise]),

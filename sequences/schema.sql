@@ -7,7 +7,7 @@ create type edge         as enum ('closed', 'open', 'missed');
   -- closed: the boundary was found. open: the read ends first. missed: a boundary further out was found,
   -- so this one must be in the read but was not recognised.
 
------------------------------------------------------------------- 1. Written once per run, never changed
+------------------------------------------------------------------ 1. Written once per run. A bug fix writes a new version
 create table reads (            -- one row per distinct untrimmed read in a run
   run          varchar not null,
   read_no      integer not null,      -- 1..n inside the run, by kind, then copies, then sequence
@@ -66,7 +66,7 @@ create table sequence_study (   -- one row per sequence, region, completeness an
 create table sequences (        -- one row per distinct trimmed sequence and region; summed from sequence_study
   sequence_key uuid not null, sequence_id varchar not null,     -- SHA-256 hex of sequence
   region region not null, sequence varchar not null, length integer not null,
-  tier varchar not null,              -- replicated, voucher, once
+  tier varchar not null,              -- fast (2+ samples, or matches a voucher) or once. Sets search speed only, never support
   full_copies bigint, full_samples integer, full_studies integer, full_centers integer, full_primer_sets integer,
   full_platforms integer, control_copies bigint, control_studies integer,
   studies_primer_unknown integer, studies_center_unknown integer,
@@ -82,8 +82,16 @@ create table partial_links (    -- how each partial sequence fits the complete o
   overhang integer);                  -- bases the complete sequence has beyond the partial; 0 = same string
 
 create table seeds (            -- consecutive 32-base blocks: finds near matches, and wakes deferred reads
+                                -- a sequence of b whole blocks is always found at up to b - 1 edits. Disposable
   block bigint not null, target varchar not null,               -- replicated tier, or deferred reads
   sequence_key uuid, run varchar, read_no integer, position smallint);
+
+create table recuts (           -- when new boundary rules cut the same DNA elsewhere, the old ID points to the new one
+  old_key uuid not null, new_key uuid not null, region region not null, old_rules varchar, new_rules varchar, copies bigint);
+
+create table run_status (       -- the ledger: every eligible run, so a gap in DataMine is never read as absence in nature
+  run varchar primary key, study varchar, status varchar not null,   -- waiting, done, failed, set aside, withdrawn
+  reason varchar, attempts integer, version integer, updated_at timestamp);
 
 create table voucher_matches (
   sequence_key uuid not null, region region not null, voucher_release varchar not null,

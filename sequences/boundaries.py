@@ -1,8 +1,10 @@
 """Find ITS boundaries from exact 16-base flanks, so the same DNA is always cut at the same base.
 
 A flank is the 16 conserved bases beside a boundary: before the cut for the ends of SSU and 5.8S, after it for
-the starts of 5.8S and LSU. flanks.tsv lists the known ones: boundary, flank, shift, support. shift moves the
-cut to where the commonest similar flank has it. learn_flanks.py makes the file.
+the starts of 5.8S and LSU. flanks.tsv lists the known ones: boundary, flank, reach, shift, support. shift moves the
+cut to where the commonest similar flank has it. When no known flank is present, a flank one base away from a known one
+is accepted, then an anchor: 16 bases further inside the gene that sit at a fixed distance (reach) from the cut. Rows named SSU, 5.8S and LSU hold 16-base pieces from inside those genes: an ITS piece whose contains
+one runs into the gene, so its boundary was missed. learn_flanks.py makes the file.
 """
 import csv
 from collections import namedtuple
@@ -17,22 +19,41 @@ MIN_REGION = 40
 Placement = namedtuple("Placement", "status reversed cuts")
 
 
+class Flanks:
+    def __init__(self, known, genes=(), anchors=None):
+        """known and anchors: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
+        self.known, self.genes, self.anchors = known, dict(genes), anchors or {}
+        self.near = {}
+        for flank, hits in known.items():
+            for i in range(K):
+                for base in "ACGT":
+                    other = flank[:i] + base + flank[i + 1:]
+                    if other not in known:
+                        self.near.setdefault(other, []).extend(hits)
+
+
 def load(path):
-    flanks = {}
+    known, genes, anchors = {}, {}, {}
     with open(path) as f:
         for r in csv.DictReader(f, delimiter="\t"):
-            flanks.setdefault(r["flank"], []).append((r["boundary"], int(r["shift"]), int(r["support"])))
-    return flanks
+            if r["boundary"] in ORDER:
+                reach = int(r["reach"])
+                shift = int(r["shift"]) + (reach if r["boundary"] in BEFORE else -reach)
+                (anchors if reach else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
+            else:
+                genes.setdefault(r["boundary"], set()).add(r["flank"])
+    return Flanks(known, genes, anchors)
 
 
 def find_cuts(s, flanks):
     best = {}
-    for i in range(len(s) - K + 1):
-        for boundary, shift, support in flanks.get(s[i:i + K], ()):
-            cut = i + (K if boundary in BEFORE else 0) + shift
-            if 0 <= cut <= len(s) and support > best.get(boundary, (0,))[0]:
-                best[boundary] = (support, cut)
-    return {b: c for b, (_, c) in best.items()}
+    for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
+        for i in range(len(s) - K + 1):
+            for boundary, shift, support in table.get(s[i:i + K], ()):
+                cut = i + (K if boundary in BEFORE else 0) + shift
+                if 0 <= cut <= len(s) and (rank, support, -cut) > best.get(boundary, (-1,)):
+                    best[boundary] = (rank, support, -cut)
+    return {b: -x[2] for b, x in best.items()}
 
 
 def consistent(cuts):
@@ -55,16 +76,31 @@ def place(s, flanks):
         return Placement("unplaced", None, {})
     if not consistent(cuts):
         return Placement("conflict", rev, {})
-    missed = any("missed" in (left, right) for _, _, _, left, right in regions(len(s), cuts))
+    oriented = reverse_complement(s) if rev else s
+    missed = any("missed" in (left, right) for _, _, _, left, right in regions(oriented, cuts, flanks))
     return Placement("incomplete" if missed else "placed", rev, cuts)
 
 
-def regions(n, cuts):
-    """(region, start, end, left_edge, right_edge) of each ITS piece in an oriented read of n bases."""
+# The gene an ITS piece would run into if the boundary at that edge was missed.
+NEIGHBOURS = {("ITS1", "left"): "SSU", ("ITS1", "right"): "5.8S", ("ITS2", "left"): "5.8S", ("ITS2", "right"): "LSU"}
+
+
+def holds_gene(piece, gene, flanks):
+    known = flanks.genes.get(gene)
+    return bool(known) and any(piece[i:i + K] in known for i in range(len(piece) - K + 1))
+
+
+def regions(s, cuts, flanks):
+    """(region, start, end, left_edge, right_edge) of each ITS piece in an oriented read."""
+    n = len(s)
     a, b, c, d = (cuts.get(x) for x in ORDER)
     out = []
 
     def add(name, start, end, left, right):
+        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "left"], flanks):
+            left = "missed"
+        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "right"], flanks):
+            right = "missed"
         if end - start >= MIN_REGION:
             out.append((name, start, end, left, right))
 
