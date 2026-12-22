@@ -76,6 +76,7 @@ create table sequences (        -- one row per distinct trimmed sequence and reg
 
 create table partial_links (    -- how each partial sequence fits the complete ones, per release
   partial_key uuid not null, region region not null, release varchar not null,
+  open_side varchar not null,         -- left or right: the side where the read stopped
   fits_all bigint, fits_2_samples integer, fits_2_studies integer,   -- candidates judged on full observations only
   candidate_level varchar,            -- the level support was credited at
   sequence_key uuid,                  -- the one that fits, null if none or several

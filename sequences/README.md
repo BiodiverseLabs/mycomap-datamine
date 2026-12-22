@@ -57,6 +57,7 @@ Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_merge
 ```bash
 python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq
 python derive.py RUN out --flanks flanks-2026-12-22.tsv
+python match_partials.py links.parquet --observations 'out/*.observations.parquet' --runs runs.csv --release test
 python -m pytest tests
 ```
 
