@@ -138,6 +138,21 @@ def fusions(sequences, copies, skew=SKEW):
     return out
 
 
+def copies_of_suspects(sequences, copies, found):
+    """Index of a more abundant suspect one edit away, or None, for each sequence that is not a suspect itself.
+
+    fusions() needs an exact join, so it misses a chimera with a copying error on top. found is its output.
+    """
+    suspects = [i for i, f in enumerate(found) if f and f.margin >= MARGIN]
+    packed = [np.frombuffer(s.encode(), np.uint8) for s in sequences]
+    out = []
+    for i, s in enumerate(sequences):
+        out.append(None if found[i] and found[i].margin >= MARGIN else next(
+            (j for j in suspects if copies[j] > copies[i] and abs(len(sequences[j]) - len(s)) <= 1
+             and edit_distance(packed[i], packed[j]) == 1), None))
+    return out
+
+
 def parents_present(sequence, others, near=2):
     """Could any two sequences in this run, however rare, be its parents? Give every sequence, one-time ones too.
 
