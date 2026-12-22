@@ -11,6 +11,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import build  # noqa: E402
 import catalog  # noqa: E402
 import refresh  # noqa: E402
 from geo import xy  # noqa: E402
@@ -133,3 +134,22 @@ def test_the_server_can_run_the_refresh_isolated(live, tmp_path):
     url = releases(tmp_path, ("2026-12-28", tmp_path / "first"))
     run = subprocess.run([sys.executable, "-I", f"{HERE}/../refresh.py", live, live.parent, url], capture_output=True, text=True)
     assert run.stdout == f"{live.parent}/2026-12-28\n", run.stderr
+
+
+@pytest.mark.parametrize("record, page", [
+    (("MM1", "inat:5", "https://www.inaturalist.org/observations/5"), "https://www.inaturalist.org/observations/5"),
+    (("MM2", "mp:4386656", None), "https://www.mycoportal.org/portal/collections/individual/index.php?occid=4386656"),
+    (("MM3", "gb:OK490279", None), "https://www.ncbi.nlm.nih.gov/nuccore/OK490279"),
+    (("MM4", "seq:166184", None), "https://mycomap.org/sequences/166184"),
+    (("MM5", "mp:12&x=1", None), "https://mycomap.org/sequences/5"),
+    (("MM6", None, None), "https://mycomap.org/sequences/6"),
+    (("MM7", "report:1535", ""), "https://mycomap.org/sequences/7")])
+def test_every_voucher_record_links_to_its_own_page(record, page):
+    found = duckdb.connect().execute(f"select {build.RECORD_URL} from (select ?::varchar as mm_id, ?::varchar as observation, ?::varchar as observation_url)", record).fetchone()
+    assert found == (page,)
+
+
+@pytest.mark.parametrize("archive, shown", [("UNIVERSITY OF KANSAS", "University of Kansas"), ("USDA ARS, MADISON", "USDA ARS, Madison"), ("JGI", "JGI"), ("USDA-ARS CENTER", "USDA-ARS Center"), ("UNIVERSITÉ DE MONTRÉAL", "Université de Montréal"),
+                                            ("ST. JOHN'S-NORTH", "St. John's-North"), ("Purdue University", "Purdue University"), (None, None)])
+def test_an_institution_in_capitals_is_written_normally(archive, shown):
+    assert build.center(archive) == shown

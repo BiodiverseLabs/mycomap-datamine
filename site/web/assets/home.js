@@ -31,12 +31,13 @@ async function showExample(i, asked) {
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state || r.country).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
-  const [first] = tally(s.vouchers.filter(v => v.name_counted).map(v => v.name));
+  // A specimen with several reads counts once, as on the sequence's own page.
+  const specimens = [...new Map(s.vouchers.filter(v => v.name_counted && !v.flags).map(v => [v.observation || v.id, v])).values()], [first] = tally(specimens.map(v => v.name));
   $('res').innerHTML = [
     [many(c.samples, 'sample'), places > 1 ? `in ${places} states, provinces or countries` : 'in 1 place'],
     [E(group), c.samples > 1 ? `${held} of its ${c.samples} samples` : 'its only sample'],
     [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : 'have this sequence', one],
-    s.vouchers.length ? [many(s.vouchers.length, 'voucher'), `match exactly${first ? `, ${F(first[1])} named ${styled(first[0])}` : ''}`]
+    first ? [many(specimens.length, 'voucher'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
       : ['No voucher', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');
   $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Chimeras and known contaminants have not been checked yet. Hawaii is moved closer.`;
