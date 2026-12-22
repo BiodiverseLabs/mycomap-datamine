@@ -11,7 +11,8 @@ import csv
 import re
 import subprocess
 import tempfile
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
+from multiprocessing import Pool
 from pathlib import Path
 
 URL = "https://sra-pub-run-odp.s3.amazonaws.com/sra/{0}/{0}"
@@ -116,13 +117,13 @@ def main():
     a = p.parse_args()
     todo = [r["run"] for r in csv.DictReader(a.runs.open())]
     done = {r["run"] for r in csv.DictReader(a.calls.open())} if a.calls.exists() else set()
-    with a.calls.open("a", newline="") as fh, tempfile.TemporaryDirectory() as tmp, ProcessPoolExecutor(a.jobs) as pool:
+    with a.calls.open("a", newline="") as fh, tempfile.TemporaryDirectory() as tmp, Pool(a.jobs) as pool:
         w = csv.DictWriter(fh, FIELDS)
         if not done:
             w.writeheader()
-        jobs = [pool.submit(screen, x, a.fastq_dump, tmp, a.spots) for x in todo if x not in done]
-        for job in as_completed(jobs):
-            w.writerow(job.result())
+        look = partial(screen, tool=a.fastq_dump, workdir=tmp, max_spots=a.spots)
+        for row in pool.imap_unordered(look, [x for x in todo if x not in done]):
+            w.writerow(row)
             fh.flush()
 
 

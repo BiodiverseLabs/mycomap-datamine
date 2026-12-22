@@ -58,5 +58,5 @@ halves | xargs -P 3 -L1 bash -c 'studies "$@"' _
 ena "$RAW/ena/fungal_taxa.tsv" read_run 'library_strategy="AMPLICON" AND tax_tree(4751)' run_accession,scientific_name
 
 NE=https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson
-[ -s "$RAW/geo/admin0.geojson" ] || curl -sSf -o "$RAW/geo/admin0.geojson" "$NE/ne_10m_admin_0_countries.geojson"
-[ -s "$RAW/geo/admin1.geojson" ] || curl -sSf -o "$RAW/geo/admin1.geojson" "$NE/ne_10m_admin_1_states_provinces.geojson"
+[ -s "$RAW/geo/admin0.geojson" ] || curl -sSf --compressed -o "$RAW/geo/admin0.geojson" "$NE/ne_10m_admin_0_countries.geojson"
+[ -s "$RAW/geo/admin1.geojson" ] || curl -sSf --compressed -o "$RAW/geo/admin1.geojson" "$NE/ne_10m_admin_1_states_provinces.geojson"

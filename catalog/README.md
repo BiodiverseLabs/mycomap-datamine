@@ -21,6 +21,9 @@ python build.py --raw raw --out out --calls calls.csv --from-step catalog
 python -m pytest tests
 ```
 
+For everywhere else, add `--scope world --db world.duckdb --out out-world` to each `build.py` line. It uses the same
+downloads and the same rules, and leaves out every run that the North America catalog holds.
+
 `fetch.sh` skips files it already has. To refresh, remove the newest ENA files and the `ncbi` folder first.
 
 ## Output
@@ -30,7 +33,7 @@ python -m pytest tests
 | `runs.parquet` | sequencing run: accessions, evidence, status, place, date, habitat, platform, sizes, FASTQ links |
 | `samples.parquet` | BioSample |
 | `studies.parquet` | study: title, abstract, counts, states, regions, share with coordinates and dates |
-| `unscreened.parquet` | study whose metadata names neither ITS nor fungi, with the result if a run was opened |
+| `unscreened.parquet` | study of environmental samples whose runs do not name ITS or fungi, with the result if a run was opened |
 | `to_open.csv` | run to open first: one per labelled group, five per unlabelled study |
 | `to_sort.csv` | run marked `check each run`, to open next: up to 20 per group, then every run where those disagree |
 
@@ -48,7 +51,9 @@ of one sample. If that place names only another marker, the run is left out.
 3. `3_run_names_fungi`: fungi, but no marker
 4. `4_study_names_its`: only the study title or abstract says so, and it names no other marker
 5. `5_study_names_its_or_fungi_among_others`
-6. `6_only_the_reads_show_its`: nothing says ITS, but the opened run is fungal ITS
+6. `6_only_the_reads_show_its`: no run says ITS, or all name another marker, but an opened run is fungal ITS
+7. `7_filed_as_another_strategy`: filed as WGS, RNA-Seq, OTHER and the like, but amplicon-sized (500 megabases or
+   less), environmental, and in a study that names ITS or fungi. About 6 in 10 such studies hold fungal ITS.
 
 `status` says what to do next. A run's own reads decide when it has been opened (`own_read_call`).
 
@@ -69,10 +74,15 @@ of one sample. If that place names only another marker, the run is left out.
 - The motif check is conservative. Short reads that stop before 5.8S or LSU can be fungal and still be
   called "ITS, not clearly fungal" or "unclear".
 - Five opened runs cannot rule a mixed study out. Unscreened never means "not fungal".
-- Runs filed under a strategy other than AMPLICON are found only when their own labels name ITS.
+- Runs filed under a strategy other than AMPLICON are found only when their own labels name ITS, or by rule 7.
+  Their titles and FASTQ links are missing, because only amplicon records are downloaded from ENA.
 - Places come from NCBI's country, then the submitter's text, then coordinates, then a place named in the
   study's title or abstract (`country_source`). The last is used only when the text names one country in
   scope and no other, and it can still be wrong.
+- `geo_world.py` then reads "City, Country" text, states named alone, oceans and Antarctica. North America takes
+  what this puts there by place text or coordinates. In the world scope a run that nothing places has no country and
+  the region `Location unknown`, and a run is `North America` only when a study's title is the only sign of it.
+  Regions follow NCBI, so Russia is in Europe and Turkey in Asia.
 - `location_flag` marks coordinates that disagree with the country, often a missing minus sign. They are
   corrected only when the run has no country, the study's text names the country, and flipping the
   longitude lands there.

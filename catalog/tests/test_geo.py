@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -38,3 +39,12 @@ def test_state():
 def test_study_text(text, expected):
     states = {"USA": ({"alaska": "Alaska", "new mexico": "New Mexico", "georgia": "Georgia"}, {}), "Canada": ({}, {}), "Mexico": ({}, {})}
     assert geo.place_in_study_text(text, states, {"China"}) == expected
+
+
+def test_find(tmp_path):
+    square = {"type": "Polygon", "coordinates": [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]]}
+    path = tmp_path / "places.geojson"
+    path.write_text(json.dumps({"features": [{"properties": {}, "geometry": square}]}))
+    places = geo.Places(path)
+    assert places.find([5, 10.3, 11, 5], [5, 5, 5, 5], 0.5) == [0, 0, -1, 0]
+    assert places.find([], [], 0.5) == []

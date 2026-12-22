@@ -17,14 +17,14 @@ from pathlib import Path
 
 import duckdb
 
-import geo
+import geo_world
 import rules
 
 CORE = ("USA", "Canada", "Mexico")
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 
 
-def load(con, raw):
+def load(con, raw, world):
     con.execute(f"""create or replace table ena_run as
         select run_accession acc, any_value(columns(* exclude run_accession)) from read_csv('{raw}/ena/amplicon/*.tsv.gz',
         delim='\t', header=true, quote='', escape='', all_varchar=true, null_padding=true, strict_mode=false)
@@ -36,21 +36,32 @@ def load(con, raw):
     con.execute(f"""create or replace table fungal_taxon as
         select run_accession acc from read_csv('{raw}/ena/fungal_taxa.tsv', delim='\t', header=true, quote='',
         all_varchar=true)""")
-    # Runs in North America, or with no country, that are public. Amplicon runs, plus
-    # runs filed under another strategy whose own labels name ITS.
+    con.execute(f"""create or replace table ncbi_country as
+        select geo_loc_name_country_calc country, mode(geo_loc_name_country_continent_calc) region
+        from read_parquet('{raw}/ncbi/*') group by 1""")
+    # Studies whose title or abstract names ITS, or whose title names fungi.
+    con.execute("""create or replace table its_study as
+        select distinct unnest([study_accession, secondary_study_accession]) study from ena_study
+        where is_its(concat_ws(' | ', study_title, study_description, '')) or is_fungal(study_title)""")
+    # Runs in the scope, or with no country, that are public. Amplicon runs, plus runs filed under
+    # another strategy whose own labels name ITS, and amplicon-sized runs of environmental samples
+    # filed under another strategy in the studies above (other_strategy).
     con.execute(f"""create or replace table base as
         select acc, assay_type, center_name, experiment, sample_name, instrument, librarylayout, librarysource,
           platform, biosample, organism, sra_study, bioproject, releasedate, mbytes, mbases, avgspotlen, library_name,
           collection_date_sam[1] collection_date, geo_loc_name_country_calc country_ncbi,
+          assay_type <> 'AMPLICON' other_strategy,
           list_filter(attributes, lambda a: a.k not in ('primary_search', 'bases', 'bytes', 'run_file_create_date')
             and not a.k like '%email%') attrs
         from read_parquet('{raw}/ncbi/*')
         where organism is distinct from '{SARS2}' and consent = 'public'
-          and (geo_loc_name_country_continent_calc = 'North America'
+          and (geo_loc_name_country_continent_calc {'<>' if world else '='} 'North America'
                or coalesce(geo_loc_name_country_calc, 'uncalculated') = 'uncalculated')
           and (assay_type = 'AMPLICON' or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
-                   if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | '))))""")
+                   if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | ')))
+               or (mbases <= 500 and regexp_matches(coalesce(organism, ''), '(?i)metagenom')
+                   and (bioproject in (from its_study) or sra_study in (from its_study))))""")
 
 
 def evidence(con):
@@ -110,6 +121,7 @@ def evidence(con):
                  then '2_run_names_its_and_other_marker'
                when r_other then 'x_run_names_other_marker'
                when st_not_marker then 'x_not_a_marker_study'
+               when other_strategy then '7_filed_as_another_strategy'
                when run_fungal then '3_run_names_fungi'
                when st_its and not st_other then '4_study_names_its'
                when st_its or st_fungal then '5_study_names_its_or_fungi_among_others'
@@ -120,6 +132,15 @@ def evidence(con):
                then case when run_fungal or st_fungal then 'both' else 'non-fungal' end
                when run_fungal or st_fungal then 'fungal' else 'not stated' end its_target
         from h left join study_ev s using (sra_study)""")
+    # A study that names ITS or fungi, but whose every run is labelled with another marker, may
+    # carry copied labels. Its runs are treated as unlabelled, so that some are opened.
+    con.execute("""update ev set evidence = 'u_unscreened' where evidence = 'x_run_names_other_marker'
+        and (st_its or st_fungal) and not coalesce(st_nonfungal, false)
+        and not exists (select 1 from ev o where o.sra_study = ev.sra_study and o.evidence[1] in ('1', '2', '3', '4', '5', '7'))""")
+    # Unlabelled runs worth opening: environmental samples, or a host's name on a study of its microbes.
+    con.execute("""alter table ev add column may_hold_its boolean""")
+    con.execute("""update ev set may_hold_its = regexp_matches(coalesce(organism, ''), '(?i)metagenom') or coalesce(st_its or st_fungal, false)
+        or is_environmental(concat_ws(' | ', study_title, study_abstract)) where evidence = 'u_unscreened'""")
 
 
 def attr(*keys):
@@ -144,7 +165,7 @@ def load_calls(con, path):
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
-def catalog(con, raw, out, calls):
+def catalog(con, raw, out, calls, world):
     out.mkdir(parents=True, exist_ok=True)
     load_calls(con, calls)
     # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
@@ -152,22 +173,26 @@ def catalog(con, raw, out, calls):
         select e.* replace (case when evidence = 'u_unscreened' and sra_study in
             (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
           then '6_only_the_reads_show_its' else evidence end as evidence)
-        from ev e where evidence[1] in ('1', '2', '3', '4', '5') or (evidence = 'u_unscreened' and sra_study in
+        from ev e where evidence[1] in ('1', '2', '3', '4', '5', '7') or (evidence = 'u_unscreened' and sra_study in
           (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
           -- unlabelled runs with no country are placed too, so that they can be opened
           or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
-            and regexp_matches(coalesce(organism, ''), '(?i)metagenom'))""")
+            and may_hold_its)""")
     con.execute(f"""create or replace table located as
         select *, {attr('geo_loc_name', 'geographic_location__country_and_or_sea_', 'geographic_location', 'country')} geo_text,
           {attr('lat_lon', 'latitude_and_longitude')} latlon_text,
           coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
           coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
         from ev_all""")
-    geo.resolve(con, raw)
+    geo_world.resolve(con, raw, world)
+    if world:
+        region = "g.region_group"
+    else:
+        region = f"case when g.country in {CORE} then 'USA, Canada, Mexico' else 'Rest of North America' end"
     con.execute(f"""create or replace table runs as
         select acc run, l.sra_study study, bioproject, biosample, experiment, l.evidence, evidence_field, its_region, its_target,
           organism, organism_is_fungus, g.country, g.country_source, g.state, g.lat, g.lon, g.location_flag,
-          case when g.country in {CORE} then 'USA, Canada, Mexico' else 'Rest of North America' end region_group,
+          {region} region_group,
           geo_text, try_strptime(left(collection_date, 4), '%Y') is not null has_date, collection_date,
           {attr('isolation_source')} isolation_source, {attr('host')} host,
           {attr('env_broad_scale', 'env_biome', 'environment__biome_', 'broad_scale_environmental_context')} env_broad,
@@ -181,11 +206,14 @@ def catalog(con, raw, out, calls):
         from located l join run_geo g using (acc) left join group_calls c on c.sra_study = l.sra_study
           and c.evidence = replace(l.evidence, '6_only_the_reads_show_its', 'u_unscreened')
           left join (select * from calls where status = 'ok') o on o.run = l.acc
-        where g.country is not null and l.evidence <> 'u_unscreened'""")
+        where {'true' if world else 'g.country is not null'} and l.evidence <> 'u_unscreened'""")
+    in_scope = f"coalesce(g.country, country_ncbi) in {CORE}"
+    if world:  # a run with no usable country is in run_geo unless North America has it
+        in_scope = "(g.acc is not null or coalesce(country_ncbi, 'uncalculated') <> 'uncalculated')"
     con.execute(f"""create or replace view u as
         select e.*, coalesce(g.country, country_ncbi) country from ev e left join run_geo g using (acc)
-        where evidence = 'u_unscreened' and coalesce(g.country, country_ncbi) in {CORE}
-          and regexp_matches(coalesce(organism, ''), '(?i)metagenom')""")
+        where evidence = 'u_unscreened' and {in_scope}
+          and may_hold_its""")
     # What to do with each run next. A run's own reads decide. Without them, the opened runs of its
     # group speak for it only when the labels say the group's runs are alike, or when 15 or more
     # were opened and they agree.
@@ -241,7 +269,9 @@ def catalog(con, raw, out, calls):
         select run, study, evidence, sra_mb from k
         qualify row_number() over (partition by study, evidence order by good desc, if(good, hash(run), sra_mb))
           <= if(evidence = 'u_unscreened', 5, 1)""")
-    con.execute(f"copy (select * from to_open order by hash(run)) to '{out}/to_open.csv' (header)")
+    # Every study's first run comes before any second one, so a part-finished screen still covers them all.
+    con.execute(f"""copy (select * from to_open order by row_number() over (partition by study, evidence order by hash(run)),
+        evidence = 'u_unscreened', hash(run)) to '{out}/to_open.csv' (header)""")
     for t in ("runs", "samples", "studies", "unscreened"):
         con.execute(f"copy (select * from {t} order by 1) to '{out}/{t}.parquet' (compression zstd)")
 
@@ -252,16 +282,19 @@ def main():
     p.add_argument("--out", type=Path, default=Path("out"))
     p.add_argument("--db", default="catalog.duckdb")
     p.add_argument("--memory", default="11GB")
+    p.add_argument("--scope", choices=["north-america", "world"], default="north-america",
+                   help="world is everything outside North America, with a --db and --out of its own")
     p.add_argument("--calls", type=Path, help="calls.csv from screen.py, once some runs have been opened")
     p.add_argument("--from-step", choices=["load", "evidence", "catalog"], default="load")
     a = p.parse_args()
     con = duckdb.connect(a.db)
     con.execute(f"set memory_limit='{a.memory}'; set preserve_insertion_order=false")
     rules.register(con)
+    world = a.scope == "world"
     steps = ["load", "evidence", "catalog"]
     for s in steps[steps.index(a.from_step):]:
-        {"load": lambda: load(con, a.raw), "evidence": lambda: evidence(con),
-         "catalog": lambda: catalog(con, a.raw, a.out, a.calls)}[s]()
+        {"load": lambda: load(con, a.raw, world), "evidence": lambda: evidence(con),
+         "catalog": lambda: catalog(con, a.raw, a.out, a.calls, world)}[s]()
         print("done", s, flush=True)
     rows = con.execute("""select region_group, status, evidence, count(distinct study) studies, count(distinct biosample) samples,
         count(*) runs, round(sum(sra_mb) / 1e6, 2) sra_tb from runs group by all order by all""").fetchall()
