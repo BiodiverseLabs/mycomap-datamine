@@ -16,7 +16,7 @@ sha="$(git -C "$repository" rev-parse HEAD)"
 name="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["edition"])' "$edition/manifest.json")"
 box="datamine-box-$$"
 failures=0
-trap 'docker rm -f "$box" >/dev/null 2>&1' EXIT
+trap '[ -n "${KEEP:-}" ] || docker rm -f "$box" >/dev/null 2>&1' EXIT  # KEEP=1 leaves it, to look around
 run() { docker exec "$box" bash -lc "$1"; }
 check() { # what should be true, command
   if out="$(run "$2" 2>&1)"; then echo "ok   $1"; else echo "FAIL $1"; tail -5 <<<"$out" | sed 's/^/       /'; failures=$((failures + 1)); fi
@@ -91,7 +91,7 @@ check "going back is one command" "$tools/edition.sh use $name && curl -fsS http
 check "a refresh that fails is in the login banner" "! systemctl start datamine-refresh; sleep 1; run-parts /etc/update-motd.d 2>/dev/null | grep 'DATAMINE: datamine-refresh failing' && curl -fsS http://127.0.0.1:5200/healthz"
 
 echo "== nginx"
-web="curl -sk --resolve datamine.mycomap.org:443:127.0.0.1 --resolve datamine.mycomap.org:80:127.0.0.1"
+web="curl -sk --noproxy '*' --resolve datamine.mycomap.org:443:127.0.0.1 --resolve datamine.mycomap.org:80:127.0.0.1"
 check "plain http is sent to https" "$web -o /dev/null -w '%{http_code} %{redirect_url}' http://datamine.mycomap.org/places | grep -qx '301 https://datamine.mycomap.org/places'"
 check "a visitor who has not signed in gets the sign-in page" "$web -o /dev/null -w '%{redirect_url}' https://datamine.mycomap.org/ | grep -q /signin && $web https://datamine.mycomap.org/signin | grep -qi 'sign in'"
 check "signing in leads to MycoMap.org" "$web -o /dev/null -w '%{redirect_url}' https://datamine.mycomap.org/auth/dev-bridge/start | grep -q '^https://mycomap.org/auth/dev-bridge/authorize'"

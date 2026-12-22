@@ -40,7 +40,7 @@ case "${1:-}" in
     use "$2"
     # Keep this edition, the one before it and the newest other one. Files they share are stored once.
     keep="$(basename "${before:-none}")"
-    ls -1t "$editions" | grep -vxF -e "$2" -e "$keep" | tail -n +2 | while read -r old; do rm -rf "${editions:?}/$old"; done
+    ls -1t "$editions" | { grep -vxF -e "$2" -e "$keep" || true; } | tail -n +2 | while read -r old; do rm -rf "${editions:?}/$old"; done
     ;;
   install)
     [ $# -eq 3 ] && [[ "$3" =~ ^[0-9a-f]{64}$ ]] || usage
