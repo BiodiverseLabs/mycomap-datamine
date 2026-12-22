@@ -271,7 +271,7 @@ if (EXAMPLES.length) $('bases').value = EXAMPLES[0].fasta;
 function describe([its1, its2]) {
   $('about').innerHTML = [
     ['MycoMap vouchers and types', `${F(about.records)} records hold ${F(its1)} distinct ITS1 and ${F(its2)} distinct ITS2 sequences. ITS1 and ITS2 count equally, and a record with only one of them is searched the same way.`],
-    ['Names are the vouchers’ own', 'Each name, including temporary code names, is the label on that voucher’s record. It is not an identification of your sequence.'],
+    ['Names are the vouchers’ own', 'Each name, including temporary code names, is the label on that voucher’s record. It is not an identification of your sequence. Reads suspected of being chimeras, or of sitting on the wrong specimen, are left out until they are reviewed.'],
     ['How the search works', 'Sequences one base apart stay separate. Between whole regions, no match inside your limit is skipped. When a sequence stops partway, only the shared stretch is compared, and it must be at least 50 bases.'],
     ['Still to come', 'Sequences collected from public studies, first from the pilot. Sequences seen only once would be a slower search in the background.'],
   ].map(([a, b]) => `<li><strong>${a}</strong>${b}</li>`).join('');
