@@ -1,0 +1,85 @@
+# Every Monday: find new, changed and withdrawn runs, rebuild the catalog, publish it as a dated release.
+name: Weekly catalog
+on:
+  schedule:
+    - cron: "17 11 * * 1"
+  workflow_dispatch:
+    inputs:
+      max_open:
+        description: Most runs of mixed groups to open
+        default: "5000"
+concurrency: weekly-catalog
+permissions:
+  contents: write  # releases
+  actions: write   # keep the schedule switched on
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MAX_OPEN: ${{ inputs.max_open || '5000' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install tools
+        run: |
+          pip install --user --break-system-packages -r catalog/requirements.txt -r papers/requirements.txt
+          mkdir "$RUNNER_TEMP/mamba"
+          curl -sSfL --retry 5 https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 | tar xj -C "$RUNNER_TEMP/mamba"
+          "$RUNNER_TEMP/mamba/bin/micromamba" create -yq -r "$RUNNER_TEMP/mamba" -n sra -c conda-forge -c bioconda sra-tools=3.4.1
+          bin="$RUNNER_TEMP/mamba/envs/sra/bin"
+          echo "FASTQ_DUMP=$(ls "$bin"/fastq-dump-orig.* | head -1)" >> "$GITHUB_ENV"
+      - name: Get the last catalog
+        run: |
+          mkdir state
+          last=$(gh release list --exclude-drafts --limit 200 --json tagName --jq '[.[].tagName | select(test("^catalog-[0-9]{4}-"))] | sort | last // ""')
+          if [ -n "$last" ]; then
+            gh release download "$last" --dir state
+          else
+            cp seed/*.csv seed/*.parquet state/   # the first update starts from the runs opened and papers found before it
+          fi
+          mkdir -p state/papers
+          rm -f state/papers_update.json
+          for t in papers study_papers recovered_values study_status; do
+            for e in parquet csv; do [ ! -e "state/$t.$e" ] || mv "state/$t.$e" state/papers/; done
+          done
+          if gh release download catalog-ena-copy --pattern ena.tar --output - | tar x -C state; then
+            echo "Found ENA's records from $(cat state/raw/ena/date.txt)"
+          else
+            rm -rf state/raw   # everything is downloaded again
+          fi
+      - name: Update
+        run: python3 catalog/update.py --state state --work work --max-open "$MAX_OPEN" --fastq-dump "$FASTQ_DUMP"
+      - name: Look for papers
+        id: papers
+        continue-on-error: true  # a missing paper search should not hold back the catalog; the old links are kept
+        run: |
+          cp -r state/papers papers-new
+          python3 papers/update.py --catalog state --tables papers-new --work work-papers --date "$(python3 -c 'import json; print(json.load(open("state/update.json"))["date"])')"
+          rm -r state/papers && mv papers-new state/papers
+          python3 - <<'PY' >> state/changes.md
+          import json
+          p = json.load(open("state/papers/papers_update.json"))
+          print(f"\n## Papers\n\nSearched for {p['new_studies_searched']} new studies and again for {p['searched_again']} without a paper; "
+                f"found one for {p['papers_found_for']}. Not searched yet: {p['never_searched']}.")
+          PY
+      - name: Publish
+        run: |
+          [ "${{ steps.papers.outcome }}" = success ] || printf '\n## Papers\n\nThe paper search failed this week, so the paper links are those of the last update.\n' >> state/changes.md
+          cat state/changes.md >> "$GITHUB_STEP_SUMMARY"
+          today=$(python3 -c 'import json; print(json.load(open("state/update.json"))["date"])')
+          tar cf ena.tar -C state raw
+          gh release view catalog-ena-copy > /dev/null 2>&1 ||
+            gh release create catalog-ena-copy --prerelease --title "Copy of ENA's records" --notes "Used by the weekly update. Not the catalog: see the newest catalog release."
+          gh release upload catalog-ena-copy ena.tar --clobber
+          gh release delete "catalog-$today" --yes --cleanup-tag 2> /dev/null || true
+          gh release create "catalog-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* \
+            --title "Catalog, $today" --notes-file state/changes.md --latest
+      - name: Keep the schedule on
+        if: always()  # GitHub switches schedules off after 60 days without other activity
+        run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-catalog.yml/enable"

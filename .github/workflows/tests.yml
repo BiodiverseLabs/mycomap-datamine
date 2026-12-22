@@ -1,0 +1,15 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: pip install --user --break-system-packages -r catalog/requirements.txt -r papers/requirements.txt pytest
+      - run: python3 -m pytest -q catalog/tests
+      - run: python3 -m pytest -q papers/tests

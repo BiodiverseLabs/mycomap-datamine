@@ -19,6 +19,9 @@ python -m pytest tests
 ```
 
 `studies.parquet` and `runs.parquet` come from `catalog/`. `samples.csv.gz` and `papers.csv` are the GlobalFungi overlap results.
+`update.py` does all of this each week for studies new to the catalog, and every 90 days for studies still without a paper.
+The tables it publishes leave out `quote` and `evidence`, the sentences copied from papers.
+
 Answers are cached, so to look again for studies that had no paper, delete `cache/epmc` and `cache/openalex` and rerun.
 
 ## Output

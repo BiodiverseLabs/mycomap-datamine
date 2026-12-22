@@ -77,3 +77,32 @@ of one sample. If that place names only another marker, the run is left out.
   corrected only when the run has no country, the study's text names the country, and flipping the
   longitude lands there.
 - Submitter email addresses in the metadata are dropped.
+
+## Weekly update
+
+```bash
+python update.py --state state --work work
+```
+
+`state` holds what one update hands to the next: ENA's records, `calls.csv` and the last tables. It is replaced only when the whole
+update has succeeded. Without it, everything is downloaded and built from the start.
+
+1. ENA is asked for records that changed since the last update, and again for those released in the last 60 days.
+2. NCBI offers its run metadata only as one full copy, so its files are downloaded one by one and reduced to the rows `build.py` uses.
+3. `build.py` runs, `screen.py` opens runs in new groups, then runs `build.py` lists in `to_sort.csv`, up to `--max-open`.
+   Runs opened before are not opened again. Recent runs whose reads could not be opened are tried again for 60 days.
+4. The new tables are compared with the last ones.
+
+An update stops without replacing anything if NCBI changes its files during the download, or if more than 2% of the runs seem to have gone.
+
+A release holds the tables above and:
+
+| File | Holds |
+| --- | --- |
+| `changes.md`, `update.json` | what changed, for people and for programs |
+| `added_runs.parquet` | runs that were not in the last catalog |
+| `changed_fields.parquet` | run, field, old value, new value |
+| `withdrawn.parquet` | every run that has left the catalog, with the date we noticed and why: withdrawn, no longer public, or its record changed and no longer matches |
+| `papers`, `study_papers`, `recovered_values`, `study_status` | the tables described in [`papers/`](../papers/README.md) |
+
+The release `catalog-ena-copy` is the workflow's own copy of ENA's records.
