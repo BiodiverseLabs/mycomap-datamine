@@ -20,7 +20,7 @@
 # reach someone who is not signing in needs a mail relay or a webhook, which
 # is a new outside service (README.md, "When something fails").
 #
-# Called by datamine-alert@.service (OnFailure= of the weekly refresh and the uptime check) and by their ExecStartPost=
+# Called by datamine-alert@.service (OnFailure= of the weekly refresh, the request to Library and the uptime check) and by their ExecStartPost=
 # when they pass.
 set -uo pipefail
 

@@ -9,7 +9,7 @@
 #     edition and cannot read the site's settings, datamine-build compiles the program and can read neither;
 #   - /etc/datamine/datamine.env, with a session secret made here, readable only by root and datamine;
 #   - nginx's site, the systemd units and the scripts they run;
-#   - checks: a failed weekly refresh, or a site that stops answering, is in the journal and in the login banner (alert.sh);
+#   - checks: a failed weekly refresh or request to Library, or a site that stops answering, is in the journal and in the login banner (alert.sh);
 #   - optionally, a login for Claude that can read the logs and nothing else.
 # It does not start the site. README.md has the next steps.
 set -euo pipefail
@@ -45,7 +45,7 @@ for account in datamine datamine-data datamine-build; do
   id "$account" >/dev/null 2>&1 || useradd --system --create-home --home-dir "/var/lib/$account" --shell /usr/sbin/nologin "$account"
 done
 install -d -m 755 /srv/datamine /srv/datamine/releases /usr/local/lib/datamine
-install -d -o datamine-data -g datamine-data -m 755 /srv/datamine/editions
+install -d -o datamine-data -g datamine-data -m 755 /srv/datamine/editions /srv/datamine/library
 install -d -o datamine-build -g datamine-build -m 755 /srv/datamine/source
 install -d -m 755 /var/lib/datamine /var/lib/datamine/health
 install -d -o root -g datamine -m 750 /etc/datamine
@@ -71,14 +71,15 @@ echo "== scripts, units and checks"
 for script in lib.sh deploy.sh edition.sh refresh.sh alert.sh uptime.sh; do
   install -m 755 "$here/$script" "/usr/local/lib/datamine/$script"
 done
-for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-uptime.service datamine-uptime.timer datamine-alert@.service; do
+for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-library.service datamine-library.timer \
+  datamine-uptime.service datamine-uptime.timer datamine-alert@.service; do
   install -m 644 "$here/systemd/$unit" "/etc/systemd/system/$unit"
 done
 printf '#!/bin/sh\nexec /usr/local/lib/datamine/alert.sh --summary\n' > /etc/update-motd.d/90-datamine-health
 chmod 755 /etc/update-motd.d/90-datamine-health
 systemctl daemon-reload
 systemctl enable datamine.service >/dev/null
-systemctl enable --now datamine-refresh.timer datamine-uptime.timer >/dev/null
+systemctl enable --now datamine-refresh.timer datamine-library.timer datamine-uptime.timer >/dev/null
 
 if [ -n "$CLAUDE_KEY" ]; then
   echo "== login for Claude, logs only"

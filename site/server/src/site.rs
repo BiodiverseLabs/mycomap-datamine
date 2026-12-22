@@ -3,6 +3,7 @@
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::edition::{Edition, Failure, Refusal};
+use crate::library::Library;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -21,6 +22,7 @@ use tower_http::services::ServeDir;
 
 pub struct Site {
     edition: Edition,
+    library: Library,
     access: Access,
     pages: HashMap<String, String>,
     /// Searches and look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
@@ -53,7 +55,7 @@ fn read_pages(web: &Path, edition: &str, preview: bool) -> Result<HashMap<String
     Ok(pages)
 }
 
-pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Failure> {
+pub fn router(edition: Edition, library: Library, access: Access, web: &Path) -> Result<Router, Failure> {
     let preview = matches!(access, Access::SignedIn(_));
     let pages = read_pages(web, edition.name(), preview)?;
     for name in ["home", "search", "sequence", "places", "studies", "downloads", "methods", "signin", "missing"] {
@@ -63,11 +65,11 @@ pub fn router(edition: Edition, access: Access, web: &Path) -> Result<Router, Fa
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, access, pages, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, access, pages, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
-        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &id, &q))))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))

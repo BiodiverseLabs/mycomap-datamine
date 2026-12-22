@@ -8,7 +8,7 @@ data. It starts as a preview that needs a MycoMap account to open.
 | `edition/` | Python that makes an edition: a numbered folder with everything the site reads, never changed once made |
 | `server/` | One Rust program that serves the pages, the search and the API from an edition. The search itself is [`../search`](../search/README.md) |
 | `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build |
-| `deploy/` | The server: setup, deploys, editions, the weekly refresh, checks |
+| `deploy/` | The server: setup, deploys, editions, the weekly refresh, the daily request to Library, checks |
 
 ## Run it here
 
@@ -30,6 +30,9 @@ up a whole server in a container and uses it.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
   sequences and vouchers change only when `build.py` is run again.
+- **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
+  saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
+  paper it doesn't hold opens at its publisher.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **No coordinates of vouchers.** An edition holds their state or country only.
@@ -65,6 +68,7 @@ Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloud
 | See the editions, or go back to one | `edition.sh list`, `sudo /usr/local/lib/datamine/edition.sh use <name>` |
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
+| Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refresh fail with a
@@ -72,6 +76,6 @@ message, because the newer one is still there: remove that folder, or wait for t
 
 ### When something fails
 
-The site is checked every 5 minutes and the refresh reports on itself. A failure is in the login banner and in
+The site is checked every 5 minutes and the refresh and the request to Library report on themselves. A failure is in the login banner and in
 `journalctl -t datamine-alert` until it passes. Nothing is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
 missing.
