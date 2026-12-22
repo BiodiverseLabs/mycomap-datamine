@@ -9,7 +9,7 @@ what each column means.
 | --- | --- | --- |
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
-| Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `chimera_assessments`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -21,7 +21,11 @@ what each column means.
 - A count is one read pair or one single read. When both reads of an unjoined pair cover a region, the pair counts once.
 - Support is a set of separate counts (samples, studies, centers, primers, platforms), never one score. Full, partial and
   shared partial support stay apart, and unknown values are counted as unknown.
-- Nothing is deleted. Flags mark suspected chimeras, contaminants and controls.
+- Nothing is deleted. Flags mark suspected contaminants and controls.
+- Chimeras are judged by DataMine's own method, still to be developed, and not by an existing tool. Each result in
+  `chimera_assessments` names its method and version, so it can be recomputed from the saved reads. Raw counts never change;
+  support without suspected chimeras is reported beside them. A join inside 5.8S shows only in the whole read, because its
+  ITS1 and its ITS2 are each real, so reads can be assessed as well as sequences.
 
 ## What a rebuild means
 

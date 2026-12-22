@@ -45,7 +45,7 @@ create table placements (       -- one row per read
   method       varchar,               -- flanks, or flanks+pyitsx
   reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
   ssu_end integer, s58_start integer, s58_end integer, lsu_start integer,   -- 0-based cuts, null if not found
-  chimera_flag varchar);              -- tool that called it, null if none
+  chimera_flag varchar);              -- unused, always null: see chimera_assessments
 
 create table observations (     -- the evidence: one row per run, region, trimmed sequence and pair of edges
   run varchar not null, rules varchar not null, region region not null,
@@ -102,6 +102,15 @@ create table voucher_matches (
 create table flags (            -- never deletes anything; each reader chooses which flags to act on
   target varchar not null, target_id varchar not null, flag varchar not null, tool varchar not null,
   tool_version varchar, score float, release varchar, note varchar);
+
+create table chimera_assessments (  -- DataMine's own method, still to be developed. Recomputed from saved reads, never edited:
+                                -- a new method or reference adds rows. Columns are provisional until the method exists
+  scope varchar not null,             -- read: use run and read_no. sequence: use sequence_key and region
+  run varchar, read_no integer, sequence_key uuid, region region,
+  method varchar not null, method_version varchar not null, reference_release varchar,
+  result varchar not null,            -- suspected, not suspected, not testable
+  score float, parent_a varchar, parent_b varchar,              -- read or sequence IDs of the likely parents
+  breakpoint integer, evidence varchar, release varchar);
 
 create table effort (           -- what each sample could have shown; needed before absence means anything
   sample varchar not null, study varchar not null, region region not null, runs integer,
