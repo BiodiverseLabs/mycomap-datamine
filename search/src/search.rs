@@ -1,0 +1,217 @@
+//! Finds every sequence within a chosen difference of the query.
+//!
+//! Between two complete sequences the promise is exact. If at most k edits separate them, then of any k + 1 separate
+//! 16-base blocks of the target at least one is untouched, and it sits within k bases of the same place in the query.
+//! So it is enough to look up the k + 1 blocks with the fewest index entries, which steps around blocks that a whole
+//! genus shares. Too short a sequence for k + 1 blocks is compared with everything of similar length instead.
+//!
+//! A sequence with an open end has no fixed position, so it is found through shared blocks anywhere in the overlap.
+//! That can miss a match whose overlap has nearly as many edits as whole blocks.
+
+use crate::align::{align, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use crate::dna;
+use crate::segment::{blocks_in, entry, Segment, BLOCK};
+use std::ops::{Deref, Range};
+
+/// Shortest overlap reported when an end is open.
+pub const MIN_OVERLAP: usize = 50;
+
+pub struct Hit {
+    pub id: usize,
+    pub open: u8,
+    pub length: usize,
+    pub alignment: Alignment,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Work {
+    pub lookups: usize,  // places read in the index
+    pub compared: usize, // sequences aligned
+    pub scanned: usize,  // sequences whose blocks were checked without the index
+}
+
+/// Most edits allowed when a complete query of this length may differ by `limit`, a share of the longer sequence.
+pub fn edits_allowed(length: usize, limit: f64) -> usize {
+    (limit * length as f64 / (1.0 - limit) + 1e-9) as usize
+}
+
+/// A match in which more than this share of the bases rests on ambiguity codes is not reported: a run of N fits anything.
+const MOST_UNSURE: f64 = 0.1;
+
+pub fn within(a: &Alignment, limit: f64) -> bool {
+    a.edits as f64 <= limit * a.span() as f64 + 1e-9 && a.compatible as f64 <= MOST_UNSURE * a.span() as f64
+}
+
+/// Every reading of the 16 bases starting at each position; None where there are too many.
+fn windows(q: &[u8]) -> Vec<Option<Vec<u32>>> {
+    q.windows(BLOCK).map(|w| dna::word(w).map(|x| vec![x]).or_else(|| dna::words(w))).collect()
+}
+
+/// Add to a query's open ends when it may run past the ITS boundary there, as an uncut read with unknown flanks does.
+pub const OVERRUNS: u8 = 4;
+
+/// `q_open` holds LEFT_OPEN and RIGHT_OPEN, each also times OVERRUNS. `limit` is the largest share of differing bases, from 0 up to 0.2.
+pub fn search<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
+    let limit = limit.clamp(0.0, 0.2);
+    let (q_open, overruns) = (q_open % OVERRUNS, q_open / OVERRUNS);
+    let mut work = Work::default();
+    let words = windows(q);
+    let mut hits = Vec::new();
+    if q_open | overruns == 0 {
+        complete(s, q, &words, limit, &mut hits, &mut work);
+    }
+    partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut work);
+    hits.sort_by_key(|h| (h.alignment.edits, h.alignment.compatible, h.open != 0, h.id));
+    (hits, work)
+}
+
+fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, work: &mut Work) {
+    let k = edits_allowed(q.len(), limit);
+    let ids = s.complete_ids(q.len().saturating_sub(k)..q.len() + k + 1);
+    if ids.is_empty() {
+        return;
+    }
+    let filter = Filter::new(words, k);
+    let found = if s.has_index() { look_up(s, q.len(), words, k, &ids, work) } else { None };
+    let found = found.unwrap_or_else(|| {
+        work.scanned += ids.len();
+        ids.collect()
+    });
+    let (pattern, mut t) = (Pattern::new(q), Vec::new());
+    let mut class = s.class_of(found.first().copied().unwrap_or(0));
+    for id in found {
+        if !class.ids.contains(&id) {
+            class = s.class_of(id);
+        }
+        if !filter.may_match(s.packed(class, id), class.length) && !s.is_ambiguous(id) {
+            continue;
+        }
+        s.read(class, id, &mut t);
+        work.compared += 1;
+        if pattern.distance(&t, k).is_some() {
+            let a = align(q, 0, &t, 0, 0, k).expect("the band holds this alignment");
+            if within(&a, limit) {
+                hits.push(Hit { id, open: 0, length: class.length, alignment: a });
+            }
+        }
+    }
+}
+
+/// Candidates from the k + 1 rarest blocks. None if there are too few blocks, or if a scan is cheaper.
+fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Option<Vec<u32>>], k: usize, ids: &Range<usize>, work: &mut Work) -> Option<Vec<usize>> {
+    let blocks = blocks_in(length.saturating_sub(k)); // the blocks that every target in range has
+    let mut costs: Vec<(usize, Vec<Range<usize>>)> = Vec::new();
+    for b in 0..blocks {
+        let near = (b * BLOCK).saturating_sub(k)..(b * BLOCK + k + 1).min(words.len());
+        // A block that the query cannot spell out exactly is no use as proof.
+        let Some(readings) = words[near].iter().map(|w| w.as_ref()).collect::<Option<Vec<_>>>() else { continue };
+        let mut readings: Vec<u32> = readings.into_iter().flatten().copied().collect();
+        readings.sort_unstable();
+        readings.dedup();
+        work.lookups += readings.len();
+        let ranges: Vec<_> = readings.iter().map(|&w| s.seek(entry(w, b, ids.start))..s.seek(entry(w, b, ids.end - 1) + 1)).collect();
+        costs.push((ranges.iter().map(|r| r.len()).sum(), ranges));
+    }
+    if costs.len() <= k {
+        return None;
+    }
+    costs.sort_by_key(|c| c.0);
+    costs.truncate(k + 1);
+    // Aligning a candidate costs about as much as checking 20 packed sequences.
+    if costs.iter().map(|c| c.0).sum::<usize>() > ids.len() / 20 + 1000 {
+        return None;
+    }
+    let mut found: Vec<usize> = costs.into_iter().flat_map(|c| c.1).flatten().map(|at| s.posting(at).1).collect();
+    found.extend(s.unindexed.iter().map(|&id| id as usize).filter(|id| ids.contains(id)));
+    found.sort_unstable();
+    found.dedup();
+    Some(found)
+}
+
+/// A quick check on packed bases: k edits leave all but k of a target's whole blocks somewhere in the query.
+struct Filter {
+    seen: Vec<u64>, // the query's 16-base windows, hashed to 16 bits, so it can pass too much but never too little
+    k: usize,
+    usable: bool, // false if the query holds a window with too many readings
+}
+
+impl Filter {
+    fn new(words: &[Option<Vec<u32>>], k: usize) -> Self {
+        let mut seen = vec![0u64; 1024];
+        for &w in words.iter().flatten().flatten() {
+            seen[Self::bit(w) >> 6] |= 1 << (Self::bit(w) & 63);
+        }
+        Filter { seen, k, usable: words.iter().all(|w| w.is_some()) }
+    }
+
+    fn bit(word: u32) -> usize {
+        (word.wrapping_mul(0x9E37_79B1) >> 16) as usize
+    }
+
+    fn may_match(&self, packed: &[u8], length: usize) -> bool {
+        let need = (length / BLOCK).saturating_sub(self.k);
+        need == 0 || !self.usable || need <= packed[..length / BLOCK * 4].chunks_exact(4)
+            .filter(|b| {
+                let bit = Self::bit(u32::from_be_bytes((*b).try_into().unwrap()));
+                self.seen[bit >> 6] >> (bit & 63) & 1 == 1
+            }).count()
+    }
+}
+
+fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, work: &mut Work) {
+    let first = if q_open | overruns == 0 { s.complete } else { 0 };
+    if first == s.len || !s.has_index() {
+        return;
+    }
+    let mut shared: Vec<(usize, i64)> = Vec::new(); // sequence, and target position minus query position
+    for (at, readings) in words.iter().enumerate() {
+        for &w in readings.iter().flatten() {
+            let (mut p, end) = (s.seek(entry(w, 0, 0)), s.seek(entry(w, 63, (1 << 26) - 1) + 1));
+            work.lookups += 1;
+            while p < end {
+                let (b, id) = s.posting(p);
+                if id < first {
+                    p = s.seek(entry(w, b, first)); // skip the complete sequences under this block
+                    continue;
+                }
+                shared.push((id, (b * BLOCK) as i64 - at as i64));
+                p += 1;
+            }
+        }
+    }
+    shared.sort_unstable();
+    let (n, mut t) = (q.len() as i64, Vec::new());
+    for group in shared.chunk_by(|a, b| a.0 == b.0) {
+        let id = group[0].0;
+        let class = s.class_of(id);
+        let (m, open) = (class.length as i64, class.open | overruns);
+        let k = edits_allowed(q.len().min(class.length), limit) as i64;
+        let mut best: Option<Alignment> = None;
+        for run in group.chunk_by(|a, b| b.1 - a.1 <= k) {
+            let (low, high) = (run[0].1, run[run.len() - 1].1);
+            let center = (low + high) / 2;
+            let (start, end) = (center.max(0), m.min(n + center));
+            // Ends that are closed on both sides must line up.
+            let lines_up = |diagonal: i64| (low - k..=high + k).contains(&diagonal);
+            if end - start < MIN_OVERLAP as i64
+                || ((q_open | open) & LEFT_OPEN == 0 && !lines_up(0))
+                || ((q_open | open) & RIGHT_OPEN == 0 && !lines_up(m - n))
+            {
+                continue;
+            }
+            let whole = (end as usize / BLOCK).min(blocks_in(class.length)) as i64 - (start + BLOCK as i64 - 1) / BLOCK as i64;
+            if (run.len() as i64) < whole - k - 1 {
+                continue;
+            }
+            s.read(class, id, &mut t);
+            work.compared += 1;
+            let Some(a) = align(q, q_open, &t, open, center, (k + (high - low + 1) / 2) as usize) else { continue };
+            if a.span() >= MIN_OVERLAP && within(&a, limit) && best.as_ref().is_none_or(|b| (a.edits, b.span()) < (b.edits, a.span())) {
+                best = Some(a);
+            }
+        }
+        if let Some(alignment) = best {
+            hits.push(Hit { id, open: class.open, length: class.length, alignment });
+        }
+    }
+}
