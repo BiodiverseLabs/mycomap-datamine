@@ -61,6 +61,17 @@ python match_partials.py links.parquet --observations 'out/*.observations.parque
 python -m pytest tests
 ```
 
+## Room for other data types
+
+Nothing here is built. Genomes, other genes, images or chemistry would each be a separate layer, joined through a shared
+sample or specimen. The per-run files need no change: sequence IDs depend only on the bases, and `region` can take new names.
+Three things are missing from the shared tables, to be added with the first new layer:
+
+- A table of samples and specimens that links BioSample and MycoMap IDs for the same physical thing. `effort.sample` and
+  `voucher_matches.mm_id` have no common parent today.
+- The kind of evidence in `sequence_study`: ITS survey, shotgun, specimen or genome. Never sum across kinds.
+- A register of layers with source, method, version, and measured or inferred. `releases` would list the version of each.
+
 ## Keep in mind
 
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
