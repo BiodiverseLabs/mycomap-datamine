@@ -1,0 +1,123 @@
+import random
+import sys
+from pathlib import Path
+
+import duckdb
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
+import boundaries  # noqa: E402
+import derive  # noqa: E402
+import learn_flanks  # noqa: E402
+import write_run  # noqa: E402
+from common import read_id, reverse_complement, sequence_id, sequence_key  # noqa: E402
+
+random.seed(7)
+rand = lambda n: "".join(random.choice("ACGT") for _ in range(n))
+SSU, S58, LSU = rand(40), rand(158), rand(40)
+ITS1, ITS2 = rand(200), rand(180)
+FULL = SSU + ITS1 + S58 + ITS2 + LSU
+KNOWN = {SSU[-16:]: [("ssu_end", 0, 9)], S58[:16]: [("s58_start", 0, 9)],
+          S58[-16:]: [("s58_end", 0, 9)], LSU[:16]: [("lsu_start", 0, 9)]}
+GENES = {"5.8S": {S58[i:i + 16] for i in range(143)}}
+FLANKS = boundaries.Flanks(KNOWN, GENES)
+
+
+def pieces(s):
+    p = boundaries.place(s, FLANKS)
+    s = reverse_complement(s) if p.reversed else s
+    return p.status, {(n, s[i:j], l, r) for n, i, j, l, r in boundaries.regions(s, p.cuts, FLANKS)}
+
+
+def test_full_read_gives_three_regions_on_either_strand():
+    want = {("ITS1", ITS1, "closed", "closed"), ("ITS2", ITS2, "closed", "closed"),
+            ("ITS", ITS1 + S58 + ITS2, "closed", "closed")}
+    assert pieces(FULL) == ("placed", want)
+    assert pieces(reverse_complement(FULL)) == ("placed", want)
+
+
+def test_partial_reads_say_which_end_is_open():
+    assert pieces((S58 + ITS2)[-250:-60])[1] == {("ITS2", ITS2[:-60], "closed", "open")}
+    assert pieces((ITS2 + LSU)[50:])[1] == {("ITS2", ITS2[50:], "open", "closed")}
+
+
+def test_unrecognised_inner_boundary_is_missed_not_guessed():
+    broken = SSU + ITS1 + "T" + S58[:5] + "NN" + S58[7:] + ITS2 + LSU
+    status, got = pieces(broken)
+    assert status == "incomplete"
+    assert ("ITS2", ITS2, "closed", "closed") in got
+    assert all("missed" in p for p in got if p[0] == "ITS1")
+
+
+def test_58s_is_never_stored_as_its2():
+    # The end of 5.8S is too different to recognise, and nothing before it was found (reported by the pilot thread).
+    status, got = pieces(S58[60:-12] + rand(12) + ITS2 + LSU)
+    assert status == "incomplete"
+    assert [p[2:] for p in got] == [("missed", "closed")]
+
+
+def test_flank_one_base_away_is_accepted():
+    changed = S58[:-5] + ("A" if S58[-5] != "A" else "C") + S58[-4:]
+    assert ("ITS2", ITS2, "closed", "closed") in pieces(SSU + ITS1 + changed + ITS2 + LSU)[1]
+
+
+def test_read_without_flanks_is_unplaced():
+    assert boundaries.place(rand(250), FLANKS).status == "unplaced"
+
+
+def test_two_joined_copies_are_never_stored_as_one():
+    assert pieces(FULL + rand(20) + FULL) == ("joined", set())
+    assert pieces(FULL + reverse_complement(FULL)) == ("joined", set())
+    assert pieces(FULL + reverse_complement(S58 + ITS2)) == ("joined", set())
+
+
+def test_ids_match_seqhesion_rules():
+    assert read_id(FULL) == read_id(reverse_complement(FULL))
+    assert sequence_id(ITS2) != sequence_id(reverse_complement(ITS2))
+    assert sequence_key(ITS2).hex == sequence_id(ITS2)[:32]
+
+
+def test_similar_flanks_get_the_same_cut():
+    late = S58[-15:] + "A"                              # the same place, cut one base later
+    got = learn_flanks.snap({S58[-16:]: 50, late: 3}, "s58_end")
+    assert got[S58[-16:]] == (0, 50) and got[late] == (-1, 3)
+
+
+def test_single_58s_anchor_is_not_trusted():
+    row = {"SSU": "1-27", "ITS1": "28-169", "5.8S": "170-213", "ITS2": "214-251", "LSU": "-"}
+    assert set(learn_flanks.trusted_cuts(row)) == {"ssu_end"}
+
+
+def fastq(path, seqs):
+    path.write_text("".join(f"@r.{i} M1:7:FC1:2:3:4:5 length={len(s)}\n{s}\n+\n{'I' * len(s)}\n" for i, s in enumerate(seqs)))
+    return str(path)
+
+
+@pytest.fixture
+def run(tmp_path):
+    flanks = tmp_path / "t.tsv"
+    flanks.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items())
+                      + "".join(f"5.8S\t{x}\t0\t0\t9\n" for x in GENES["5.8S"]))
+    noise = rand(200)
+    r1, r2 = S58[-60:] + ITS2[:120], reverse_complement(ITS2[90:] + LSU)
+    write_run.write_run("R", tmp_path, joined=fastq(tmp_path / "m", [S58 + ITS2 + LSU] * 3 + [noise]),
+                        r1=fastq(tmp_path / "1", [r1] * 2), r2=fastq(tmp_path / "2", [r2] * 2))
+    derive.derive("R", tmp_path, flanks)
+    return lambda table, what="*": duckdb.sql(f"select {what} from '{tmp_path}/R.{table}.parquet'").fetchall()
+
+
+def test_run_round_trip(run):
+    assert run("run_report", "joined, unjoined, distinct_reads, seen_once, quality_kind, flowcells") == [
+        (4, 2, 4, 1, "constant", ["M1:FC1:2"])]
+    assert run("pairs", "copies") == [(2,)]
+    full = run("observations", "region, sequence, left_edge, right_edge, copies, copies_mate")
+    assert ("ITS2", ITS2, "closed", "closed", 3, 0) in full
+
+
+def test_an_unjoined_pair_counts_once(run):
+    partial = [r for r in run("observations", "left_edge, right_edge, copies - copies_mate") if "open" in r]
+    assert sorted(partial) == [("closed", "open", 2), ("open", "closed", 0)]
+
+
+def test_unplaced_single_read_is_deferred(run):
+    assert ("deferred", 1) in run("placements", "status, count(*) over (partition by status)")

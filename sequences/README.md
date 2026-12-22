@@ -1,0 +1,104 @@
+# How DataMine stores sequences
+
+Format 1. `schema.sql` holds the exact tables. The Python files are a reference writer: slow, but they define
+what each column means.
+
+## Layers
+
+| Layer | Tables | Rule |
+| --- | --- | --- |
+| Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
+| Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
+| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
+
+## Rules
+
+- A sequence is its exact bases, 5'->3', cut at the ITS boundaries. One base apart is two sequences.
+- A full-length read gives an ITS1, an ITS2 and a whole-ITS observation, so its ITS2 meets short-read ITS2. Never add
+  counts across regions.
+- Complete or partial is a property of the observation, not of the sequence.
+- A count is one read pair or one single read. When both reads of an unjoined pair cover a region, the pair counts once.
+- Support is a set of separate counts (samples, studies, centers, primers, platforms), never one score. Full, partial and
+  shared partial support stay apart, and unknown values are counted as unknown.
+- Nothing is deleted. Flags mark suspected contaminants and controls.
+- Chimeras are judged by DataMine's own method, still to be developed, and not by an existing tool. Each row in
+  `chimera_candidates`, `read_shapes` and `chimera_results` names its method and version, so it can be recomputed from the saved reads. A suspected chimera gets a flag beside its raw
+  counts, which never change. A join inside 5.8S shows only in the whole read, because its
+  ITS1 and its ITS2 are each real, so reads can be assessed as well as sequences.
+
+## What a rebuild means
+
+| Layer | New runs | Better method or bug fix | Withdrawn study |
+| --- | --- | --- | --- |
+| Reads | Added | Never rebuilt for a better method. A writer bug means fetching the affected runs again as a new version | Marked withdrawn in `run_status`, left out of the next release |
+| Evidence | Added | Recomputed from saved reads, with no download. IDs change where a cut moves, and `recuts` links old to new | Left out |
+| Totals | One sealed segment per study, merged on a schedule | Recomputed from the evidence | That study's segment is dropped, and the sequences in it are summed again |
+| Search blocks | Added | Recomputed from the totals | Recomputed for those sequences |
+| Releases | A frozen, dated copy | Never edited. The previous one stays available | Stay as published |
+
+Adding, replacing and dropping a study must give the same tables as building from nothing. `totals.py` does this, and
+`tests/test_totals.py` checks it. On the pilot, dropping 8 of 202 studies and adding them back matched clean builds row for row.
+
+## Boundaries
+
+`flanks-*.tsv` lists the exact 16 bases seen beside each boundary, one-base variants of them, and anchors up to 40 bases
+further inside the gene. The cut depends only on those nearby bases, which pyitsx does not guarantee. It also lists pieces from
+inside SSU, 5.8S and LSU: an ITS piece that contains one is marked `missed`, so gene DNA is not stored as ITS. pyitsx is used to
+extend the list, not to cut:
+
+A read that holds the same boundary twice, more than 50 bases apart, or boundaries on both strands, is two ITS copies joined
+together. It is marked `joined`, no ITS is cut from it, and it is not sent to pyitsx. The `rules` label is the flank list plus
+the version of this code, such as `flanks-2026-12-22+2`. Files labelled without a version predate the joined check.
+
+1. `derive.py` places what it can and writes the repeated reads it could not finish to `RUN.todo.fa`.
+2. Run pyitsx on those, then `learn_flanks.py` over the old and new training sets to make the next list.
+3. Rerun `derive.py`. Reads seen once that cannot be placed are `deferred` and cost nothing until something matches them.
+
+`flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
+pyitsx because it learned from it, so it was also checked against barrnap's rRNA models, which it never saw. In the pilot, up to
+20 repeated and 20 one-time reads per study: the cut was in the model's usual place in 99.8% (SSU end), 97.7% (5.8S start),
+92.3% (5.8S end) and 95.8% (LSU start) of repeated reads, and 97.7, 97.6, 85.7 and 92.8% of one-time reads. Many of the other
+5.8S ends are whole lineages always cut in one other place, which keeps their IDs stable. No person has checked the cuts yet.
+
+## Run it
+
+Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_mergepairs`, keeping both unjoined files.
+
+```bash
+python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq
+python derive.py RUN out --flanks flanks-2026-12-22.tsv
+python match_partials.py links.parquet --observations 'out/*.observations.parquet' --runs runs.csv --release test
+python totals.py segments shared --observations 'out/*.observations.parquet' --runs runs.csv && python totals.py build shared sequences.parquet
+python -m pytest tests
+```
+
+## Room for other data types
+
+Planned for the future, not built: other marker genes, shotgun metagenomes, whole genomes, MycoMap Vision embeddings, human
+observations and fungal specimens. Each would be a separate layer, joined through a shared sample or specimen. The per-run files need no change: sequence IDs depend only on the bases, and `region` can take new names.
+Three things are missing from the shared tables, to be added with the first new layer:
+
+- A table of samples and specimens that links BioSample and MycoMap IDs for the same physical thing. `effort.sample` and
+  `voucher_matches.mm_id` have no common parent today.
+- The kind of evidence in `sequence_study`: ITS survey, shotgun, specimen or genome. Never sum across kinds.
+- A register of layers with source, method, version, and measured or inferred. `releases` would list the version of each.
+
+## Keep in mind
+
+- Some runs pool many samples (about 6 of the pilot's 318, mostly 454 and Ion Torrent). They count as one sample, which can
+  only undercount. Reads are saved untrimmed, so their barcodes are kept and the runs can be split later from saved reads. Mark
+  them in `flags`. A place or habitat for such a run may be wrong for some of its reads.
+- Reads that jump between samples on one sequencer lane carry no error, so no comparison of neighbours finds them. The lane is
+  saved only when the archive kept read names.
+- Leave known faulty specimen sequences out of voucher matching. A first list of 1,558, mostly joined or chimeric, is kept
+  outside this repository with the voucher export; 150 of them are in its `pilot_core` set.
+- A catalog date on the first of a month may mean only that month, or that year. Take dates and their precision from `sample_terms`.
+- A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
+  not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
+- Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
+- Near-match search and its index live in `../search`. `wake.py` finds stored reads that hold a newly repeated sequence whole. It
+  reports them, but does not yet turn them into observations.
+- Some gene pieces in the flank list contain an `N`. Match them as written. Skipping them leaves gene DNA in the ITS of a few reads.
+- One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
+- 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.

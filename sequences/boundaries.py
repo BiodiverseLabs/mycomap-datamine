@@ -1,0 +1,134 @@
+"""Find ITS boundaries from exact 16-base flanks, so the same DNA is always cut at the same base.
+
+A flank is the 16 conserved bases beside a boundary: before the cut for the ends of SSU and 5.8S, after it for
+the starts of 5.8S and LSU. flanks.tsv lists the known ones: boundary, flank, reach, shift, support. shift moves the
+cut to where the commonest similar flank has it. When no known flank is present, a flank one base away from a known one
+is accepted, then an anchor: 16 bases further inside the gene that sit at a fixed distance (reach) from the cut. Rows named SSU, 5.8S and LSU hold 16-base pieces from inside those genes: an ITS piece whose contains
+one runs into the gene, so its boundary was missed. learn_flanks.py makes the file.
+"""
+import csv
+from collections import namedtuple
+
+from common import reverse_complement
+
+K = 16
+ORDER = ("ssu_end", "s58_start", "s58_end", "lsu_start")
+BEFORE = {"ssu_end", "s58_end"}
+S58_LENGTH = (130, 185)
+MIN_REGION = 40
+REPEAT_GAP = 50
+RULES = 2                      # raise when the code here would place a read differently. Rule set 1 did not look for joined copies
+Placement = namedtuple("Placement", "status reversed cuts")
+
+
+class Flanks:
+    def __init__(self, known, genes=(), anchors=None):
+        """known and anchors: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
+        self.known, self.genes, self.anchors = known, dict(genes), anchors or {}
+        self.near = {}
+        for flank, hits in known.items():
+            for i in range(K):
+                for base in "ACGT":
+                    other = flank[:i] + base + flank[i + 1:]
+                    if other not in known:
+                        self.near.setdefault(other, []).extend(hits)
+
+
+def load(path):
+    known, genes, anchors = {}, {}, {}
+    with open(path) as f:
+        for r in csv.DictReader(f, delimiter="\t"):
+            if r["boundary"] in ORDER:
+                reach = int(r["reach"])
+                shift = int(r["shift"]) + (reach if r["boundary"] in BEFORE else -reach)
+                (anchors if reach else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
+            else:
+                genes.setdefault(r["boundary"], set()).add(r["flank"])
+    return Flanks(known, genes, anchors)
+
+
+def scan(s, flanks):
+    """(cuts, known, repeated): the best cut for each boundary, the boundaries whose exact flank is present, and whether
+    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end."""
+    best, seen = {}, {}
+    for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
+        for i in range(len(s) - K + 1):
+            for boundary, shift, support in table.get(s[i:i + K], ()):
+                cut = i + (K if boundary in BEFORE else 0) + shift
+                if rank == 2:
+                    seen.setdefault(boundary, []).append(cut)
+                if 0 <= cut <= len(s) and (rank, support, -cut) > best.get(boundary, (-1,)):
+                    best[boundary] = (rank, support, -cut)
+    repeated = any(max(c) - min(c) > REPEAT_GAP for c in seen.values())
+    return {b: -x[2] for b, x in best.items()}, set(seen), repeated
+
+
+def consistent(cuts):
+    found = [cuts[b] for b in ORDER if b in cuts]
+    if found != sorted(found):
+        return False
+    if "s58_start" in cuts and "s58_end" in cuts:
+        return S58_LENGTH[0] <= cuts["s58_end"] - cuts["s58_start"] <= S58_LENGTH[1]
+    return True
+
+
+def place(s, flanks):
+    """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
+    forward, forward_known, forward_twice = scan(s, flanks)
+    backward, backward_known, backward_twice = scan(reverse_complement(s), flanks)
+    if forward_twice or backward_twice or (forward_known and backward_known):
+        return Placement("joined", None, {})
+    if len(forward) == len(backward) and forward:
+        return Placement("conflict", None, {})
+    rev = len(backward) > len(forward)
+    cuts = backward if rev else forward
+    if not cuts:
+        return Placement("unplaced", None, {})
+    if not consistent(cuts):
+        return Placement("conflict", rev, {})
+    oriented = reverse_complement(s) if rev else s
+    missed = any("missed" in (left, right) for _, _, _, left, right in regions(oriented, cuts, flanks))
+    return Placement("incomplete" if missed else "placed", rev, cuts)
+
+
+# The gene an ITS piece would run into if the boundary at that edge was missed.
+NEIGHBOURS = {("ITS1", "left"): "SSU", ("ITS1", "right"): "5.8S", ("ITS2", "left"): "5.8S", ("ITS2", "right"): "LSU"}
+
+
+def holds_gene(piece, gene, flanks):
+    known = flanks.genes.get(gene)
+    return bool(known) and any(piece[i:i + K] in known for i in range(len(piece) - K + 1))
+
+
+def regions(s, cuts, flanks):
+    """(region, start, end, left_edge, right_edge) of each ITS piece in an oriented read."""
+    n = len(s)
+    a, b, c, d = (cuts.get(x) for x in ORDER)
+    out = []
+
+    def add(name, start, end, left, right):
+        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "left"], flanks):
+            left = "missed"
+        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "right"], flanks):
+            right = "missed"
+        if end - start >= MIN_REGION:
+            out.append((name, start, end, left, right))
+
+    if a is not None and b is not None:
+        add("ITS1", a, b, "closed", "closed")
+    elif b is not None:
+        add("ITS1", 0, b, "open", "closed")
+    elif a is not None and c is None and d is None:
+        add("ITS1", a, n, "closed", "open")
+    elif a is not None:                                    # 5.8S start must lie between, but was not recognised
+        add("ITS1", a, c if c is not None else d, "closed", "missed")
+    if c is not None and d is not None:
+        add("ITS2", c, d, "closed", "closed")
+    elif c is not None:
+        add("ITS2", c, n, "closed", "open")
+    elif d is not None:
+        start = b if b is not None else a if a is not None else 0
+        add("ITS2", start, d, "missed" if (a is not None or b is not None) else "open", "closed")
+    if a is not None and d is not None:
+        add("ITS", a, d, "closed", "closed")
+    return out
