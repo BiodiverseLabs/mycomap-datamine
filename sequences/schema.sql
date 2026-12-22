@@ -111,6 +111,7 @@ create table chimera_candidates (   -- in one run, a sequence that two commoner 
   join_from integer, join_to integer,                           -- a join anywhere between them gives the same bases
   margin integer,                                               -- edits to the nearer parent
   copies integer, left_copies integer, right_copies integer,
+  copy_of uuid,                       -- a more abundant suspect one edit away, null if none
   method varchar not null, method_version varchar not null);
 create table read_shapes (      -- is the read built like one ITS copy?
   run varchar not null, read_no integer not null,
