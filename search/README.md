@@ -1,7 +1,12 @@
 # Near-match search for ITS sequences
 
 Paste a sequence, see every sequence within a chosen difference, and exactly which bases differ. The same engine runs on a
-command line and inside a web page. The first collection is MycoMap's vouchers and GenBank's type sequences.
+command line and inside a web page. The collection is MycoMap's vouchers, GenBank's type sequences, and the sequences that the
+first DataMine pilot found in two or more samples (252 samples, 204 studies: 49,095 ITS1 and 35,619 ITS2 sequences).
+
+The page follows the layout of MycoBLAST on mycomap.org: a map of the pasted sequence's regions, a box for each database, and a bar
+for each match showing where it differs. This search is not BLAST. MycoBLAST needs a sign-in, so the prototype shows results
+saved earlier for its examples and cannot start a new search.
 
 ## Rules
 
@@ -67,7 +72,8 @@ Needs Rust, Python 3.11+ and `duckdb`.
 cargo build --release
 cargo build --release --lib --target wasm32-unknown-unknown     # the engine for the web page
 python prepare_vouchers.py VOUCHERS_DIR ../sequences/flanks-2026-12-22.tsv OUT [LEAVE_OUT]
-python prepare_page.py VOUCHERS_DIR OUT ../sequences/flanks-2026-12-22.tsv PAGE
+python prepare_studies.py OBSERVATIONS RUNS CATALOG_RUNS SAMPLE_TERMS STUDIES STUDIES_OUT   # see the top of the file
+python prepare_page.py VOUCHERS_DIR OUT STUDIES_OUT ../sequences/flanks-2026-12-22.tsv PAGE [MYCOBLAST]
 python -m http.server -d PAGE                                   # then open http://localhost:8000
 target/release/its-search find OUT/ITS2.seg 3 < pieces.tsv
 target/release/measure check OUT/ITS2.seg 3 100
@@ -76,10 +82,13 @@ cargo test --release && python -m pytest tests
 
 `VOUCHERS_DIR` holds `voucher_sequences.parquet` and `type_sequences.parquet`, made from https://mycomap.org/data-downloads.
 `LEAVE_OUT` lists records to leave
-out of the collection, one ID a line, such as suspected chimeras and reads that may sit on the wrong specimen. Neither they nor the page's data files belong in this repository.
+out of the collection, one ID a line, such as suspected chimeras and reads that may sit on the wrong specimen. `MYCOBLAST` holds saved MycoBLAST
+results for the examples. None of these, nor the page's data files, belong in this repository.
 
 ## Not done yet
 
-- Sequences from public studies, and with them samples, studies and places for each match.
+- Sequences from public studies beyond the pilot. Those seen in one sample are left out, and none has been checked for chimeras
+  or contamination.
+- Running MycoBLAST from its tabs, which needs the finished site and a signed-in visitor.
 - The background search of one-time sequences as a service. Only the scan itself exists.
 - A hosted service. The page runs the whole search in the visitor's browser, which works up to a few hundred thousand sequences.
