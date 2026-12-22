@@ -67,8 +67,8 @@ python -m pytest tests
 
 ## Room for other data types
 
-Nothing here is built. Genomes, other genes, images or chemistry would each be a separate layer, joined through a shared
-sample or specimen. The per-run files need no change: sequence IDs depend only on the bases, and `region` can take new names.
+Planned for the future, not built: other marker genes, shotgun metagenomes, whole genomes, MycoMap Vision embeddings, human
+observations and fungal specimens. Each would be a separate layer, joined through a shared sample or specimen. The per-run files need no change: sequence IDs depend only on the bases, and `region` can take new names.
 Three things are missing from the shared tables, to be added with the first new layer:
 
 - A table of samples and specimens that links BioSample and MycoMap IDs for the same physical thing. `effort.sample` and
