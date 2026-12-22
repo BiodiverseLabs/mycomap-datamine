@@ -66,7 +66,7 @@ def observe(reads, pairs, quality, flanks):
 def derive(run, directory, flanks_path):
     d = Path(directory)
     flanks = boundaries.load(flanks_path)
-    rules = Path(flanks_path).stem
+    rules = f"{Path(flanks_path).stem}+{boundaries.RULES}"
     con = duckdb.connect()
     con.execute(SCHEMA)
     read = lambda name, cols: con.execute(f"select {cols} from '{d / run}.{name}.parquet'").fetchall()

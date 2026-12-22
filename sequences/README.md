@@ -9,7 +9,7 @@ what each column means.
 | --- | --- | --- |
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
-| Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `chimera_assessments`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `sequence_study`, `sequences`, `partial_links`, `seeds`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -22,8 +22,8 @@ what each column means.
 - Support is a set of separate counts (samples, studies, centers, primers, platforms), never one score. Full, partial and
   shared partial support stay apart, and unknown values are counted as unknown.
 - Nothing is deleted. Flags mark suspected contaminants and controls.
-- Chimeras are judged by DataMine's own method, still to be developed, and not by an existing tool. Each result in
-  `chimera_assessments` names its method and version, so it can be recomputed from the saved reads. Raw counts never change;
+- Chimeras are judged by DataMine's own method, still to be developed, and not by an existing tool. Each row in
+  `chimera_candidates`, `read_shapes` and `chimera_results` names its method and version, so it can be recomputed from the saved reads. Raw counts never change;
   support without suspected chimeras is reported beside them. A join inside 5.8S shows only in the whole read, because its
   ITS1 and its ITS2 are each real, so reads can be assessed as well as sequences.
 
@@ -45,6 +45,10 @@ Adding, replacing and dropping a study must give the same tables as building fro
 further inside the gene. The cut depends only on those nearby bases, which pyitsx does not guarantee. It also lists pieces from
 inside SSU, 5.8S and LSU: an ITS piece that contains one is marked `missed`, so gene DNA is not stored as ITS. pyitsx is used to
 extend the list, not to cut:
+
+A read that holds the same boundary twice, more than 50 bases apart, or boundaries on both strands, is two ITS copies joined
+together. It is marked `joined`, no ITS is cut from it, and it is not sent to pyitsx. The `rules` label is the flank list plus
+the version of this code, such as `flanks-2026-12-22+2`. Files labelled without a version predate the joined check.
 
 1. `derive.py` places what it can and writes the repeated reads it could not finish to `RUN.todo.fa`.
 2. Run pyitsx on those, then `learn_flanks.py` over the old and new training sets to make the next list.
@@ -78,6 +82,8 @@ Three things are missing from the shared tables, to be added with the first new 
 
 ## Keep in mind
 
+- Leave known faulty specimen sequences out of voucher matching. A first list of 1,558, mostly joined or chimeric, is kept
+  outside this repository with the voucher export; 150 of them are in its `pilot_core` set.
 - A catalog date on the first of a month may mean only that month, or that year. Use `effort.collected_precision` before
   comparing seasons.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.

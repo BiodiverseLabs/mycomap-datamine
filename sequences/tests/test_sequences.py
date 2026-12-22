@@ -65,6 +65,12 @@ def test_read_without_flanks_is_unplaced():
     assert boundaries.place(rand(250), FLANKS).status == "unplaced"
 
 
+def test_two_joined_copies_are_never_stored_as_one():
+    assert pieces(FULL + rand(20) + FULL) == ("joined", set())
+    assert pieces(FULL + reverse_complement(FULL)) == ("joined", set())
+    assert pieces(FULL + reverse_complement(S58 + ITS2)) == ("joined", set())
+
+
 def test_ids_match_seqhesion_rules():
     assert read_id(FULL) == read_id(reverse_complement(FULL))
     assert sequence_id(ITS2) != sequence_id(reverse_complement(ITS2))

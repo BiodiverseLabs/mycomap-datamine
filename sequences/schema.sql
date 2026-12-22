@@ -41,11 +41,12 @@ create table run_reports (      -- one row per run, written LAST: its presence m
 ------------------------------------------------------------------ 2. Derived from 1; replaced when the boundary rules improve
 create table placements (       -- one row per read
   run varchar not null, read_no integer not null, rules varchar not null,
-  status       varchar not null,      -- placed, incomplete, unplaced, deferred, conflict
+  status       varchar not null,      -- placed, incomplete, unplaced, deferred, conflict, joined
+                                      -- joined: two ITS copies in one read, end to end or on opposite strands. No ITS is cut from it
   method       varchar,               -- flanks, or flanks+pyitsx
   reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
   ssu_end integer, s58_start integer, s58_end integer, lsu_start integer,   -- 0-based cuts, null if not found
-  chimera_flag varchar);              -- unused, always null: see chimera_assessments
+  chimera_flag varchar);              -- unused, always null: see chimera_candidates and chimera_results
 
 create table observations (     -- the evidence: one row per run, region, trimmed sequence and pair of edges
   run varchar not null, rules varchar not null, region region not null,
@@ -94,7 +95,7 @@ create table run_status (       -- the ledger: every eligible run, so a gap in D
   run varchar primary key, study varchar, status varchar not null,   -- waiting, done, failed, set aside, withdrawn
   reason varchar, attempts integer, version integer, updated_at timestamp);
 
-create table voucher_matches (
+create table voucher_matches (  -- leave out specimen sequences known to be faulty: see README, Keep in mind
   sequence_key uuid not null, region region not null, voucher_release varchar not null,
   mm_id varchar not null, observation varchar, fungarium_specimen boolean, is_type boolean,
   match varchar not null);            -- exact, sequence inside voucher, voucher inside sequence, compatible (ambiguous bases)
@@ -103,14 +104,24 @@ create table flags (            -- never deletes anything; each reader chooses w
   target varchar not null, target_id varchar not null, flag varchar not null, tool varchar not null,
   tool_version varchar, score float, release varchar, note varchar);
 
-create table chimera_assessments (  -- DataMine's own method, still to be developed. Recomputed from saved reads, never edited:
-                                -- a new method or reference adds rows. Columns are provisional until the method exists
-  scope varchar not null,             -- read: use run and read_no. sequence: use sequence_key and region
-  run varchar, read_no integer, sequence_key uuid, region region,
-  method varchar not null, method_version varchar not null, reference_release varchar,
-  result varchar not null,            -- suspected, not suspected, not testable
-  score float, parent_a varchar, parent_b varchar,              -- read or sequence IDs of the likely parents
-  breakpoint integer, evidence varchar, release varchar);
+-- Chimeras: DataMine's own method, still a draft that has not been approved. Recomputed from saved reads, never edited, and
+-- no count is ever changed. Columns are provisional.
+create table chimera_candidates (   -- in one run, a sequence that two commoner sequences of that run could make
+  run varchar not null, region region not null, sequence_key uuid not null,
+  left_parent uuid not null, right_parent uuid not null,
+  join_from integer, join_to integer,                           -- a join anywhere between them gives the same bases
+  margin integer,                                               -- edits to the nearer parent
+  copies integer, left_copies integer, right_copies integer,
+  method varchar not null, method_version varchar not null);
+create table read_shapes (      -- is the read built like one ITS copy?
+  run varchar not null, read_no integer not null,
+  shape varchar not null,             -- ok, repeated, both strands, no boundary
+  method varchar not null, method_version varchar not null);
+create table chimera_results (  -- the verdict per sequence and release, comparing studies
+  release varchar not null, region region not null, sequence_key uuid not null,
+  result varchar not null,            -- real: specimens, suspected, cleared, too close to call, no evidence, not testable
+  studies integer, studies_without_parents integer, voucher_release varchar,
+  method varchar not null, method_version varchar not null);
 
 create table effort (           -- what each sample could have shown; needed before absence means anything
                                 -- one row per sample, study, region and control_role. The role comes from each run, because

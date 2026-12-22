@@ -16,6 +16,8 @@ ORDER = ("ssu_end", "s58_start", "s58_end", "lsu_start")
 BEFORE = {"ssu_end", "s58_end"}
 S58_LENGTH = (130, 185)
 MIN_REGION = 40
+REPEAT_GAP = 50
+RULES = 2                      # raise when the code here would place a read differently. Rule set 1 did not look for joined copies
 Placement = namedtuple("Placement", "status reversed cuts")
 
 
@@ -45,15 +47,20 @@ def load(path):
     return Flanks(known, genes, anchors)
 
 
-def find_cuts(s, flanks):
-    best = {}
+def scan(s, flanks):
+    """(cuts, known, repeated): the best cut for each boundary, the boundaries whose exact flank is present, and whether
+    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end."""
+    best, seen = {}, {}
     for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
         for i in range(len(s) - K + 1):
             for boundary, shift, support in table.get(s[i:i + K], ()):
                 cut = i + (K if boundary in BEFORE else 0) + shift
+                if rank == 2:
+                    seen.setdefault(boundary, []).append(cut)
                 if 0 <= cut <= len(s) and (rank, support, -cut) > best.get(boundary, (-1,)):
                     best[boundary] = (rank, support, -cut)
-    return {b: -x[2] for b, x in best.items()}
+    repeated = any(max(c) - min(c) > REPEAT_GAP for c in seen.values())
+    return {b: -x[2] for b, x in best.items()}, set(seen), repeated
 
 
 def consistent(cuts):
@@ -67,7 +74,10 @@ def consistent(cuts):
 
 def place(s, flanks):
     """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
-    forward, backward = find_cuts(s, flanks), find_cuts(reverse_complement(s), flanks)
+    forward, forward_known, forward_twice = scan(s, flanks)
+    backward, backward_known, backward_twice = scan(reverse_complement(s), flanks)
+    if forward_twice or backward_twice or (forward_known and backward_known):
+        return Placement("joined", None, {})
     if len(forward) == len(backward) and forward:
         return Placement("conflict", None, {})
     rev = len(backward) > len(forward)
