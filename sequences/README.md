@@ -23,8 +23,8 @@ what each column means.
   shared partial support stay apart, and unknown values are counted as unknown.
 - Nothing is deleted. Flags mark suspected contaminants and controls.
 - Chimeras are judged by DataMine's own method, still to be developed, and not by an existing tool. Each row in
-  `chimera_candidates`, `read_shapes` and `chimera_results` names its method and version, so it can be recomputed from the saved reads. Raw counts never change;
-  support without suspected chimeras is reported beside them. A join inside 5.8S shows only in the whole read, because its
+  `chimera_candidates`, `read_shapes` and `chimera_results` names its method and version, so it can be recomputed from the saved reads. A suspected chimera gets a flag beside its raw
+  counts, which never change. A join inside 5.8S shows only in the whole read, because its
   ITS1 and its ITS2 are each real, so reads can be assessed as well as sequences.
 
 ## What a rebuild means
