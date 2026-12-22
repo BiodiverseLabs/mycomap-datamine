@@ -4,6 +4,7 @@
 """
 import argparse
 import json
+import math
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -51,6 +52,23 @@ def bioproject_links(web, accessions):
                     out.append(dict(
                         bioproject=node.get("accession"), ref=(pub.get("id") or "").strip(),
                         ref_type=(pub.findtext("DbType") or "").strip(), ref_title=pub.findtext("StructuredCitation/Title")))
+    return out
+
+
+def pubmed_links(web, accessions):
+    """Papers PubMed ties to a project, usually from the paper's own data statement."""
+    ids = {re.sub(r"\D", "", a): a for a in accessions if a.startswith("PRJNA")}
+    out = []
+
+    def one(part):
+        return web.get(NCBI + "elink.fcgi?" + "&".join(f"id={i}" for i in part), {"dbfrom": "bioproject", "db": "pubmed"}, "bioproject")
+
+    with ThreadPoolExecutor(2) as pool:
+        for body in pool.map(one, chunks(sorted(ids), 60)):
+            for x in ET.fromstring(body).iter("LinkSet"):
+                found = sorted({n.text for n in x.findall("LinkSetDb/Link/Id")})
+                if 0 < len(found) <= 15:  # reference projects are tied to thousands
+                    out += [dict(bioproject=ids[x.findtext("IdList/Id")], ref=i, ref_type="pubmed", ref_title=None) for i in found]
     return out
 
 
@@ -120,6 +138,28 @@ BOILERPLATE = re.compile(
     r"|amplicon (?:data|sequences|sequencing)|\b(?:16S|18S|ITS[12]?)(?: rRNA)?\b", re.I)
 
 
+PAPER_TYPES = ("journal-article", "posted-content", "dissertation", "proceedings-article", "book-chapter", "report")
+QUOTED_TITLE = re.compile(r"(?:paper|manuscript|article|publication|published|entitled|titled|thesis|dissertation)[^\"\u201c]{0,30}[\"\u201c]([^\"\u201d]{25,300})[\"\u201d]", re.I)
+
+
+def plain_title(title):
+    """A study title without what archives add. JGI files each plate as a study: "Soil from Hopland, California, USA - 13_Bulk"."""
+    title = re.sub(r"(,? (?:USA|Mexico|Canada|United States))\s+-\s+.*$", r"\1", title or "")
+    return BOILERPLATE.sub(" ", title).strip()
+
+
+DEPOSITORS = {"PENN STATE": "Pennsylvania State University", "USDA ARS": "Agricultural Research Service", "USDA-ARS": "Agricultural Research Service"}
+
+
+def institution(center):
+    """The depositor's name as papers write it, or None for a sequencing center or a name too short to search."""
+    if not isinstance(center, str):
+        return None
+    center = DEPOSITORS.get(center.strip().upper(), center)
+    center = re.sub(r"\s+", " ", re.sub(r"[^\w\s-]", " ", center)).strip()
+    return None if len(center) < 4 or center.upper() in ("JGI", "USDA", "NCBI") else center
+
+
 def words(text):
     seen = []
     for w in WORD.findall((text or "").lower()):
@@ -133,14 +173,17 @@ def main():
     ap.add_argument("--studies", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--cache", default="cache")
+    ap.add_argument("--runs", help="runs.parquet, to search by run, experiment and sample numbers too")
+    ap.add_argument("--meaning", action="store_true", help="also search OpenAlex by meaning; the free service is rationed, so this can take hours")
     a = ap.parse_args()
     web = Web(a.cache)
-    st = pd.read_parquet(a.studies, columns=["study", "bioproject", "title", "abstract", "first_released"])
+    st = pd.read_parquet(a.studies, columns=["study", "bioproject", "title", "abstract", "first_released", "center_name"])
     st = st[st.study.notna()].astype(object).where(lambda d: d.notna(), None)
     project_study = st.dropna(subset=["bioproject"]).groupby("bioproject").study.apply(list).to_dict()
 
     background = ThreadPoolExecutor(1)
     projects = background.submit(bioproject_links, web, set(project_study))
+    tied = background.submit(pubmed_links, web, set(project_study))
     links, submissions = ena_links(web, set(st.study))
     print(len(submissions), "submission numbers", flush=True)
 
@@ -206,11 +249,81 @@ def main():
             out += [dict(study=s.study, found_by="similar words", ref=None, hits=n, **h) for h in hits]
         return out
 
+    def openalex_by_meaning():
+        """Finds papers that say the same thing in other words. The service rations it, so it runs alone and gives up quietly."""
+        out = []
+        for s in st.itertuples():
+            text = re.sub(r"[^\w\s.-]", " ", f"{plain_title(s.title)}. {s.abstract or ''}")[:900]
+            if len(text) < 25:
+                continue
+            try:
+                n, hits = openalex(web, {"search.semantic": text}, 15)
+            except RuntimeError as e:
+                failed.append((s.study, str(e)[:200]))
+                continue
+            out += [dict(study=s.study, found_by="similar words", ref=None, hits=n, **h) for h in hits]
+        return out
+
+    def crossref(s):
+        """Crossref has titles but few abstracts, so OpenAlex is asked for the papers it names."""
+        text = f"{plain_title(s.title)} {(s.abstract or '')[:200]}".strip()
+        if len(text) < 25:
+            return []
+        try:
+            body = web.get("https://api.crossref.org/works", {"query.bibliographic": text, "rows": 10, "select": "DOI,type"}, "crossref")
+            dois = [w["DOI"].lower() for w in json.loads(body)["message"]["items"] if w.get("type") in PAPER_TYPES and not re.search(r"[|,\s]", w["DOI"])]
+            n, hits = openalex(web, {"filter": "doi:" + "|".join(dois)}, 25) if dois else (0, [])
+        except RuntimeError as e:
+            failed.append((s.study, str(e)[:200]))
+            return []
+        return [dict(study=s.study, found_by="similar words", ref=None, hits=n, **h) for h in hits]
+
+    def by_quoted_title(s):
+        out = []
+        for title in QUOTED_TITLE.findall(s.abstract or ""):
+            title = re.sub(r'["\\]', " ", title).strip(" .")
+            if len(title.split()) >= 5:
+                hits = epmc(web, f'TITLE:"{title}"', 3)[1] + openalex(web, {"filter": "title.search:" + re.sub(r"[^\w\s-]+", " ", title)}, 3)[1]
+                out += [dict(study=s.study, found_by="title quoted in the study record", ref=title, hits=len(hits), **h) for h in hits]
+        return out
+
+    def openalex_by_institution(s):
+        """Papers on the subject by people at the institution that deposited the data."""
+        place = institution(getattr(s, "center_name", None))
+        count = Counter(words(s.title) * 2 + words(s.abstract))
+        key = sorted(count, key=lambda w: -min(count[w], 3) / (1 + math.log(1 + common[w])))[:8]
+        if not place or len(key) < 2:
+            return []
+        released = pd.Timestamp(s.first_released)
+        dates = f"from_publication_date:{(released - pd.DateOffset(years=2)).date()},to_publication_date:{(released + pd.DateOffset(years=6)).date()}"
+        subject = "(fungal OR fungi OR microbial OR microbiome OR mycobiome OR mycorrhizal)"
+        try:
+            n, hits = openalex(web, {"filter": f'raw_affiliation_strings.search:"{place}",title_and_abstract.search:({" OR ".join(key)}) AND {subject},{dates}'}, 15)
+        except RuntimeError as e:
+            failed.append((s.study, str(e)[:200]))
+            return []
+        return [dict(study=s.study, found_by="similar words, same institution", ref=None, hits=n, **h) for h in hits]
+
+    def by_run_number(s):
+        """Papers often give only the first and last run or sample."""
+        ids = own_numbers.get(s.study)
+        if not ids:
+            return []
+        n, hits = epmc(web, " OR ".join(f'"{x}"' for x in ids), 50)
+        return [dict(study=s.study, found_by="paper names a run or sample number", ref=" ".join(ids), hits=n, **h) for h in hits]
+
+    own_numbers = {}
+    if a.runs:
+        runs = pd.read_parquet(a.runs, columns=["study", "run", "experiment", "biosample"])
+        for study, g in runs[runs.study.isin(st.study)].groupby("study"):
+            own_numbers[study] = sorted({v for c in ("run", "experiment", "biosample") for v in (g[c].dropna().min(), g[c].dropna().max()) if isinstance(v, str)})
+
     failed = []
     common = Counter(w for t in st.abstract for w in set(words(t)))
     rows = []
+    meaning = ThreadPoolExecutor(1).submit(openalex_by_meaning) if a.meaning else None
     with ThreadPoolExecutor(10) as pool:
-        for job in (by_accession, by_title, openalex_by_accession, openalex_by_topic):
+        for job in (by_accession, by_title, openalex_by_accession, openalex_by_topic, openalex_by_institution, by_quoted_title, by_run_number, crossref):
             for got in pool.map(job, list(st.itertuples())):
                 rows += got
             print(job.__name__, len(rows), flush=True)
@@ -218,9 +331,15 @@ def main():
         for x in projects.result():
             for s in project_study.get(x.pop("bioproject"), []):
                 listed.append(dict(study=s, found_by="listed on BioProject", **x))
+        for x in tied.result():
+            for s in project_study.get(x.pop("bioproject"), []):
+                listed.append(dict(study=s, found_by="PubMed ties it to the study's number", **x))
         for got in pool.map(resolve, listed):
             rows += got
         print(len(listed), "listed links", len(rows), flush=True)
+        if meaning:
+            rows += meaning.result()
+            print("openalex_by_meaning", len(rows), flush=True)
     print(len(failed), "searches got no answer and can be retried by running this again", failed[:3])
     pd.DataFrame(rows).to_parquet(a.out, index=False)
 

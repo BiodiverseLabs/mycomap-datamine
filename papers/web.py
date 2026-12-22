@@ -8,7 +8,7 @@ from pathlib import Path
 import requests
 
 AGENT = {"User-Agent": "mycomap-datamine"}
-LIMITS = {"eutils.ncbi.nlm.nih.gov": 0.4, "www.ebi.ac.uk": 0.1, "api.openalex.org": 0.11}  # seconds between requests to a host
+LIMITS = {"eutils.ncbi.nlm.nih.gov": 0.4, "www.ebi.ac.uk": 0.1, "api.openalex.org": 0.11, "api.crossref.org": 0.4, "semantic": 2.6}  # seconds between requests to a host
 
 
 class Web:
@@ -36,7 +36,7 @@ class Web:
             self.local.session = requests.Session()
             self.local.session.headers.update(AGENT)
         for attempt in range(5):
-            self._wait(full.split("/")[2])
+            self._wait("semantic" if "search.semantic=" in full else full.split("/")[2])
             try:
                 r = self.local.session.get(full, timeout=60)
             except requests.RequestException:
@@ -51,5 +51,6 @@ class Web:
                 return body or None
             if r.status_code == 400:
                 raise RuntimeError(f"bad request {full}: {r.text[:300]}")
-            time.sleep(2**attempt)
+            asked = r.headers.get("Retry-After", "")
+            time.sleep(min(int(asked), 90) if asked.isdigit() else 2**attempt)
         raise RuntimeError(f"no answer from {full}")
