@@ -83,6 +83,8 @@ of one sample. If that place names only another marker, the run is left out.
   what this puts there by place text or coordinates. In the world scope a run that nothing places has no country and
   the region `Location unknown`, and a run is `North America` only when a study's title is the only sign of it.
   Regions follow NCBI, so Russia is in Europe and Turkey in Asia.
+- New runs reach ENA some weeks before NCBI's public bucket. Until then `screen.py` can't read them, and they stay
+  `check each run`. Their `sra_mb` is the size of ENA's FASTQ files.
 - `location_flag` marks coordinates that disagree with the country, often a missing minus sign. They are
   corrected only when the run has no country, the study's text names the country, and flipping the
   longitude lands there.

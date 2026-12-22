@@ -68,7 +68,11 @@ def evidence(con):
     """What each run says about its marker, from its most specific label to its study's abstract."""
     con.execute("""create or replace table txt as
         with a as (
-          select b.*, e.experiment_title, e.library_construction_protocol protocol, e.sample_title,
+          -- NCBI's files leave the study and size empty for some weeks after a release; ENA has them
+          select b.* replace (coalesce(b.sra_study, e.secondary_study_accession, e.study_accession) as sra_study,
+              coalesce(b.bioproject, e.study_accession) as bioproject,
+              coalesce(b.mbytes, list_sum([try_cast(x as bigint) for x in string_split(e.fastq_bytes, ';')]) // 1000000) as mbytes),
+            e.experiment_title, e.library_construction_protocol protocol, e.sample_title,
             e.sample_description, e.target_gene, e.country country_ena, e.lat lat_ena, e.lon lon_ena,
             e.read_count, e.fastq_bytes, e.fastq_ftp, e.study_accession ena_study, e.study_title ena_title,
             array_to_string([x.v for x in attrs if x.k similar to '.*(_exp|_run)'
