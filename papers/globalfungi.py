@@ -40,7 +40,7 @@ def main():
     studies = set(runs.study)
     rows, primer_cache = [], {}
     for r in g.itertuples():
-        found = re.findall(r"[SED]RR\d+", r.catalog_runs) if isinstance(r.catalog_runs, str) else []
+        found = re.findall(r"[SED]RR\d+", r.archive_runs) if isinstance(r.archive_runs, str) else []
         targets = {(runs.study[x], runs.biosample[x], "sample") for x in found if x in runs.index}
         targets = targets or {(s, None, "site in paper") for s in re.findall(r"[SED]RP\d+", r.archive_studies) if s in studies}
         if not targets:
