@@ -20,6 +20,8 @@ def test_same_cuts_as_the_reads():
     r = random.Random(5)
     bases = lambda n: "".join(r.choices("ACGT", k=n))
     by_boundary = {b: [f for f, hits in flanks.known.items() if hits[0][0] == b] for b in boundaries.ORDER}
+    with_n = [f for pieces in flanks.genes.values() for f in sorted(pieces) if "N" in f]
+    genes = with_n + sorted(flanks.genes["LSU"])[:len(with_n)]
     reads = []
     for _ in range(400):
         parts = [bases(20)]
@@ -30,6 +32,8 @@ def test_same_cuts_as_the_reads():
                 flank = flank[:at] + r.choice(["", *"ACGT"]) + flank[at + 1:]
             parts += [flank if r.random() < 0.9 else "", bases(gap)]
         read = "".join(parts)
+        if r.random() < 0.2:                                  # a piece of gene, perhaps with an unread base, inside ITS2
+            read = read[:-60] + r.choice(genes) + read[-60:]
         if r.random() < 0.1:                                  # two copies joined
             read += read
         reads.append(boundaries.reverse_complement(read) if r.random() < 0.5 else read)
@@ -46,4 +50,4 @@ def test_same_cuts_as_the_reads():
         pieces = {(p.status, name, left, right, o[a:b]) for name, a, b, left, right in boundaries.regions(o, p.cuts, flanks) if name != "ITS"}
         assert found[i] == (pieces or {(p.status, "", "", "", "")})
         statuses.add(p.status)
-    assert {"placed", "joined"} <= statuses
+    assert {"placed", "incomplete", "joined"} <= statuses

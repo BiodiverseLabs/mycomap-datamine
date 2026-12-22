@@ -17,7 +17,8 @@ pub struct Flanks {
     /// Known flanks by their first and by their last 8 bases: a flank one base away still shares one of the halves.
     halves: [Vec<Vec<u32>>; 2],
     anchors: Hits,
-    genes: [HashSet<u32>; 3], // SSU, 5.8S, LSU
+    /// Pieces from inside SSU, 5.8S and LSU, compared letter by letter: some hold an N, which must meet an N.
+    genes: [HashSet<Vec<u8>>; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,13 +66,12 @@ impl Flanks {
         for line in lines {
             let v: Vec<&str> = line.split('\t').collect();
             let flank = crate::dna::parse(v[f].as_bytes()).ok().filter(|x| x.len() == K).ok_or_else(|| format!("bad flank {}", v[f]))?;
-            let Some(flank) = word(&flank) else { continue }; // a flank with an unread base identifies nothing
             if let Some(boundary) = ORDER.iter().position(|x| *x == v[b]) {
                 let number = |i: usize| v[i].parse::<i64>().map_err(|e| format!("{}: {e}", v[i]));
                 let reach = number(r)?;
                 let shift = number(s)? + if ends_gene(boundary) { reach } else { -reach };
                 let table = if reach != 0 { &mut out.anchors } else { &mut out.known };
-                table.entry(flank).or_default().push((boundary, shift, number(n)?));
+                table.entry(word(&flank).ok_or_else(|| format!("boundary flank {} holds an ambiguity code", v[f]))?).or_default().push((boundary, shift, number(n)?));
             } else if let Some(gene) = ["SSU", "5.8S", "LSU"].iter().position(|x| *x == v[b]) {
                 out.genes[gene].insert(flank);
             }
@@ -118,7 +118,7 @@ impl Flanks {
     }
 
     fn holds_gene(&self, piece: &[u8], gene: usize) -> bool {
-        piece.windows(K).any(|w| word(w).is_some_and(|w| self.genes[gene].contains(&w)))
+        piece.windows(K).any(|w| self.genes[gene].contains(w))
     }
 
     fn pieces(&self, s: &[u8], cuts: &Cuts) -> Vec<Piece> {
