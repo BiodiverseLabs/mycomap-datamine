@@ -53,7 +53,7 @@ Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots
 
 let studies = [], listed = [], shown = 100, sortBy = 'samples', direction = -1;
 /** Each filter: the control, the field it looks at, and its name in the address. */
-const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host']];
+const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host'], ['rg', s => s.region ? s.region.split(', ') : [], 'region']];
 const row = s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}" title="Opens the NCBI record">${E(s.title || s.id)} <span aria-hidden="true">↗</span></a><br><small>${E([s.id, s.bioproject].filter(Boolean).join(' · '))}</small>${
   s.sampled.length || s.habitats.length ? `<br><small>${E([s.sampled, s.habitats].map(x => x.slice(0, 3).join(', ') + (x.length > 3 ? ` and ${x.length - 3} more` : '')).filter(Boolean).join(' · '))}</small>` : ''}</td><td>${
   s.places.length > 3 ? `${E(s.places.slice(0, 3).join(', '))}<details class="more"><summary>and ${s.places.length - 3} more</summary>${E(s.places.slice(3).join(', '))}</details>` : E(s.places.join(', '))}</td>

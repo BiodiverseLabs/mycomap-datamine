@@ -27,9 +27,13 @@ js: genus.js home.js
 <div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open the Places map</a></p></div>
 <div class="lists"><div><h3>Most samples</h3><div id="hi"></div></div><div><h3>Fewest samples</h3><div id="lo"></div></div></div></div></section>
 
-<section class="cream" id="studies"><div class="in"><div class="two"><div><h2>Studies</h2><p>The catalog is much larger than the pilot above. It covers the USA, Canada and Mexico. These studies have been found and screened. Collecting their sequences comes next.</p><ul class="big" id="big"></ul></div>
-<div><h3 class="gap">Sequencing runs by year of public release</h3><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div></div></div>
-<h3 class="over">Largest studies</h3><table class="stack"><thead><tr><th>Study</th><th>Where</th><th>Region</th><th class="r">Released</th><th class="r">Samples</th></tr></thead><tbody id="tb"></tbody></table>
+<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog is much larger than the pilot above. It covers the USA, Canada and Mexico. These studies have been found and screened. Collecting their sequences comes next.</p>
+<div class="seg" id="ir" role="group" aria-label="ITS region"></div><ul class="big" id="big" aria-live="polite"></ul>
+<div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Runs</th><th class="r">Share</th><th class="r">Samples</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
+<p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those runs, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region.</p></div>
+<div><div class="yh"><h3>Runs by year of public release</h3><div class="seg" id="ym" role="group" aria-label="Show the years as"></div></div><p class="key" id="yk"></p><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div><p class="small" id="yt" aria-hidden="true"></p>
+<details class="num"><summary>Show the numbers</summary><table><thead id="nh"></thead><tbody id="nb"></tbody></table></details></div></div>
+<h3 class="over" id="lh">Largest studies</h3><table class="stack"><thead><tr><th>Study</th><th>Where</th><th>Region</th><th class="r">Released</th><th class="r">Samples</th></tr></thead><tbody id="tb"></tbody></table>
 <p class="after"><a class="btn" id="all" href="/studies">Browse all studies</a></p></div></section>
 
 <section id="downloads"><div class="in two"><div><h2>Downloads and API</h2><p>DataMine is open. Its data is free to download under CC BY 4.0, and an API answers the same questions the pages do. The code is open source.</p><p>Raw reads stay in the public archives, and every record links back to its original run.</p><p><a class="btn" href="/downloads">Downloads and API</a></p></div>

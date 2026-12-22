@@ -72,6 +72,20 @@ def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_
     assert facts["date"] == "2022-01-01" and facts["reads"] == 7 and facts["states"] == [["USA", "Indiana", 1]]
 
 
+def test_every_ready_run_is_counted_under_one_region(tmp_path):
+    more = RUNS.replace("  ) t(", """, ('SRR5', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS1', 'ILLUMINA', 'USA', 'Indiana', null, null, null, false, null, date '2023-01-01', 10.0, 2),
+    ('SRR6', 'SRP2', 'PRJNA2', 'SAMN6', 'ready', 'USA east', 'ITS1-5.8S-ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2023-01-01', 10.0, null),
+    ('SRR7', 'SRP2', 'PRJNA2', 'SAMN7', 'ready', 'USA east', '', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2023-01-01', 10.0, null)
+  ) t(""")
+    catalog.main(tables(tmp_path / "t", more), tmp_path / "out")
+    regions = json.loads((tmp_path / "out/facts.json").read_text())["regions"]
+    assert {g: (r["studies"], r["samples"], r["runs"], r["reads"]) for g, r in regions.items()} == {
+        "all": (2, 3, 4, 9), "ITS1": (1, 1, 1, 2), "ITS2": (1, 1, 1, 7), "full": (1, 1, 1, 0), "unknown": (1, 1, 1, 0)}
+    assert regions["all"]["years"] == [[2021, 1], [2023, 3]] and regions["ITS1"]["years"] == [[2023, 1]]
+    assert [(s["id"], s["samples"]) for s in regions["all"]["largest"]] == [("SRP2", 2), ("SRP1", 1)]
+    assert [(s["id"], s["samples"], s["region"]) for s in regions["full"]["largest"]] == [("SRP2", 1, "ITS1-5.8S-ITS2")]
+
+
 def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
     catalog.main(tables(tmp_path / "t"), tmp_path / "out")
     with open(tmp_path / "out/datamine-studies.csv") as f:
