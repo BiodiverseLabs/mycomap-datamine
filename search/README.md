@@ -60,6 +60,11 @@ Median, and 95th percentile in brackets, with files in memory. The altered copie
 sequence, so real data should be easier. Time grows with the number of near neighbours, so 5% searches in crowded groups strain first.
 With open ends, a search takes about twice as long at 3%, and up to half a second at 5%.
 
+At 10%, checked on edition 2026-12-23h with `measure check`: 260 queries against specimens and public sequences, 44,263 true matches between complete
+sequences, none missed and none with another count. Against sequences cut short, a sample of ITS1 specimens: 0 of 81 matches missed at 3%, 0 of 166 at 5%
+and 5 of 532 at 10%. On the website's first tenth of North America, at 10%
+specimens took 0.4 (ITS1) and 0.5 s (ITS2), median of 100, and 2.5 s at most. Public ITS1 took 0.6 s, and 5.3 s at most.
+
 ### At the size of North America (2026-12-23)
 
 Measured with `load`, on real sequences: every different ITS sequence, one-time ones included, in 18,985 North American runs. That

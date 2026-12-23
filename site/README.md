@@ -60,6 +60,9 @@ up a whole server in a container and uses it.
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
   In the modern view the merged result opens as a summary (studies, samples, reads, specimens, ecology, places) with a full map of
   every find, both drawn by `web/assets/finds.js` from `/api/v1/sequences/finds`.
+- **The distance chart looks past the list, out to the next cluster.** `/api/v1/distances` only counts, so it can go to 10% and count every match.
+  `next_cluster()` in `server/src/edition/distances.rs` has the rule, and `web/assets/distances.js` draws it. For ITS1 and ITS2 together, past the list only
+  what specimens have counts. Comparing is much slower past 31 differences, so both regions are first compared to 31 and go on only if no cluster shows.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine

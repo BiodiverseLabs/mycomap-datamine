@@ -1015,3 +1015,29 @@ async fn a_tree_that_cannot_be_built_says_why() {
     let (app, [ada, _, _]) = signed_in_to("tree-off", alone());
     assert_eq!(as_person(&app, &ada, "POST", "/api/v1/tree", ask.to_string()).await.1["error"]["code"], "not_set_up");
 }
+
+#[tokio::test]
+async fn distances_count_every_match_by_how_far_it_is_and_only_records_the_modern_view_shows() {
+    let app = site("crowded-distances", "open");
+    let s = sequences();
+    let (status, _, all) = ask_json(&app, "/api/v1/distances", &json!({"sequence": s.shared, "region": "ITS2"})).await;
+    assert_eq!((status, &all["region"], &all["length"]), (200, &json!("ITS2"), &json!(200)));
+    let counts: Vec<u64> = all["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    assert_eq!(counts.len(), 21, "0 to 10% of 200 bases");
+    assert_eq!((counts[0], counts[4]), (1, 1), "a sequence on a specimen and in samples counts once");
+    let near = crowd(&s.shared).into_iter().chain([s.neighbour.clone(), s.shared.clone(), s.far.clone()]).collect::<std::collections::BTreeSet<_>>().len() as u64;
+    assert_eq!(counts.iter().sum::<u64>(), near, "all of them, though a search lists 1,000");
+    assert_eq!(all["next_cluster"], Value::Null, "one stray is no cluster");
+    let (_, _, flagged) = ask_json(&app, "/api/v1/distances", &json!({"sequence": s.partial, "region": "ITS2"})).await;
+    assert!(flagged["counts"].as_array().unwrap().iter().all(|n| n == 0), "only a flagged specimen has it: {flagged}");
+}
+
+#[tokio::test]
+async fn distances_refuse_what_they_cannot_count() {
+    let app = site("distances-refused", "open");
+    let shared = sequences().shared;
+    for body in [json!({"sequence": shared}), json!({"sequence": shared, "region": "LSU"}), json!({"sequence": shared, "region": "both"}), json!({"sequence": shared, "region": "ITS2", "difference": 0.2}),
+        json!({"sequence": shared, "region": "ITS2", "likely_errors": "maybe"}), json!({"sequence": shared, "region": "ITS2", "limit": 3}), json!({"sequence": format!(">a\n{shared}\n>b\n{shared}"), "region": "ITS2"}), json!([1])] {
+        assert_eq!(ask_json(&app, "/api/v1/distances", &body).await.0, 400, "{body}");
+    }
+}

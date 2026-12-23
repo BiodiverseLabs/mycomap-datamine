@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+pub mod distances;
 pub mod tree;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
