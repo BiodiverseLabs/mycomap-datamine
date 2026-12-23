@@ -1,0 +1,17 @@
+/* The page about the search: /methods/search. It builds on chimeras.css, and ITS1 and ITS2 keep the colors they have elsewhere. */
+.how figure{margin-top:18px;max-width:980px}
+.how .n{font-variant-numeric:tabular-nums}.how .chart td.n{width:auto}.how .chart th small{display:block}
+.wide-map text{font:600 14px ui-sans-serif,system-ui,sans-serif;fill:var(--head);text-anchor:middle}.only-small{display:none}
+.pieces{border:1px solid var(--line);border-top:3px solid var(--green);border-radius:0 0 10px 10px;padding:18px clamp(12px,2vw,24px) 16px}.pieces h3{font-size:18px}
+.blocks{display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:8px;margin-top:14px}
+.blocks button{min-height:46px;padding:0 8px;border:1px solid #5f8f1c;border-radius:6px;background:var(--pale);color:var(--head);cursor:pointer}.blocks code{font-size:14px;overflow-wrap:normal}
+.blocks [aria-pressed=true]{border-color:#a01c1c;background:#fff;color:#a01c1c}.blocks [aria-pressed=true] code{text-decoration:line-through}.blocks button:disabled{cursor:default}
+#tell{min-height:3.2em;margin:14px 0 0;font-weight:600;color:var(--head)}
+.ticks{height:26px;border-radius:4px}.ticks .err{fill:#fff}
+.als{display:flex;flex-wrap:wrap;gap:16px 40px;margin-top:16px}.al small{display:block;margin-bottom:4px}.pairrow{display:flex;align-items:center;gap:10px}.pairrow span{width:46px;font-size:14px;color:var(--dim)}
+.pairrow code{display:flex;overflow-wrap:normal}.pairrow i{font-style:normal;width:12px;text-align:center}.pairrow .x{background:#a01c1c;color:#fff;border-radius:2px}
+.sum{margin:18px 0 0;font-size:18px;color:var(--head)}
+.chart .cost,.chart .blast{background:#a99784}.same td:last-child,.same th:last-child{width:32%}.same td{width:auto}.same td:nth-child(2){width:32%}.cost td:nth-child(2){width:40%}
+.versus td{width:41%}.versus td:first-child{width:18%;color:var(--head)}
+.gone{fill:#fff;background:#fff;stroke:#8b7565;stroke-dasharray:5 4}.key .gone{border:1.5px dashed #8b7565}.edge{stroke:var(--head);stroke-width:2;stroke-dasharray:3 3}.short{max-width:640px!important}
+@media(max-width:640px){.wide-map text{display:none}.only-small{display:flex}.blocks{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.blocks code{font-size:13px}.versus td{width:auto!important}.versus td[data-l]::before{content:attr(data-l) ": ";font-weight:600;color:var(--dim)}.how .chart td{width:auto}.how .chart td.n::before{display:inline;content:attr(data-l) ": "}}
