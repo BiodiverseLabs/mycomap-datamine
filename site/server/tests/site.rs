@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, library::Library, mycoblast::MycoBlast, site, species::Species};
+use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -72,7 +72,7 @@ fn edition(name: &str) -> PathBuf {
     save("samples.ITS2.seg", &[(&s.shared, 0)]);
     let mut second = vec![s.neighbour.clone()];
     let mut whole = vec![(s.shared.clone(), 0), (s.partial.clone(), 2)];
-    if name == "crowded" {
+    if name.starts_with("crowded") {
         second.extend(crowd(&s.shared));
         whole.push((s.far.clone(), 0));
         second.push(s.far.clone());
@@ -93,7 +93,7 @@ fn edition(name: &str) -> PathBuf {
     for (b, collection, number, open) in [(&s.shared, 1, samples[0], 0), (&s.neighbour, 1, samples[1], 0), (&s.shared, 0, vouchers[0], 0), (&s.partial, 0, vouchers[1], 2)] {
         db.execute("insert into sequence values (?, 2, ?, ?, ?)", rusqlite::params![identify(b).to_vec(), collection, number, open]).unwrap();
     }
-    if name == "crowded" {
+    if name.starts_with("crowded") {
         for (collection, number) in [(1, segment::number(1, numbers[second.len() - 1] as usize) as u32), (0, vouchers[2])] {
             db.execute("insert into sequence values (?, 2, ?, ?, 0)", rusqlite::params![identify(&s.far).to_vec(), collection, number]).unwrap();
         }
@@ -112,6 +112,9 @@ fn edition(name: &str) -> PathBuf {
     db.execute("insert into found values (2, ?, 0, 2)", [samples[1]]).unwrap();
     db.execute("insert into studied select (select min(number) from sample t where t.study = s.study), sum(reads), region, f.number, count(*), f.number = ? from found f join sample s on s.number = f.sample group by s.study, region, f.number", [samples[1]]).unwrap();
     db.execute("insert into summary values (2, ?, 3, 2, 300, 1, 0), (2, ?, 1, 1, 2, 0, 0)", [samples[0], samples[1]]).unwrap();
+    for n in &numbers[1..] {
+        db.execute("insert into summary values (2, ?, 1, 1, 5, 0, 0)", [segment::number(1, *n as usize) as u32]).unwrap();
+    }
     for (id, dois) in [("SRP1", vec!["10.1/held", "10.1/not-held"]), ("SRP2", vec![])] {
         let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
         db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": papers}).to_string()]).unwrap();
@@ -142,7 +145,7 @@ fn edition(name: &str) -> PathBuf {
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
-    let (sequences, records) = match name { "crowded" => (6, 4), "stops-at-the-boundary" => (5, 5), _ => (4, 4) };
+    let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
@@ -152,6 +155,11 @@ fn edition(name: &str) -> PathBuf {
 /// A mycomap.org that doesn't answer.
 fn nowhere() -> Species {
     Species::new("http://127.0.0.1:9")
+}
+
+/// Nothing outside the edition.
+fn alone() -> Services {
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), trees: Trees::from_env(|_| None).0, keys: Keys::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -164,7 +172,7 @@ fn site(name: &str, access: &str) -> Router {
 
 fn site_at(folder: &Path, access: &str) -> Router {
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
-    site::router(Edition::open(folder).unwrap(), Library::default(), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap()
+    site::router(Edition::open(folder).unwrap(), alone(), access, Path::new(WEB)).unwrap()
 }
 
 async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
@@ -244,7 +252,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         }
     }
     std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
-    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), nowhere(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), alone(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
     let before = start("assets-before");
@@ -306,7 +314,7 @@ async fn papers_that_library_holds_link_there_and_a_missing_or_damaged_file_brea
     let folder = edition("library");
     let file = folder.join("works.json");
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
-    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&folder).unwrap(), Services { library: Library::new(Some(file.clone())), ..alone() }, access, Path::new(WEB)).unwrap();
     let address = format!("/api/v1/sequences/{}", short(&sequences().shared));
     let numbers = || async {
         let (status, page) = json_of(&app, &address).await;
@@ -568,6 +576,10 @@ fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
 
 /// A site that asks for a sign-in, and the cookies of three people who have signed in to it.
 fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
+    signed_in_to(name, Services { mycoblast, ..alone() })
+}
+
+fn signed_in_to(name: &str, services: Services) -> (Router, [String; 3]) {
     let signer = SigningKey::from_bytes(&[7; 32]);
     let pem = signer.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
     let (access, alerts) = Access::from_env(|k| Some(match k {
@@ -586,7 +598,7 @@ fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
         let done = access.callback(start.cookies[0].split(';').next().unwrap(), &token, now);
         done.cookies.last().unwrap().split(';').next().unwrap().to_owned()
     });
-    (site::router(Edition::open(&edition(name)).unwrap(), Library::default(), mycoblast, nowhere(), access, Path::new(WEB)).unwrap(), cookies)
+    (site::router(Edition::open(&edition(name)).unwrap(), services, access, Path::new(WEB)).unwrap(), cookies)
 }
 
 /// What the pretend mycomap.org was asked: "<path> for:<the person, if the key came with it> <body>".
@@ -739,7 +751,7 @@ async fn mycoblast_needs_a_key_a_person_and_a_fair_request() {
     let (status, answer) = blast(&app, &ada, &good, "mycomap").await;
     assert_eq!((status, &answer["error"]["code"]), (503, &json!("not_set_up")));
     let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into()));
-    let app = site::router(Edition::open(&edition("blast-open")).unwrap(), Library::default(), mycoblast(&address, "good"), nowhere(), open, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&edition("blast-open")).unwrap(), Services { mycoblast: mycoblast(&address, "good"), ..alone() }, open, Path::new(WEB)).unwrap();
     assert_eq!(blast(&app, "", &good, "mycomap").await.0, 403, "a site open to everyone does not lend its key to everyone");
 }
 
@@ -769,7 +781,7 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
     let address = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
-    let app = site::router(Edition::open(&edition("species")).unwrap(), Library::default(), no_mycoblast(), Species::new(&address), open, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&edition("species")).unwrap(), Services { species: Species::new(&address), ..alone() }, open, Path::new(WEB)).unwrap();
 
     for _ in 0..2 {
         let (status, found) = json_of(&app, "/api/v1/species/Russula%20mariae").await;
@@ -798,4 +810,194 @@ async fn a_sequence_too_far_down_to_be_listed_is_still_counted_once() {
     assert_eq!(piece["total"], nearby.len());
     assert_eq!(piece["matches"].as_array().unwrap().len(), 1000);
     assert!(piece["matches"].as_array().unwrap().iter().all(|m| m["bases"] != s.far));
+}
+
+async fn tree_sequences(app: &Router, options: Value) -> (u16, Value) {
+    let mut ask = json!({"sequence": format!(">Secret name\n{}", sequences().shared)});
+    ask.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+    let (status, _, body) = ask_json(app, "/api/v1/tree-sequences", &ask).await;
+    (status, body)
+}
+
+async fn ask_json(app: &Router, path: &str, body: &Value) -> (u16, axum::http::HeaderMap, Value) {
+    let (status, headers, text) = ask(app, "POST", path, &body.to_string()).await;
+    (status, headers, serde_json::from_str(&text).unwrap_or_else(|_| panic!("{path}: {text}")))
+}
+
+/// The sequences picked, as their first ID and what they stand for.
+fn picked(found: &Value) -> Vec<(String, String)> {
+    found["sequences"].as_array().unwrap().iter().map(|s| (s["parts"][0]["id"].as_str().unwrap()[..12].to_owned(), s["kinds"].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect::<Vec<_>>().join("+"))).collect()
+}
+
+#[tokio::test]
+async fn sequences_for_a_tree_can_be_specimens_types_or_public_samples() {
+    let app = site("tree-pick", "open");
+    let s = sequences();
+    let (shared, neighbour) = (short(&s.shared), short(&s.neighbour));
+    let (status, all) = tree_sequences(&app, json!({"likely_errors": "show"})).await;
+    assert_eq!(status, 200, "{all}");
+    assert_eq!(picked(&all), [(shared.clone(), "specimens+types+samples".into()), (neighbour.clone(), "samples".into())]);
+    assert_eq!((&all["query"]["label"], &all["regions"]["ITS2"]), (&json!("QUERY"), &json!(2)));
+    assert!(!all.to_string().contains("Secret"), "the name given to a sequence is not used");
+    let first = &all["sequences"][0];
+    assert_eq!((&first["parts"][0]["samples"], &first["parts"][0]["studies"], &first["parts"][0]["negative_controls"], &first["bases"]), (&json!(3), &json!(2), &json!(1), &json!(s.shared)));
+    assert!(first["label"].as_str().unwrap().starts_with(&format!("DM{shared} Psathyrella")), "{first}");
+    assert!(!all.to_string().contains("Russula"), "a flagged record stays out");
+
+    let (_, some) = tree_sequences(&app, json!({"include": ["samples"], "likely_errors": "show", "state": "indiana"})).await;
+    assert_eq!(picked(&some), [(shared.clone(), "samples".into()), (neighbour.clone(), "samples".into())]);
+    assert_eq!((&some["sequences"][0]["parts"][0]["samples"], &some["sequences"][0]["specimens"]), (&json!(1), &json!(0)), "only the samples from there count");
+    assert_eq!(picked(&tree_sequences(&app, json!({"include": ["samples"], "min_studies": 2})).await.1), [(shared.clone(), "samples".into())]);
+    assert_eq!(picked(&tree_sequences(&app, json!({"include": ["types"]})).await.1), [(shared.clone(), "types".into())]);
+    assert_eq!(picked(&tree_sequences(&app, json!({"include": ["samples"], "study": "SRP9"})).await.1), []);
+    assert_eq!(tree_sequences(&app, json!({"include": ["samples"], "material": "soil"})).await.1["sequences"][0]["parts"][0]["samples"], 2);
+
+    let (status, headers, text) = ask(&app, "POST", "/api/v1/tree-sequences", &json!({"sequence": s.shared, "format": "fasta"}).to_string()).await;
+    assert!(status == 200 && headers["content-type"].to_str().unwrap().starts_with("text/plain") && text.starts_with(&format!(">QUERY\n{}\n>DM{shared} ", s.shared)), "{text}");
+    for bad in [json!({"include": []}), json!({"include": ["edna"]}), json!({"region": "LSU"}), json!({"limit": 5000}), json!({"difference": 0.2}), json!({"statee": "Ohio"}), json!({"choose": "best"}), json!({"min_studies": "2"}), json!({"format": 1})] {
+        assert_eq!(tree_sequences(&app, bad.clone()).await.0, 400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_likely_machine_error_stays_out_of_a_tree_unless_asked_for() {
+    let folder = edition("tree-errors");
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch("create table if not exists likely_error (region int, number int, copies int, neighbour blob, neighbour_copies int, primary key (region, number)) without rowid").unwrap();
+    db.execute("insert into likely_error select region, number, 2, id, 400 from sequence where id = ? and collection = 1", [identify(&sequences().neighbour).to_vec()]).unwrap();
+    drop(db);
+    let app = site_at(&folder, "open");
+    let (_, without) = tree_sequences(&app, json!({})).await;
+    assert_eq!((picked(&without).len(), &without["left_out"]["likely_errors"]), (1, &json!(1)));
+    assert_eq!(picked(&tree_sequences(&app, json!({"likely_errors": "show"})).await.1).len(), 2);
+}
+
+#[tokio::test]
+async fn a_tree_of_a_crowded_species_has_a_limit_and_reaches_its_farther_relatives() {
+    let app = site("crowded-far", "open");
+    let far = short(&sequences().far);
+    let (_, spread) = tree_sequences(&app, json!({"limit": 20})).await;
+    assert_eq!(spread["sequences"].as_array().unwrap().len(), 20);
+    assert!(spread["near"].as_u64().unwrap() > 1000 && spread["left_out"]["over_limit"].as_u64().unwrap() > 900);
+    assert!(picked(&spread).iter().any(|p| p.0 == far), "past the 1,000 a search lists, and still in the tree");
+    let (_, closest) = tree_sequences(&app, json!({"limit": 20, "choose": "closest", "include": ["samples"]})).await;
+    assert!(closest["sequences"].as_array().unwrap().iter().all(|s| s["differences"].as_u64().unwrap() <= 1));
+}
+
+#[tokio::test]
+async fn a_key_opens_the_data_for_a_server_and_nothing_that_needs_a_person() {
+    let hash = hex(&Sha256::digest("a-long-random-key"));
+    let (keys, _) = Keys::from_env(|_| Some(format!("dikarya:{hash}")));
+    let trees = Trees::new("http://127.0.0.1:1", Some("token".into()), true, Duration::from_millis(1));
+    let (app, _) = signed_in_to("api-key", Services { keys, trees, ..alone() });
+    let with = |method: &'static str, path: &'static str, key: &'static str, body: String| {
+        let app = app.clone();
+        async move {
+            let request = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {key}")).body(Body::from(body)).unwrap();
+            app.oneshot(request).await.unwrap().status().as_u16()
+        }
+    };
+    let ask = json!({"sequence": sequences().shared}).to_string();
+    assert_eq!(with("POST", "/api/v1/tree-sequences", "a-long-random-key", ask.clone()).await, 200);
+    assert_eq!(with("GET", "/api/v1/releases", "a-long-random-key", String::new()).await, 200);
+    assert_eq!(with("POST", "/api/v1/tree-sequences", "another", ask.clone()).await, 401);
+    assert_eq!(with("POST", "/api/v1/tree", "a-long-random-key", ask.clone()).await, 403);
+    assert_ne!(with("POST", "/api/v1/mycoblast", "a-long-random-key", ask).await, 200);
+    assert_eq!(with("GET", "/data/studies.json", "a-long-random-key", String::new()).await, 401);
+    assert_ne!(with("GET", "/files/datamine-studies.csv", "a-long-random-key", String::new()).await, 200);
+}
+
+/// A small Dikarya: a job is done the second time it is looked at. It fails if its notes say so, and knows one token.
+async fn pretend_dikarya() -> (String, Heard) {
+    let heard = Heard::default();
+    let log = heard.clone();
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let (method, path) = (request.method().to_string(), request.uri().to_string());
+            let allowed = request.headers().get("authorization").is_some_and(|v| v == "Bearer good");
+            let key = request.headers().get("idempotency-key").map_or(String::new(), |v| v.to_str().unwrap().to_owned());
+            let body = String::from_utf8(request.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let before = {
+                let mut log = log.lock().unwrap();
+                log.push(format!("{method} {path} {key} {body}"));
+                log.iter().filter(|l| l.starts_with(&format!("{method} {path} "))).count() - 1
+            };
+            let job = |status: &str| json!({"data": {"id": "ab1", "status": status}}).to_string();
+            let (status, answer) = match (method.as_str(), path.as_str()) {
+                _ if !allowed => (401, "{}".into()),
+                ("POST", "/api/v1/jobs") => (202, job("queued")),
+                ("GET", "/api/v1/jobs/ab1") => (200, job(if before == 0 { "running" } else { "completed" })),
+                ("GET", "/api/v1/jobs/ab1/files/tree.newick") => (200, "(QUERY:0.1,'DM1 x':0.2);\n".into()),
+                _ => (404, "{}".into()),
+            };
+            (axum::http::StatusCode::from_u16(status).unwrap(), answer)
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, heard)
+}
+
+async fn as_person(app: &Router, cookie: &str, method: &str, path: &str, body: String) -> (u16, Value) {
+    let request = Request::builder().method(method).uri(path).header("cookie", cookie).body(Body::from(body)).unwrap();
+    let r = app.clone().oneshot(request).await.unwrap();
+    let status = r.status().as_u16();
+    (status, serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap())
+}
+
+async fn tree(app: &Router, cookie: &str, ask: &Value) -> Value {
+    let (status, mut answer) = as_person(app, cookie, "POST", "/api/v1/tree", ask.to_string()).await;
+    assert_eq!(status, 200, "{answer}");
+    for _ in 0..500 {
+        if answer["status"] != "running" {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        answer = as_person(app, cookie, "GET", &format!("/api/v1/tree/{}", answer["key"].as_str().unwrap()), String::new()).await.1;
+    }
+    panic!("the tree never ended");
+}
+
+fn trees(address: &str, token: &str) -> Services {
+    Services { trees: Trees::new(address, Some(token.into()), true, Duration::from_millis(2)), ..alone() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_is_built_once_and_dikarya_hears_nothing_about_the_person() {
+    let (address, heard) = pretend_dikarya().await;
+    let ask = json!({"sequence": format!(">Secret name\n{}", sequences().shared), "limit": 10});
+    let (app, [ada, ben, _]) = signed_in_to("crowded-tree", trees(&address, "good"));
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/tree", String::new()).await.1, json!({"ready": true, "every_search": true}));
+    let done = tree(&app, &ada, &ask).await;
+    assert_eq!((&done["status"], &done["newick"], &done["method"]), (&json!("done"), &json!("(QUERY:0.1,'DM1 x':0.2);"), &json!("fast")), "{done}");
+    assert_eq!(done["page"], format!("{address}/job/ab1"));
+    assert_eq!(done["about"]["sequences"].as_array().unwrap().len(), 10);
+    let before = heard.lock().unwrap().len();
+    assert_eq!(tree(&app, &ben, &ask).await, done, "the same tree is not built twice");
+    assert_eq!(heard.lock().unwrap().len(), before);
+    let full = tree(&app, &ben, &json!({"sequence": sequences().shared, "limit": 10, "method": "full"})).await;
+    assert_eq!((&full["status"], &full["method"]), (&json!("done"), &json!("full")));
+
+    let heard = heard.lock().unwrap();
+    let sent: Vec<_> = heard.iter().filter(|h| h.starts_with("POST")).collect();
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0].contains("iqtree_fast") && !sent[1].contains("iqtree_fast") && sent[1].contains("\"bootstrap\":1000"));
+    assert!(sent[0].contains("/jobs datamine-") && sent[0].contains(">QUERY\\n") && sent.iter().all(|h| !h.contains("Secret")), "{sent:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_that_cannot_be_built_says_why() {
+    let (address, _) = pretend_dikarya().await;
+    let ask = json!({"sequence": sequences().shared, "limit": 10});
+    let (app, [ada, _, _]) = signed_in_to("crowded-token", trees(&address, "bad"));
+    let answer = tree(&app, &ada, &ask).await;
+    assert!(answer["status"] == "failed" && answer["message"].as_str().unwrap().contains("token"), "{answer}");
+    let (app, [ada, _, _]) = signed_in_to("crowded-gone", trees("http://127.0.0.1:1", "good"));
+    assert_eq!(tree(&app, &ada, &ask).await["status"], "failed");
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/tree/nothing", String::new()).await.0, 404);
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/tree", json!({"sequence": sequences().shared, "method": "slow"}).to_string()).await.0, 400);
+    let (app, [ada, _, _]) = signed_in_to("tree-off", alone());
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/tree", ask.to_string()).await.1["error"]["code"], "not_set_up");
 }

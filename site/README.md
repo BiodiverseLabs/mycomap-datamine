@@ -63,6 +63,14 @@ up a whole server in a container and uses it.
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
   search". Their account must be linked to MycoMap.com; if it isn't, the tab says how to link it. A person can start 15 in 10 minutes.
   Someone who is not signed in can't run one, also once the site is open to everyone.
+- **A tree comes with every search,** when `DATAMINE_DIKARYA_TOKEN` is set. The server picks up to 200 sequences (`server/src/edition/tree.rs`,
+  also at `/api/v1/tree-sequences`), has [Dikarya](https://dikarya.us) build the tree (`server/src/trees.rs`), and the page draws it (`web/assets/tree.js`).
+  Dikarya gets the bases and the labels, never the name someone gave a sequence or who they are. Only the sequence that is on the page gets a tree, not
+  all of a pasted list. The same tree is built once and kept for 12 hours. At most 6 are built at once, and a person can start 30 in 10 minutes. `DATAMINE_TREES=tab` builds one only when its tab is opened.
+- **ITS1 and ITS2 have a tree each.** Nothing lines up an ITS1 read with an ITS2 read. In tests on 2026-12-23 with MAFFT, trimAl and IQ-TREE, trees with
+  both put some sequences more than 100% change away that differ by a few bases, and trimAl's gappyout cut away most of the region that fewer sequences
+  had. The same sequences in a tree of one region were all in place.
+- **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
 - **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
@@ -94,6 +102,12 @@ Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloud
 To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMap.org as `DATAMINE_API_KEY`, put the same key in
 `/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
 searches as any MycoMap member, so keep it on the two servers only.
+
+To switch on trees: make a token at https://dikarya.us/user/tokens with `jobs:read` and `jobs:write`, put it in `/etc/datamine/datamine.env` as
+`DATAMINE_DIKARYA_TOKEN`, and restart.
+
+To let another server read the API: make a key with `openssl rand -hex 32`, give it to them, put its SHA-256
+(`printf %s KEY | sha256sum`) in `DATAMINE_API_KEYS` as `name:hash`, and restart. To take it back, remove the entry and restart.
 
 ### Afterwards
 

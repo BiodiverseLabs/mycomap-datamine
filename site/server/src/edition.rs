@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+pub mod tree;
+
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 /// Shortest and longest sequence a search takes, and the most sequences in one request.
@@ -128,6 +130,16 @@ fn edge(e: Edge) -> &'static str {
     }
 }
 
+/// The ends of a piece as the search takes them.
+fn open_ends(left: Edge, right: Edge) -> u8 {
+    let side = |found, bit| match found {
+        Edge::Closed => 0,
+        Edge::Open => bit,
+        Edge::Missed => bit * OVERRUNS,
+    };
+    side(left, LEFT_OPEN) | side(right, RIGHT_OPEN)
+}
+
 fn round(value: f64) -> f64 {
     (value * 1e6).round() / 1e6
 }
@@ -137,10 +149,11 @@ struct Found {
     hit: Hit,
 }
 
-/// The matches of one search: every one in the voucher collection, the closest public ones, and the numbers of the other public ones.
+/// The matches of one search: every one in the voucher collection, the closest public ones, and the numbers of the other public ones
+/// with how many bases they differ by.
 struct Near {
     found: Vec<Found>,
-    rest: HashSet<usize>,
+    rest: HashMap<usize, usize>,
 }
 
 /// A voucher sequence near another one, and where along that other one its bases differ.
@@ -359,11 +372,15 @@ impl Edition {
     }
 
     fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Near {
+        self.near_in(region, q, ends, limit, MOST_LISTED)
+    }
+
+    fn near_in(&self, region: usize, q: &[u8], ends: u8, limit: f64, most: usize) -> Near {
         let vouchers = search(&self.vouchers[region], q, ends, limit).0.into_iter().map(|hit| Found { collection: VOUCHERS, hit });
-        let samples = search_parts(&self.samples[region], q, ends, limit, MOST_LISTED);
+        let samples = search_parts(&self.samples[region], q, ends, limit, most);
         Near {
             found: vouchers.chain(samples.hits.into_iter().map(|hit| Found { collection: SAMPLES, hit })).collect(),
-            rest: samples.rest.into_iter().map(|r| r.1).collect(),
+            rest: samples.rest.into_iter().map(|(edits, id)| (id, edits)).collect(),
         }
     }
 
@@ -384,13 +401,8 @@ impl Edition {
         } else {
             let s = if placed.reversed { &turned } else { &s };
             for p in &placed.pieces {
-                let side = |found, bit| match found {
-                    Edge::Closed => 0,
-                    Edge::Open => bit,
-                    Edge::Missed => bit * OVERRUNS,
-                };
                 let (region, q) = (usize::from(p.region == "ITS2"), &s[p.start..p.end]);
-                let found = self.find_in(region, q, side(p.left, LEFT_OPEN) | side(p.right, RIGHT_OPEN), limit);
+                let found = self.find_in(region, q, open_ends(p.left, p.right), limit);
                 pieces.push(self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found)?);
             }
         }
@@ -430,7 +442,7 @@ impl Edition {
             for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_empty()) {
                 let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1")?
                     .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
-                if let Some(n) = number.filter(|n| near.rest.contains(n)) {
+                if let Some(n) = number.filter(|n| near.rest.contains_key(n)) {
                     at[SAMPLES].push(n);
                     both += 1;
                 }

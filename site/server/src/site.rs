@@ -3,9 +3,11 @@
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::edition::{Edition, Failure, Refusal};
+use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
 use crate::species::Species;
+use crate::trees::{self, Trees};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -28,6 +30,8 @@ pub struct Site {
     library: Library,
     mycoblast: Arc<MycoBlast>,
     species: Species,
+    trees: Arc<Trees>,
+    keys: Keys,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -104,7 +108,17 @@ fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result
     Ok(pages)
 }
 
-pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species: Species, access: Access, web: &Path) -> Result<Router, Failure> {
+/// What the site needs from outside its edition.
+pub struct Services {
+    pub library: Library,
+    pub mycoblast: MycoBlast,
+    pub species: Species,
+    pub trees: Trees,
+    pub keys: Keys,
+}
+
+pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
+    let Services { library, mycoblast, species, trees, keys } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
@@ -115,11 +129,14 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species:
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
         .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition, &body))))
+        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition, &body))))
+        .route("/tree", get(|State(s): State<Shared>| async move { axum::Json(s.trees.ready()) }).post(build_tree))
+        .route("/tree/{key}", get(look_at_tree))
         .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
@@ -179,8 +196,17 @@ fn is_public(path: &str) -> bool {
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
 async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
     let (path, open) = (uri.path().to_owned(), matches!(site.access, Access::Open));
-    let mut response = if is_public(&path) || site.access.lets_in(cookies(request.headers()), now()) {
+    let person = is_public(&path) || site.access.lets_in(cookies(request.headers()), now());
+    let pass = match request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        Some(key) if !person && path.starts_with("/api/v1/") => site.keys.check(key),
+        _ => Pass::No,
+    };
+    let mut response = if person || pass == Pass::Yes {
         next.run(request).await
+    } else if pass == Pass::TooMany {
+        let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "This key has sent too many requests. Try again in a minute.");
+        wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        wait
     } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
         error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first.")
     } else {
@@ -235,6 +261,50 @@ async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Byt
     match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
         Ok(value) => axum::Json(value).into_response(),
         Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
+    }
+}
+
+fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
+    error(StatusCode::from_u16(status).expect("a status"), code, &message)
+}
+
+/// Picks the sequences for a tree and starts it, or says how far it is. "method" is fast or full; the other options are those of /tree-sequences.
+async fn build_tree(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    let person = match site.trees.may_ask(person.as_ref().map(|p| p.id.as_str())) {
+        Ok(person) => person,
+        Err(why) => return refused(why),
+    };
+    let mut ask: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let full = match ask.as_object_mut().and_then(|a| a.remove("method")) {
+        None => false,
+        Some(m) if m == "fast" => false,
+        Some(m) if m == "full" => true,
+        Some(_) => return error(StatusCode::BAD_REQUEST, "bad_request", "method is fast or full"),
+    };
+    let picked = Arc::new(std::sync::Mutex::new(None));
+    let keep = picked.clone();
+    let response = answer(site.clone(), move |s| {
+        let (bases, mut wish) = api::wish(&ask)?;
+        *keep.lock().expect("no thread stops while holding it") = Some(s.edition.for_tree(&bases, &mut wish)?);
+        Ok(Answer::Json(json!({})))
+    }).await;
+    let found = picked.lock().expect("no thread stops while holding it").take();
+    match found.map(|about| site.trees.build(&person, about, full)) {
+        None => response,
+        Some(Ok(value)) => axum::Json(value).into_response(),
+        Some(Err(why)) => refused(why),
+    }
+}
+
+async fn look_at_tree(State(site): State<Shared>, headers: HeaderMap, InPath(key): InPath<String>) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    if let Err(why) = site.trees.may_ask(person.as_ref().map(|p| p.id.as_str())) {
+        return refused(why);
+    }
+    match site.trees.look(&key) {
+        Some(value) => axum::Json(value).into_response(),
+        None => error(StatusCode::NOT_FOUND, "not_found", "That tree is no longer kept. Build it again."),
     }
 }
 

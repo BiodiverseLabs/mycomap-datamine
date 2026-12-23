@@ -785,12 +785,18 @@ function blastBox(state) {
 
 // ---------------------------------------------------------------- the page
 
+/** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
+const tree = treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
+
 function draw() {
   const one = results[shown], r = one?.result;
   if (!one) return;
   rows = new Map();
   const down = $('out').querySelector('.all')?.scrollTop || 0;
+  tree.before($('out'));
+  tree.start(one, tab === 'tree');
   write(one, r);
+  tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
 }
 function write(one, r) {
@@ -805,10 +811,11 @@ function write(one, r) {
   $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>MycoBLAST</span>
+<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>Built by Dikarya</span><span>MycoBLAST</span>
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
+${box('tree', 'Tree', ...tree.box(one), 'first')}
 ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
-<section aria-label="Matches">${tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+<section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
@@ -885,7 +892,7 @@ $('out').addEventListener('click', e => {
     const one = results[shown];
     if (tab !== next) page = PAGE;
     tab = next;
-    if (next !== 'datamine' && !one.blast?.[next]) blast(one, next); // a database is searched when its tab is chosen, and only then
+    if (!['datamine', 'tree'].includes(next) && !one.blast?.[next]) blast(one, next); // a database is searched when its tab is chosen, and only then
     redraw(`[data-tab="${next}"]`);
   }
   if (look) {
@@ -898,6 +905,7 @@ $('out').addEventListener('click', e => {
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
   if (b.dataset.samples) { listedSamples.delete(b.dataset.samples.split(':').slice(-2).join(':')); redraw(`[data-of="${CSS.escape(b.dataset.samples)}"][data-detail="samples"]`); }
+  tree.act(results[shown], b);
   if (b.dataset.file) save(b.dataset.file);
   if ('more' in b.dataset) { page += PAGE; draw(); }
   if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); redraw(); }
@@ -922,6 +930,7 @@ $('out').addEventListener('focusout', hideTip);
 addEventListener('scroll', hideTip, { passive: true });
 addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
 $('out').addEventListener('change', e => {
+  if (e.target.dataset.wish) tree.act(results[shown], e.target);
   if (e.target.id === 'which') { choose(Number(e.target.value)); draw(); }
   if (e.target.id === 'merge-on') { merge = { ...merge, on: e.target.checked }; page = PAGE; redraw(); }
   if (e.target.id === 'merge-at') {
