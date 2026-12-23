@@ -132,9 +132,7 @@ def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None
     if ends_path:
         if cutter(flanks_path)[0] is windows:
             raise ValueError("known ends are for ITS runs only")
-        known = ends.load(ends_path)
-        commonest = duckdb.execute(f"select sequence from '{d / run}.reads.parquet' order by copies desc, read_no limit {ends.SAMPLE}").fetchall()
-        trimmed = known, ends.distances([s for s, in commonest], known)
+        trimmed = ends.find(ends_path, f"{d / run}.reads.parquet")
         rules += f"+{Path(ends_path).stem}+{ends.RULES}"
     with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=to) as work:
         con = duckdb.connect(f"{work}/db")
