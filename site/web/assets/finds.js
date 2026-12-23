@@ -91,7 +91,7 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
       // A specimen can have several records. It counts once, at a spot if any of them has one.
       const one = new Map();
       for (const x of records) {
-        const full = { ...x, ...found.records[x.record] }, key = x.specimen || x.observation || x.record;
+        const full = { ...x, ...found.records[x.record], ...(x.live && { name: x.name, place: x.place }) }, key = x.specimen || x.observation || x.record;
         if (!one.has(key) || (full.map && !one.get(key).map)) one.set(key, full);
       }
       return { land, studies: found.studies, samples: samplesOf(found).map(x => ({ ...x, place: placeOf(x.state, x.country) })), specimens: [...one.values()] };

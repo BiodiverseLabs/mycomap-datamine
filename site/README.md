@@ -81,6 +81,10 @@ up a whole server in a container and uses it.
 - **A link to search results saves the search, and only when someone asks for one.** `/search/<id>` has a random ID of 96 bits. `server/src/searches.rs` keeps the
   pasted text with its names, the page's settings and the edition, in the file that `DATAMINE_SEARCHES` names. Results are not kept: a link searches again, and the page says
   if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A link has no end date. To remove one, delete its row.
+- **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
+  for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
+  time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Still from the copy: which sequences match, the
+  chart, trees, map spots, the closest specimens' counts, genus totals, downloads and the rest of the API.
 - **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
 - **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never

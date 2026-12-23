@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{auth::{now, Access}, current::Current, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -165,7 +165,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -873,6 +873,49 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
     let (status, found) = json_of(&app, "/api/v1/species/Russula%20nova").await;
     assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null})), "no records and a failed part are left out");
     assert_eq!(json_of(&app, "/api/v1/species/..%2Fadmin").await.0, 400);
+}
+
+#[tokio::test]
+async fn an_observation_validated_since_the_edition_was_made_is_known_and_asked_for_once_a_minute() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let mycomap = Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = request.uri().to_string();
+            log.lock().unwrap().push(path.clone());
+            if path.contains("mo:9") {
+                return (axum::http::StatusCode::BAD_GATEWAY, "{}".to_owned());
+            }
+            let read = |id: &str, field: &str, number: u64, own: &str, flags: Value| json!({"id": id, field: number, "validationStatus": own, "validated": false, "scientificName": "Cortinarius sp. 'IN48'",
+                "flags": flags, "approvalStatus": "approved", "location": "{\"region\":\"Pennsylvania\",\"county\":\"Westmoreland County\",\"country\":\"US\"}", "latitude": 41.123456, "validatedByName": "Somebody"});
+            let sequences = if path.contains("?ids=") { json!([read("7", "inatObservationId", 3, "not_assessed", json!(["low"]))]) }
+                else { json!([read("5", "inatObservationId", 1, "verified", json!([])), read("6", "inatObservationId", 1, "not_assessed", json!(["contaminant"]))]) };
+            (axum::http::StatusCode::OK, json!({"sequences": sequences}).to_string())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mycomap).await.unwrap() });
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&edition("current")).unwrap(), Services { current: Current::new(&address), ..alone() }, open, Path::new(WEB)).unwrap();
+    let look = |records: Value| { let app = app.clone(); async move { let (status, _, body) = ask(&app, "POST", "/api/v1/current", &json!({"records": records}).to_string()).await; (status, serde_json::from_str::<Value>(&body).unwrap()) } };
+
+    for _ in 0..2 {
+        let (status, now) = look(json!(["inat:1", "inat:2", "MM7"])).await;
+        assert_eq!((status, &now["complete"]), (200, &json!(true)));
+        assert_eq!(now["found"]["inat:1"], json!([{"record": "MM5", "name": "Cortinarius sp. 'IN48'", "flags": "", "standing": "validated", "place": "Pennsylvania, US", "trashed": false},
+            {"record": "MM6", "name": "Cortinarius sp. 'IN48'", "flags": "contaminant", "standing": "", "place": "Pennsylvania, US", "trashed": false}]));
+        assert_eq!((&now["found"]["inat:2"], &now["found"]["MM7"][0]["flags"]), (&json!([]), &json!("low")));
+        assert!(!now.to_string().contains("41.1") && !now.to_string().contains("Somebody") && !now.to_string().contains("Westmoreland"), "only what the page needs is passed on");
+    }
+    assert_eq!(asked.lock().unwrap().len(), 2, "one request for observations, one for sequences, and the second look comes from memory");
+
+    let (status, now) = look(json!(["inat:1", "mo:9"])).await;
+    assert_eq!((status, &now["complete"], now["found"].as_object().unwrap().len()), (200, &json!(false), 1), "what is known is still given");
+    for bad in [json!([]), json!(["inat:1&ids=2"]), json!(["gb:OP743416"]), json!("inat:1"), json!((0..2001).map(|n| format!("inat:{n}")).collect::<Vec<_>>())] {
+        assert_eq!(look(bad).await.0, 400);
+    }
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod current;
 pub mod edition;
 pub mod keys;
 pub mod library;

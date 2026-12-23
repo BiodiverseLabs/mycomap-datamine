@@ -1,7 +1,7 @@
 title: Search
 section: search
 css: search.css tree.css
-js: examples.js map.js samples.js finds.js distances.js tree.js search.js
+js: examples.js live.js map.js samples.js finds.js distances.js tree.js search.js
 ---
 <div class="start" id="top">
 <h1>DataMine search</h1>
@@ -22,6 +22,7 @@ js: examples.js map.js samples.js finds.js distances.js tree.js search.js
 <li><strong>It isn’t BLAST</strong>Your sequence is cut into ITS1 and ITS2, looked up by short shared pieces, and lined up over the whole region. Every difference counts, so sequences one base apart stay separate. Between complete regions, no match inside your limit is skipped. <a href="/methods/search">How the search works</a></li>
 <li><strong>When to use MycoBLAST</strong>BLAST ranks the best-matching stretches of any gene, so it also finds distant relatives. The DataMine search only looks inside the limit you set. MycoBLAST runs only when you choose one of its tabs, for the sequence you are looking at.</li>
 <li><strong>Names are the specimens’ own</strong>Each name, temporary code names included, is the label on that specimen. It is not an identification of your sequence. Reads suspected of being chimeras, or of sitting on the wrong specimen, are left out until they are reviewed.</li>
+<li><strong>Live from MycoMap.org</strong>The list shows at once with DataMine’s own copy of the specimens. A moment later, the names, validation, flags and places of up to 2,000 observations, the closest ones, are corrected to what MycoMap.org has now. Only their numbers are sent, never your sequence. The search itself, the chart, the tree and the marks on the map still use the copy, so a specimen added since then can’t be found yet.</li>
 <li><strong>Modern and classic view</strong>The modern view leaves out MycoMap observations that are not validated, and reads flagged as non-targets or as from the wrong specimen. It says how many observations that takes away, and can list them. The classic view lists every match in a plain table. There, a mushroom marks the sequences that specimens have, with the number of specimens. Linked records, such as two reads of one observation, count once. Select a column’s title to sort by it.</li>
 <li><strong>ITS1 and ITS2 together</strong>If your sequence holds both regions, the list starts with both combined: the ITS1 and ITS2 that the same specimens have make one line, compared over both. Reads from public samples hold only one region, so nothing ties theirs together, and their samples are counted for each sequence. Choose ITS1 or ITS2 to see one region alone.</li>
 <li><strong>Merging close sequences</strong>The DataMine tab shows every sequence at least 99.2% identical to yours as one result. You can change the percentage or turn merging off. It only changes what you see: each sequence keeps its own ID and page. In the modern view, the merged result has a summary of its studies, samples, reads and specimens, what was sampled and where, and a full map of every find.</li>

@@ -46,6 +46,22 @@ function squareOf(state, country) {
   return !country || /^(US|USA|CA|Canada)$/.test(country) ? '' : EUROPE.has(country) ? 'Europe' : ASIA.has(country) ? 'Asia' : 'Elsewhere';
 }
 
+const live = liveRecords({ ask, validated: VALIDATED });
+const LIVE = { now: 'Names, validation and flags of MycoMap records are as MycoMap.org has them now.', partly: 'Names, validation and flags of the closest MycoMap records are as MycoMap.org has them now. The others are from DataMine’s copy.',
+  copy: 'MycoMap.org did not answer, so names, validation and flags of its records are from DataMine’s copy and can be out of date.' };
+/** Corrects the MycoMap records of a sequence's matches, closest first, and draws them again. */
+async function bringUpToDate(one) {
+  const { pieces } = one.result, hits = pieces.flatMap(p => p.hits).sort((a, b) => a.edits - b.edits), records = hits.flatMap(h => h.records);
+  if (!records.length) return;
+  one.live = await live(records);
+  if (!results.includes(one)) return; // another search has taken its place
+  for (const h of hits) h.records = h.records.filter(x => !x.gone);
+  for (const x of records) x.square = squareOf(...placeParts(x.place));
+  for (const p of pieces) { const n = p.hits.length; p.hits = p.hits.filter(h => h.samples || h.records.length); p.total -= n - p.hits.length; p.modern = p.kin = p.short = null; }
+  one.result.both = null;
+  redraw();
+}
+
 /** A search result as the page draws it: every match with its voucher records and the samples it was found in. */
 function prepare(result, pasted) {
   if (result.error) return result;
@@ -187,6 +203,7 @@ async function search(before) {
     if (mine !== job) return;
     say(i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
+    if (one.result.pieces) bringUpToDate(one);
     if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if ($('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
 }
@@ -743,6 +760,7 @@ function datamineTable(group, rest, p) {
   return `${far ? `<div class="wrap left"><span>Sorted among the closest ${F(p.hits.length)} of ${F(p.total)} matches. Farther ones are not in this list, even if they would sort higher.</span></div>` : ''}${plainTable(COLUMNS.datamine, lines, 'datamine')}`;
 }
 
+const liveNote = one => (one.live ? ` ${LIVE[one.live]}` : '');
 function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
@@ -755,7 +773,7 @@ function datamine(one, r) {
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
   const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
-<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
+<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
@@ -763,7 +781,7 @@ ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><
 ${!p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
 ${classic ? '' : leftOutPart(p)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
-${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
+${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
 <div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'base')} apart` : `None listed below ${merge.at}%`}</span></div>
 ${bars}${listed.length ? `${listHead(length, r.regions, HEADS)}${listed.map(h => rowOf(h, p, length)).join('')}` : ''}${foot}` : `${bars}
 ${listHead(length, r.regions, HEADS)}
