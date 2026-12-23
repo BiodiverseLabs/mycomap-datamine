@@ -8,7 +8,7 @@ TABLES_DIR holds runs.parquet, studies.parquet, sample_units.parquet and sample_
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
 Reads leave out runs that repeat_of marks as the same data deposited again.
 
-Writes studies.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
+Writes studies.json, groups.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
 """
 import json
 import os
@@ -36,6 +36,27 @@ SAFE = "case when regexp_matches({0}, '^[=+@-]') then '''' || {0} else {0} end"
 def dump(path, value):
     with open(path, "w") as f:
         json.dump(value, f, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+# What the Studies page filters by, as (name, the value or values of one run). A sample with several runs has the values of all of them.
+FILTERS = [("place", "[state, country]"), ("platform", "[platform]"), ("sampled", "[material_group]"), ("habitat", "[habitat_term]"), ("host", "[host_group]"), ("region", "[nullif(read_region, '')]")]
+
+
+def groups(con, studies):
+    """How many samples of each study share the same values, so that the Studies page can count those that fit its filters.
+
+    {"values": {filter: [[value, ...], ...]}, "studies": [[[samples, position in values.place, in values.platform, ...], ...], ...]}, in the order of studies.json.
+    """
+    names = [n for n, _ in FILTERS]
+    held = ", ".join(f"list_sort(list_distinct(list_filter(flatten(list({values})), lambda x: x is not null))) as {n}" for n, values in FILTERS)
+    rows = con.execute(f"""with a as (select *, min(k) over (partition by study) as best from r),
+        one as (select study, sample, {held} from a where k = best group by study, sample)
+        select study, count(*)::int as n, {', '.join(names)} from one group by all order by study, n desc, {', '.join(names)}""").fetchall()
+    known, out = {n: {} for n in names}, {s["id"]: [] for s in studies}
+    for study, n, *values in rows:
+        values[1] = [PLATFORMS.get(p, p) for p in values[1]]
+        out[study].append([n, *(known[name].setdefault(tuple(v), len(known[name])) for name, v in zip(names, values))])
+    return {"values": {n: [list(v) for v in known[n]] for n in names}, "studies": list(out.values())}
 
 
 def main(tables, out):
@@ -72,6 +93,7 @@ def main(tables, out):
         s["platforms"] = [PLATFORMS.get(p, p) for p in s["platforms"] or []]
         studies.append(s)
     dump(f"{out}/studies.json", studies)
+    dump(f"{out}/groups.json", groups(con, studies))
 
     ready = "from r where k = 0"
     # Each dot: x, y, samples, place, and its studies as [position in studies.json, samples there], the largest first.

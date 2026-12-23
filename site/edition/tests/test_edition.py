@@ -106,6 +106,20 @@ def test_samples_filed_under_one_biosample_are_counted_apart_and_repeated_files_
     assert facts["states"] == [["USA", "Indiana", 3]] and facts["reads"] == 27
 
 
+def test_samples_that_share_their_values_are_counted_together_for_the_filters(tmp_path):
+    row = "('SRR{0}', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', '{2}', 'ILLUMINA', 'USA', '{1}', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(*x) for x in ((11, "Indiana", "ITS2"), (12, "Ohio", "ITS2"), (13, "Ohio", "ITS1"))) + "\n  ) t(")
+    units = UNITS.replace("  ) t(", ", ('SRR11', 'SAMN1|b', null, 1), ('SRR12', 'SAMN1|c', null, 1), ('SRR13', 'SAMN1|c', null, 1)\n  ) t(")
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
+    studies, groups = (json.loads((tmp_path / f"out/{n}.json").read_text()) for n in ("studies", "groups"))
+    values, names = groups["values"], ["place", "platform", "sampled", "habitat", "host", "region"]
+    found = groups["studies"][[s["id"] for s in studies].index("SRP1")]
+    assert [(n, *(values[k][i] for k, i in zip(names, at))) for n, *at in found] == [
+        (2, ["Indiana", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS2"]),
+        (1, ["Ohio", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS1", "ITS2"])], "a sample read in two runs counts once, with both regions"
+    assert [sum(g[0] for g in of) for of in groups["studies"]] == [s["samples"] for s in studies]
+
+
 def test_a_release_that_cannot_tell_samples_apart_is_not_used(live, tmp_path):
     url = releases(tmp_path, ("2026-12-28", tmp_path / "first"))
     listed = json.loads((tmp_path / "releases.json").read_text())

@@ -62,8 +62,13 @@ fn table(columns: &[&str], rows: &[Value]) -> Answer {
 }
 
 fn list(e: &Edition, name: &str, rows: Vec<Value>, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
+    list_of(e, name, rows, Ok, q, columns)
+}
+
+/// A page of a list whose rows take work to write: only those asked for are written.
+fn list_of<T>(e: &Edition, name: &str, rows: Vec<T>, write: impl Fn(T) -> Result<Value, Refusal>, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
     let (total, offset, limit) = (rows.len(), number(q, "offset", 0, 1_000_000)?, number(q, "limit", 100, 5000)?);
-    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).map(write).collect::<Result<_, _>>()?;
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(json!({"edition": e.name(), "total": total, "offset": offset, name: rows}))),
         "tsv" => Ok(table(columns, &rows)),
@@ -105,21 +110,37 @@ pub fn samples(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
 }
 
 pub fn studies(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
-    known(q, &["q", "status", "country", "state", "region", "platform", "sampled", "habitat", "host", "limit", "offset", "format"])?;
+    known(q, &["q", "status", "country", "state", "region", "platform", "sampled", "habitat", "host", "searched", "limit", "offset", "format"])?;
+    let searched = match q.get("searched").map(String::as_str) {
+        None => None,
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        Some(_) => return bad("searched is yes or no"),
+    };
     let words: Vec<String> = q.get("q").map(|t| t.to_lowercase().split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
     let fields = [("status", "status"), ("country", "countries"), ("state", "places"), ("platform", "platforms"), ("sampled", "sampled"), ("habitat", "habitats"), ("host", "hosts")];
     let rows = e.studies.iter().filter(|s| {
         let text = [&s["title"], &s["center"], &s["id"], &s["bioproject"]].map(cell).join(" ").to_lowercase();
         words.iter().all(|w| text.contains(w))
             && fields.iter().all(|(option, field)| q.get(*option).is_none_or(|w| is(&s[*field], w)))
+            && searched.is_none_or(|w| w == (s["samples_searched"].as_i64() > Some(0)))
             && q.get("region").is_none_or(|w| cell(&s["region"]).split(", ").any(|r| r.eq_ignore_ascii_case(w)))
     }).cloned().collect();
-    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "reads", "reads_partial", "coordinates", "dated", "released"])
+    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "samples_searched", "reads", "reads_partial", "coordinates", "dated", "released"])
 }
 
-pub fn study(e: &Edition, id: &str) -> Result<Answer, Refusal> {
-    let found = e.studies.iter().find(|s| is(&s["id"], id) || is(&s["bioproject"], id));
-    found.map(|s| Answer::Json(s.clone())).ok_or_else(|| Refusal::Missing("no study in the catalog has that accession".into()))
+pub fn study(e: &Edition, library: &Library, id: &str) -> Result<Answer, Refusal> {
+    let mut study = json!([e.study(id)?]);
+    library.link(&mut study);
+    Ok(Answer::Json(study[0].take()))
+}
+
+/// The repeated sequences found in one study.
+pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region", "limit", "offset", "format"])?;
+    let (study, region) = (e.study(id)?, region(q)?);
+    let rows = e.found_in_study(study["id"].as_str().unwrap_or(""))?.into_iter().filter(|r| region.is_none_or(|x| x == r.0)).collect();
+    list_of(e, "sequences", rows, |r| e.found_row(r), q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "specimen_name", "specimens"])
 }
 
 pub fn releases(e: &Edition) -> Answer {

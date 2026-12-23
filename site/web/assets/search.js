@@ -512,9 +512,14 @@ function draw() {
   const one = results[shown], r = one?.result;
   if (!one) return;
   rows = new Map();
+  const down = $('out').querySelector('.all')?.scrollTop || 0;
+  write(one, r);
+  if (down) $('out').querySelector('.all').scrollTop = down;
+}
+function write(one, r) {
   const picker = results.length > 1 ? `<label>Result for <select class="b" id="which">${results.map((s, i) =>
     `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => p.total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
-  const top = text => `<div class="wrap"><div class="top"><div><h2>${E(one.name)}</h2>${text}</div>${picker}</div>`;
+  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div><h2>${E(one.name)}</h2>${text}</div>${picker}</div>`;
   if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
   if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
   // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
@@ -527,6 +532,40 @@ ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
 ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
 <section aria-label="Matches">${tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+}
+
+/** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
+function inShort(p) {
+  const samplesOf = [...new Set(p.hits.flatMap(h => h.found.map(f => f.sample)))], named = p.hits.find(h => bySpecimen(h.records.filter(x => x.name), 'name').length);
+  return { region: p.region, total: p.total, closest: p.hits[0], samples: samplesOf.length, studies: new Set(samplesOf.map(x => x.study)).size, named, name: named && bySpecimen(named.records.filter(x => x.name), 'name')[0][0] };
+}
+const likeness = h => pct(100 * (1 - h.edits / h.span));
+/** Every pasted sequence in one table, when there are several. Each shows the region with the closest match. */
+function batch() {
+  if (results.length < 2) return '';
+  const waiting = results.filter(x => !x.result).length;
+  const lines = results.map((x, i) => {
+    const r = x.result, all = (x.short ||= r?.pieces?.map(inShort)) || [], [best] = [...all].sort((a, b) => !a.closest - !b.closest || (a.closest && b.closest ? a.closest.edits / a.closest.span - b.closest.edits / b.closest.span : 0) || b.total - a.total);
+    const cells = !r ? '<td colspan="6" class="soft">Waiting…</td>' : r.error ? `<td colspan="6">${E(r.error)}</td>` : !best ? '<td colspan="6">No ITS region found</td>' : !best.closest ? `<td colspan="6">No ${r.placed ? best.region : ''} match within ${searched * 100}%</td>`
+      : `<td data-l="Region">${best.region}</td><td class="n" data-l="Closest, %">${likeness(best.closest)}</td><td class="n" data-l="Matches">${F(best.total)}</td><td class="n" data-l="Samples">${F(best.samples)}</td><td class="n" data-l="Studies">${F(best.studies)}</td><td data-l="Closest specimen name">${best.named ? `${styled(best.name)} <span class="soft">${likeness(best.named)}%</span>` : 'None'}</td>`;
+    return `<tr data-which="${i}"${i === shown ? ' class="on"' : ''}><td><button type="button" class="lk" data-pasted="${i}" aria-pressed="${i === shown}">${E(x.name)}</button></td>${cells}</tr>`;
+  });
+  return `<div class="wrap batch"><h2>${many(results.length, 'sequence')}</h2><div class="all" tabindex="0" role="region" aria-label="All pasted sequences"><table class="stack"><thead><tr><th>Yours</th><th>Region</th><th class="n">Closest, %</th><th class="n">Matches</th><th class="n">Samples</th><th class="n">Studies</th><th>Closest specimen name</th></tr></thead><tbody>${lines.join('')}</tbody></table></div>
+<div class="links"><button type="button" class="b" data-file="table"${waiting ? ' disabled' : ''}>Download this table (CSV)</button><button type="button" class="b" data-file="matches"${waiting ? ' disabled' : ''}>Download every match (CSV)</button><span class="soft" style="align-self:center">${waiting ? 'The files are ready when all are searched.' : 'The table shows the region with the closest match. The files hold both. Select a sequence for its details.'}</span></div></div>`;
+}
+/** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
+const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
+function save(kind) {
+  const of = {
+    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : x.short.map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
+      Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : `No match within ${searched * 100}%` })),
+    matches: x => (x.result.pieces || []).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.found.length, Studies: new Set(h.found.map(f => f.sample.study)).size,
+      Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
+  }[kind];
+  const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([[columns, ...lines.map(l => columns.map(c => l[c]))].map(l => l.map(cell).join()).join('\n')], { type: 'text/csv' })), download: `datamine-search-${kind}.csv` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 const table = () => {
@@ -549,6 +588,8 @@ function redraw(selector) {
 $('out').addEventListener('click', e => {
   // A click anywhere on a line opens it, apart from its links and from text that was just selected.
   const b = e.target.closest('button'), row = b ? b.dataset.row : e.target.closest('a') || String(getSelection()) ? undefined : e.target.closest('.r')?.querySelector('[data-row]')?.dataset.row;
+  const pasted = b ? b.dataset.pasted : e.target.closest('[data-which]')?.dataset.which;
+  if (pasted !== undefined) { choose(Number(pasted)); redraw(`[data-pasted="${pasted}"]`); $('one').scrollIntoView(); }
   if (row !== undefined) { if (!open.delete(row)) open.set(row, ''); redraw(`[data-row="${CSS.escape(row)}"]`); }
   if (!b) return;
   const { detail, of, tab: next, region: spacer, cut: upTo, blast: again } = b.dataset;
@@ -563,6 +604,7 @@ $('out').addEventListener('click', e => {
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
+  if (b.dataset.file) save(b.dataset.file);
   if (b.id === 'more') { page += PAGE; draw(); }
   if (b.id === 'copy') { const all = table(); copy(b, [Object.keys(all[0]), ...all.map(Object.values)].map(x => x.join('\t')).join('\n'), `Copied ${many(all.length, 'row')}`); }
   if (b.id === 'bases-out') copy(b, results[shown].bases, 'Copied');

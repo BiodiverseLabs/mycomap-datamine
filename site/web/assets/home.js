@@ -143,8 +143,8 @@ function search() {
   const r = read(), say = text => { $('msg').textContent = text; };
   if (r.genus) { box.set(r.species || r.genus); return pick(r.genus, undefined, r.species); }
   if (r.place) return location.assign(['USA', 'Canada', 'Mexico'].includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
-  if (r.study) return location.assign(`/studies#${new URLSearchParams({ q: r.study, status: 'any' })}`);
-  if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA574305.');
+  if (r.study) return location.assign(`/studies/${r.study}`);
+  if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA575004.');
   if (r.record) return record(r.record);
   if (r.word) return say(names ? `No genus, state or province called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
   if (r.id !== undefined) return /^[0-9a-f]{12,64}$/.test(r.id) ? location.assign(`/sequences/${r.id}`) : say('A DataMine ID has at least 12 characters, 0 to 9 and a to f.');
@@ -245,7 +245,7 @@ function usage() {
   $('lh').textContent = chosen ? `Largest studies with ${chosen.replace('Full', 'full')}` : 'Largest studies';
   $('all').textContent = `Browse ${chosen ? '' : 'all '}${F(now.studies)} studies`;
   $('all').href = chosen ? `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}` : '/studies';
-  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
+  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
 }
 
 // ---------------------------------------------------------------- loading
