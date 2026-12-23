@@ -15,6 +15,8 @@
 --controls   control_samples.parquet and control_sequences.parquet (controls/). Then --terms needs run_roles.parquet too
 --likely-errors   the table from sequences/likely_errors.py, made from the same runs. Then every whole sequence says whether it is
              probably a one-base machine error, and the pages show a second count without those
+--ecology    a folder with where sequences stand out and their predicted lifestyles, made from the same runs (ecology.py). Then the page of a
+             sequence found by five or more studies shows both
 --memory     how much memory DuckDB may use, such as 8GB (else most of the machine's). What does not fit waits in OUT.work, which is deleted at the end
 --segment-size   the most sequences in one search file. Building one takes about 600 bytes of memory for each, 10 GB for the usual 16.8 million
 
@@ -43,6 +45,7 @@ import sys
 
 import catalog
 import controls
+import ecology
 import public
 from geo import BOTTOM, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
@@ -356,6 +359,8 @@ def main(a):
     db.executescript("pragma journal_mode = off; pragma synchronous = off;" + SCHEMA)
     sequences(con, db, a, work)
     listed = samples_and_studies(con, db, a, work)
+    if a.ecology:
+        ecology.add(con, db, a.ecology)
     records(con, db, a.vouchers)
     examples = json.load(open(f"{HERE}/examples.json"))
     for x in examples:
@@ -395,6 +400,7 @@ if __name__ == "__main__":
     p.add_argument("--counted")
     p.add_argument("--controls")
     p.add_argument("--likely-errors")
+    p.add_argument("--ecology")
     p.add_argument("--memory")
     p.add_argument("--segment-size", type=int, default=SEGMENT)
     a = p.parse_args()

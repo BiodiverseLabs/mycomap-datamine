@@ -30,6 +30,9 @@ up a whole server in a container and uses it.
   made and from which samples. When the site holds all of North America, take the sentence about a tenth out of the header of `above-and-below-ground.html`.
 - **An edition never changes.** New data makes a new edition beside the old one. It is checked in full (checksums, row counts, test
   questions with known answers) before the site switches to it, and the one before it stays for going back.
+- **Measured ecology and predicted lifestyle stay apart.** `build.py --ecology FOLDER` adds both for sequences found by five or more studies (`edition/ecology.py`), and the
+  sequence page then shows them in place of "Where it turns up most". Make the folder from the same runs as the edition. Where a sequence stands out is
+  counted from its samples. Its lifestyle is a prediction from the genus of its closest relatives, with FungalTraits 1.2 and FUNGuild each named. Say where DNA was found, never that a fungus lives there.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
   public sequences change only when `build.py` is run again.
