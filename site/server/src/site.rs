@@ -51,7 +51,7 @@ const EMBED: &str = "/embed/search";
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
 /// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
 /// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
