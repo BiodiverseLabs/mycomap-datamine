@@ -139,8 +139,14 @@ pub fn study(e: &Edition, library: &Library, id: &str) -> Result<Answer, Refusal
 pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["region", "limit", "offset", "format"])?;
     let (study, region) = (e.study(id)?, region(q)?);
-    let rows = e.found_in_study(study["id"].as_str().unwrap_or(""))?.into_iter().filter(|r| region.is_none_or(|x| x == r.0)).collect();
-    list_of(e, "sequences", rows, |r| e.found_row(r), q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities", "specimen_name", "specimens"])
+    let id = study["id"].as_str().unwrap_or("");
+    let rows = e.found_in_study(id)?.into_iter().filter(|r| region.is_none_or(|x| x == r.0)).collect();
+    list_of(e, "sequences", rows, |r| {
+        let mut row = e.found_row(r)?;
+        e.in_own_controls(id, &mut row);
+        Ok(row)
+    }, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities",
+        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens"])
 }
 
 pub fn releases(e: &Edition) -> Answer {

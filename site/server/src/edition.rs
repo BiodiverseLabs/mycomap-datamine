@@ -44,6 +44,8 @@ pub struct Edition {
     pub manifest: Value,
     /// Every study in the catalog, as pages/studies.json lists them, and how many of its samples had their sequences counted.
     pub studies: Vec<Value>,
+    /// Each study's own control samples, from pages/controls.json. Null in an edition made without them.
+    controls: Value,
     flanks: Flanks,
     segments: [[Segment<Mmap>; 2]; 2], // by region, then collection
     /// All marks of the records behind each voucher sequence, by region and number.
@@ -170,6 +172,7 @@ impl Edition {
         let mut edition = Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             marks: [vec![0; segments[0][VOUCHERS].len], vec![0; segments[1][VOUCHERS].len]],
+            controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), segments, connections: Mutex::new(Vec::new()), checked: [0, 0],
         };
         for (i, name) in ["its1_reads", "its2_reads"].iter().enumerate() {
@@ -609,8 +612,23 @@ impl Edition {
         }
         let samples: Vec<String> = self.with(|db| db.prepare_cached("select facts from sample where study = ? order by number")?.query_map([&id], |r| r.get(0))?.collect())?;
         study["searched"] = samples.iter().map(|t| serde_json::from_str::<Value>(t).expect("facts are JSON")).collect();
+        if self.controls.is_object() {
+            study["controls"] = self.controls[&id]["samples"].as_array().cloned().unwrap_or_default().into();
+        }
         study["edition"] = self.name().into();
         Ok(study)
+    }
+
+    /// Adds to a row of `found_row` the reads and runs of the study's own controls that held the sequence. Null if no such control was read.
+    pub fn in_own_controls(&self, study: &str, row: &mut Value) {
+        let own = &self.controls[study];
+        let counts = &own["sequences"][row["id"].as_str().unwrap_or("")];
+        for (i, kind) in ["negative", "positive"].iter().enumerate() {
+            let read = own["samples"].as_array().is_some_and(|l| l.iter().any(|s| s["kind"] == *kind && s["runs_read"].as_i64() > Some(0)));
+            for (j, what) in ["reads", "runs"].iter().enumerate() {
+                row[format!("own_{kind}_{what}")] = if read { counts[2 * i + j].as_i64().unwrap_or(0).into() } else { Value::Null };
+            }
+        }
     }
 
     /// The repeated sequences found in a study's samples, those with the most reads there first: (region, number, samples there, reads there).

@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -13,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import build  # noqa: E402
 import catalog  # noqa: E402
+import controls  # noqa: E402
 import refresh  # noqa: E402
 import names  # noqa: E402
 from geo import xy  # noqa: E402
@@ -127,6 +129,28 @@ def test_control_samples_are_counted_by_themselves(tmp_path):
     catalog.main(folder, tmp_path / "out")
     listed = {s["id"]: s for s in json.loads((tmp_path / "out/studies.json").read_text())}
     assert [(listed[i]["samples"], listed[i]["negative_controls"], listed[i]["mock_communities"]) for i in ("SRP1", "SRP2")] == [(1, 0, 0), (1, 1, 0)]
+
+
+def test_a_studys_own_controls_are_listed_and_unread_ones_have_no_counts(tmp_path):
+    con, folder, edition = duckdb.connect(), tables(tmp_path / "t"), tmp_path / "e"
+    (edition / "pages").mkdir(parents=True)
+    save = lambda query, name: con.execute(f"copy ({query}) to '{tmp_path}/{name}.parquet' (format parquet)")
+    con.execute(f"""copy (select 'SAMN1' as sample, 'sample' as sample_role, null as sample_role_original
+        union all select 'SAMN3', 'negative', 'water') to '{folder}/sample_terms.parquet' (format parquet)""")
+    save("select 'SRR1' as run, 'negative' as control_role", "roles")
+    save("""select 'SRP1' as study, 'SAMN1' as sample, 'SRR1' as run, 'negative' as kind, 'PCR blank' as words, 'PCR' as step, null as known_from, null as doubt,
+        20 as reads_opened, 0 as its1_reads, 9 as its2_reads""", "control_samples")
+    save("""select 'SRP1' as study, unnest(['AA', 'BB']) as sequence_id, 'ITS2' as region, 9 as negative_reads, 1 as negative_runs,
+        null::int as positive_reads, null::int as positive_runs""", "control_sequences")
+    db = sqlite3.connect(edition / "datamine.sqlite")
+    db.executescript(build.SCHEMA + "insert into sample values (0, 'SAMN1', 'SRR1', 'SRP1', '{}'); insert into found values (2, 0, 0, 5); insert into sequence values (x'aa', 2, 1, 0, 0);")
+    db.close()
+    made = controls.controls(edition, folder, tmp_path / "roles.parquet", tmp_path)
+    assert made == json.loads((edition / "pages/controls.json").read_text())
+    assert made["SRP1"]["samples"][0]["step"] == "PCR" and made["SRP1"]["samples"][0]["its2_reads"] == 9
+    assert made["SRP1"]["sequences"] == {"aa": [9, 1, 0, 0]}, "only sequences the edition lists for the study"
+    unread = made["SRP2"]["samples"][0]
+    assert (unread["words"], unread["runs_read"]) == ("water", 0) and "its2_reads" not in unread
 
 
 def test_a_release_that_cannot_tell_samples_apart_is_not_used(live, tmp_path):
