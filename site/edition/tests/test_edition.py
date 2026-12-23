@@ -20,6 +20,7 @@ import names  # noqa: E402
 import public  # noqa: E402
 from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
+from specimens import specimens  # noqa: E402
 
 RUNS = """select * from (values
     ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7),
@@ -168,6 +169,26 @@ def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
         assert "'=cmd" in [r["title"] for r in csv.DictReader(f)]
     with gzip.open(tmp_path / "out/datamine-runs.csv.gz", "rt") as f:
         assert "'=1+1" in [r["collection_date"] for r in csv.DictReader(f)]
+
+
+def test_records_of_one_specimen_are_joined_and_one_validated_sequence_validates_them_all(tmp_path):
+    con = duckdb.connect()
+    con.execute(f"""copy (select * from (values
+        ('MM1', 'inat:1', 'iNat1', '', 'verified', 'no'), ('MM2', 'inat:1', 'iNat1', '', 'not_assessed', 'no'), ('MM3', 'inat:1', '', '', 'rejected', 'no'),
+        ('MM4', 'mo:500', '', '', 'not_assessed', 'no'), ('MM5', 'mo:600', '', '', 'not_assessed', 'yes'), ('MM6', 'mo:700', '', '', 'rejected', 'yes'),
+        ('MM7', 'gb:AB1', 'iNat1', 'AB1', 'not_assessed', 'no'), ('MM8', null, 'D12-MO500-2', '', 'not_assessed', 'no'), ('MM9', '', '', '', 'not_assessed', 'no'),
+        ('MM10', 'gb:AB2', '', 'AB2', 'not_assessed', 'no'), ('MM11', '', 'MO193175775', '', 'not_assessed', 'no'), ('MM12', 'inat:3', 'iNat1', '', 'not_assessed', 'no'))
+        t(mm_id, observation, record_number, genbank_accession, validation, on_validated_record)) to '{tmp_path}/voucher_sequences.parquet'""")
+    con.execute(f"copy (select * from (values ('AB1'), ('AB2'), ('AB3')) t(accession)) to '{tmp_path}/type_sequences.parquet'")
+    with pytest.raises(SystemExit, match="linked_observations.csv is missing"):
+        specimens(con, tmp_path)
+    (tmp_path / "linked_observations.csv").write_text("inat,mo\n1,500\n9,500\n8,600\n")
+    specimens(con, tmp_path)
+    found = {i: (s, v) for i, s, v in con.execute("select id, specimen, validated from specimens").fetchall()}
+    assert {i for i, x in found.items() if x[0] == "inat:1"} == {"MM1", "MM2", "MM3", "MM4", "MM7", "MM8", "AB1"}
+    assert found["MM5"][0] == "mo:600", "the iNaturalist side has no sequence here"
+    assert (found["MM9"][0], found["MM10"][0], found["AB2"][0], found["AB3"][0], found["MM11"][0], found["MM12"][0]) == ("MM9", "gb:AB2", "gb:AB2", "AB3", "MM11", "inat:3")
+    assert {i for i, x in found.items() if x[1]} == {"MM1", "MM2", "MM3", "MM4", "MM5", "MM7", "MM8"}
 
 
 def test_the_map_puts_places_where_they_are():

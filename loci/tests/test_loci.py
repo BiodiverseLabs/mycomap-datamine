@@ -110,3 +110,10 @@ def test_large_groups_open_more():
     assert len(find.decide(g, {})[1]) == 1
     assert len(find.decide(g, {"R1": call(SSU_fungi=.9)})[1]) == 29
     assert len(find.decide(g, {"R1": call(**{"16S_other": .9})})[1]) == 0
+
+
+def test_a_tie_in_a_group_does_not_depend_on_order():
+    pairs = [("SSU", "fungi"), ("SSU", "other"), ("LSU", "fungi"), ("LSU", "fungi"), ("LSU", "other")]
+    for p in (pairs, pairs[::-1]):
+        assert find.Votes(p).kind("SSU") == "mixed"
+        assert find.Votes(p).kind("LSU") == "fungi"

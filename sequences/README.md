@@ -103,6 +103,30 @@ Checked 2026-12-23. Not being in the other platform's reads is no proof of an er
   83% of the others. Of 1,197 ITS1 and ITS2 sequences in two or more of seven Nanopore studies, 483 were flagged.
 - Time: 2 to 6 minutes on one core per run of up to 60,000 reads.
 
+## Other genes: 18S and 28S
+
+These genes have no natural start and end, and studies read different parts. So `windows.py` cuts fixed windows between conserved places,
+clear of the common primer sites. Each window is a region of its own. **Never add windows together, or to ITS.** Reads are saved with
+`write_run.py` as for ITS, then cut with `derive.py --flanks windows-2026-12-23.tsv`, which can be repeated with better windows later.
+
+| Region | Place on the yeast gene (from 0) | |
+|---|---|---|
+| `18S_V4` | 642-789 | |
+| `18S_V7V8` | 1336-1636 | |
+| `18S_V9` | 1667-1769 | |
+| `28S_D1` | 110-298 | |
+| `28S_D2` | 423-635 | |
+| `28S_AGF` | inside D2 | Anaerobic gut fungi, read with primers of their own that lie inside D2 |
+
+- **Uncut reads** stay in `placements` as `unplaced`, `conflict` or `joined`. Count them, because a run of them can mean another window
+  is needed: SRR1868522 reads 28S 638-975 and SRR28324369 reads 18S 817-1198, so neither has a window.
+- **The list** was learned by `learn_windows.py` from NCBI reference sequences (`loci/references.py`), and from reads of the test runs for groups the
+  references lack, such as arbuscular mycorrhizal fungi. It is not limited to fungi.
+- **Tried on 44 runs** (2026-12-23), the same runs that some flanks were learned from, so expect
+  somewhat less elsewhere. Of 133,142 reads of 120 bases or more seen twice or more in a run, 82% held a whole window. The rest mostly stop
+  before a window ends. The same bases were cut in two places in at most 0.35% of reads, except the start of V4 (1.0%) and the end of V7-V8
+  (0.8%), nearly all in one Nanopore run. No person has checked these cuts, and the `likely_errors` rule is untested on these genes.
+
 ## The second count
 
 Machine errors one base from a common sequence recur in many studies, so they look replicated. `likely_errors.py` lists every complete
@@ -139,12 +163,13 @@ python totals.py segments shared --observations 'out/*.observations.parquet' --r
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
+python derive.py RUN out --flanks windows-2026-12-23.tsv --out windows      # 18S and 28S runs
 python -m pytest tests
 ```
 
 ## Room for other data types
 
-Planned for the future, not built: other marker genes, shotgun metagenomes, whole genomes, MycoMap Vision embeddings, human
+18S and 28S can be cut (see above). Planned for the future, not built: the remaining marker genes, shotgun metagenomes, whole genomes, MycoMap Vision embeddings, human
 observations and fungal specimens. Each would be a separate layer, joined through a shared sample or specimen. The per-run files need no change: sequence IDs depend only on the bases, and `region` can take new names.
 Three things are missing from the shared tables, to be added with the first new layer:
 

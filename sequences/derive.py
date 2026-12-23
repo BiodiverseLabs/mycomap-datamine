@@ -5,6 +5,9 @@
 Reads the flank list cannot fully place are left for pyitsx: status "incomplete" or "unplaced" when the read was seen
 2 or more times in the run, "deferred" when it was seen once. DIR/RUN.todo.fa lists the first kind.
 
+With a windows-*.tsv list the reads are cut into the 18S and 28S windows of windows.py instead. Reads that hold none are "unplaced",
+RUN.window_cuts.parquet says where the cuts are, and no RUN.todo.fa is written.
+
 If the run's read_quality file was not kept, expected errors are carried over from the observations already in DIR for
 every piece whose sequence, edges and copies did not change, and left empty for the rest.
 
@@ -21,6 +24,7 @@ import duckdb
 import numpy as np
 
 import boundaries
+import windows
 from common import insert_sorted, reverse_complement, write_table
 from write_run import SCHEMA, load, workers
 
@@ -34,23 +38,27 @@ def region_errors(quality, start, end, reversed_):
     return float(np.power(10.0, -(q[start:end] * 6 + 2.5) / 10).sum())
 
 
-def pieces_of(reads, quality, flanks):
+def pieces_of(reads, quality, flanks, rules=boundaries):
     """reads: [(read_no, kind, sequence, copies)]. Yields (read_no, placement, pieces), pieces being the ITS parts to count."""
+    its = rules is boundaries
     for no, kind, s, copies in reads:
-        p = boundaries.place(s, flanks)
+        p = rules.place(s, flanks)
         status = p.status
-        if status in ("unplaced", "incomplete", "conflict") and copies == 1:
+        if its and status in ("unplaced", "incomplete", "conflict") and copies == 1:
             status = "deferred"
         oriented = reverse_complement(s) if p.reversed else s
         q = quality.get(no)
+        found = boundaries.whole(boundaries.regions(oriented, p.cuts, flanks)) if its else windows.regions(oriented, p.cuts)
         yield no, (status, p.reversed, p.cuts), [
-            (name, oriented[i:j], left, right, "" if q is None else region_errors(q, i, j, p.reversed))
-            for name, i, j, left, right in boundaries.whole(boundaries.regions(oriented, p.cuts, flanks))]
+            (name, oriented[i:j], left, right, "" if q is None else region_errors(q, i, j, p.reversed), i, j)
+            for name, i, j, left, right in found]
 
 
 @lru_cache(1)
 def flank_list(path, _changed):
-    return boundaries.load(path)
+    """The code that cuts with this list, boundaries or windows, and the list."""
+    code = windows if windows.is_list(path) else boundaries
+    return code, code.load(path)
 
 
 def cut_part(run, directory, flanks_path, first, last, out):
@@ -63,18 +71,21 @@ def cut_part(run, directory, flanks_path, first, last, out):
         f"select {cols} from '{d / run}.{name}.parquet' where read_no between ? and ? order by read_no", [first, last]).fetchall()
     reads = read("reads", "read_no, kind, sequence, copies")
     quality = dict(read("read_quality", "read_no, quality7")) if (d / f"{run}.read_quality.parquet").exists() else {}
-    flanks = flank_list(flanks_path, Path(flanks_path).stat().st_mtime_ns)
-    rules, placements, rows = rules_of(flanks_path), [], []
+    code, flanks = cutter(flanks_path)
+    rules, placements, rows, cut = rules_of(flanks_path), [], [], []
     with open(f"{out}.todo.fa", "w") as todo:
-        for (no, kind, s, copies), (_, (status, rev, cuts), pieces) in zip(reads, pieces_of(reads, quality, flanks)):
+        for (no, kind, s, copies), (_, (status, rev, cuts), pieces) in zip(reads, pieces_of(reads, quality, flanks, code)):
             placements.append((run, no, rules, status, "flanks" if cuts else "", "" if rev is None else rev,
                                *(cuts.get(b, "") for b in boundaries.ORDER)))
-            rows += [(no, kind in ("joined", "single"), copies, *piece) for piece in pieces]
-            if status in ("unplaced", "incomplete", "conflict"):
+            rows += [(no, kind in ("joined", "single"), copies, *piece[:5]) for piece in pieces]
+            cut += [(run, no, rules, name, "" if left == "open" else i, "" if right == "open" else j) for name, _, left, right, _, i, j in pieces]
+            if code is boundaries and status in ("unplaced", "incomplete", "conflict"):
                 todo.write(f">{run}.{no}\n{s}\n")
     load(con, "placements", "run, read_no, rules, status, method, reversed, ssu_end, s58_start, s58_end, lsu_start", placements)
     load(con, "pieces", "read_no, alone, copies, region, sequence, left_edge, right_edge, ee", rows)
+    load(con, "window_cuts", "run, read_no, rules, region, cut_start, cut_end", cut if code is windows else [])
     write_table(con, "placements", f"{out}.placements.parquet")
+    write_table(con, "window_cuts", f"{out}.window_cuts.parquet")
     write_table(con, "pieces", f"{out}.pieces.parquet")
 
 
@@ -84,7 +95,7 @@ PIECES = """create table pieces (read_no integer, alone boolean, copies integer,
 # One pair is one count per region, and a complete read beats a partial one. When neither is complete, both are kept and the second
 # is a mate. A read has at most one piece per region, so the two name a piece. The choice is made on those alone, so the sequences need not be sorted.
 COUNTED = """create table counted as
-    with piece as (select read_no * 4::bigint + enum_code(region::region) id, * from pieces_file),
+    with piece as (select read_no * 16::bigint + enum_code(region::region) id, * from pieces_file),
     sides as (select p.rowid pair, p.copies, 0 side, x.id, x.region, x.left_edge = 'closed' and x.right_edge = 'closed' complete
             from pairs p join piece x on x.read_no = p.r1_no
         union all select p.rowid, p.copies, 1, x.id, x.region, x.left_edge = 'closed' and x.right_edge = 'closed'
@@ -96,14 +107,20 @@ COUNTED = """create table counted as
     union all select region, sequence, left_edge, right_edge, c.copies, c.mates, ee from chosen c join piece using (id)"""
 
 
+def cutter(flanks_path):
+    return flank_list(str(flanks_path), Path(flanks_path).stat().st_mtime_ns)
+
+
 def rules_of(flanks_path):
-    return f"{Path(flanks_path).stem}+{boundaries.RULES}"
+    return f"{Path(flanks_path).stem}+{cutter(flanks_path)[0].RULES}"
 
 
-def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART):
-    """jobs processes cut the reads, part reads at a time. The files do not depend on either."""
+def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None):
+    """jobs processes cut the reads, part reads at a time. The files do not depend on either. out: the folder to write to, if not directory."""
     d, flanks_path, rules = Path(directory), str(flanks_path), rules_of(flanks_path)
-    with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=d) as work:
+    to = Path(out or directory)
+    to.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=to) as work:
         con = duckdb.connect(f"{work}/db")
         con.execute(f"set temp_directory = '{work}/spill'")
         if memory:
@@ -116,11 +133,14 @@ def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART):
             for done in [start(cut_part, *t) for t in tasks]:
                 done.result()
         con.execute(f"create view placed as select * from read_parquet('{work}/*.placements.parquet')")
-        write_table(con, "(select * from placed order by read_no)", str(d / f"{run}.placements.parquet"))
+        write_table(con, "(select * from placed order by read_no)", str(to / f"{run}.placements.parquet"))
+        by_window = cutter(flanks_path)[0] is windows
+        if by_window:
+            write_table(con, f"(select * from read_parquet('{work}/*.window_cuts.parquet') order by read_no, region)", str(to / f"{run}.window_cuts.parquet"))
         con.execute(f"create view pieces_file as select * from read_parquet('{work}/*.pieces.parquet')")
         con.execute(f"insert into pairs select * from '{d / run}.pairs.parquet'")
         con.execute(COUNTED)
-        old = d / f"{run}.observations.parquet"
+        old = to / f"{run}.observations.parquet"
         keep = not (d / f"{run}.read_quality.parquet").exists() and old.exists()
         kept = f"select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from '{old}'" if keep else \
             "select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from observations where false"
@@ -133,10 +153,11 @@ def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART):
                 and k.left_edge::varchar = n.left_edge::varchar and k.right_edge::varchar = n.right_edge::varchar""", [run, rules])
         insert_sorted(con, "observations", "result", "region", ", left_edge, right_edge")
         write_table(con, "observations", str(old))
-        with open(d / f"{run}.todo.fa", "wb") as f:
-            for *_, name in tasks:
-                with open(f"{name}.todo.fa", "rb") as g:
-                    shutil.copyfileobj(g, f)
+        if not by_window:
+            with open(to / f"{run}.todo.fa", "wb") as f:
+                for *_, name in tasks:
+                    with open(f"{name}.todo.fa", "rb") as g:
+                        shutil.copyfileobj(g, f)
         return {"reads": dict(con.execute("select status, count(*) from placed group by 1 order by 2 desc, 1").fetchall()),
                 "observations": con.execute("select count(*) from result").fetchone()[0]}
 
@@ -148,8 +169,9 @@ def main():
     p.add_argument("--flanks", required=True)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--memory")
+    p.add_argument("--out", help="folder to write to, if not DIR. Keeps the windows of an ITS run apart from its ITS files")
     a = p.parse_args()
-    print(json.dumps(derive(a.run, a.directory, a.flanks, a.jobs, a.memory)))
+    print(json.dumps(derive(a.run, a.directory, a.flanks, a.jobs, a.memory, out=a.out)))
 
 
 if __name__ == "__main__":

@@ -60,6 +60,9 @@ up a whole server in a container and uses it.
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
   In the modern view the merged result opens as a summary (studies, samples, reads, specimens, ecology, places) with a full map of
   every find, both drawn by `web/assets/finds.js` from `/api/v1/sequences/finds`.
+- **The distance chart looks past the list, out to the next cluster.** `/api/v1/distances` only counts, so it can go to 10% and count every match.
+  `next_cluster()` in `server/src/edition/distances.rs` has the rule, and `web/assets/distances.js` draws it. For ITS1 and ITS2 together, past the list only
+  what specimens have counts. Comparing is much slower past 31 differences, so both regions are first compared to 31 and go on only if no cluster shows.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
@@ -75,6 +78,9 @@ up a whole server in a container and uses it.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
+- **A link to search results saves the search, and only when someone asks for one.** `/search/<id>` has a random ID of 96 bits. `server/src/searches.rs` keeps the
+  pasted text with its names, the page's settings and the edition, in the file that `DATAMINE_SEARCHES` names. Results are not kept: a link searches again, and the page says
+  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A link has no end date. To remove one, delete its row.
 - **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
 - **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
