@@ -387,7 +387,7 @@ async function blast(one, db) {
     for (let wait = 1500; ; wait = Math.min(wait * 1.3, 8000)) {
       const answer = await ask('mycoblast', { database: db, bases: forward(one) });
       if (answer.status === 'done') { set({ status: 'done', ...groupsOf(answer.result) }); return; }
-      if (answer.status === 'failed') { set({ status: 'failed', message: answer.message }); return; }
+      if (answer.status === 'failed') { set({ status: 'failed', code: answer.code, message: answer.message }); return; }
       await pause(wait);
       if (!results.includes(one)) return; // another search has taken its place
     }
@@ -461,7 +461,8 @@ function mycoblast(db, one, r) {
   const idle = (text, buttons = '') => `<div class="wrap idle"><p>${text}</p><div class="links">${buttons}</div></div>`;
   if (!state) return idle(`<b>${name} has not been searched for this sequence.</b> ${ABOUT_DATABASE[db]}`, `<button type="button" class="go" data-blast="${db}">Search ${name}</button>`);
   if (state.status === 'running') return idle(`<b>Searching ${name}…</b> ${db === 'genbank' ? 'NCBI usually takes a few minutes.' : db === 'mycomap' ? 'This usually takes a few seconds.' : 'This usually takes under a minute.'} You can look at the other tabs while it runs.`);
-  if (state.status === 'failed') return idle(`<b>${name} was not searched.</b> ${E(state.message)}`, `<button type="button" class="b" data-blast="${db}">Try again</button>`);
+  if (state.status === 'failed') return idle(`<b>${name} was not searched.</b> ${E(state.message)}`,
+    `${state.code === 'not_linked' ? '<a class="b" href="https://mycomap.org/profile?tab=settings" target="_blank" rel="noopener">Open your MycoMap.org profile</a>' : ''}<button type="button" class="b" data-blast="${db}">Try again</button>`);
   if (state.status === 'off') return idle(`<b>MycoBLAST is not switched on here yet.</b> ${ABOUT_DATABASE[db]} Until then, copy your sequence and paste it in on mycomap.org.`,
     '<button type="button" class="b" id="bases-out">Copy the sequence</button><a class="b" href="https://mycomap.org/mycoblast" target="_blank" rel="noopener">Open MycoBLAST</a>');
   if (!state.count) return idle(`<b>No match in ${name}.</b> ${ABOUT_DATABASE[db]}`);

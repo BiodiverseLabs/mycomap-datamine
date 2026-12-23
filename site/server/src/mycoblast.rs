@@ -1,7 +1,7 @@
 //! MycoBLAST beside the DataMine search: MycoMap, GenBank, Types, UNITE and Trash.
 //!
-//! The searches run on mycomap.org, through its own API and with a member API key that an administrator there has allowed to run
-//! MycoBLAST. Nothing is sent until a person asks for one database. The page asks again every few seconds until the matches are
+//! The searches run on mycomap.org, through its own API and under the account of the person who asked, so they are in that person's own
+//! MycoBLAST history there. This server proves itself with a key that only it and mycomap.org hold. Nothing is sent until a person asks for one database. The page asks again every few seconds until the matches are
 //! there, because GenBank can take minutes. Each search has a thread of its own, and what it found is kept in memory for a while.
 //!
 //! Names, places, validation and adjusted identity all come from mycomap.org's answers. None of its rules are worked out here.
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 const KEPT: Duration = Duration::from_secs(2 * 3600);
 const MOST_KEPT: usize = 300;
 const MOST_RUNNING: usize = 24;
-/// Searches one person can start in `WINDOW`. The key's own allowance, 30 new sequences in that time, is shared by everyone here.
+/// Searches one person can start in `WINDOW`. mycomap.org has limits of its own for each person.
 const MOST_EACH: usize = 15;
 const WINDOW: Duration = Duration::from_secs(600);
 const MOST_MATCHES: usize = 100;
@@ -24,6 +24,8 @@ const BATCH: usize = 100;
 const SHORTEST: usize = 50;
 const LONGEST: usize = 5000;
 const DOWN: &str = "MycoBLAST could not be reached. Try again in a moment.";
+const KEY_REFUSED: &str = "MycoMap.org did not accept DataMine’s key, so MycoBLAST can’t run here right now.";
+const NOT_LINKED: &str = "Your MycoMap.org account isn’t linked to MycoMap.com yet, and MycoBLAST needs that link. In your MycoMap.org profile, open Settings and choose Confirm email. Then try again.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Database {
@@ -84,11 +86,18 @@ struct Job {
 
 type Slot = Arc<Mutex<Option<Job>>>;
 
+/// Somebody's sequence. Two people with the same sequence have a search each, because each is in its owner's history.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Query {
+    person: String,
+    bases: String,
+}
+
 #[derive(Default)]
 struct Memory {
-    searches: HashMap<(Database, String), (Instant, Search)>,
-    /// One slot for each sequence, held while it is being sent, so that two tabs opened together send it once.
-    jobs: HashMap<String, (Instant, Slot)>,
+    searches: HashMap<(Database, Query), (Instant, Search)>,
+    /// One slot for each query, held while it is being sent, so that two tabs opened together send it once.
+    jobs: HashMap<Query, (Instant, Slot)>,
     started: HashMap<String, VecDeque<Instant>>,
 }
 
@@ -148,7 +157,7 @@ impl MycoBlast {
         let mut memory = self.memory.lock().expect("no thread stops while holding it");
         memory.searches.retain(|_, (at, search)| matches!(search, Search::Running) || now.duration_since(*at) < KEPT);
         memory.jobs.retain(|_, (at, slot)| now.duration_since(*at) < KEPT || Arc::strong_count(slot) > 1);
-        let key = (database, bases);
+        let key = (database, Query { person: person.to_owned(), bases });
         match memory.searches.get(&key) {
             Some((_, Search::Running)) => return Ok(json!({"status": "running"})),
             Some((_, Search::Done(found))) => return Ok(json!({"status": "done", "result": **found})),
@@ -156,7 +165,8 @@ impl MycoBlast {
                 // Said once. Asking again after that is trying again.
                 let why = why.clone();
                 memory.searches.remove(&key);
-                return Ok(json!({"status": "failed", "message": why}));
+                let code = if why == NOT_LINKED { "not_linked" } else { "failed" };
+                return Ok(json!({"status": "failed", "code": code, "message": why}));
             }
             None => {}
         }
@@ -196,22 +206,22 @@ impl MycoBlast {
 
     // ------------------------------------------------------------ talking to mycomap.org
 
-    /// Sends the key only where a search is started: everything else there is open to anyone.
-    fn call(&self, path: &str, body: Option<&Value>, with_key: bool) -> Result<Reply, String> {
+    /// Sends the key, and whose search it is, only where a search is started: everything else there is open to anyone.
+    fn call(&self, path: &str, body: Option<&Value>, person: Option<&str>) -> Result<Reply, String> {
         let address = format!("{}/api/{path}", self.site);
-        let key = self.key.as_deref().filter(|_| with_key);
+        let vouched = self.key.as_deref().zip(person);
         let answer = match body {
             Some(body) => {
                 let mut request = self.agent.post(&address).header("content-type", "application/json");
-                if let Some(key) = key {
-                    request = request.header("x-api-key", key);
+                if let Some((key, person)) = vouched {
+                    request = request.header("x-datamine-key", key).header("x-datamine-user", person);
                 }
                 request.send(body.to_string())
             }
             None => {
                 let mut request = self.agent.get(&address);
-                if let Some(key) = key {
-                    request = request.header("x-api-key", key);
+                if let Some((key, person)) = vouched {
+                    request = request.header("x-datamine-key", key).header("x-datamine-user", person);
                 }
                 request.call()
             }
@@ -230,26 +240,30 @@ impl MycoBlast {
 
     fn refusal(&self, what: &str, reply: &Reply) -> String {
         eprintln!("mycoblast: {what} answered {}: {}", reply.status, reply.body.chars().take(300).collect::<String>());
+        let answer = reply.json();
         match reply.status {
-            400 | 422 => reply.json()["error"].as_str().unwrap_or("MycoBLAST could not search this sequence.").to_owned(),
-            401 | 403 => "MycoMap.org did not accept DataMine’s key, so MycoBLAST can’t run here right now.".into(),
-            429 => "MycoBLAST has had many searches from DataMine in the last few minutes. Try again in 10 minutes.".into(),
+            _ if answer["code"] == "not_linked" => NOT_LINKED.into(),
+            _ if answer["code"] == "account_unavailable" => "MycoMap.org can’t find your account or it is closed, so MycoBLAST can’t run. Sign out of DataMine and sign in again.".into(),
+            _ if answer["code"] == "not_configured" => KEY_REFUSED.into(),
+            400 | 422 => answer["error"].as_str().unwrap_or("MycoBLAST could not search this sequence.").to_owned(),
+            401 | 403 => KEY_REFUSED.into(),
+            429 => "You have started many MycoBLAST searches in the last few minutes. Try again in 10 minutes.".into(),
             _ => DOWN.into(),
         }
     }
 
-    /// The number of the job that holds this sequence, sending it if it has not been sent.
-    fn job(&self, bases: &str, genbank: bool) -> Result<u64, String> {
+    /// The number of the job that holds this person's sequence, sending it if it has not been sent.
+    fn job(&self, query: &Query, genbank: bool) -> Result<u64, String> {
         let slot = {
             let mut memory = self.memory.lock().expect("no thread stops while holding it");
-            memory.jobs.entry(bases.to_owned()).or_insert_with(|| (Instant::now(), Slot::default())).1.clone()
+            memory.jobs.entry(query.clone()).or_insert_with(|| (Instant::now(), Slot::default())).1.clone()
         };
         let mut job = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = job.as_ref().filter(|j| j.genbank || !genbank) {
             return Ok(job.number);
         }
-        let body = json!({"type": "sequence", "input": bases, "title": "DataMine search", "limit": MOST_MATCHES, "localOnly": !genbank});
-        let reply = self.call("mycoblast/submit", Some(&body), true)?;
+        let body = json!({"type": "sequence", "input": query.bases, "title": "DataMine search", "limit": MOST_MATCHES, "localOnly": !genbank});
+        let reply = self.call("mycoblast/submit", Some(&body), Some(&query.person))?;
         if reply.status != 200 {
             return Err(self.refusal("submit", &reply));
         }
@@ -259,12 +273,12 @@ impl MycoBlast {
         Ok(number)
     }
 
-    fn run(&self, database: Database, bases: &str) -> Result<Value, String> {
+    fn run(&self, database: Database, query: &Query) -> Result<Value, String> {
         let until = Instant::now() + database.patience();
-        let job = self.job(bases, database == Database::GenBank)?;
+        let job = self.job(query, database == Database::GenBank)?;
         let report = match database {
             Database::MycoMap | Database::GenBank => self.own_report(job, database, until)?,
-            _ => self.extra_report(job, database, until)?,
+            _ => self.extra_report(job, database, &query.person, until)?,
         };
         let mut matches = read_report(&report, database)?;
         let complete = self.describe(&mut matches, database);
@@ -284,11 +298,11 @@ impl MycoBlast {
     fn own_report(&self, job: u64, database: Database, until: Instant) -> Result<String, String> {
         let mut misses = 0;
         loop {
-            let reply = self.call(&format!("mycoblast/{job}"), None, false);
+            let reply = self.call(&format!("mycoblast/{job}"), None, None);
             let status = reply.as_ref().map(|r| if r.status == 200 { r.json() } else { Value::Null }).unwrap_or(Value::Null);
             let half = &status[database.path()];
             if half["has_results"] == true {
-                let report = self.call(&format!("mycoblast/{job}/{}", database.path()), None, false)?;
+                let report = self.call(&format!("mycoblast/{job}/{}", database.path()), None, None)?;
                 if report.status == 200 {
                     return Ok(report.body);
                 }
@@ -309,10 +323,10 @@ impl MycoBlast {
     }
 
     /// Types, UNITE and Trash are searched when they are first asked for, one search at a time for everyone.
-    fn extra_report(&self, job: u64, database: Database, until: Instant) -> Result<String, String> {
+    fn extra_report(&self, job: u64, database: Database, person: &str, until: Instant) -> Result<String, String> {
         let path = format!("mycoblast/{job}/{}", database.path());
         loop {
-            let reply = self.call(&path, None, true)?;
+            let reply = self.call(&path, None, Some(person))?;
             match reply.status {
                 200 => return Ok(reply.body),
                 202 => {}
@@ -332,7 +346,7 @@ impl MycoBlast {
         }
         let mut complete = true;
         let mut lookup = |path: &str, body: Option<Value>| -> Value {
-            match self.call(path, body.as_ref(), false) {
+            match self.call(path, body.as_ref(), None) {
                 Ok(r) if r.status == 200 => r.json(),
                 other => {
                     eprintln!("mycoblast: {} answered {}", path.split('?').next().unwrap_or(""), other.map_or(0, |r| r.status));

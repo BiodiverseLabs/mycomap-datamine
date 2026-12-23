@@ -36,10 +36,10 @@ up a whole server in a container and uses it.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
-  `DATAMINE_MYCOBLAST_KEY` and reads the matches back (`server/src/mycoblast.rs`). GenBank is searched only for the GenBank tab. The searches
-  show in the MycoBLAST history of the account that owns the key, titled "DataMine search", without who asked. A person can start 15 in
-  10 minutes, and MycoMap.org takes 30 new sequences in 10 minutes from one key. It needs a signed-in person, so a site open to everyone
-  does not lend out its key.
+  `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
+  searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
+  search". Their account must be linked to MycoMap.com; if it isn't, the tab says how to link it. A person can start 15 in 10 minutes.
+  Someone who is not signed in can't run one, also once the site is open to everyone.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
@@ -65,8 +65,9 @@ sudo bash site/deploy/setup-box.sh
 
 Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloudflare.com/ips/) only, and 22 for yourself.
 
-To switch on MycoBLAST: allow a member API key to run it at `/admin/api-keys` on MycoMap.org (the account must be linked to MycoMap.com), put
-the key in `/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`.
+To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMap.org as `DATAMINE_API_KEY`, put the same key in
+`/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
+searches as any MycoMap member, so keep it on the two servers only.
 
 ### Afterwards
 
