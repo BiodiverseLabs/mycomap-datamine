@@ -89,7 +89,7 @@ found &lt;- read.delim("michigan.tsv.gz")</pre>
 <p>A job makes a compressed file to download, with a list of the studies to credit. There are two kinds:</p>
 <ul><li><code>{"kind": "sequences", …}</code> lists every public sequence that fits the filters, up to 1,000,000, with its counts and bases.</li>
 <li><code>{"kind": "search", "sequences": "…", …}</code> searches up to 2,000 sequences, in a request of up to 1 MB.</li></ul>
-<p>The format is <code>tsv</code> or <code>fasta</code>. You can start 5 jobs a day. They run one at a time, and results are kept for 30 days. A list for one place reads everything the site holds, so it can take several minutes.</p>
+<p>The format is <code>tsv</code> or <code>fasta</code>. You can start 5 jobs a day. They run one at a time, and results are kept for 30 days. A list for one place reads everything the site holds, so it can take a few minutes. Use a search job rather than <code>/search</code> for many sequences of common fungi: each can have a hundred thousand matches, and a request that takes over 100 seconds is cut off.</p>
 <p>The site holds sequences found in two or more samples, and those of specimens. Sequences seen in only one sample can’t be searched here yet.</p>
 <div id="my-jobs" class="own" hidden><b>Your jobs</b><ul id="job-list"></ul></div>
 <h3 id="tree">Sequences for a tree</h3><p>Send <code>{"sequence": "ACGT…"}</code> to <code>/api/v1/tree-sequences</code>, with any of these options:</p>

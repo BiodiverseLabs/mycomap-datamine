@@ -407,15 +407,19 @@ pub const MATCH_COLUMNS: [&str; 17] = ["query", "region", "id", "differences", "
     "likely_error", "specimen_names", "specimens", "matches", "note", "bases"];
 
 /// A row for each match of one searched sequence. A region without any has one row that says so, with the samples that could have shown it.
+/// A sequence without boundaries is tried as both regions, and when it matches one of them, nothing is said of the other.
 pub fn matches(result: &Value) -> Vec<Value> {
     if let Some(why) = result["error"].as_str() {
         return vec![json!({"query": result["name"], "note": format!("not searched: {why}")})];
     }
     let mut rows = Vec::new();
-    for p in result["pieces"].as_array().into_iter().flatten() {
+    let pieces = result["pieces"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let one_of_them = pieces.iter().all(|p| p["left"] == "open" && p["right"] == "open");
+    let matched = pieces.iter().any(|p| p["total"].as_u64() > Some(0));
+    for p in pieces {
         let of = |m: &Value| json!({"query": result["name"], "region": p["region"], "matches": p["total"], "samples_checked": p["checked"]["samples"], "studies_checked": p["checked"]["studies"], "note": m["note"]});
         let list = p["matches"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if list.is_empty() {
+        if list.is_empty() && !(one_of_them && matched) {
             rows.push(of(&json!({"note": "no match"})));
         }
         for m in list {
