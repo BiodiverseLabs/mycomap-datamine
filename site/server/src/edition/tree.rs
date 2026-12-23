@@ -129,10 +129,12 @@ impl Edition {
 
     /// Everything near one region of the pasted sequence. The same bases in both collections are one candidate.
     fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Vec<Candidate> {
-        let near = self.near_in(region, q, ends, wish.difference, 0);
+        // A tree is built from the bases themselves, so every difference counts here.
+        let vouchers = search(&self.vouchers[region], q, ends, wish.difference).0;
+        let samples = search_parts(&self.samples[region], q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
         let (mut list, mut t): (Vec<Candidate>, _) = (Vec::new(), Vec::new());
-        let found = near.found.iter().map(|f| (f.collection, f.hit.id, f.hit.alignment.edits)).chain(near.rest.iter().map(|(id, edits)| (SAMPLES, *id, *edits)));
+        let found = vouchers.iter().map(|h| (VOUCHERS, h.id, h.alignment.edits)).chain(samples.into_iter().map(|(edits, id)| (SAMPLES, id, edits)));
         for (collection, number, edits) in found {
             self.read(region, collection, number, &mut t);
             let bases = dna::to_string(&t);

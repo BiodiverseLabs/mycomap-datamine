@@ -16,7 +16,7 @@ let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region =
 const MERGE_AT = 99.2; // percent identical to the pasted sequence
 let merge = { on: true, at: MERGE_AT }; // the DataMine tab shows everything this close as one result
 // What each classic table is sorted by: a column's title, and whether the most comes first.
-const FIRST_SORTS = { datamine: { by: 'Bases apart', down: false }, blast: { by: 'Adjusted, %', down: true } };
+const FIRST_SORTS = { datamine: { by: 'Differences', down: false }, blast: { by: 'Adjusted, %', down: true } };
 let sorts = { ...FIRST_SORTS };
 let link = null; // the address that opens these results, while they are set the way it has them
 let from = null; // the saved search these results were opened from
@@ -381,7 +381,7 @@ function lineUp(query, match, ops, q, t, back = false) {
   const blocks = [];
   for (let at = 0; at < ops.length; at += 60) {
     const part = [...ops.slice(at, at + 60)], from = [q, t], text = [[], []];
-    const kind = { '=': '', '~': 'u', X: 'x', '+': 'g', '-': 'g' };
+    const kind = { '=': '', '~': 'u', X: 'x', '+': 'g', '-': 'g', x: 'u', '>': 'u', '<': 'u' }; // u: not counted
     part.forEach((op, i) => {
       const a = query[at + i], b = match[at + i];
       if (a !== '-') q++;
@@ -402,9 +402,9 @@ function along(h, p) {
   let q = h.q, t = h.t;
   h.marks = []; h.query = ''; h.match = '';
   for (const op of h.ops) {
-    h.query += op === '-' ? '-' : p.bases[q++];
-    h.match += op === '+' ? '-' : h.bases[t++];
-    if (op !== '=') h.marks.push([p.start + Math.max(1, q), op === '~' ? 1 : 0]);
+    h.query += '-<'.includes(op) ? '-' : p.bases[q++];
+    h.match += '+>'.includes(op) ? '-' : h.bases[t++];
+    if (op !== '=') h.marks.push([p.start + Math.max(1, q), 'X+-'.includes(op) ? 0 : 1]);
   }
   h.from = p.start + h.q + 1; h.to = p.start + q;
   return h;
@@ -475,9 +475,9 @@ function kinOf(x, p) {
   return (p.kin.get(specimenOf(x)) || []).filter(([r]) => r.record !== x.record);
 }
 function dataminePanel(h, p, detail, key) {
-  const now = detail || 'alignment', whole = h.span >= p.bases.length;
+  const now = detail || 'alignment', whole = h.to - h.from + 1 >= p.bases.length;
   const body = {
-    alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${h.unsure ? '<span><i class="u"></i>Unclear base that fits, not counted</span>' : ''}${whole ? '' : `<span>Compared over ${h.span} bases, because one of the two stops there</span>`}</div>`,
+    alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${/[~x<>]/.test(h.ops) ? '<span><i class="u"></i>Not counted: an unclear base that fits, a repeat of another length (AAG against AGG, for example), or more of the same gap</span>' : ''}${whole ? '' : `<span>Compared over ${h.to - h.from + 1} of your bases, because one of the two stops there</span>`}</div>`,
     samples: () => samplesTable(h, p, key),
     vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
@@ -566,7 +566,7 @@ const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redra
 function mergedNote(group, p, sum) {
   const far = Math.max(...group.map(h => h.edits));
   return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${named(p)}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
-    : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
+    : `${far ? `Up to ${many(far, 'difference')}. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
 }
 const mergedName = (group, p) => `${F(group.length)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`;
 /** The samples of what is merged: '…' while the server counts them. */
@@ -578,10 +578,10 @@ const moreMerged = (group, p) => moreOf(group.length, p.region === 'both' ? 'mer
 /** The merged result of the modern view: what it adds up to, and its matches when they are asked for. */
 function mergedPart(group, p, length, regions, checked) {
   const key = `${p.region}:merged`, isOpen = open.has(key), records = group.flatMap(h => h.records), labels = bySpecimen(records.filter(r => r.name), 'name');
-  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${mergedName(group, p)}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(group.map(alike), pct)}% identical to your ${named(p)}, ${(far => far ? `${many(far, 'base')} apart at most` : 'no base apart')(Math.max(...group.map(h => h.edits)))}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
+  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${mergedName(group, p)}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(group.map(alike), pct)}% identical to your ${named(p)}, ${(far => far ? `with ${many(far, 'difference')} at most` : 'with no difference counted')(Math.max(...group.map(h => h.edits)))}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
 <button type="button" class="b" data-row="${key}" aria-expanded="${isOpen}">${isOpen ? 'Hide' : 'Show'} the merged matches</button></div>${finds.summary(key, sampledIds(group, p), records, checked?.samples)}</div></div>${isOpen ? `${listHead(length, regions, HEADS)}${group.slice(0, page).map(h => rowOf(h, p, length, true)).join('')}${moreMerged(group, p)}` : ''}`;
 }
-const HEADS = ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'];
+const HEADS = ['Sequence', 'Identity, %', 'Differences', 'Samples', 'Specimens'];
 
 /** The switch for merging and its percentage, and what that does when it isn't plain to see. */
 function mergeTools(inside) {
@@ -723,9 +723,9 @@ const COLUMNS = {
     { title: 'Sequence', tip: 'DataMine’s ID for one exact sequence. Select an ID in the list for its samples, specimens and bases.' },
     { title: 'Specimens', by: h => linked(h.records).size, tip: 'How many specimens have exactly this sequence. Linked records count once: several reads of one observation, or one collection on both iNaturalist and Mushroom Observer. A number such as +2 is how many more records those specimens have in these results. A filled mushroom on a green line means at least one is validated or a GenBank type.' },
     { title: 'Specimen names', up: true, by: h => namesOn(h.records)[0]?.[0], tip: 'The names on those specimens, most common first, with the number of specimens. They are labels on specimens, not an identification of your sequence.' },
-    { title: 'Identity, %', number: true, by: h => alike(h), tip: 'The share of the bases compared that are the same as yours. Every changed, missing or extra base counts. It is not MycoMap’s adjusted identity, which leaves out differences that are likely read errors. Only unclear bases, such as N or R, are not counted when they could match.' },
-    { title: 'Bases apart', number: true, up: true, by: h => h.edits, tip: 'How many bases are changed, missing or extra, compared with yours.' },
-    { title: 'Bases compared', number: true, by: h => h.span, tip: 'How many bases of the sequence could be lined up with yours. It is lower for sequences that are cut short, so their identity rests on less.' },
+    { title: 'Identity, %', number: true, by: h => alike(h), tip: 'Adjusted identity, worked out as MycoBLAST does: the share of the bases compared that are the same as yours. A longer or shorter run of one base, or of a repeated pair such as ATAT, is not counted, because sequencing often gets those wrong. A gap counts once, however long it is. Unclear bases, such as N or R, are not counted when they could match. MycoBLAST can show another number for the same record, because it compares the whole read and not only ITS1 and ITS2.' },
+    { title: 'Differences', number: true, up: true, by: h => h.edits, tip: 'How many differences from yours count for the identity. A sequence with 0 is not always identical: open it to see what is not counted.' },
+    { title: 'Bases compared', number: true, by: h => h.span, tip: 'How many places the identity is worked out over. Repeats that differ in length are left out, and a gap is one place. It is lower for sequences that are cut short, so their identity rests on less.' },
     { title: 'Samples', number: true, by: h => Math.max(...(h.parts || [{ h }]).map(x => x.h.samples || 0)), tip: 'How many public samples have exactly this sequence. On a line with an ITS1 and an ITS2, each has its own number, and sorting uses the larger.' },
     { title: 'Not validated', number: true, by: h => unvalidated(h.records), tip: 'How many of the MycoMap specimens are not validated on MycoMap.' },
     { title: 'Flagged', by: h => flagsOn(h.records).reduce((n, x) => n + x[1], 0) || null, tip: 'Flags on the specimen records in MycoMap, with how many have each: low is low quality, non-target is another organism, and wrong is the wrong specimen. Sorted by the number of flags.' },
@@ -764,7 +764,7 @@ function datamineTable(group, rest, p) {
     lines.unshift({ key: `classic:${p.region}:merged`, strong: x.strong, under: { lines: () => sorted(group, COLUMNS.datamine, 'datamine').slice(0, page).map(one), more: moreMerged(group, p) },
       cells: [mergedName(group, p), x.chip, x.names, range(group.map(alike), pct), range(group.map(h => h.edits)), range(group.map(h => h.span)), mergedSamples(addedUp(group, p)), x.unvalidated, x.flags] });
   }
-  const far = p.total > p.hits.length && !['Bases apart', 'Identity, %'].includes(sorts.datamine.by);
+  const far = p.total > p.hits.length && !['Differences', 'Identity, %'].includes(sorts.datamine.by);
   return `${far ? `<div class="wrap left"><span>Sorted among the closest ${F(p.hits.length)} of ${F(p.total)} matches. Farther ones are not in this list, even if they would sort higher.</span></div>` : ''}${plainTable(COLUMNS.datamine, lines, 'datamine')}`;
 }
 
@@ -785,17 +785,17 @@ function datamine(one, r) {
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
-${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
+${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
 ${!p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
 ${classic ? '' : leftOutPart(p)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
 ${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
-<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'base')} apart` : `None listed below ${merge.at}%`}</span></div>
+<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'difference')}` : `None listed below ${merge.at}%`}</span></div>
 ${bars}${listed.length ? `${listHead(length, r.regions, HEADS)}${listed.map(h => rowOf(h, p, length)).join('')}` : ''}${foot}` : `${bars}
 ${listHead(length, r.regions, HEADS)}
 ${section(`Identical to your ${r.placed ? named(p) : 'sequence'}`, '', exact)}
-${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} with unclear bases, of one region only, or longer or shorter than yours` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
-${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
+${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} not the same as yours base for base, or of one region only` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} not the same as yours base for base`, fits)}
+${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
@@ -808,11 +808,11 @@ function summary(one, r) {
   const { p, inside, upTo } = piecesOf(r), same = inside.filter(h => h.same).length, fits = inside.filter(h => !h.edits && !h.same).length, more = inside.length - same - fits;
   const both = p.region === 'both', sum = both ? addedUp(inside, p, true) : foundWithin(p, upTo), found = sum?.error ? undefined : sum, checked = both ? found?.checked : p.checked, records = inside.flatMap(h => h.records);
   const labels = bySpecimen(records.filter(x => x.name), 'name'), n = specimens(records);
-  const mine = r.placed ? named(p) : 'sequence', within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
+  const mine = r.placed ? named(p) : 'sequence', within = upTo ? `Up to ${many(upTo, 'difference')}` : 'No difference counted';
   return {
     text: [same ? `Your ${mine} ${both ? 'are' : 'is'} in the collection, base for base${both ? ', on the same specimen' : ''}.` : `No ${both ? 'specimen in the collection has both your' : 'sequence in the collection is identical to your'} ${mine}.`,
-      fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference where both can be compared.`,
-      more && `${F(more)} ${more === 1 ? 'differs' : 'differ'} by ${upTo === 1 ? '1 base' : `${upTo} bases or fewer`}.`].filter(Boolean).join(' '),
+      fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference that counts.`,
+      more && `${F(more)} ${more === 1 ? 'has' : 'have'} ${upTo === 1 ? '1 difference' : `${upTo} differences or fewer`}.`].filter(Boolean).join(' '),
     facts: [
       !found ? [sum ? 'The public samples could not be counted' : 'Counting the public samples…', sum ? `${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>` : ''] : found.samples ? [`Found in ${F(found.samples)} of ${F(checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(checked.samples)} samples has a match counted here`],
       ...(found?.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
@@ -1012,7 +1012,7 @@ function write(one, r) {
   $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>Built by Dikarya</span><span>MycoBLAST</span>
+${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Adjusted identity</span><span>Built by Dikarya</span><span>MycoBLAST</span>
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
 ${box('tree', 'Tree', ...tree.box(one), 'first')}
 ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
@@ -1046,9 +1046,9 @@ function batch() {
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 function save(kind) {
   const of = {
-    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
+    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), Differences: p.closest?.edits,
       Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
-    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
       Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
@@ -1064,9 +1064,9 @@ const table = () => {
   const { inside: found } = piecesOf(r), { group } = merged(found), inside = view === 'classic' ? sorted(found, COLUMNS.datamine, 'datamine') : found;
   const about = h => ({ 'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' ') });
   const each = (h, name, of) => Object.fromEntries(['ITS1', 'ITS2'].map(x => [`${x} ${name}`, h.parts.find(y => y.p.region === x)]).map(([k, x]) => [k, x ? of(x.h) : '']));
-  if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span,
+  if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span,
     ...each(h, 'samples', x => x.samples), ...each(h, 'studies', x => x.studies), ...each(h, 'likely machine error', x => yesNo(x.likelyError)), ...about(h), ...each(h, 'bases', x => x.bases) }));
-  return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+  return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
     'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
 async function copy(button, text, done) {
@@ -1178,6 +1178,7 @@ if (shownBy) {
     const { name, bases } = e.data;
     if (typeof bases !== 'string') return;
     $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
+    job++; results = []; $('out').innerHTML = ''; // what the last sequence found must not be told as this one's
     search();
   });
   if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';

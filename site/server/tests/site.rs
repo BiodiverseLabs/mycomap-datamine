@@ -205,6 +205,8 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
     let policy = |h: &axum::http::HeaderMap| h["content-security-policy"].to_str().unwrap().split("; ").find(|x| x.starts_with("frame-ancestors")).unwrap().to_owned();
     assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
     assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
+    let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
+    assert_eq!(script("embed.html"), script("search.html"), "both pages run search.js, which needs the same files");
     for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
@@ -1146,7 +1148,7 @@ async fn distances_count_every_match_by_how_far_it_is_and_only_records_the_moder
     assert_eq!((status, &all["region"], &all["length"]), (200, &json!("ITS2"), &json!(200)));
     let counts: Vec<u64> = all["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
     assert_eq!(counts.len(), 21, "0 to 10% of 200 bases");
-    assert_eq!((counts[0], counts[4]), (1, 1), "a sequence on a specimen and in samples counts once");
+    assert_eq!((counts[0], counts[4]), (33, 1), "itself, once though on a specimen and in samples, and 32 where only the lengths of runs differ");
     let near = crowd(&s.shared).into_iter().chain([s.neighbour.clone(), s.shared.clone(), s.far.clone()]).collect::<std::collections::BTreeSet<_>>().len() as u64;
     assert_eq!(counts.iter().sum::<u64>(), near, "all of them, though a search lists 1,000");
     assert_eq!(all["next_cluster"], Value::Null, "one stray is no cluster");
