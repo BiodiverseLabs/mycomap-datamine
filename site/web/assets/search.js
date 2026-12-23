@@ -34,6 +34,7 @@ let rows = new Map(); // row → what it holds, for the panel that opens under i
  * Inside another site. That site sends { type: 'search', name, bases, view } and is told how the search went: { type: 'ready' }, 'signed-out',
  * 'shown' with { matches, answer, note }, or 'failed' with { message }. Then { type: 'size', height } is the height of all that is drawn, now and
  * whenever it changes, so that only that site's page scrolls. { type: 'full', on } says when the full map opens and closes, for the whole window.
+ * 'ready' comes with margins: false, because this page leaves the side margins to that site.
  */
 const tell = what => { if (shownBy && parent !== window) parent.postMessage(what, shownBy); };
 let height = 0, mapOpen = false;
@@ -1165,10 +1166,20 @@ for (const kind of ['mouseover', 'focusin']) $('out').addEventListener(kind, e =
   tip.hidden = !on;
   if (!on) return;
   tip.textContent = on.dataset.tip;
-  const at = on.getBoundingClientRect(), below = at.bottom + 6 + tip.offsetHeight < innerHeight;
+  placeTip(on, innerHeight);
+  if (!shownBy) return;
+  // Inside another site this page is as high as all it holds. Only an observer knows which part of it is in the reader's window.
+  new IntersectionObserver(([seen], observer) => {
+    observer.disconnect();
+    if (!tip.hidden && tip.textContent === on.dataset.tip && seen.isIntersecting) placeTip(on, seen.intersectionRect.bottom);
+  }).observe(document.body);
+});
+/** Under what it explains, or above it when that would end below `bottom`. */
+function placeTip(on, bottom) {
+  const at = on.getBoundingClientRect(), below = at.bottom + 6 + tip.offsetHeight < bottom;
   tip.style.left = `${Math.max(8, Math.min(at.left, innerWidth - tip.offsetWidth - 8))}px`;
   tip.style.top = `${below ? at.bottom + 6 : at.top - 6 - tip.offsetHeight}px`;
-});
+}
 $('out').addEventListener('mouseleave', hideTip);
 $('out').addEventListener('focusout', hideTip);
 addEventListener('scroll', hideTip, { passive: true });
@@ -1217,7 +1228,7 @@ if (shownBy) {
     search();
   });
   if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';
-  tell({ type: 'ready' });
+  tell({ type: 'ready', margins: false });
 }
 const wanted = location.pathname.match(/^\/search\/([^/]+)/)?.[1];
 if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || before?.link?.id === wanted) begin(before);
