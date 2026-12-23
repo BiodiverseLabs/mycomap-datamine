@@ -90,6 +90,12 @@ create table neighbours (       -- the commonest sequence one base away (changed
   run varchar not null, region region not null, sequence_key uuid not null, copies integer,
   neighbour_key uuid not null, neighbour_copies integer);       -- lets a reader leave out runs where error could explain the sequence
 
+create table likely_errors (    -- the second count leaves these out; the raw count never does. Over all studies together, a sequence one base away has
+                                -- at least 200 times the copies. From likely_errors.py, made again whenever the totals change
+  sequence_key uuid not null, region region not null, copies bigint not null,       -- in ordinary samples, as is neighbour_copies
+  neighbour_key uuid not null, neighbour_copies bigint not null,                    -- the commonest such sequence
+  method varchar not null, method_version varchar not null, release varchar not null);
+
 create table consensus_support ( -- from consensus.py: where a sequence was found by consensus. Never add it to the exact counts:
                                 -- most of these studies also hold the sequence exactly
   sequence_key uuid not null, region varchar not null, sequence varchar not null, samples integer, studies integer,
