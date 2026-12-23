@@ -2,9 +2,8 @@
 
 use its_search::align::Op;
 use its_search::cut::{Edge, Flanks};
-use its_search::segment::{self, Segment};
+use its_search::segment;
 use its_search::{dna, search};
-use memmap2::Mmap;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
 
@@ -56,7 +55,7 @@ fn main() -> Result<(), Failure> {
             }
         }
         Some("find") => {
-            let segment = load(arg(1)?)?;
+            let segment = segment::open_file(arg(1)?.as_ref())?;
             let limit = arg(2)?.parse::<f64>()? / 100.0;
             let open = args.get(3).map_or(Ok(0), |o| o.parse())?;
             for row in rows {
@@ -86,11 +85,5 @@ fn edge(e: Edge) -> &'static str {
         Edge::Open => "open",
         Edge::Missed => "missed",
     }
-}
-
-fn load(path: &str) -> Result<Segment<Mmap>, Failure> {
-    let file = std::fs::File::open(path)?;
-    // Segments are sealed: they are replaced by renaming, never changed in place.
-    Ok(Segment::open(unsafe { Mmap::map(&file)? })?)
 }
 

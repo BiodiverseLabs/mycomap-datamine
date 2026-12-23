@@ -14,6 +14,7 @@ use std::ops::{Deref, Range};
 pub const BLOCK: usize = 16;
 pub const MAX_BLOCKS: usize = 64; // later blocks of a very long sequence are not indexed
 pub const MAX_SEQUENCES: usize = 1 << 26;
+const PAGE: usize = 4096;
 const MAGIC: u64 = u64::from_le_bytes(*b"ITSSEG01");
 const HEADER: usize = 8;
 const CLASS: usize = 24;
@@ -34,6 +35,9 @@ pub struct Segment<B> {
     pub unindexed: Vec<u32>,        // sequences with a block too ambiguous to index
     bases: usize,                   // where the packed bases start
     index: Option<Index>,
+    /// Asked to start loading a range of bytes that will be read soon. Does nothing unless set. Files larger than memory
+    /// need it: otherwise a search waits for one page after another.
+    pub hint: fn(&B, Range<usize>),
 }
 
 struct Index {
@@ -166,7 +170,7 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
         let ambiguous = (0..h[4]).map(|i| u(ambiguous_at + i * 8)).map(|v| ((v >> 32) as u32, (v >> 8) as u16, v as u8)).collect();
         let unindexed = (0..h[5]).map(|i| unindexed_at + i * 4)
             .map(|at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).collect();
-        Ok(Segment { classes, len, complete, ambiguous, unindexed, bases, index, bytes })
+        Ok(Segment { classes, len, complete, ambiguous, unindexed, bases, index, hint: |_, _| {}, bytes })
     }
 
     pub fn has_index(&self) -> bool {
@@ -218,6 +222,48 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
         Ok(build(&all, true)?.0)
     }
 
+    /// Starts loading what `seek` will read for these keys, first the directory and then the entries it points to.
+    pub fn expect(&self, keys: &[u64]) {
+        let Some(x) = &self.index else { return };
+        let slots = || keys.iter().map(|key| x.directory + (key >> (64 - x.bits)) as usize * 4);
+        self.expect_bytes(slots().map(|at| at..at + 8).collect());
+        let edge = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize;
+        self.expect_postings(slots().map(|at| edge(at)..edge(at + 4)));
+    }
+
+    pub fn expect_postings(&self, at: impl Iterator<Item = Range<usize>>) {
+        if let Some(x) = &self.index {
+            self.expect_bytes(at.filter(|r| !r.is_empty()).map(|r| x.entries + r.start * x.width..x.entries + r.end * x.width).collect());
+        }
+    }
+
+    pub fn expect_bases(&self, ids: impl Iterator<Item = usize>) {
+        let mut class = &self.classes[0];
+        self.expect_bytes(ids.map(|id| {
+            if !class.ids.contains(&id) {
+                class = self.class_of(id);
+            }
+            let size = class.length.div_ceil(4);
+            let at = self.bases + class.offset + (id - class.ids.start) * size;
+            at..at + size
+        }).collect());
+    }
+
+    /// Asks once for places that share a page or lie on neighbouring pages, since each request takes time of its own.
+    fn expect_bytes(&self, mut places: Vec<Range<usize>>) {
+        places.sort_unstable_by_key(|r| r.start);
+        let mut places = places.into_iter();
+        let Some(mut now) = places.next() else { return };
+        for r in places {
+            if r.start / PAGE <= (now.end - 1) / PAGE + 1 {
+                now.end = now.end.max(r.end);
+            } else {
+                (self.hint)(&self.bytes, std::mem::replace(&mut now, r));
+            }
+        }
+        (self.hint)(&self.bytes, now);
+    }
+
     /// Position of the first index entry that is not below `key`.
     pub fn seek(&self, key: u64) -> usize {
         let x = self.index.as_ref().expect("segment has no index");
@@ -252,6 +298,23 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
     pub fn size(&self) -> usize {
         self.bytes.len()
     }
+}
+
+/// Opens a file that may be larger than memory. It must not change while it is open.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_file(path: &std::path::Path) -> Result<Segment<memmap2::Mmap>, String> {
+    use memmap2::{Advice, Mmap};
+    let named = |e: io::Error| format!("{}: {e}", path.display());
+    let map = unsafe { Mmap::map(&std::fs::File::open(path).map_err(named)?) }.map_err(named)?;
+    #[cfg(unix)]
+    map.advise(Advice::Random).map_err(named)?; // reading ahead would load 128 KB for each 4 KB used
+    let mut segment = Segment::open(map).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        // Only advice: if the system refuses, the pages load one by one as they are read.
+        segment.hint = |map, r| { let _ = map.advise_range(Advice::WillNeed, r.start, r.len()); };
+    }
+    Ok(segment)
 }
 
 /// Writes a file so that a half-written one never carries the final name.

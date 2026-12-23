@@ -1,5 +1,5 @@
 use its_search::align::{align, distance, Pattern, LEFT_OPEN, RIGHT_OPEN};
-use its_search::search::{edits_allowed, search, within, OVERRUNS};
+use its_search::search::{edits_allowed, search, search_closest, within, OVERRUNS};
 use its_search::segment::{build, Segment};
 use its_search::{cut, dna};
 
@@ -56,6 +56,9 @@ fn three_ways_to_count_edits_agree() {
         let expected = Some(plain_distance(&q, &t)).filter(|d| *d <= k);
         assert_eq!(distance(&q, &t, k), expected);
         assert_eq!(Pattern::new(&q).distance(&t, k), expected);
+        let plain: Vec<u8> = t.iter().map(|m| m & m.wrapping_neg()).collect();
+        let packed: Vec<u8> = plain.chunks(4).map(|c| c.iter().enumerate().fold(0, |b, (i, m)| b | (m.trailing_zeros() as u8) << (6 - 2 * i))).collect();
+        assert_eq!(Pattern::new(&q).distance_packed(&packed, t.len(), k), Some(plain_distance(&q, &plain)).filter(|d| *d <= k));
         assert_eq!(align(&q, 0, &t, 0, 0, k).map(|a| a.edits).filter(|d| *d <= k), expected);
     }
 }
@@ -78,11 +81,13 @@ fn search_finds_everything_within_the_limit() {
             }
         }
     }
-    let (with, numbers) = build(&all, true).unwrap();
+    let (bytes, numbers) = build(&all, true).unwrap();
     let (without, _) = build(&all, false).unwrap();
-    let (with, without) = (Segment::open(&with[..]).unwrap(), Segment::open(&without[..]).unwrap());
+    let (with, without) = (Segment::open(&bytes[..]).unwrap(), Segment::open(&without[..]).unwrap());
     let again = without.indexed().unwrap();
     let again = Segment::open(&again[..]).unwrap();
+    let mut asking = Segment::open(&bytes[..]).unwrap();
+    asking.hint = |bytes, r| assert!(!r.is_empty() && r.end <= bytes.len());
     let mut t = Vec::new();
     for ((s, _), &id) in all.iter().zip(&numbers) {
         with.read(with.class_of(id as usize), id as usize, &mut t);
@@ -103,11 +108,15 @@ fn search_finds_everything_within_the_limit() {
                 with.read(with.class_of(id), id, &mut t);
                 within(&align(&q, 0, &t, 0, 0, edits_allowed(q.len(), limit)).unwrap(), limit)
             });
-            for segment in [&with, &without, &again] {
+            for segment in [&with, &without, &again, &asking] {
                 let mut found: Vec<usize> = search(segment, &q, 0, limit).0.iter().map(|h| h.id).collect();
                 found.sort_unstable();
                 assert_eq!(found, expected);
             }
+            let all: Vec<_> = search(&with, &q, 0, limit).0.iter().map(|h| (h.alignment.edits, h.id)).collect();
+            let (closest, total, _) = search_closest(&with, &q, 0, limit, 5);
+            assert_eq!(total, all.len());
+            assert_eq!(closest.iter().map(|h| (h.alignment.edits, h.id)).collect::<Vec<_>>(), all[..total.min(5)]);
         }
     }
 }
@@ -118,7 +127,8 @@ fn an_open_end_costs_nothing_but_a_closed_one_does() {
     let whole = r.bases(200);
     let all = vec![(whole.clone(), 0), (whole[..120].to_vec(), RIGHT_OPEN), (whole[80..].to_vec(), LEFT_OPEN), (r.bases(200), 0)];
     let (bytes, numbers) = build(&all, true).unwrap();
-    let s = Segment::open(&bytes[..]).unwrap();
+    let mut s = Segment::open(&bytes[..]).unwrap();
+    s.hint = |bytes, r| assert!(!r.is_empty() && r.end <= bytes.len());
     let found = |q: &[u8], open| -> Vec<(usize, usize, usize)> {
         let mut v: Vec<_> = search(&s, q, open, 0.03).0.iter()
             .map(|h| (numbers.iter().position(|&n| n as usize == h.id).unwrap(), h.alignment.edits, h.alignment.span())).collect();
