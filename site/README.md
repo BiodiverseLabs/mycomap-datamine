@@ -58,6 +58,8 @@ up a whole server in a container and uses it.
   to the other region stands alone. The page does this (`join()` in `web/assets/search.js`); samples are added up by the server.
 - **Close matches are merged on the page, not in the data.** The DataMine tab, in either view, shows everything at least 99.2% identical to
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
+  In the modern view the merged result opens as a summary (studies, samples, reads, specimens, ecology, places) with a full map of
+  every find, both drawn by `web/assets/finds.js` from `/api/v1/sequences/finds`.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
