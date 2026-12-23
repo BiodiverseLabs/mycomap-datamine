@@ -35,6 +35,11 @@ up a whole server in a container and uses it.
   paper it doesn't hold opens at its publisher.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
+- **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
+  `DATAMINE_MYCOBLAST_KEY` and reads the matches back (`server/src/mycoblast.rs`). GenBank is searched only for the GenBank tab. The searches
+  show in the MycoBLAST history of the account that owns the key, titled "DataMine search", without who asked. A person can start 15 in
+  10 minutes, and MycoMap.org takes 30 new sequences in 10 minutes from one key. It needs a signed-in person, so a site open to everyone
+  does not lend out its key.
 - **No coordinates of vouchers.** An edition holds their state or country only.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
@@ -59,6 +64,9 @@ sudo bash site/deploy/setup-box.sh
 5. `sudo /usr/local/lib/datamine/edition.sh install <address> <sha256>`: downloads, checks and switches on the edition. The site starts.
 
 Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloudflare.com/ips/) only, and 22 for yourself.
+
+To switch on MycoBLAST: allow a member API key to run it at `/admin/api-keys` on MycoMap.org (the account must be linked to MycoMap.com), put
+the key in `/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`.
 
 ### Afterwards
 
