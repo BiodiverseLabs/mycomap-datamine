@@ -27,10 +27,17 @@ let rows = new Map(); // row → what it holds, for the panel that opens under i
 
 // ---------------------------------------------------------------- the server
 
+/**
+ * On /embed/search, the address of the site that shows this page inside its own, mycomap.org. It sends the sequence and is told how the
+ * search went: { type: 'ready' }, 'signed-out', 'shown' with { matches, answer, note }, or 'failed' with { message }.
+ */
+const shownBy = document.body.dataset.shownBy || '';
+const tell = what => { if (shownBy && parent !== window) parent.postMessage(what, shownBy); };
 const say = text => { $('state').textContent = text; };
 /** Asks the API. Its refusals are written for people, so they are shown as they are. */
 async function ask(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
+  if (response.status === 401 && shownBy) { tell({ type: 'signed-out' }); throw Object.assign(new Error('Sign in to MycoMap to see DataMine’s results.'), { code: 'sign_in' }); }
   if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname)}`); throw new Error('Sign in again to go on.'); }
   const answer = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(answer.error?.message || 'The search failed. Try again in a moment.'), { code: answer.error?.code });
@@ -188,7 +195,7 @@ async function search(before) {
   const short = list.find(s => s.bases.length < SHORTEST);
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
     : short ? `“${short.name}” has ${many(short.bases.length, 'base')}. The shortest search is ${SHORTEST}.` : '';
-  if (problem) { say(problem); return; }
+  if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
   const mine = ++job, limit = Number($('limit').value);
   results = list; searched = limit; submitted = $('bases').value; choose(0); link = from = null;
   if (before) lookAgain(before);
@@ -199,7 +206,7 @@ async function search(before) {
     try {
       const { results: [answer] } = await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit });
       one.result = prepare(answer, one.bases);
-    } catch (e) { one.result = { error: e.message }; }
+    } catch (e) { one.result = { error: e.message, code: e.code }; }
     if (mine !== job) return;
     say(i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
@@ -212,6 +219,7 @@ async function search(before) {
 const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
+  if (shownBy) return;
   const last = { text: submitted, limit: $('limit').value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
@@ -245,7 +253,7 @@ const addressOf = id => `${location.origin}/search/${id}`;
 function followLink() {
   if (link && link.state !== stateNow()) link = null;
   const path = link ? `/search/${link.id}` : '/search';
-  if (location.pathname !== path) history.replaceState(null, '', path);
+  if (!shownBy && location.pathname !== path) history.replaceState(null, '', path);
 }
 const linkTools = () => `<div class="share">${link ? `<label for="link">Link to these results</label><input id="link" readonly value="${E(addressOf(link.id))}"><button type="button" class="b" data-copy-link>Copy</button>`
   : '<button type="button" class="b" data-share>Get a link to these results</button>'}<span class="soft" id="share-note">${link ? 'Anyone who signs in to DataMine can open it. It shows' : 'This saves'} your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}.</span></div>`;
@@ -970,7 +978,7 @@ function blastBox(state) {
 // ---------------------------------------------------------------- the page
 
 /** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
-const tree = treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
+const tree = shownBy ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
 
 function draw() {
   const one = results[shown], r = one?.result;
@@ -984,23 +992,30 @@ function draw() {
   tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
 }
+/** What the DataMine box says of a result, as plain text for the site that shows this page. */
+function tellShown({ count, box }) {
+  const [answer, note] = box.map(html => new DOMParser().parseFromString(html || '', 'text/html').body.textContent.trim());
+  tell({ type: 'shown', matches: count, answer, note });
+}
 function write(one, r) {
   const picker = results.length > 1 ? `<label>Result for <select class="b" id="which">${results.map((s, i) =>
     `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => seen(p).total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
-  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div><h2>${E(one.name)}</h2>${text}${fromNote()}</div>${picker}</div>`;
+  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div>${shownBy ? '' : `<h2>${E(one.name)}</h2>`}${text}${fromNote()}</div>${picker}</div>`;
   if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
+  if (r.error && r.code !== 'sign_in') tell({ type: 'failed', message: r.error });
   if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
   // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
   const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
+  tellShown(s);
   const linkRow = `<div class="wrap">${linkTools()}</div>`;
   $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>Built by Dikarya</span><span>MycoBLAST</span>
+${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>Built by Dikarya</span><span>MycoBLAST</span>
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
 ${box('tree', 'Tree', ...tree.box(one), 'first')}
-${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
+${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
 <section aria-label="Matches">${linkRow}${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 
@@ -1147,9 +1162,9 @@ EXAMPLES.forEach(x => {
 
 // What the home page or a sequence page handed over.
 let handed = null;
-try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
+if (!shownBy) try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
 let before = null;
-try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
+if (!shownBy) try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
 /** Starts with what was kept or saved, if there is any. */
 function begin(before) {
   if (handed || before) $('bases').value = handed || before.text;
@@ -1157,8 +1172,19 @@ function begin(before) {
   lookAtBox();
   if (handed || before) search(before);
 }
+if (shownBy) {
+  addEventListener('message', e => {
+    if (e.origin !== shownBy || e.source !== parent || e.data?.type !== 'search') return;
+    const { name, bases } = e.data;
+    if (typeof bases !== 'string') return;
+    $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
+    search();
+  });
+  if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';
+  tell({ type: 'ready' });
+}
 const wanted = location.pathname.match(/^\/search\/([^/]+)/)?.[1];
-if (!wanted || before?.link?.id === wanted) begin(before);
+if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || before?.link?.id === wanted) begin(before);
 else {
   say('Opening the saved search…');
   ask(`searches/${wanted}`).then(saved => {

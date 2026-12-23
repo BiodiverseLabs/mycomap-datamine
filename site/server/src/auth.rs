@@ -113,6 +113,11 @@ impl Access {
         }
     }
 
+    /// The site that vouches for people, which may also show the search results inside its own pages.
+    pub fn issuer(&self) -> &str {
+        self.bridge().map_or("https://mycomap.org", |b| &b.issuer)
+    }
+
     pub fn person(&self, cookies: &str, now: i64) -> Option<Person> {
         let session = self.bridge()?.unseal(cookie(cookies, SESSION_COOKIE)?, "session", now)?;
         Some(Person { id: session["sub"].as_str()?.to_owned(), name: session["name"].as_str().map(str::to_owned) })

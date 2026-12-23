@@ -45,6 +45,9 @@ pub struct Site {
 
 type Shared = Arc<Site>;
 
+/// The search results alone, for mycomap.org to show inside MycoBLAST. It opens without a sign-in, so that it can tell mycomap.org
+/// that one is needed. It holds no data: that comes from the API, which keeps asking for a sign-in.
+const EMBED: &str = "/embed/search";
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
@@ -93,9 +96,11 @@ impl Assets {
     }
 }
 
-/// Puts each page into the shared layout. A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result<HashMap<String, String>, Failure> {
+/// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
+/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
+fn read_pages(web: &Path, version: &str, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
+    let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
     for file in std::fs::read_dir(web.join("pages"))? {
         let path = file?.path();
@@ -104,7 +109,7 @@ fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result
         let of = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim();
         let css: String = of("css").split_whitespace().map(|f| format!("<link rel=\"stylesheet\" href=\"/assets/{f}\">\n")).collect();
         let js: String = of("js").split_whitespace().map(|f| format!("<script src=\"/assets/{f}\" defer></script>\n")).collect();
-        let html = layout.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
+        let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
             .replace("\"/assets/", &format!("\"/assets/{version}/"))
             .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
@@ -128,8 +133,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let Services { library, mycoblast, species, current, trees, keys, searches } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
-    let pages = read_pages(web, &assets.version, edition.name(), preview)?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "how-search-works", "signin", "missing"] {
+    let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
+    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -167,7 +172,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
         }))
@@ -202,7 +207,7 @@ fn cookies(headers: &HeaderMap) -> &str {
 
 /// What a person can open before signing in: the sign-in page and what it needs, and the health check.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/robots.txt", "/healthz"].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+    ["/signin", "/robots.txt", "/healthz", EMBED].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
 }
 
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
@@ -229,7 +234,8 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
     let headers = response.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
+    let policy = if path == EMBED { POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {}", site.access.issuer())).try_into().ok() } else { None };
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy.unwrap_or(HeaderValue::from_static(POLICY)));
     if open && path.starts_with("/api/") {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     }
