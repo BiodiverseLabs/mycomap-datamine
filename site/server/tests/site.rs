@@ -154,8 +154,9 @@ fn edition(name: &str) -> PathBuf {
         "sequences": {hex(&identify(&s.shared)): [5, 1, 0, 0]}}});
     std::fs::write(folder.join("pages/controls.json"), controls.to_string()).unwrap();
     std::fs::write(folder.join("downloads/datamine-studies.csv"), "title\n").unwrap();
-    let flanks = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sequences")).unwrap().map(|f| f.unwrap().path())
-        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
+    // The list that build.py names: the folder holds more than one, and they don't cut every sequence alike.
+    let list = build.split("\"sequences\", \"").nth(1).unwrap().split('"').next().unwrap();
+    let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
