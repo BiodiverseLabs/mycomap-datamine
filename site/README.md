@@ -8,7 +8,7 @@ data. It starts as a preview that needs a MycoMap account to open.
 | `edition/` | Python that makes an edition: a numbered folder with everything the site reads, never changed once made |
 | `server/` | One Rust program that serves the pages, the search and the API from an edition. The search itself is [`../search`](../search/README.md) |
 | `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build |
-| `deploy/` | The server: setup, deploys, editions, the weekly refresh, the daily request to Library, checks |
+| `deploy/` | The server: setup, deploys, editions, the weekly catalog and daily specimens, the daily request to Library, checks |
 
 ## Run it here
 
@@ -29,7 +29,12 @@ up a whole server in a container and uses it.
   questions with known answers) before the site switches to it, and the one before it stays for going back.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
-  sequences and vouchers change only when `build.py` is run again.
+  public sequences change only when `build.py` is run again.
+- **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
+  (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;
+  so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
+  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
+  ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
@@ -135,10 +140,11 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | See the editions, or go back to one | `edition.sh list`, `sudo /usr/local/lib/datamine/edition.sh use <name>` |
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
+| Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
 
-A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refresh fail with a
+A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
 
 ### When something fails
