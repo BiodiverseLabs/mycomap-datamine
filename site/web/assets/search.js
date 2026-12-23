@@ -25,7 +25,6 @@ let view = 'modern'; // or 'classic', which leaves nothing out
 const limitBox = $('limit');
 /** On /embed/search, the address of the site that shows this page inside its own, mycomap.org. See "inside another site" below. */
 const shownBy = document.body.dataset.shownBy || '';
-if (!shownBy) try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
@@ -203,7 +202,8 @@ $('map').addEventListener('click', e => {
 });
 
 /** Searches what is in the box. `before` is a search kept from earlier in this tab, to be shown as it was left. */
-async function search(before) {
+/** `before` is what a kept or saved search looked like. A new search opens in the modern view, unless `sameView` says it is the one on the page looked at anew. */
+async function search(before, sameView = false) {
   const list = read($('bases').value);
   const short = list.find(s => s.bases.length < SHORTEST);
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
@@ -211,7 +211,7 @@ async function search(before) {
   if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
   const mine = ++job, limit = Number(limitBox.value);
   results = list; searched = limit; submitted = $('bases').value; choose(0); link = from = null;
-  if (before) lookAgain(before);
+  if (before) lookAgain(before); else if (!sameView) view = 'modern';
   $('out').innerHTML = ''; draw();
   say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
@@ -246,7 +246,7 @@ function lookAgain(before) {
   merge = before.merge || merge;
   sorts = { ...FIRST_SORTS, ...before.sorts };
   hideErrors = !!before.hideErrors;
-  view = before.view || view;
+  view = before.view || 'modern';
   ({ link = null, from = null } = before);
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
@@ -1133,7 +1133,6 @@ $('out').addEventListener('click', e => {
   }
   if (look) {
     view = look; cut = null; page = PAGE; open = new Map();
-    if (!shownBy) try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
     redraw(`[data-view="${view}"]`);
   }
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
@@ -1196,7 +1195,7 @@ $('out').addEventListener('change', e => {
   }
 });
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
-limitBox.addEventListener('change', () => { limitUsed = true; if (results.length) search(); });
+limitBox.addEventListener('change', () => { limitUsed = true; if (results.length) search(null, true); });
 EXAMPLES.forEach(x => {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'lk', textContent: x.label });
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
@@ -1222,10 +1221,10 @@ if (shownBy) {
     if (e.origin !== shownBy || e.source !== parent || e.data?.type !== 'search') return;
     const { name, bases, view: wished } = e.data;
     if (typeof bases !== 'string') return;
-    if (['modern', 'classic'].includes(wished)) view = wished;
+    view = wished === 'classic' ? 'classic' : 'modern';
     $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
     job++; results = []; $('out').innerHTML = ''; // what the last sequence found must not be told as this one's
-    search();
+    search(null, true);
   });
   if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';
   tell({ type: 'ready', margins: false });
