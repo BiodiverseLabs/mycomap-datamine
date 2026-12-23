@@ -33,6 +33,10 @@ saved earlier for its examples and cannot start a new search.
 Between complete regions no match inside the limit is skipped, at any length. With an open end that is not guaranteed when the
 overlap holds nearly as many edits as whole 16-base blocks.
 
+A stored open end can stop short of the boundary or run a few bases past it, when the read holds too little of the gene for
+the flank list to recognize. About one in five open ends of specimen records do. Neither counts as a difference. Complete ends do count: for about
+0.1% of the boundaries in specimen records, the flank list cuts the same bases a few places from where it usually does.
+
 The storage design proposed 32-base blocks. They promise only 1 edit at 90 bases. 16-base blocks with step 3 have no such floor.
 
 ### Growing

@@ -208,6 +208,24 @@ fn an_open_end_costs_nothing_but_a_closed_one_does() {
 }
 
 #[test]
+fn a_stored_open_end_may_run_past_the_boundary() {
+    let mut r = Random(5);
+    let (whole, gene) = (r.bases(200), r.bases(12));
+    let mut changed = whole.clone();
+    changed[100] = if whole[100] == 1 { 2 } else { 1 };
+    let all = vec![([&gene, &whole[..]].concat(), LEFT_OPEN), ([&whole[..], &gene].concat(), RIGHT_OPEN), ([&gene, &whole[..], &gene].concat(), LEFT_OPEN | RIGHT_OPEN),
+        ([&gene, &changed[..]].concat(), LEFT_OPEN), ([&gene, &whole[..]].concat(), RIGHT_OPEN), ([&gene, &whole[..]].concat(), 0)];
+    let (bytes, numbers) = build(&all, true).unwrap();
+    let mut s = Segment::open(&bytes[..]).unwrap();
+    s.hint = |bytes, r| assert!(!r.is_empty() && r.end <= bytes.len());
+    let mut found: Vec<_> = search(&s, &whole, 0, 0.03).0.iter()
+        .map(|h| (numbers.iter().position(|&n| n as usize == h.id).unwrap(), h.alignment.edits, h.alignment.span(), h.alignment.t_start)).collect();
+    found.sort_unstable();
+    // Twelve bases past an end that is a real boundary are still twelve differences.
+    assert_eq!(found, [(0, 0, 200, 12), (1, 0, 200, 0), (2, 0, 200, 12), (3, 1, 200, 12)]);
+}
+
+#[test]
 fn cutting_finds_both_spacers_on_either_strand() {
     let mut r = Random(4);
     let (ssu, start, end, lsu) = (r.bases(16), r.bases(16), r.bases(16), r.bases(16));
