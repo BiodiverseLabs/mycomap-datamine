@@ -18,7 +18,7 @@ let merge = { on: true, at: MERGE_AT }; // the DataMine tab shows everything thi
 // What each classic table is sorted by: a column's title, and whether the most comes first.
 const FIRST_SORTS = { datamine: { by: 'Differences', down: false }, blast: { by: 'Adjusted, %', down: true } };
 let sorts = { ...FIRST_SORTS };
-let link = null; // the address that opens these results, while they are set the way it has them
+let link = null; // the saved search that these results are: its ID, and the settings it was saved with
 let from = null; // the saved search these results were opened from
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
@@ -50,7 +50,7 @@ const say = text => { $('state').textContent = text; };
 async function ask(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
   if (response.status === 401 && shownBy) { tell({ type: 'signed-out' }); throw Object.assign(new Error('Sign in to MycoMap to see DataMine’s results.'), { code: 'sign_in' }); }
-  if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname)}`); throw new Error('Sign in again to go on.'); }
+  if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname + location.search)}`); throw new Error('Sign in again to go on.'); }
   const answer = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(answer.error?.message || 'The search failed. Try again in a moment.'), { code: answer.error?.code });
   return answer;
@@ -198,7 +198,7 @@ $('bases').addEventListener('input', () => { clearTimeout(wait); wait = setTimeo
 $('map').addEventListener('click', e => {
   const pick = e.target.closest('[data-pick]');
   if (pick) highlight(mapped.regions[pick.dataset.pick]);
-  if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; lookAtBox(); $('bases').focus(); }
+  if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; link = from = null; followLink(); lookAtBox(); $('bases').focus(); }
 });
 
 /** Searches what is in the box. `before` is a search kept from earlier in this tab, to be shown as it was left. */
@@ -210,7 +210,8 @@ async function search(before, sameView = false) {
     : short ? `“${short.name}” has ${many(short.bases.length, 'base')}. The shortest search is ${SHORTEST}.` : '';
   if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
   const mine = ++job, limit = Number(limitBox.value);
-  results = list; searched = limit; submitted = $('bases').value; choose(0); link = from = null;
+  if ($('bases').value !== submitted) link = null;
+  results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; choose(0);
   if (before) lookAgain(before); else if (!sameView) view = 'modern';
   $('out').innerHTML = ''; draw();
   say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
@@ -226,6 +227,7 @@ async function search(before, sameView = false) {
     if (one.result.pieces) bringUpToDate(one);
     if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
+  if (!shownBy && !link && !list.every(s => s.result.error)) saveSearch(true);
 }
 
 // The search is kept in this browser tab only, so that opening a match and coming back, or reloading, loses nothing.
@@ -233,7 +235,7 @@ const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
   if (shownBy) return;
-  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, open: [...open], scroll: scrollY };
+  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, address: location.pathname + location.search, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -248,6 +250,7 @@ function lookAgain(before) {
   hideErrors = !!before.hideErrors;
   view = before.view || 'modern';
   ({ link = null, from = null } = before);
+  if (!link?.base) link = null;
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
   });
@@ -256,34 +259,62 @@ addEventListener('pagehide', keep);
 
 /** Shows one of the pasted sequences. */
 
-// ---------------------------------------------------------------- a link to these results
+// ---------------------------------------------------------------- the address of these results
 
-/** Everything that decides what the page shows, as a link keeps it. */
-const settings = () => ({ limit: searched, shown, tab, view, region, cut, merge, sorts, hideErrors });
-const stateNow = () => JSON.stringify([submitted, settings()]);
-const addressOf = id => `${location.origin}/search/${id}`;
-/** The address bar has the link only as long as the page shows what the link opens. */
-function followLink() {
-  if (link && link.state !== stateNow()) link = null;
-  const path = link ? `/search/${link.id}` : '/search';
-  if (!shownBy && location.pathname !== path) history.replaceState(null, '', path);
+// A finished search is saved under an ID, and its address is /search/<ID>. What the page is set to follows in the address, so changing it saves nothing.
+
+/** Everything that decides what the page shows, as short words for the address. */
+const inWords = s => ({ within: `${Math.round(s.limit * 1000) / 10}%`, sequence: s.shown + 1, tab: s.tab, view: s.view, region: s.region || 'auto', cut: s.cut ?? 'none', merge: s.merge.on ? s.merge.at : 'off',
+  sort: s.sorts.datamine.by + (s.sorts.datamine.down ? ', down' : ''), blastsort: s.sorts.blast.by + (s.sorts.blast.down ? ', down' : ''), errors: s.hideErrors ? 'hidden' : 'shown' });
+const PLAIN = { limit: .03, shown: 0, tab: 'datamine', view: 'modern', region: '', cut: null, merge: { on: true, at: MERGE_AT }, sorts: FIRST_SORTS, hideErrors: false };
+const settings = () => ({ limit: searched, shown, tab, view, region: region === usual ? '' : region, cut, merge, sorts, hideErrors });
+/** The address names only what differs from `link.base`, the settings the search was saved with. */
+function pathOf({ id, base }) {
+  const said = Object.entries(inWords(settings())).filter(([k, v]) => String(v) !== String(inWords(base)[k]));
+  return `/search/${id}${said.length ? `?${new URLSearchParams(said)}` : ''}`;
 }
-const linkTools = () => `<div class="share">${link ? `<label for="link">Link to these results</label><input id="link" readonly value="${E(addressOf(link.id))}"><button type="button" class="b" data-copy-link>Copy</button>`
-  : '<button type="button" class="b" data-share>Get a link to these results</button>'}<span class="soft" id="share-note">${link ? 'Anyone who signs in to DataMine can open it. It shows' : 'This saves'} your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}.</span></div>`;
+const addressOf = link => location.origin + pathOf(link);
+/** The other way round: the settings an address asks for, over those the search was saved with. `readSaved` checks them. */
+function fromWords(query, base) {
+  const w = { ...inWords(base), ...Object.fromEntries(new URLSearchParams(query)) }, sort = x => ({ by: x.replace(/, down$/, ''), down: x.endsWith(', down') });
+  return { limit: Math.round(parseFloat(w.within) * 10) / 1000, shown: w.sequence - 1, tab: w.tab, view: w.view, region: w.region === 'auto' ? '' : w.region, cut: w.cut === 'none' ? null : Number(w.cut),
+    merge: w.merge === 'off' ? { on: false } : { on: true, at: Number(w.merge) }, sorts: { datamine: sort(w.sort), blast: sort(w.blastsort) }, hideErrors: w.errors === 'hidden' };
+}
+function followLink() {
+  const path = link ? pathOf(link) : '/search';
+  if (!shownBy && location.pathname + location.search !== path) history.replaceState(null, '', path);
+}
+const yours = () => `your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}`;
+function linkTools() {
+  if (link) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${shownBy ? '' : 'This search is saved. '}Anyone who signs in to DataMine can open the link and see ${yours()}.${shownBy ? '' : ' If nobody uses it for 90 days, it is deleted.'}</span></div>`;
+  if (shownBy || results.some(s => !s.result)) return '';
+  return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
+}
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const fromNote = () => !from ? '' : `<p class="from">Opened from a link made on ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the link was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
+const fromNote = () => !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
 
-async function makeLink(button) {
-  const state = stateNow();
-  button.disabled = true;
+let unsaved = ''; // why the search on the page could not be saved
+/** Saves the search on the page, by itself when it has finished, or because someone asked for a link where that isn't done. */
+async function saveSearch(automatic) {
+  const mine = job;
+  unsaved = '';
   try {
-    const { id } = await ask('searches', { sequences: submitted, settings: settings() });
-    if (state !== stateNow()) { redraw(); return; } // it was changed meanwhile, so the link would open something else
-    link = { id, state };
-    redraw('[data-copy-link]');
-    $('link').select();
-    copy($('out').querySelector('[data-copy-link]'), addressOf(id), 'Copied');
-  } catch (e) { button.disabled = false; $('share-note').textContent = e.message; }
+    const { id } = await ask('searches', { sequences: submitted, settings: {}, automatic });
+    if (mine !== job) return;
+    link = { id, base: PLAIN };
+  } catch (e) { if (mine !== job) return; unsaved = e.message; }
+  redraw();
+}
+async function makeLink(button) {
+  button.disabled = true;
+  await saveSearch(!shownBy);
+  if (!shownBy) return;
+  if (link) { $('link').select(); copyLink($('out').querySelector('[data-copy-link]')); } else $('share-note').textContent = unsaved;
+}
+function copyLink(button) {
+  $('link').select();
+  copy(button, addressOf(link), 'Copied');
+  if (!shownBy) ask(`searches/${link.id}`).catch(() => {}); // opened once, a search is kept for good
 }
 
 /** A saved search as the page may use it. Someone else made it, so nothing in it is taken unless it is one of the page's own choices. */
@@ -577,7 +608,13 @@ function addedUp(group, p, checked = false) {
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
 const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE,
-  showing: on => { mapOpen = on; tell({ type: 'full', on }); if (!on) tellSize(true); } });
+  showing: on => {
+    mapOpen = on;
+    tell({ type: 'full', on });
+    if (!on) tellSize(true);
+    // The other site first makes this frame as large as its window. Opened before that, the map would make the browser scroll that site to it.
+    else if (shownBy) return new Promise(ready => { addEventListener('resize', ready, { once: true }); setTimeout(ready, 300); });
+  } });
 const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redraw() });
 /** For the classic view: what is merged and how it is counted, or that the samples could not be. */
 function mergedNote(group, p, sum) {
@@ -656,11 +693,13 @@ function join(pieces) {
   return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
 }
 
+let usual = ''; // the region a result opens with
 function piecesOf(r) {
   const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors}`;
   if (r.placed && alone.length > 1 && r.both?.how !== how) r.both = { how, piece: join(alone) };
   const pieces = r.placed && alone.length > 1 ? [r.both.piece, ...alone] : alone;
-  const p = pieces.find(x => x.region === region) || (r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a));
+  const first = r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a), p = pieces.find(x => x.region === region) || first;
+  usual = first.region;
   region = p.region;
   const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
   return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
@@ -1011,12 +1050,12 @@ function draw() {
   const one = results[shown], r = one?.result;
   if (!one) return;
   rows = new Map();
-  followLink();
   const down = $('out').querySelector('.all')?.scrollTop || 0;
   tree.before($('out'));
   tree.start(one, tab === 'tree');
   framed = null;
   write(one, r);
+  followLink();
   theirs.show(...(framed || []));
   tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
@@ -1043,15 +1082,14 @@ function write(one, r) {
   const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
   tellShown(s);
-  const linkRow = shownBy ? '' : `<div class="wrap">${linkTools()}</div>`;
-  $('out').innerHTML = `${top(shownBy ? '' : `<p>${s.text}</p>`)}
+  $('out').innerHTML = `${top(shownBy ? '' : `<p>${s.text}</p>`)}${shownBy ? '' : linkTools()}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Adjusted identity</span><span>Built by Dikarya</span><span>MycoBLAST</span>
-${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
+${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>DataMine</span><span>Built by Dikarya</span><span>MycoBLAST</span>
+${box('datamine', 'All fungal sequences', F(s.count), s.box[0], s.box[1], 'first')}
 ${box('tree', 'Tree', ...tree.box(one), 'first')}
 ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key], key), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
-<section aria-label="Matches">${linkRow}${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+<section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
@@ -1137,7 +1175,7 @@ $('out').addEventListener('click', e => {
   }
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
   if ('share' in b.dataset) makeLink(b);
-  if ('copyLink' in b.dataset) { $('link').select(); copy(b, addressOf(link.id), 'Copied'); }
+  if ('copyLink' in b.dataset) copyLink(b);
   if (b.dataset.sort) { sortBy(b.dataset.whichTable, b.dataset.sort); redraw(`[data-sort="${b.dataset.sort}"]`); }
   if (b.dataset.turn) { const which = b.dataset.turn; sortBy(which, sorts[which].by); redraw(`[data-turn="${which}"]`); }
   if ('errors' in b.dataset) { hideErrors = !hideErrors; page = PAGE; redraw('[data-errors]'); }
@@ -1159,19 +1197,24 @@ $('out').addEventListener('click', e => {
 // What a mushroom or a column stands for, beside it while the mouse or the keyboard is on it. Outside the table, which would cut it off.
 const tip = Object.assign(document.createElement('div'), { className: 'tip', hidden: true });
 document.body.append(tip);
-const hideTip = () => { tip.hidden = true; };
+let inSight = null;
+const hideTip = () => { tip.hidden = true; inSight?.disconnect(); };
 for (const kind of ['mouseover', 'focusin']) $('out').addEventListener(kind, e => {
   const on = e.target.closest('[data-tip]');
-  tip.hidden = !on;
-  if (!on) return;
+  if (!on) return hideTip();
+  tip.hidden = false;
   tip.textContent = on.dataset.tip;
   placeTip(on, innerHeight);
   if (!shownBy) return;
-  // Inside another site this page is as high as all it holds. Only an observer knows which part of it is in the reader's window.
-  new IntersectionObserver(([seen], observer) => {
+  // Inside another site this page is as high as all it holds. Only an observer knows what of it is in the reader's window, and just after
+  // a scroll its first answer can be out of date. So it watches the explanation itself until that is hidden or has moved above.
+  inSight?.disconnect();
+  inSight = new IntersectionObserver(([seen], observer) => {
+    if (seen.intersectionRatio > .99) return;
     observer.disconnect();
-    if (!tip.hidden && tip.textContent === on.dataset.tip && seen.isIntersecting) placeTip(on, seen.intersectionRect.bottom);
-  }).observe(document.body);
+    if (!tip.hidden) placeTip(on, 0);
+  }, { threshold: .99 });
+  inSight.observe(tip);
 });
 /** Under what it explains, or above it when that would end below `bottom`. */
 function placeTip(on, bottom) {
@@ -1230,13 +1273,13 @@ if (shownBy) {
   tell({ type: 'ready', margins: false });
 }
 const wanted = location.pathname.match(/^\/search\/([^/]+)/)?.[1];
-if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || before?.link?.id === wanted) begin(before);
+if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || (before?.link?.base && before.address === location.pathname + location.search)) begin(before);
 else {
   say('Opening the saved search…');
   ask(`searches/${wanted}`).then(saved => {
-    before = readSaved(saved);
-    begin(before);
-    if (results.length) { link = { id: saved.id, state: stateNow() }; draw(); }
+    const base = readSaved(saved);
+    base.link = { id: saved.id, base: { ...PLAIN, ...Object.fromEntries(Object.keys(PLAIN).map(k => [k, base[k]])), limit: Number(base.limit) } };
+    begin(Object.assign(readSaved({ ...saved, settings: fromWords(location.search, base.link.base) }), { link: base.link }));
   }).catch(e => { say(e.message); lookAtBox(); });
 }
 }

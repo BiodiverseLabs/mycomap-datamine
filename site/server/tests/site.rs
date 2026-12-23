@@ -823,12 +823,30 @@ async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_
         ("too many", json!({"sequences": ">a\nACGT\n".repeat(101), "settings": {}}))] {
         assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &wrong.to_string()).await.0, 400, "{why}");
     }
-    for i in 0..199 {
-        Searches::open(&file).unwrap().save(Some("2"), json!({"sequences": "ACGT", "settings": {"i": i}}).to_string().as_bytes(), "e", now()).map_err(|e| e.2).unwrap();
+    let many = Searches::open(&file).unwrap();
+    for i in 0..999 {
+        many.save(Some("2"), json!({"sequences": "ACGT", "settings": {"i": i}}).to_string().as_bytes(), "e", now()).map_err(|e| e.2).unwrap();
     }
     let one = |i: i32| json!({"sequences": "ACGTA", "settings": {"i": i}}).to_string();
-    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 200th of the day");
+    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 1,000th of the day");
     assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(2)).await.0, 429);
+}
+
+#[test]
+fn a_search_saved_by_itself_goes_after_90_days_unless_its_link_was_used() {
+    let file = std::env::temp_dir().join(format!("datamine-test-{}-unused.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (kept, day) = (Searches::open(&file).unwrap(), 24 * 60 * 60);
+    let save = |text: &str, automatic: bool, on: i64| kept.save(Some("1"), json!({"sequences": text, "settings": {}, "automatic": automatic}).to_string().as_bytes(), "e", on * day).map_err(|e| e.2).unwrap()["id"].as_str().unwrap().to_owned();
+    let [unused, opened, again, asked, both] = [save("A", true, 0), save("C", true, 0), save("G", true, 0), save("T", false, 0), save("AC", true, 0)];
+    assert!(kept.find(&opened, "e").is_ok());
+    assert_eq!(save("G", true, 60), again, "the same search keeps its address");
+    assert_eq!(save("AC", false, 1), both, "a link was asked for after all");
+    save("later", true, 91);
+    let there = |id: &str| kept.find(id, "e").is_ok();
+    assert!(!there(&unused), "nobody used its link");
+    assert!(there(&opened) && there(&asked) && there(&both), "a link that was used or asked for stays");
+    assert!(there(&again), "it was made again 31 days ago");
 }
 
 #[tokio::test]
