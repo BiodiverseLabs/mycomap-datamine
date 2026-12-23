@@ -1,4 +1,5 @@
 # Every Monday: find new, changed and withdrawn runs, rebuild the catalog, publish it as a dated release.
+# North America and the rest of the world are separate jobs with separate releases, so one can fail without the other.
 name: Weekly catalog
 on:
   schedule:
@@ -14,9 +15,22 @@ permissions:
   actions: write   # keep the schedule switched on
 jobs:
   update:
+    strategy:
+      fail-fast: false
+      max-parallel: 1  # one after the other, to be polite to ENA
+      matrix:
+        include:
+          - {name: Catalog, tag: catalog, copy: catalog-ena-copy, scope: north-america, seed: seed}
+          - {name: World catalog, tag: world, copy: world-ena-copy, scope: world, seed: seed/world}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     env:
+      NAME: ${{ matrix.name }}
+      TAG: ${{ matrix.tag }}
+      COPY: ${{ matrix.copy }}
+      SCOPE: ${{ matrix.scope }}
+      SEED: ${{ matrix.seed }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       MAX_OPEN: ${{ inputs.max_open || '5000' }}
@@ -37,27 +51,29 @@ jobs:
       - name: Get the last catalog
         run: |
           mkdir state
-          last=$(gh release list --exclude-drafts --limit 200 --json tagName --jq '[.[].tagName | select(test("^catalog-[0-9]{4}-"))] | sort | last // ""')
+          last=$(gh release list --exclude-drafts --limit 200 --json tagName --jq '[.[].tagName | select(test("^'"$TAG"'-[0-9]{4}-"))] | sort | last // ""')
           if [ -n "$last" ]; then
             gh release download "$last" --dir state
           else
-            cp seed/*.csv seed/*.parquet state/   # the first update starts from the runs opened and papers found before it
+            find "$SEED/" -maxdepth 1 -type f ! -name README.md -exec cp -t state/ {} +   # the first update starts from the runs opened and papers found before it
           fi
+          for f in state/*.gz; do [ ! -e "$f" ] || gunzip -f "$f"; done
           mkdir -p state/papers
           rm -f state/DATA_LICENSE.md
           rm -f state/papers_update.json
           for t in papers study_papers recovered_values study_status; do
             for e in parquet csv; do [ ! -e "state/$t.$e" ] || mv "state/$t.$e" state/papers/; done
           done
-          if gh release download catalog-ena-copy --pattern ena.tar --output - | tar x -C state; then
+          if gh release download $COPY --pattern ena.tar --output - | tar x -C state; then
             echo "Found ENA's records from $(cat state/raw/ena/date.txt)"
           else
             rm -rf state/raw state/terms-raw   # everything is downloaded again
           fi
       - name: Update
-        run: python3 catalog/update.py --state state --work work --max-open "$MAX_OPEN" --fastq-dump "$FASTQ_DUMP"
+        run: python3 catalog/update.py --state state --work work --max-open "$MAX_OPEN" --fastq-dump "$FASTQ_DUMP" --name "$NAME" --build-args="--scope $SCOPE"
       - name: Look for papers
         id: papers
+        if: matrix.scope == 'north-america'
         continue-on-error: true  # a missing paper search should not hold back the catalog; the old links are kept
         run: |
           cp -r state/papers papers-new
@@ -71,6 +87,7 @@ jobs:
           PY
       - name: Put habitat, host and location into consistent terms
         id: terms
+        if: matrix.scope == 'north-america'
         continue-on-error: true
         run: |
           # fetch.py asks only for new samples, so once a month ask for all of them, to pick up corrected records
@@ -80,19 +97,20 @@ jobs:
           cp work-terms/{sample_terms.parquet,run_roles.parquet,vocabulary.csv} state/
       - name: Publish
         run: |
-          [ "${{ steps.papers.outcome }}" = success ] || printf '\n## Papers\n\nThe paper search failed this week, so the paper links are those of the last update.\n' >> state/changes.md
-          [ "${{ steps.terms.outcome }}" = success ] || printf '\n## Sample terms\n\nThis step failed this week, so new samples have no cleaned habitat or host yet.\n' >> state/changes.md
+          [ "${{ steps.papers.outcome }}" != failure ] || printf '\n## Papers\n\nThe paper search failed this week, so the paper links are those of the last update.\n' >> state/changes.md
+          [ "${{ steps.terms.outcome }}" != failure ] || printf '\n## Sample terms\n\nThis step failed this week, so new samples have no cleaned habitat or host yet.\n' >> state/changes.md
           printf '\n## License\n\nData: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit MycoMap DataMine and the original studies; see DATA_LICENSE.md.\n' >> state/changes.md
           cat state/changes.md >> "$GITHUB_STEP_SUMMARY"
+          shopt -s nullglob  # the world has no paper tables yet
           today=$(python3 -c 'import json; print(json.load(open("state/update.json"))["date"])')
           mkdir -p state/terms-raw
           tar cf ena.tar -C state raw terms-raw
-          gh release view catalog-ena-copy > /dev/null 2>&1 ||
-            gh release create catalog-ena-copy --prerelease --title "Copy of ENA's records" --notes "Used by the weekly update. Not the catalog: see the newest catalog release."
-          gh release upload catalog-ena-copy ena.tar --clobber
-          gh release delete "catalog-$today" --yes --cleanup-tag 2> /dev/null || true
-          gh release create "catalog-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* DATA_LICENSE.md \
-            --title "Catalog, $today" --notes-file state/changes.md --latest
+          gh release view $COPY > /dev/null 2>&1 ||
+            gh release create $COPY --prerelease --title "Copy of ENA's records" --notes "Used by the weekly update. Not the catalog: see the newest catalog release."
+          gh release upload $COPY ena.tar --clobber
+          gh release delete "$TAG-$today" --yes --cleanup-tag 2> /dev/null || true
+          gh release create "$TAG-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* DATA_LICENSE.md \
+            --title "$NAME, $today" --notes-file state/changes.md --latest="$([ "$TAG" = catalog ] && echo true || echo false)"
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity
         run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-catalog.yml/enable"
