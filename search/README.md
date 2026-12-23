@@ -18,6 +18,19 @@ saved earlier for its examples and cannot start a new search.
 - An end that stops before the ITS boundary is open: only the shared stretch is compared, and it must be 50 bases or more.
 - Names are the vouchers' own labels, not identifications.
 
+### Adjusted identity
+
+The website ranks, cuts off and merges by MycoBLAST's adjusted identity (`src/adjusted.rs`), not by the plain count above. A longer or shorter run of one
+base or of a repeated pair costs nothing, and a gap is one difference. It follows the Python package
+[adjusted-identity](https://github.com/joshuaowalker/adjusted-identity) by Josh Walker, and `tests/test_adjusted.py` compares 20,000 pairs with it. Of 388
+saved MycoBLAST matches, 368 come out with the same percentage. The others are all below 97.5%, where BLAST placed the gaps elsewhere.
+
+A substitution between two runs, such as AAAGG against AAGGG, costs nothing either. So some real differences between close species are not counted:
+*Trametes versicolor* MM936804 and *T. ochracea* MM124253 differ at 4 bases of ITS2, and at 2 by adjusted identity.
+
+Because such a match can be far away by plain count, `search_adjusted` looks at least 10% away. No distance is certain. For three sequences, looking to 20%
+instead found 3 more matches within 3% adjusted, of about 9,600. For 160 others, looking to 10% instead of 7% added about 1 in 150.
+
 ## How it works
 
 1. `src/cut.rs` cuts the query with the flank list that cuts the reads (`sequences/boundaries.py`). `tests/test_cut.py`
