@@ -132,3 +132,43 @@ def test_title_naming_soil_and_aquatic_gives_no_material():
     con.execute("create table studies as select * from (values ('A', 'Microbial biodiversity in soil and aquatic ecosystems.', 'Soil health'), ('B', 'Fungi in prairie soil', null)) t(study, title, abstract)")
     terms = study_terms(con)
     assert ("A", "material") not in terms and terms["B", "material"][0] == "soil"
+
+
+@pytest.mark.parametrize("text, term", [
+    ("soil12", "soil"), ("15soil", "soil"), ("Luvisol", "soil"), ("macroaggregate with NPK3", "soil"), ("mushroom casing soil", "soil"), ("medium-temperature Daqu", "food, drink or feed"),
+    ("fermented grains", "food, drink or feed"), ("pit mud", "food, drink or feed"), ("PM2.5", "air"), ("the rhiosphere sample #2", "rhizosphere soil"), ("root soil", "rhizosphere soil"),
+    ("no rhizosphere", "soil"), ("maize residues", "litter"), ("human pharyngeal swab", "airway"), ("apple fruit skin washeate", "fruit"), ("Ultramafic rain forest", None), ("archeological silk", None),
+])
+def test_material_worldwide(text, term):
+    assert material(tidy(text))[0] == term
+
+
+@pytest.mark.parametrize("text, term", [
+    ("alpine meadow soil", "grassland"), ("arctic desert", "tundra or alpine"), ("karst soil", None), ("tea garden", "farmland"), ("Wuhan city", None), ("city", "urban or garden"), ("cerrado", "woodland or savanna"),
+    ("beech age class mature timber", "forest"), ("saltmarsh", "wetland"), ("vegetables harbour plant species-specific seed microbes", None), ("mixed forest, river valley", "forest"), ("dryland", None),
+])
+def test_habitat_worldwide(text, term):
+    assert habitat(tidy(text))[0] == term
+
+
+def test_worldwide_hosts_and_controls():
+    assert candidates("Chrysanthemum x morifolium") == ["Chrysanthemum x morifolium", "Chrysanthemum"]
+    assert candidates("15not applicable") == [] and candidates("not apllicable") == [] and candidates("Wheat") == ["Triticum aestivum"]
+    assert role(tidy("nuclease free water")) == "negative" and role(tidy("control negative")) == "negative"
+
+
+@pytest.mark.parametrize("text, found", [
+    ("pool 1 with 95 samples and one negative control", None), ("Rice rhizosphere soil (Blank control)", None), ("PD mock endo", None), ("Forest organic soil （Blank control）", None),
+    ("Negative Control (Leaf discs with physiological saline 0.9% NaCl)", None), ("Fermentation 2, bottom sample, 0 h, Negative control", None), ("Positive Control Day 9 replicate 1", None), ("Field experimental control replicate7", None),
+    ("Soil DNA extraction negative control", "negative"), ("negative field control", "negative"), ("field sampling control", "negative"), ("1001731_field_control_ITS", "negative"), ("metabarcode of soil fungi: negative control", "negative"), ("soil negative control", "negative"), ("field blank", "negative"), ("Negative control", "negative"), ("extraction blank soil kit", "negative"),
+])
+def test_treatment_controls_are_samples(text, found):
+    assert role(tidy(text)) == found
+
+
+def test_coasts_and_codes_are_not_places_or_food():
+    for text in ("Texas gulf coast", "Broccoli fields along California's Central Coast", "salt marshes on the east coast of the United States"):
+        assert habitat(tidy(text))[0] != "marine or coastal"
+    assert habitat(tidy("rocky coast"))[0] == "marine or coastal"
+    assert material(tidy("FecesDNA.S1.Diet1.1"))[0] is None
+    assert material(tidy("Farm location MarC1.1"))[0] is None

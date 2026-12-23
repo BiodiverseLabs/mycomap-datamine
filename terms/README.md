@@ -9,7 +9,7 @@ and a checked location, so that forest soil can be told from gut samples. The su
 ```bash
 cd terms
 pip install -r requirements.txt
-python fetch.py --runs runs.parquet --raw raw                 # about 5 minutes the first time; asks only for new samples after that
+python fetch.py --runs runs.parquet --raw raw                 # about 5 minutes the first time for North America, longer for the world; asks only for new samples after that
 python clean.py --catalog catalog_dir --raw raw --out out \
     --recovered recovered_values.parquet --globalfungi GlobalFungi_6_sample_metadata.txt.gz --links samples.csv.gz   # last three optional
 python check.py out/sample_terms.parquet                      # compares with GlobalFungi
@@ -26,7 +26,7 @@ To change a term or a rule, edit `vocab.py`, change `TERMS_VERSION` in `clean.py
 | `sample_terms.parquet` | sample: the BioSample, or the run where a run has none |
 | `run_roles.parquet` | run whose own name or title marks it as a negative control or mock community. Runs not listed are not marked |
 | `vocabulary.csv` | term, with what it covers and the nearest ontology term |
-| `summary.json` | counts for samples with a ready run in USA, Canada or Mexico |
+| `summary.json` | counts for samples with a ready run in USA, Canada or Mexico, or for all samples with a ready run when the catalog is the rest of the world; `by_region` splits them |
 
 Columns of `sample_terms`:
 
@@ -61,6 +61,8 @@ Columns of `sample_terms`:
 
 - Errors by submitters stay. If a leaf sample is recorded as soil, it is soil here, though the note often shows the conflict.
 - "Control" alone usually means an untreated plot, so it does not mark a control sample. Some real controls are missed.
+- Agreement with GlobalFungi, where the term came from the sample's own record: 93% for North America, 96% (material) and 95% (habitat) for the rest of the world. Part of the difference is definition: we call Antarctic soil tundra or alpine, not desert.
+- Habitat is known for fewer of Asia's samples than of other regions', since many records there name only the soil or the crop.
 - `setting` is empty unless the sample's own fields, or the study title for greenhouses, say so. Potted plants described only in a paper look like any other.
 
 ## Sources to credit
