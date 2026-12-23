@@ -176,6 +176,17 @@ def test_every_voucher_record_links_to_its_own_page(record, page):
     assert found == (page,)
 
 
+@pytest.mark.parametrize("record, spot", [
+    ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": False}, {"map": list(xy(-86.4, 39.3))}),
+    ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": True}, {"map": list(xy(-86.4, 39.3)), "approximate": True}),
+    ({"country": "US", "approximate": True}, {}),  # its source hides the place altogether
+    ({"country": "ES", "latitude": 40.4, "longitude": -3.7, "approximate": False}, {}),
+    ({"country": "US", "latitude": -72.8, "longitude": -72.8, "approximate": False}, {})])  # a mistyped latitude
+def test_a_specimen_is_mapped_only_in_north_america_and_its_coordinates_are_not_published(record, spot):
+    country = record["country"]
+    assert build.on_map({"id": "MM1", **record}) == {"id": "MM1", "country": country, **spot}
+
+
 @pytest.mark.parametrize("archive, shown", [("UNIVERSITY OF KANSAS", "University of Kansas"), ("USDA ARS, MADISON", "USDA ARS, Madison"), ("JGI", "Joint Genome Institute (JGI)"), ("SUB123", None), ("USDA-ARS CENTER", "USDA-ARS Center"), ("UNIVERSITÉ DE MONTRÉAL", "Université de Montréal"),
                                             ("ST. JOHN'S-NORTH", "St. John's-North"), ("Purdue University", "Purdue University"), (None, None)])
 def test_an_institution_in_capitals_is_written_normally(archive, shown):
