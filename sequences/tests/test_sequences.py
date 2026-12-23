@@ -11,7 +11,7 @@ import boundaries  # noqa: E402
 import derive  # noqa: E402
 import learn_flanks  # noqa: E402
 import write_run  # noqa: E402
-from common import read_id, reverse_complement, sequence_id, sequence_key  # noqa: E402
+from common import insert_sorted, read_id, reverse_complement, sequence_id, sequence_key  # noqa: E402
 
 random.seed(7)
 rand = lambda n: "".join(random.choice("ACGT") for _ in range(n))
@@ -204,3 +204,41 @@ def test_extending_the_list_keeps_old_rows_and_drops_stray_flanks(tmp_path):
     learn_flanks.write_extended(old, "2026-12-23", new, tmp_path / "new.tsv")
     got = boundaries.load(tmp_path / "new.tsv")
     assert got.known == boundaries.load(old).known and got.added == ADDED
+
+
+def test_files_do_not_depend_on_parts_or_processes(tmp_path):
+    flanks = tmp_path / "t.tsv"
+    flanks.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items()))
+    versions = [FULL] + [FULL[:i] + "A" + FULL[i + 1:] for i in range(60, 500, 40)] + [rand(90), ""]
+
+    def reads(name, cut):
+        with open(tmp_path / name, "w") as f:
+            for i in range(300):
+                s = cut(random.choice(versions))
+                s = reverse_complement(s) if i % 3 == 0 else s
+                f.write(f"@r.{i} M1:7:FC:{i % 2}:1:1:1\n{s}\n+\n{''.join(chr(33 + random.randrange(2, 41)) for _ in s)}\n")
+        return str(tmp_path / name)
+
+    files = {"joined": reads("m", lambda s: s), "r1": reads("f", lambda s: s[:250]), "r2": reads("r", lambda s: s[-250:])}
+    got = []
+    for name, jobs, size, part in (("whole", 1, 10**9, 10**6), ("parts", 2, 20_000, 7)):
+        d = tmp_path / name
+        write_run.write_run("P", d, **files, jobs=jobs, part_bytes=size)
+        derive.derive("P", d, flanks, jobs=jobs, part=part)
+        assert not [x for x in d.iterdir() if x.name.startswith(".")]
+        got.append([duckdb.sql(f"select * {'exclude (finished_at)' if x == 'run_report' else ''} from '{d}/P.{x}.parquet'").fetchall()
+                    for x in ("reads", "read_quality", "pairs", "run_report", "placements", "observations")]
+                   + [(d / "P.todo.fa").read_text()])
+    assert got[0] == got[1] and all(got[0][:6])
+
+
+def test_sorting_in_slices_gives_the_same_order():
+    con = duckdb.connect()
+    con.execute("create type read_kind as enum ('joined', 'single', 'r1', 'r2')")
+    con.execute("create table loose (kind read_kind, copies int, sequence varchar)")
+    rows = [(random.choice(write_run.KINDS), random.choice((1, 1, 1, 2, 2, 3, 40)), rand(8)) for _ in range(500)]
+    con.executemany("insert into loose values (?, ?, ?)", rows + rows[:20])
+    for size in (1, 7, 60, 10**6, None):
+        con.execute("create or replace table tidy as from loose where false")
+        insert_sorted(con, "tidy", "loose", "kind", rows=size)
+        assert con.execute("from tidy").fetchall() == sorted(rows + rows[:20], key=lambda r: (write_run.KINDS.index(r[0]), -r[1], r[2]))
