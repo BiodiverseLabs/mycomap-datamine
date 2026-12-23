@@ -56,13 +56,33 @@ Median, and 95th percentile in brackets, with files in memory. The altered copie
 sequence, so real data should be easier. Time grows with the number of near neighbours, so 5% searches in crowded groups strain first.
 With open ends, a search takes about twice as long at 3%, and up to half a second at 5%.
 
+### At the size of North America (2026-12-23)
+
+Measured with `load`, on real sequences: every different ITS sequence, one-time ones included, in 18,985 North American runs. That
+is 68.5 million ITS2 (6.8 GB) and 132 million ITS1 (12.8 GB), in segments of 17 to 22 million. Queries are 871 ITS2 and 887 ITS1 from
+MycoMap specimens. AWS c7g.4xlarge held to four cores, each search using four threads and lining up the 200 closest matches.
+
+| Files | Search within 3% | Median | 95% | 99% | Searches a second |
+|---|---|---|---|---|---|
+| All in memory | ITS2, one at a time | 0.9 ms | 7 ms | 67 ms | 341 |
+| All in memory | ITS1, one at a time | 1.5 ms | 10 ms | 143 ms | 184 |
+| All in memory | ITS1, 16 at a time | 57 ms | 160 ms | 1.4 s | 178 |
+| Half in memory | ITS2, one at a time | 14 ms | 81 ms | 0.4 s | 29 |
+| Half in memory | ITS1, 4 at a time | 64 ms | 342 ms | 1.6 s | 20 |
+
+- The disk was an AWS network disk (gp3, 16,000 reads a second, 0.55 ms each). With a local disk, not tested, it should be faster.
+- Read from disk with the system's defaults and the earlier code, the same ITS2 search took 116 ms (median, 4 GB of memory, one thread).
+  Asking for all the pages of a step at once made it 14 ms.
+- Common species set the slow end. A sequence drawn from those found in two or more samples has 2,600 matches within 3% (median) among
+  the 68.5 million, and 49,000 at the 95th percentile. Those take 6 and 118 ms in memory.
+- Of the sequences, 6.9 million ITS2 and 8.8 million ITS1 were in two or more samples. From an eighth of the studies to all of them, that
+  number grew in step with the number of studies, or a little faster lately.
+
 ### Projected, not measured
 
-- 5 billion replicated sequences (5% of 100 billion): about 600 GB with the index. That fits one machine with a 937 GB local
-  disk, $0.343 an hour or about $250 a month (AWS i4i.xlarge, us-east-1, looked up 2026-12-22). If time grows in step with the data, a typical
-  3% search takes under a second and a crowded one several seconds, so more cores or machines would be wanted.
-- 95 billion one-time sequences: about 5 TB. A 3% ITS2 search has to check only those of similar length, about 6%: some 400
-  core-seconds and 300 GB read. That is minutes in the background and cents a search, less if several are run together.
+- All of North America has about 16 times as many runs. If growth stays in step, that is about 260 million sequences found in two or more
+  samples, 27 GB with the index. If it speeds up, up to three times that. North America and the rest of the world together: about 1 billion, 105 GB.
+- One-time sequences of North America: about 3 billion.
 
 ## Run it
 
@@ -77,6 +97,7 @@ python prepare_page.py VOUCHERS_DIR OUT STUDIES_OUT ../sequences/flanks-2026-12-
 python -m http.server -d PAGE                                   # then open http://localhost:8000
 target/release/its-search find OUT/ITS2.seg 3 < pieces.tsv
 target/release/measure check OUT/ITS2.seg 3 100
+target/release/load QUERIES 3 4 4 batch SEGMENT...               # many searches at once, over files larger than memory
 cargo test --release && python -m pytest tests
 ```
 
@@ -87,6 +108,9 @@ results for the examples. None of these, nor the page's data files, belong in th
 
 ## Not done yet
 
+- The site opens one segment for each region and collection, which holds up to 67 million sequences. More needs several.
+- The site still lines up every match of a search and lists 1,000. `search_closest` avoids that, but the site must first count
+  sequences held by both collections once.
 - Sequences from public studies beyond the pilot. Those seen in one sample are left out, and none has been checked for chimeras
   or contamination.
 - Running MycoBLAST from its tabs, which needs the finished site and a signed-in visitor.
