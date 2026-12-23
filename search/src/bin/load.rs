@@ -1,9 +1,9 @@
 //! Measures searches over many segments at once, with files that may not fit in memory. See HELP.
 
 use its_search::search::search;
-use its_search::segment::Segment;
+use its_search::segment::{self, Segment};
 use its_search::dna;
-use memmap2::{Advice, Mmap};
+use memmap2::Mmap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -39,13 +39,12 @@ fn main() -> Result<(), Failure> {
     let (users, threads): (usize, usize) = (args[2].parse()?, args[3].parse()?);
     let mode = args[4].as_str();
     let segments: Vec<Segment<Mmap>> = args[5..].iter().map(|path| {
-        let map = unsafe { Mmap::map(&std::fs::File::open(path)?)? };
-        if mode != "plain" {
-            map.advise(Advice::Random)?;
+        let mut segment = segment::open_file(path.as_ref())?;
+        if mode != "batch" {
+            segment.hint = |_, _| {};
         }
-        let mut segment = Segment::open(map)?;
-        if mode == "batch" {
-            segment.hint = |map, r| { let _ = map.advise_range(Advice::WillNeed, r.start, r.len()); };
+        if mode == "plain" {
+            segment = Segment::open(unsafe { Mmap::map(&std::fs::File::open(path)?)? })?;
         }
         Ok::<_, Failure>(segment)
     }).collect::<Result<_, _>>()?;

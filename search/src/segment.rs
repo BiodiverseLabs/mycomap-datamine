@@ -280,6 +280,23 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
     }
 }
 
+/// Opens a file that may be larger than memory. It must not change while it is open.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_file(path: &std::path::Path) -> Result<Segment<memmap2::Mmap>, String> {
+    use memmap2::{Advice, Mmap};
+    let named = |e: io::Error| format!("{}: {e}", path.display());
+    let map = unsafe { Mmap::map(&std::fs::File::open(path).map_err(named)?) }.map_err(named)?;
+    #[cfg(unix)]
+    map.advise(Advice::Random).map_err(named)?; // reading ahead would load 128 KB for each 4 KB used
+    let mut segment = Segment::open(map).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        // Only advice: if the system refuses, the pages load one by one as they are read.
+        segment.hint = |map, r| { let _ = map.advise_range(Advice::WillNeed, r.start, r.len()); };
+    }
+    Ok(segment)
+}
+
 /// Writes a file so that a half-written one never carries the final name.
 pub fn save(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     let part = path.with_extension("part");

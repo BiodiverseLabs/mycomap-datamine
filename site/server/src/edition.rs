@@ -3,7 +3,7 @@
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
 use its_search::search::{search, Hit, OVERRUNS};
-use its_search::{dna, segment::Segment};
+use its_search::{dna, segment, segment::Segment};
 use memmap2::Mmap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -67,12 +67,6 @@ impl From<rusqlite::Error> for Refusal {
         // The database is read-only and was checked before it was switched on, so this is a damaged disk or a bug.
         panic!("the edition's database failed: {e}")
     }
-}
-
-fn map_file(path: PathBuf) -> Result<Mmap, Failure> {
-    let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    // An edition's files are replaced as a whole, never changed in place.
-    Ok(unsafe { Mmap::map(&file)? })
 }
 
 fn read_json(path: PathBuf) -> Result<Value, Failure> {
@@ -157,7 +151,7 @@ impl Edition {
         if manifest["format"] != 1 {
             return Err(format!("this program reads edition format 1, not {}", manifest["format"]).into());
         }
-        let segment = |region: &str, collection: &str| -> Result<_, Failure> { Ok(Segment::open(map_file(folder.join(format!("{collection}.{region}.seg")))?)?) };
+        let segment = |region: &str, collection: &str| -> Result<_, Failure> { Ok(segment::open_file(&folder.join(format!("{collection}.{region}.seg")))?) };
         let segments = [
             [segment("ITS1", "vouchers")?, segment("ITS1", "samples")?],
             [segment("ITS2", "vouchers")?, segment("ITS2", "samples")?],
