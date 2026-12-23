@@ -22,7 +22,7 @@ pub const MOST_SEQUENCES: usize = 100;
 /// Largest share of differing bases a search takes.
 pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
-const MOST_LISTED: usize = 1000;
+pub const MOST_LISTED: usize = 1000;
 /// Most kinds of material named for one match, the most common first.
 const MOST_MATERIALS: usize = 3;
 /// Most samples a sequence's own answer describes. The rest are asked for.
@@ -479,6 +479,25 @@ impl Edition {
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,
             "checked": {"samples": self.checked[region].0, "studies": self.checked[region].1}, "within": within, "matches": matches}))
+    }
+
+    /// The samples that hold any of some sequences of a region, each counted once however many of them it holds.
+    pub fn together(&self, region: usize, ids: &[String]) -> Result<Value, Refusal> {
+        let (mut sum, mut counted) = (Tally::new(self), vec![false; self.sampled.len()]);
+        for id in ids {
+            let whole = parse_id(id).filter(|i| i.len() == 64).ok_or_else(|| Refusal::Bad("ids are whole sequence IDs of 64 characters".into()))?;
+            // The same bases can be there whole and cut short. A search counts the whole one, and so does this.
+            let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = ? order by open_ends limit 1")?
+                .query_row(params![unhex(&whole), region + 1, SAMPLES], |r| r.get(0)).optional())?;
+            for (n, _) in number.map_or(Ok(Vec::new()), |n| self.samples_with(region, n))? {
+                if !std::mem::replace(&mut counted[n], true) {
+                    sum.add(&self.sampled[n]);
+                }
+            }
+        }
+        Ok(json!({"region": REGIONS[region], "sequences": ids.len(), "samples": sum.samples, "studies": sum.studies(),
+            "places": most_first(&sum.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+            "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}))
     }
 
     // ------------------------------------------------------------ one sequence
