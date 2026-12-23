@@ -1,10 +1,11 @@
 // MycoMap.org's own table of a MycoBLAST search, shown in a frame in the classic view, so that both sites show the same one.
 // The frame says { type: 'shown', matches } once its table is there, or { type: 'failed' }. When it doesn't answer, the page shows
-// DataMine's table of the same matches. search.js calls theirTables() once.
+// DataMine's table of the same matches. { type: 'size', height } gives the height of all it holds, now and whenever that changes, so that
+// only the page scrolls. Until it says so, the frame is as high as the window and scrolls inside. search.js calls theirTables() once.
 
 /** `after` is what the frame comes under. A frame starts again when it is moved, so each stays where it is while the page is drawn anew. */
 function theirTables({ after, redraw }) {
-  const WAIT = 8000, MOST = 5; // milliseconds, and frames kept at a time
+  const WAIT = 8000, MOST = 5, TALLEST = 200000; // milliseconds, frames kept at a time, and pixels
   const frames = new Map(), place = Object.assign(document.createElement('div'), { className: 'theirs', hidden: true });
   let silent = false, wanted = '';
   after.after(place);
@@ -19,7 +20,7 @@ function theirTables({ after, redraw }) {
   function open(key, search, db, name) {
     const { origin, pathname } = new URL(search.address), frame = document.createElement('iframe');
     frame.src = `${origin}/embed${pathname}?db=${db}`;
-    frame.title = `${name} matches on MycoMap.org`;
+    frame.setAttribute('aria-label', `${name} matches on MycoMap.org`); // a title would show over the rows as a tooltip
     frame.allow = 'clipboard-write';
     // One that never answers is not there, or can't be shown here. The next one would only be waited for again.
     const timer = setTimeout(() => { silent = true; settle(key, 'ours'); }, WAIT);
@@ -30,7 +31,9 @@ function theirTables({ after, redraw }) {
   addEventListener('message', e => {
     const [key, one] = [...frames].find(([, x]) => x.frame.contentWindow && x.frame.contentWindow === e.source) || [];
     if (!one || e.origin !== one.origin) return;
-    const { type, matches } = e.data || {};
+    const { type, matches, height } = e.data || {};
+    // A frame out of sight has no height to go by.
+    if (type === 'size' && height > 0 && !one.frame.hidden) one.frame.style.height = `${Math.min(Math.ceil(height), TALLEST)}px`;
     // A table without a match, when there are some, would hide them.
     if (type === 'failed' || (type === 'shown' && !matches && one.found)) settle(key, 'ours');
     else if (type === 'shown' && (one.status !== 'shown' || one.matches !== matches)) settle(key, 'shown', Number(matches));
