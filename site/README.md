@@ -105,10 +105,11 @@ up a whole server in a container and uses it.
   `/api/v1/samples/totals`, `/api/v1/names/{name}` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
-- **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
-- **A link to search results saves the search, and only when someone asks for one.** `/search/<id>` has a random ID of 96 bits. `server/src/searches.rs` keeps the
-  pasted text with its names, the page's settings and the edition, in the file that `DATAMINE_SEARCHES` names. Results are not kept: a link searches again, and the page says
-  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A link has no end date. To remove one, delete its row.
+- **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search's address has a random ID instead, and its results are kept in the browser tab only, until it is cleared or the person signs out.
+- **Every finished search is saved and has its own address,** `/search/<id>`, with a random ID of 96 bits. The same text in the same edition has one ID. How the page is set
+  follows in the address, so changing it saves nothing. `server/src/searches.rs` keeps the pasted text with its names and the edition, in the file that `DATAMINE_SEARCHES` names. On `/embed/search` a search is saved only when someone asks for a link. Results are not kept: a link searches again, and the page says
+  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A search whose link nobody copied or opened
+  is deleted 90 days after it was last made; the others have no end date. To remove one, delete its row.
 - **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
   time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
