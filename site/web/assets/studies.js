@@ -30,14 +30,15 @@ json('/data/facts.json').then(f => {
 const radius = n => Math.min(22, 2.2 + Math.sqrt(n) * .42);
 Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots]) => {
   const map = $('map');
+  const view = zoomMap(map);
   map.innerHTML = `<path class="land" d="${land.paths.join('')}"/>` + dots.map(([x, y, n]) => `<circle cx="${x}" cy="${y}" r="${radius(n).toFixed(1)}"/>`).join('');
   $('key').innerHTML = 'Samples:' + [1, 100, 1000].map(n => { const r = radius(n) * .75; return `<span><svg viewBox="0 0 ${2 * r + 2} 26" width="${2 * r + 2}" height="26" aria-hidden="true"><circle cx="${r + 1}" cy="13" r="${r}"/></svg>${F(n)}</span>`; }).join('');
   const circles = map.querySelectorAll('circle');
   let on;
   map.addEventListener('click', e => {
     const at = new DOMPoint(e.clientX, e.clientY).matrixTransform(map.getScreenCTM().inverse());
-    // The nearest dot within 30 units; a dot that was hit directly wins.
-    let best = -1, nearest = 30;
+    // The nearest dot within 30 units, less when zoomed in; a dot that was hit directly wins.
+    let best = -1, nearest = 30 / view.zoom;
     dots.forEach(([x, y], i) => { const d = Math.max(0, Math.hypot(x - at.x, y - at.y) - (e.target === circles[i] ? 99 : 0)); if (d < nearest) { nearest = d; best = i; } });
     if (best < 0) return;
     on?.classList.remove('on'); on = circles[best]; on.classList.add('on');

@@ -27,3 +27,11 @@ a{color:var(--deep)}:focus-visible{outline:3px solid var(--green);outline-offset
 .account button{font:inherit;color:#fff;background:none;border:1px solid #ffffff80;border-radius:6px;min-height:36px;padding:0 12px;margin-left:8px;cursor:pointer}
 @media(max-width:1080px){.links-row{display:none}.site-head details{display:block}}
 @media(max-width:600px){.site-head .logo{font-size:18px}}
+/* Maps that zoom: map.js */
+.mapbox{position:relative}.mapbox>svg{touch-action:manipulation}.zoomed>svg{touch-action:none;cursor:grab}.dragging>svg{cursor:grabbing!important}
+.zoom{position:absolute;right:0;top:0;display:grid;grid-template-columns:repeat(3,38px);gap:4px}
+.zoom button{all:unset;box-sizing:border-box;display:grid;place-items:center;width:38px;height:38px;border:1.5px solid #8b7565;border-radius:8px;background:#fffffff0;color:var(--head);font:600 20px/1 ui-sans-serif,system-ui,sans-serif;cursor:pointer;user-select:none;touch-action:manipulation}
+.zoom button:hover{background:var(--pale)}.zoom button:focus-visible{outline:3px solid var(--green);outline-offset:1px}.zoom button:disabled{opacity:.45;cursor:default}
+.zoom [data-to=in]{grid-area:1/2}.zoom [data-to=out]{grid-area:1/3}.zoom [data-to=up]{grid-area:2/2}.zoom [data-to=left]{grid-area:3/1}.zoom [data-to=all]{grid-area:3/2}.zoom [data-to=right]{grid-area:3/3}.zoom [data-to=down]{grid-area:4/2}
+.mapbox:not(.zoomed) .zoom :nth-child(n+3){display:none}
+.zoomed circle{transform-box:fill-box;transform-origin:center;transform:scale(var(--dot))}.zoomed .land{stroke-width:calc(1.4px*var(--line))}

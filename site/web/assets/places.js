@@ -23,7 +23,7 @@
     bn = (b) => BN[b] || b;
   let D,
     at = [0, 0],
-    zoom = 1,
+    view,
     country = 'USA',
     all = false,
     ex = 0;
@@ -132,17 +132,6 @@
     ).join('');
     card();
     states();
-  }
-  function view() {
-    const [x, y] = xy(...at),
-      w = 800 / zoom,
-      h = 780 / zoom,
-      cl = (v, a, b) => Math.min(Math.max(v, a), b),
-      X = cl(x - w / 2, 90, 890 - w),
-      Y = cl(y - h / 2, 10, 790 - h);
-    $('map').setAttribute('viewBox', `${X} ${Y} ${w} ${h}`);
-    $('zi').disabled = zoom >= 16;
-    $('zo').disabled = zoom <= 1;
   }
   const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function card() {
@@ -562,15 +551,15 @@
       ]
         .map(([a, b]) => `<div class="lo"><span>${a}</span><span>${F(b)}</span></div>`)
         .join('');
-      view();
       draw();
       example();
       species();
       const S = $('map'),
         tip = $('tip');
+      view = zoomMap(S, { keys: false });
       const go = (x, y) => {
         at = toLL(x, y);
-        view();
+        view.show(x, y);
         card();
       };
       S.addEventListener('click', (e) => {
@@ -598,21 +587,13 @@
         tip.style.top = e.clientY - b.top + 16 + 'px';
       });
       S.addEventListener('pointerleave', () => (tip.style.display = 'none'));
-      const zm = (k) => {
-        zoom = Math.min(16, Math.max(1, zoom * k));
-        view();
-      };
-      $('zi').onclick = () => zm(2);
-      $('zo').onclick = () => zm(0.5);
       $('area').addEventListener('change', card);
       S.addEventListener('keydown', (e) => {
-        if (e.key === '+' || e.key === '=') return zm(2);
-        if (e.key === '-') return zm(0.5);
         const v = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
         if (!v) return;
         e.preventDefault();
         const [x, y] = xy(...at),
-          k = 16 / zoom,
+          k = 16 / view.zoom,
           X = x + v[0] * k,
           Y = y + v[1] * k;
         if (X > 90 && X < 890 && Y > 10 && Y < 790) go(X, Y);

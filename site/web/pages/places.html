@@ -1,7 +1,7 @@
 title: Places
 section: places
 css: places.css
-js: places.js
+js: map.js places.js
 ---
 <main>
 <div class="hero" id="top"><div class="in">
@@ -10,7 +10,7 @@ js: places.js
 <div class="ctl"><label for="mat">What was sampled<select id="mat"></select></label>
 <label for="reg">ITS region<select id="reg"><option value="0">Either region</option><option value="1">ITS1</option><option value="2">ITS2</option></select></label>
 <label for="area">Area to describe<select id="area"><option value="50">Within 50 km</option><option value="100" selected>Within 100 km</option><option value="250">Within 250 km</option><option value="0">State or province</option></select></label></div>
-<div class="main"><figure><p class="hint">Pick any spot on the map to see what was sampled around it.</p><div class="mapbox"><svg id="map" viewBox="90 10 800 780" role="application" tabindex="0" aria-label="Map of sampled sites in the USA, Canada and Mexico. Arrow keys move the picked spot, plus and minus zoom."></svg><div class="zoom"><button type="button" id="zi" aria-label="Zoom in">+</button><button type="button" id="zo" aria-label="Zoom out">−</button></div></div><div id="tip"></div>
+<div class="main"><figure><p class="hint">Pick any spot on the map to see what was sampled around it. Double-click to zoom in.</p><svg id="map" viewBox="90 10 800 780" role="application" tabindex="0" aria-label="Map of sampled sites in the USA, Canada and Mexico. Arrow keys move the picked spot, plus and minus zoom."></svg><div id="tip"></div>
 <p class="small" style="margin:8px 0 0">Dots are drawn larger than the sites, so a crowded area is not a covered one. Hawaii is moved closer.</p></figure>
 <div class="card" id="card" aria-live="polite"></div></div></div></div>
 

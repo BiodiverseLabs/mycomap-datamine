@@ -18,6 +18,7 @@ function clear() {
   genus = ''; $('wh').hidden = true; $('pl').value = ''; $('sp').innerHTML = ''; $('res').className = 'res';
 }
 
+const view = zoomMap($('map'));
 async function showExample(i, asked) {
   const x = pilot.examples[example = i];
   clear();
@@ -27,6 +28,7 @@ async function showExample(i, asked) {
   const reads = s.region === 'ITS1' ? 4 : 5, checked = pilot.samples.filter(p => p[reads] > 0);
   $('map').innerHTML = land + checked.filter(p => p[0] !== null).map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
+  view.reset();
   $('scope').textContent = `Pilot: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state || r.country).filter(Boolean)).size;
@@ -57,6 +59,7 @@ function showGenus() {
   const sequences = found.map(([id, region, studies, samples]) => ({ id, region, studies, n: samples.filter(here).length })).filter(q => q.n);
   const dots = [...new Set(found.flatMap(q => q[3]))].filter(i => names.samples[i][0] !== null).sort((a, b) => here(a) - here(b));
   $('map').innerHTML = land + dots.map(i => `<circle class="yes${here(i) ? '' : ' far'}" cx="${names.samples[i][0]}" cy="${names.samples[i][1]}" r="8"/>`).join('');
+  view.reset();
   press($('ex'), b => b.dataset.g === genus && at === 'Indiana');
   $('scope').textContent = `Map: ${genus} in the pilot's public samples`;
   $('ct').innerHTML = `<i>${E(genus)}</i> in ${E(at)}`; $('res').className = 'res g';
