@@ -6,3 +6,6 @@ first paper tables (see `papers/`). Once a catalog release exists, updates start
 `loci_calls.csv.gz` is what the reads of runs opened for the other fungal loci show (see `loci/`).
 
 `loci_references.fa.gz` holds the named sequences from ENA that those reads are compared with, made by `loci/references.py`.
+
+`its_references.fa.gz` holds NCBI's ITS sequences of named fungi, from type material (BioProject 177353, fetched 2026-12-23).
+`catalog/screen.py` compares runs with them when the conserved ends of ITS were trimmed off the reads.
