@@ -11,34 +11,68 @@ that were already seen complete in 2 or more runs. A read is then cut there only
 So a read that starts or stops inside the region stays partial, and a read with no known end stays unplaced: with the gene
 gone, nothing else shows that it is ITS. Sequences unlike anything seen before are therefore missed in these runs.
 
+The list may hold millions of ends. A long one has more ends that are a base or two off, which blurs the number, so
+only the COMMONEST ends are used to learn it. An end that is off does no harm after that, because the place is fixed for the run.
+
 Only reads that the flank list leaves unplaced are tried. Their placements have method "ends".
 """
 import argparse
 import collections
-import csv
 import sys
+
+import duckdb
 
 from boundaries import K, MIN_REGION, Placement
 from common import reverse_complement
 
-RULES = 1
+RULES = 2
 REGIONS = {"ITS1": ("ssu_end", "s58_start"), "ITS2": ("s58_end", "lsu_start")}
 LEFT = {left for left, _ in REGIONS.values()}
 BOUNDARIES = [b for pair in REGIONS.values() for b in pair]
 FARTHEST = 20                  # gene bases that may be left at the end of a read
+COMMONEST = 20_000             # ends that show where a run's boundaries are
 SAMPLE = 5000                  # commonest reads of a run that show where its boundaries are
 MIN_SHOWING = 20               # different reads that must show the same place
 MIN_AGREE = 0.5                # share of the reads with a known end that must show it
 MIN_PIECES = 5                 # different known ends that must show it, and twice as many as show any other place
 
 
-def load(path):
+def grouped(rows):
     """{16 bases: boundaries they are the known end of}"""
     ends = collections.defaultdict(set)
-    with open(path) as f:
-        for r in csv.DictReader(f, delimiter="\t"):
-            ends[r["bases"]].add(r["boundary"])
+    for boundary, bases in rows:
+        ends[bases].add(boundary)
     return dict(ends)
+
+
+def table(path):
+    """The list as a DuckDB table: a .tsv (or .tsv.gz) or .parquet file of boundary, bases, sequences."""
+    path = str(path)
+    return f"read_parquet('{path}')" if path.endswith(".parquet") else f"read_csv('{path}', delim = '\t', header = true)"
+
+
+def commonest(path):
+    return grouped(duckdb.execute(f"select boundary, bases from {table(path)} order by sequences desc, bases, boundary limit {COMMONEST}").fetchall())
+
+
+def present(path, reads_path, run_distances):
+    """The listed ends that some read of the run has at the run's distance, so that a long list need not be held in memory."""
+    pieces = []
+    for boundary, d in run_distances.items():
+        start, stop = f"sequence[{d + 1}:{d + K}]", f"sequence[length(sequence) - {d + K - 1}:length(sequence) - {d}]"
+        same, other = (start, stop) if boundary in LEFT else (stop, start)
+        pieces += [f"select '{boundary}' boundary, {same} bases from reads", f"select '{boundary}', reverse(translate({other}, 'ACGT', 'TGCA')) from reads"]
+    if not pieces:
+        return {}
+    return grouped(duckdb.execute(f"""with reads as (select sequence from '{reads_path}' where length(sequence) >= {K + FARTHEST})
+        select boundary, bases from {table(path)} semi join ({" union ".join(pieces)}) using (boundary, bases)""").fetchall())
+
+
+def find(path, reads_path):
+    """(known ends, distances) for one run, as place() needs them."""
+    sample = duckdb.execute(f"select sequence from '{reads_path}' order by copies desc, read_no limit {SAMPLE}").fetchall()
+    run_distances = distances([s for s, in sample], commonest(path))
+    return present(path, reads_path, run_distances), run_distances
 
 
 def end_at(s, boundary, distance):
@@ -100,7 +134,6 @@ def place(s, ends, run_distances):
 
 
 def learn(observations, out, min_runs=2):
-    import duckdb
     con = duckdb.connect()
     known = f"""(select region::varchar region, sequence, count(distinct run) from read_parquet(?)
         where region::varchar in ('ITS1', 'ITS2') and left_edge::varchar = 'closed' and right_edge::varchar = 'closed'

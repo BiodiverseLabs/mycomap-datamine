@@ -88,7 +88,9 @@ looked at, those 15 bases were 5.8S that the flank list had missed. Of the copie
 
 It finds only sequences whose ends are already known. With the genes gone nothing else shows that a read is ITS, so new
 lineages are undercounted in these runs, and a low count there means less than elsewhere. A longer list finds more:
-`python ends.py learn 'observations/*.parquet'`. Runs with too few reads to agree on a distance are left as they were.
+`python ends.py learn 'observations/*.parquet'`. With all 975,906 ends of the same four fifths, seen in any run, 69% were cut whole and
+12% not at all, still with fewer than 1 in 10,000 in the wrong place. The list can be a `.tsv`, `.tsv.gz` or `.parquet` file of boundary, bases and the number of
+different sequences with that end. The 20,000 commonest ends show where a run's boundaries are, and all of them are used to cut. Runs with too few reads to agree on a distance are left as they were.
 
 ## Nanopore
 
