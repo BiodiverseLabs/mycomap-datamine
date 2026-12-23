@@ -12,9 +12,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub mod distances;
+pub mod questions;
 pub mod tree;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -79,6 +80,10 @@ pub struct Edition {
     connections: Mutex<Vec<Connection>>,
     /// How many samples had their reads of each region counted, and how many studies those are from.
     checked: [(usize, usize); 2],
+    /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
+    names: OnceLock<Value>,
+    settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
+    wide: OnceLock<Vec<questions::Wide>>,
 }
 
 /// What a person asked for cannot be answered, and why.
@@ -215,6 +220,7 @@ impl Edition {
             marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
+            names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);
@@ -280,7 +286,22 @@ impl Edition {
                 let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
                 let path = self.folder.join("datamine.sqlite");
                 let db = Connection::open_with_flags(format!("file:{}?immutable=1", path.display()), flags)?;
-                db.execute_batch("pragma mmap_size = 4000000000; pragma query_only = on;")?;
+                db.execute_batch("pragma mmap_size = 4000000000;")?;
+                // The daily update keeps the specimens in a file of their own, so that the samples' far larger one is shared by the
+                // editions. What datamine.sqlite says about specimens is then out of date, and these views stand in front of it.
+                let own = self.folder.join("specimens.sqlite");
+                if own.exists() {
+                    db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
+                    db.execute_batch("pragma own.mmap_size = 4000000000;
+                        create temp view record as select * from own.record;
+                        create temp view link as select * from own.link;
+                        create temp view marks as select * from own.marks;
+                        create temp view specimen_sequence as select * from own.sequence;
+                        create temp view sequence as select * from own.sequence union all select * from main.sequence where collection = 1;")?;
+                } else {
+                    db.execute_batch("create temp view specimen_sequence as select * from main.sequence where collection = 0;")?;
+                }
+                db.execute_batch("pragma query_only = on;")?;
                 db
             }
         };
@@ -981,8 +1002,8 @@ impl Edition {
         let (number, facts) = found.ok_or_else(|| Refusal::Missing("no specimen record in this edition has that ID".into()))?;
         let mut out = plain(&serde_json::from_str(&facts).expect("facts are JSON"));
         let rows: Vec<(Vec<u8>, usize, u8, Option<usize>)> = self.with(|db| db.prepare_cached(
-            "select s.id, s.region, s.open_ends, (select p.number from sequence p where p.id = s.id and p.region = s.region and p.collection = 1)
-               from link l join sequence s on s.region = l.region and s.collection = 0 and s.number = l.number where l.record = ? order by s.region")?
+            "select s.id, s.region, s.open_ends, (select p.number from main.sequence p where p.id = s.id and p.region = s.region and p.collection = 1)
+               from link l join specimen_sequence s on s.region = l.region and s.number = l.number where l.record = ? order by s.region")?
             .query_map([number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;
         let mut list = Vec::new();
         for (id, region, open, at) in rows {

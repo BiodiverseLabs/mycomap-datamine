@@ -8,7 +8,7 @@ data. It starts as a preview that needs a MycoMap account to open.
 | `edition/` | Python that makes an edition: a numbered folder with everything the site reads, never changed once made |
 | `server/` | One Rust program that serves the pages, the search and the API from an edition. The search itself is [`../search`](../search/README.md) |
 | `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build |
-| `deploy/` | The server: setup, deploys, editions, the weekly refresh, the daily request to Library, checks |
+| `deploy/` | The server: setup, deploys, editions, the weekly catalog and daily specimens, the daily request to Library, checks |
 
 ## Run it here
 
@@ -29,7 +29,12 @@ up a whole server in a container and uses it.
   questions with known answers) before the site switches to it, and the one before it stays for going back.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
-  sequences and vouchers change only when `build.py` is run again.
+  public sequences change only when `build.py` is run again.
+- **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
+  (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;
+  so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
+  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
+  ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
@@ -84,6 +89,12 @@ up a whole server in a container and uses it.
 - **MycoMap.org can show the results inside MycoBLAST,** from `/embed/search`: the results alone, in `web/bare.html`. It is the only page
   another site can frame, and only MycoMap.org can. It opens without a sign-in and holds no data; its searches need one like all others.
   The two pages talk by `postMessage`, as `web/assets/search.js` describes at `shownBy`.
+- **FungAI on the home page is MycoMap.org's FungAI.** There is one assistant, and it runs there. When someone asks, `server/src/fungai.rs` sends the
+  question to MycoMap.org with `DATAMINE_FUNGAI_KEY` and the person's account number, and passes the answer on as it is written; `web/assets/fungai.js`
+  shows it. MycoMap.org counts the questions of both sites against one limit. Asking needs a sign-in. Nothing is kept here: a conversation stays in the browser
+  tab until it is cleared or the person signs out. When they leave, MycoMap.org is told within 15 seconds, so that it stops writing. Without the key the page shows no box.
+- **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
+  `/api/v1/samples/totals`, `/api/v1/names/{name}` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
@@ -124,6 +135,10 @@ To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMa
 `/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
 searches as any MycoMap member, so keep it on the two servers only.
 
+To switch on FungAI, once MycoMap.org answers DataMine's questions: make two keys with `openssl rand -hex 32`. The first goes on both servers as
+`DATAMINE_FUNGAI_KEY`; whoever holds it can ask FungAI questions as any MycoMap member. The second lets FungAI read this API: it goes on MycoMap.org as
+`DATAMINE_READ_KEY`, and only its hash goes here, as `fungai:<hash>` in `DATAMINE_API_KEYS`, after a comma if there are others. Restart both.
+
 To switch on trees: make a token at https://dikarya.us/user/tokens with `jobs:read` and `jobs:write`, put it in `/etc/datamine/datamine.env` as
 `DATAMINE_DIKARYA_TOKEN`, and restart.
 
@@ -138,10 +153,11 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | See the editions, or go back to one | `edition.sh list`, `sudo /usr/local/lib/datamine/edition.sh use <name>` |
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
+| Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
 
-A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refresh fail with a
+A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
 
 ### When something fails

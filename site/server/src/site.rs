@@ -4,6 +4,7 @@ use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
+use crate::fungai::{self, Fungai};
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
@@ -36,6 +37,7 @@ pub struct Site {
     trees: Arc<Trees>,
     keys: Keys,
     searches: Searches,
+    fungai: Arc<Fungai>,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -127,10 +129,11 @@ pub struct Services {
     pub trees: Trees,
     pub keys: Keys,
     pub searches: Searches,
+    pub fungai: Fungai,
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
@@ -141,7 +144,10 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    // Comparing the most widespread sequences with every specimen takes several seconds, so it is done before anyone asks.
+    let early = site.clone();
+    std::thread::spawn(move || early.edition.without_specimen().len());
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
@@ -154,6 +160,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/searches", post(save_search))
         .route("/searches/{id}", get(saved_search))
         .route("/mycoblast", post(run_mycoblast))
+        .route("/fungai", get(about_fungai).post(ask_fungai))
+        .route("/fungai/{answer}/feedback", post(rate_fungai))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
         .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition, &id, &q, &body))))
@@ -164,6 +172,10 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/current", post(|State(s): State<Shared>, body: Bytes| saved(s, move |s| s.current.about(&body))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
+        .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition, &q))))
+        .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition, &name, &q))))
+        .route("/widespread", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::widespread(&s.edition, &q))))
+        .route("/methods", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| s.methods(&q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition, &s.library, &id))))
         .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition, &id, &q))))
@@ -196,6 +208,18 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
 }
 
 impl Site {
+    /// The words of the pages about how the data was made.
+    fn methods(&self, q: &Query) -> Result<Answer, Refusal> {
+        let page = match (q.len(), q.get("page").map(String::as_str)) {
+            (0, _) | (1, Some("methods")) => "methods",
+            (1, Some("search")) => "how-search-works",
+            (1, Some("chimeras")) => "chimeras",
+            (1, Some("downloads")) => "downloads",
+            _ => return Err(Refusal::Bad("page is methods, search, chimeras or downloads".into())),
+        };
+        Ok(Answer::Text(api::PLAIN, api::words_of(&self.pages[page])))
+    }
+
     fn page(&self, name: &str, status: StatusCode) -> Response {
         (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], self.pages[name].clone()).into_response()
     }
@@ -279,6 +303,35 @@ async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Byt
     match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
         Ok(value) => axum::Json(value).into_response(),
         Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
+    }
+}
+
+async fn about_fungai(State(site): State<Shared>, headers: HeaderMap) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    axum::Json(site.fungai.ready(person.as_ref().map(|p| p.id.as_str()))).into_response()
+}
+
+fn not_asked(fungai::Refused(status, code, message): fungai::Refused) -> Response {
+    error(StatusCode::from_u16(status).expect("a status"), code, &message)
+}
+
+/// Passes a question to FungAI and its answer back, word by word. It waits on mycomap.org, so it takes no turn.
+async fn ask_fungai(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    match site.fungai.ask(person.as_ref().map(|p| p.id.as_str()), &body).await {
+        // nginx would otherwise keep the words until the answer is complete.
+        Ok(words) => ([(header::CONTENT_TYPE, "text/event-stream; charset=utf-8"), (header::CACHE_CONTROL, "no-store, no-transform"), (header::HeaderName::from_static("x-accel-buffering"), "no")], Body::from_stream(words)).into_response(),
+        Err(why) => not_asked(why),
+    }
+}
+
+async fn rate_fungai(State(site): State<Shared>, headers: HeaderMap, InPath(answer): InPath<u64>, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    let fungai = site.fungai.clone();
+    match tokio::task::spawn_blocking(move || fungai.rate(person.as_ref().map(|p| p.id.as_str()), answer, &body)).await {
+        Ok(Ok(value)) => axum::Json(value).into_response(),
+        Ok(Err(why)) => not_asked(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }
 }
 

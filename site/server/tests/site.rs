@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, current::Current, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{auth::{now, Access}, current::Current, edition::{identify, Edition}, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -133,8 +133,17 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into record values (4, 'MM5', ?)", [twin.to_string()]).unwrap();
         db.execute("insert into link values (2, ?, 4)", [vouchers[0]]).unwrap();
     }
-    for (at, marks) in [(0, 11), (1, 0)] {
+    for (at, marks) in [(0, if name == "no-named-specimens" { 0 } else { 11 }), (1, 0)] {
         db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
+    }
+    if name == "updated-specimens" {
+        // As site/edition/update_specimens.py leaves it: today's specimens in their own file, and older ones in the shared file.
+        db.execute("attach ? as own", [folder.join("specimens.sqlite").to_str()]).unwrap();
+        for t in ["sequence", "record", "marks", "link"] {
+            db.execute_batch(&format!("create table own.{t} as select * from main.{t}")).unwrap();
+        }
+        db.execute_batch("delete from own.sequence where collection = 1; delete from main.sequence where collection = 0; delete from main.link; delete from main.marks;
+            update main.record set facts = '{\"id\": \"old\", \"marks\": 0}'; insert into main.record values (99, 'MM99', '{}');").unwrap();
     }
     drop(db);
 
@@ -149,8 +158,8 @@ fn edition(name: &str) -> PathBuf {
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
-        .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+        .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
@@ -165,7 +174,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None) }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -196,6 +205,21 @@ async fn json_of(app: &Router, path: &str) -> (u16, Value) {
 
 fn short(b: &str) -> String {
     hex(&identify(b)[..6])
+}
+
+#[tokio::test]
+async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
+    let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
+    Edition::open(&after).unwrap().check().unwrap();
+    let (before, after) = (site_at(&before, "open"), site_at(&after, "open"));
+    let s = sequences();
+    let same = |v: &Value| v.to_string().replace("before-the-update", "").replace("updated-specimens", "");
+    for path in [format!("/api/v1/sequences/{}", short(&s.shared)), format!("/api/v1/sequences/{}", short(&s.partial)), "/api/v1/vouchers/MM1/matches".into(), "/api/v1/vouchers/QB1/matches".into()] {
+        let ((was, a), (is, b)) = (json_of(&before, &path).await, json_of(&after, &path).await);
+        assert_eq!((was, is), (200, 200), "{path}");
+        assert_eq!(same(&a), same(&b), "{path}");
+    }
+    assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
 }
 
 #[tokio::test]
@@ -1166,4 +1190,232 @@ async fn distances_refuse_what_they_cannot_count() {
         json!({"sequence": shared, "region": "ITS2", "likely_errors": "maybe"}), json!({"sequence": shared, "region": "ITS2", "limit": 3}), json!({"sequence": format!(">a\n{shared}\n>b\n{shared}"), "region": "ITS2"}), json!([1])] {
         assert_eq!(ask_json(&app, "/api/v1/distances", &body).await.0, 400, "{body}");
     }
+}
+
+/// The test edition with the files behind the totals and the names.
+fn with_names(name: &str) -> Router {
+    let folder = edition(name);
+    let shared = short(&sequences().shared);
+    let names = json!({"names": ["Psathyrella candolleana", "Psathyrella typica"], "places": [["Indiana", "USA"], ["Québec", "Canada"]],
+        "genera": {"Psathyrella": [{"0": [0, 3, 1, 2], "1": [0, 1]}, [[shared, "ITS2"]]]}});
+    std::fs::write(folder.join("pages/names.json"), names.to_string()).unwrap();
+    let facts = json!({"states": [["USA", "Indiana", 40], ["USA", "Ohio", 60]], "regions": {"all": {"samples": 120, "studies": 2}}});
+    std::fs::write(folder.join("pages/facts.json"), facts.to_string()).unwrap();
+    site_at(&folder, "open")
+}
+
+#[tokio::test]
+async fn totals_count_the_samples_that_fit_and_say_how_many_the_catalog_has() {
+    let app = with_names("totals");
+    let (status, all) = json_of(&app, "/api/v1/samples/totals").await;
+    assert_eq!((status, &all["samples"], &all["studies"], &all["edition"]), (200, &json!(3), &json!(2), &json!("totals")));
+    assert_eq!(all["cataloged"], json!({"samples": 120, "studies": 2}));
+    assert_eq!(all["by"]["state"], json!([["Ohio", 2, 2], ["Indiana", 1, 1]]));
+    assert_eq!(all["by"]["material"], json!([["soil", 2, 1], [null, 1, 1]]), "a sample that doesn't state its material is still counted");
+    assert_eq!(all["by"]["study"], json!([["SRP1", "Soil fungi of Indiana", 2], ["SRP2", "Oak leaves", 1]]));
+    let (_, ohio) = json_of(&app, "/api/v1/samples/totals?state=ohio&material=Soil").await;
+    assert_eq!((&ohio["samples"], &ohio["cataloged"]), (&json!(1), &Value::Null), "the catalog isn't counted by material");
+    let (_, indiana) = json_of(&app, "/api/v1/samples/totals?state=Indiana").await;
+    assert_eq!((&indiana["samples"], &indiana["cataloged"]["samples"]), (&json!(1), &json!(40)));
+    assert!(!all.to_string().contains("run"), "samples are counted, never runs");
+    let (status, no) = json_of(&app, "/api/v1/samples/totals?state=Indianna").await;
+    assert!(status == 404 && no["error"]["message"].as_str().unwrap().contains("indianna"), "a misspelled place is not an empty one: {no}");
+    assert_eq!(json_of(&app, "/api/v1/samples/totals?sate=Ohio").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_name_gives_its_specimens_and_where_its_own_sequences_turned_up() {
+    let app = with_names("names");
+    let (status, genus) = json_of(&app, "/api/v1/names/psathyrella").await;
+    assert_eq!((status, &genus["rank"], &genus["names"], &genus["specimens"]), (200, &json!("genus"), &json!(2), &json!(6)));
+    let (_, species) = json_of(&app, "/api/v1/names/Psathyrella%20candolleana").await;
+    assert_eq!(species["by_place"], json!([["Indiana", "USA", 3], ["Québec", "Canada", 2]]));
+    assert_eq!(species["sequences"]["list"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "samples": 3, "studies": 2}]));
+    assert_eq!((&species["found"]["samples"], &species["found"]["studies"]), (&json!(3), &json!(2)));
+    let (_, there) = json_of(&app, "/api/v1/names/Psathyrella%20candolleana?state=indiana").await;
+    assert_eq!((&there["specimens"], &there["found"]["samples"], &there["found"]["searched"]["samples"]), (&json!(3), &json!(1), &json!(1)));
+    let (_, other) = json_of(&app, "/api/v1/names/Psathyrella%20typica").await;
+    assert_eq!((&other["specimens"], &other["sequences"]["total"]), (&json!(1), &json!(0)));
+    for (path, status) in [("Psathyrella%20nosuch", 404), ("Nosuch", 404), ("Psathyrella?state=Nowhere", 404), ("Psathyrella?limit=2", 400)] {
+        assert_eq!(json_of(&app, &format!("/api/v1/names/{path}")).await.0, status, "{path}");
+    }
+    let (_, text) = json_of(&app, "/api/v1/names/Psathyrella").await;
+    assert!(!text.to_string().contains("\"map\"") && !text.to_string().contains("latitude"), "places are states, never spots");
+}
+
+#[tokio::test]
+async fn a_widespread_sequence_is_listed_only_if_no_named_specimen_is_near() {
+    let (_, named) = json_of(&site("widespread", "open"), "/api/v1/widespread").await;
+    assert_eq!(named["total"], 0, "{named}");
+    let app = with_names("no-named-specimens");
+    let (status, found) = json_of(&app, "/api/v1/widespread").await;
+    let one = &found["sequences"][0];
+    assert_eq!((status, &found["total"], &one["id"], &one["samples"], &one["studies"]), (200, &json!(1), &json!(hex(&identify(&sequences().shared))), &json!(3), &json!(2)), "{found}");
+    assert_eq!((&one["negative_controls"], &one["samples_there"]), (&json!(1), &Value::Null));
+    let (_, there) = json_of(&app, "/api/v1/widespread?state=Indiana").await;
+    assert_eq!((&there["total"], &there["sequences"][0]["samples_there"]), (&json!(1), &json!(1)));
+    assert_eq!(json_of(&app, "/api/v1/widespread?region=ITS1").await.1["total"], 0);
+    assert_eq!(json_of(&app, "/api/v1/widespread?limit=1000").await.0, 400);
+}
+
+#[tokio::test]
+async fn the_methods_can_be_read_as_plain_text() {
+    let app = site("methods-text", "open");
+    for page in ["", "?page=methods", "?page=search", "?page=chimeras", "?page=downloads"] {
+        let (status, headers, text) = ask(&app, "GET", &format!("/api/v1/methods{page}"), "").await;
+        assert!(status == 200 && headers["content-type"].to_str().unwrap().starts_with("text/plain") && text.len() > 500, "{page}");
+        assert!(!text.contains("</") && !text.contains("<p"), "{page}");
+    }
+    assert_eq!(json_of(&app, "/api/v1/methods?page=home").await.0, 400);
+}
+
+/// The rest of an answer, sent when the test says so.
+struct Rest(tokio::sync::mpsc::Receiver<&'static str>);
+
+impl futures_core::Stream for Rest {
+    type Item = Result<&'static str, std::convert::Infallible>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(context).map(|x| x.map(Ok))
+    }
+}
+
+/// What to send as an answer: one sender for each question asked.
+type Answers = Arc<Mutex<Vec<tokio::sync::mpsc::Sender<&'static str>>>>;
+
+/// FungAI on a small mycomap.org. The key "good" opens it; person 2 has asked too much and person 3 has closed their account.
+async fn pretend_fungai() -> (String, Heard, Answers) {
+    let (heard, answers) = (Heard::default(), Answers::default());
+    let (log, open) = (heard.clone(), answers.clone());
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let (log, open) = (log.clone(), open.clone());
+        async move {
+            let path = request.uri().to_string();
+            let (key, person) = {
+                let header = |name: &str| request.headers().get(name).map_or("", |v| v.to_str().unwrap()).to_owned();
+                (header("x-datamine-key"), header("x-datamine-user"))
+            };
+            let body = String::from_utf8(request.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            log.lock().unwrap().push(format!("{path} for:{person} {body}"));
+            let said = |status: u16, body: Value| axum::response::Response::builder().status(status).body(Body::from(body.to_string())).unwrap();
+            match (key.as_str(), person.as_str(), path.as_str()) {
+                ("good", "2", _) => said(429, json!({"error": "Slow down, please."})),
+                ("good", "3", _) => said(403, json!({"error": "no", "code": "account_unavailable"})),
+                ("good", _, "/api/fungai/chat/stream") => {
+                    let (send, rest) = tokio::sync::mpsc::channel(8);
+                    open.lock().unwrap().push(send);
+                    axum::response::Response::builder().header("content-type", "text/event-stream").body(Body::from_stream(Rest(rest))).unwrap()
+                }
+                ("good", _, "/api/fungai/chat/77/feedback") => said(200, json!({"ok": true})),
+                _ => said(401, json!({"error": "Invalid key"})),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, heard, answers)
+}
+
+fn with_fungai(name: &str, address: &str, key: &str) -> (Router, [String; 3]) {
+    signed_in_to(name, Services { fungai: Fungai::new(address, Some(key.into())), ..alone() })
+}
+
+async fn question(app: &Router, cookie: &str, body: &Value) -> axum::response::Response {
+    let request = Request::builder().method("POST").uri("/api/v1/fungai").header("cookie", cookie).body(Body::from(body.to_string())).unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_question_goes_to_fungai_for_the_person_who_asked_and_the_answer_comes_word_by_word() {
+    let (address, heard, answers) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai", &address, "good");
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/fungai", "").await.1, json!({"ready": true, "signed_in": true}));
+    let r = question(&app, &ada, &json!({"userMessage": "Where?", "messages": [], "sessionId": "s1", "site": "org", "userId": 9, "staff": true})).await;
+    assert_eq!((r.status().as_u16(), &r.headers()["content-type"], &r.headers()["x-accel-buffering"]), (200, &"text/event-stream; charset=utf-8".parse().unwrap(), &"no".parse().unwrap()));
+    let mut words = r.into_body();
+    let send = answers.lock().unwrap()[0].clone();
+    for part in ["data: {\"type\":\"delta\"}\n\n", ": ping\n\n", "data: {\"type\":\"done\"}\n\n"] {
+        send.send(part).await.unwrap();
+        let heard = tokio::time::timeout(Duration::from_secs(5), words.frame()).await.expect("each part arrives before the next is sent");
+        assert_eq!(heard.unwrap().unwrap().into_data().unwrap(), part.as_bytes());
+    }
+    drop(send);
+    answers.lock().unwrap().clear();
+    assert!(words.frame().await.is_none());
+    let asked = heard.lock().unwrap()[0].clone();
+    let body = asked.strip_prefix("/api/fungai/chat/stream for:1 ").expect("the person is named by this server");
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"userMessage": "Where?", "messages": [], "sessionId": "s1", "site": "datamine"}), "only the question is passed on");
+}
+
+#[tokio::test]
+async fn fungai_needs_a_person_and_a_key_and_says_why_it_cannot_answer() {
+    let (address, heard, _) = pretend_fungai().await;
+    let (app, [ada, ben, cyd]) = with_fungai("fungai-rules", &address, "good");
+    let ask = json!({"userMessage": "Where?"});
+    for (cookie, status, code) in [(&ben, 429, "too_many"), (&cyd, 403, "account_unavailable")] {
+        let (got, answer) = as_person(&app, cookie, "POST", "/api/v1/fungai", ask.to_string()).await;
+        assert_eq!((got, &answer["error"]["code"]), (status, &json!(code)));
+    }
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/fungai", "Where?").await.0, 400);
+    heard.lock().unwrap().clear();
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into()));
+    let anyone = site::router(Edition::open(&edition("fungai-open")).unwrap(), Services { fungai: Fungai::new(&address, Some("good".into())), ..alone() }, open, Path::new(WEB)).unwrap();
+    assert_eq!(json_of(&anyone, "/api/v1/fungai").await.1["signed_in"], false);
+    let (status, _, body) = self::ask(&anyone, "POST", "/api/v1/fungai", &ask.to_string()).await;
+    assert!(status == 403 && body.contains("sign_in_needed"));
+    assert_eq!(self::ask(&anyone, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 403);
+    let hash = hex(&Sha256::digest("a-long-random-key"));
+    let (reader, _) = signed_in_to("fungai-reader", Services { keys: Keys::from_env(|_| Some(format!("fungai:{hash}"))).0, fungai: Fungai::new(&address, Some("good".into())), ..alone() });
+    let with_key = |method: &str, path: &str| Request::builder().method(method).uri(path).header("authorization", "Bearer a-long-random-key").body(Body::from(ask.to_string())).unwrap();
+    assert_eq!(reader.clone().oneshot(with_key("GET", "/api/v1/samples/totals")).await.unwrap().status(), 200, "FungAI's own key reads the data");
+    assert_eq!(reader.clone().oneshot(with_key("POST", "/api/v1/fungai")).await.unwrap().status(), 403, "and asks nothing for anyone");
+    assert!(heard.lock().unwrap().is_empty(), "nothing went to mycomap.org");
+
+    let (wrong, [ada, _, _]) = with_fungai("fungai-key", &address, "bad");
+    assert_eq!(as_person(&wrong, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.1["error"]["code"], "key_refused");
+    let (gone, [ada, _, _]) = with_fungai("fungai-gone", "http://127.0.0.1:1", "good");
+    assert_eq!(as_person(&gone, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 502);
+    let (off, [ada, _, _]) = signed_in("fungai-off", no_mycoblast());
+    assert_eq!(as_person(&off, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], false, "the home page then shows no box");
+    assert_eq!(as_person(&off, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 503);
+}
+
+#[tokio::test]
+async fn a_person_who_leaves_stops_their_answer_and_can_ask_again() {
+    let (address, _, answers) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai-leaves", &address, "good");
+    let ask = json!({"userMessage": "Where?"});
+    let mut running = Vec::new();
+    for _ in 0..3 {
+        running.push(question(&app, &ada, &ask).await);
+    }
+    assert!(running.iter().all(|r| r.status() == 200));
+    assert_eq!(question(&app, &ada, &ask).await.status(), 429, "three answers at once are enough");
+    drop(running);
+    let sends = answers.lock().unwrap().clone();
+    for send in &sends {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while send.send(": ping\n\n").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("mycomap.org is told that nobody is listening");
+    }
+    for _ in 0..200 {
+        if question(&app, &ada, &ask).await.status() == 200 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the places were never given back");
+}
+
+#[tokio::test]
+async fn a_rating_of_an_answer_is_passed_on() {
+    let (address, heard, _) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai-rating", &address, "good");
+    let (status, _) = as_person(&app, &ada, "POST", "/api/v1/fungai/77/feedback", json!({"rating": -1, "sessionId": "s1"}).to_string()).await;
+    assert_eq!(status, 200);
+    let sent = heard.lock().unwrap()[0].clone();
+    assert!(sent.starts_with("/api/fungai/chat/77/feedback for:1 ") && sent.contains("\"rating\":-1") && sent.contains("\"sessionId\":\"s1\""), "{sent}");
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":5}").await.0, 400);
 }
