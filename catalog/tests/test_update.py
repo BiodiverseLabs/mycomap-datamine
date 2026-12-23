@@ -70,7 +70,7 @@ def con(tmp_path):
         ("SRR9", "SRP9", "P9", "S9", "ready", "2026-12-24", "USA", "a")], COLS)
     parquet(tmp_path / "seen/a.parquet", [("SRR1", "public"), ("SRR3", "controlled"), ("SRR4", "public"), ("SRR5", "public")], "acc, consent")
     parquet(tmp_path / "studies.parquet", [("SRP9", "Soil | fungi\nof Ohio")], "study, title")
-    parquet(tmp_path / "sample_units.parquet", [("SRR1", "S1"), ("SRR4", "S1"), ("SRR9", "S9")], "run, sample_unit")
+    parquet(tmp_path / "sample_units.parquet", [("SRR1", "S1"), ("SRR4", "S4"), ("SRR9", "S9")], "run, sample_unit")
     con = duckdb.connect()
     update.compare(con, tmp_path / "old.parquet", tmp_path / "new.parquet", tmp_path / "seen", DAY)
     return con
@@ -85,12 +85,27 @@ def test_compare(con):
 
 
 def test_report(con, tmp_path):
-    r, text = update.report(con, tmp_path, DAY, dt.date(2026, 12, 22), {"opened": 1, "waiting": 0})
-    assert (r["added_ready_runs"], r["new_ready_studies"], r["newly_ready_runs"], r["changed_runs"]) == (1, 1, 1, 1)
-    assert (r["ready_samples"], r["added_ready_samples"]) == (2, 1)  # two runs share a sample
-    assert "3 runs of 2 samples" in text
+    parquet(tmp_path / "old_units.parquet", [("SRR1", "S1"), ("SRR2", "S1"), ("SRR3", "S3"), ("SRR4", "S4"), ("SRR5", "S5")], "run, sample_unit")
+    r, text = update.report(con, tmp_path, DAY, dt.date(2026, 12, 22), {"opened": 1, "waiting": 0}, old_units=tmp_path / "old_units.parquet")
+    assert (r["added_ready_samples"], r["new_ready_studies"], r["newly_ready_samples"], r["changed_samples"]) == (1, 1, 1, 1)
+    assert r["ready_samples"] == 3
+    assert r["gone_samples"] == 2  # SRR2 left, but its sample still has SRR1
     assert "| Soil fungi of Ohio | 1 | 1 | USA |" in text
+    assert " runs" not in text.lower()  # people see one number, samples
     json.dumps(r)
+
+
+def test_runs_of_one_sample_count_once(tmp_path):
+    (tmp_path / "seen").mkdir()
+    parquet(tmp_path / "old.parquet", [("SRR1", "SRP1", "P1", "S1", "ready", "2020-01-01", "USA", "a")], COLS)
+    parquet(tmp_path / "new.parquet", [(f"SRR{i}", "SRP1", "P1", "S1", "ready", "2020-01-01", "USA", "a") for i in (1, 2, 3, 4)], COLS)
+    parquet(tmp_path / "seen/a.parquet", [("SRR1", "public")], "acc, consent")
+    parquet(tmp_path / "studies.parquet", [("SRP1", "x")], "study, title")
+    parquet(tmp_path / "sample_units.parquet", [("SRR1", "S1"), ("SRR2", "S1"), ("SRR3", "S2"), ("SRR4", "S2")], "run, sample_unit")
+    con = duckdb.connect()
+    update.compare(con, tmp_path / "old.parquet", tmp_path / "new.parquet", tmp_path / "seen", DAY)
+    r, _ = update.report(con, tmp_path, DAY, dt.date(2026, 12, 22), {})
+    assert (r["ready_samples"], r["added_samples"]) == (2, 1)
 
 
 def test_mass_withdrawal_stops_the_update(con):

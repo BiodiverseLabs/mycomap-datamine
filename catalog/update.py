@@ -225,54 +225,69 @@ def check(con, old_count):
         raise RuntimeError(f"{withdrawn} of {old_count} runs look withdrawn, which is too many to believe. Nothing was replaced.")
 
 
-def report(con, new, today, since, facts, name="Catalog"):
+def report(con, new, today, since, facts, name="Catalog", old_units=None):
+    """What changed, as numbers and as text. The text counts samples only, as the catalog page does; runs stay in the tables."""
     one = lambda q: con.execute(q).fetchone()[0]
     con.execute(f"create or replace view st as from read_parquet('{new}/studies.parquet')")
-    con.execute(f"create or replace view units as from read_parquet('{new}/sample_units.parquet')")
-    # Only runs that need the archive's record to have changed; a new status usually comes from opening reads.
+    # Some studies are filed under one BioSample, so a sample is a sample_unit of real_samples.py. Runs that
+    # left the catalog are only in the last update's table.
+    units = f"select run, sample_unit from read_parquet('{new}/sample_units.parquet')"
+    if old_units and Path(old_units).exists():
+        units += f" union all select run, sample_unit from read_parquet('{old_units}') anti join ({units}) using (run)"
+    con.execute(f"create or replace table unit as {units}")
+    for t in ("o", "n", "added", "gone", "changed"):
+        con.execute(f"""create or replace view {t}_s as select x.*, coalesce(x.study, '') || ' ' || coalesce(u.sample_unit, x.run) as sample
+            from {t} x left join unit u using (run)""")
+    # A sample is added or gone only when none of its runs were there before, or are left.
+    con.execute("create or replace view new_s as select * from added_s where sample not in (select sample from o_s)")
+    con.execute("create or replace view lost_s as select * from gone_s where sample not in (select sample from n_s)")
+    ready = "status = 'ready'"
     r = {
         "date": str(today), "since": str(since) if since else None, **facts,
-        "runs": one("select count(*) from n"), "ready_runs": one("select count(*) from n where status = 'ready'"),
-        "ready_studies": one("select count(distinct study) from n where status = 'ready'"),
-        # some studies are filed under one BioSample, so samples are counted by real_samples.py's units
-        "ready_samples": one("select count(distinct sample_unit) from n join units using (run) where status = 'ready'"),
-        "added_ready_samples": one("select count(distinct sample_unit) from added join units using (run) where status = 'ready'"),
-        "added_runs": one("select count(*) from added"),
-        "added_ready_runs": one("select count(*) from added where status = 'ready'"),
+        "ready_studies": one(f"select count(distinct study) from n where {ready}"),
+        "ready_samples": one(f"select count(distinct sample) from n_s where {ready}"),
+        "unsettled_samples": one("""select count(distinct sample) from n_s where status = 'check each run'
+            and sample not in (select sample from n_s where status <> 'check each run')"""),
+        "added_samples": one("select count(distinct sample) from new_s"),
+        "added_ready_samples": one(f"select count(distinct sample) from new_s where {ready}"),
         "new_studies": one("select count(*) from (select distinct study from added) anti join o using (study)"),
-        "new_ready_studies": one("""select count(*) from (select distinct study from added where status = 'ready')
+        "new_ready_studies": one(f"""select count(*) from (select distinct study from added where {ready})
             anti join o using (study)"""),
-        "newly_ready_runs": one("select count(*) from changed where field = 'status' and new = 'ready'"),
-        "changed_runs": one("select count(distinct run) from changed where field <> 'status'"),
-        "changed_fields": dict(con.execute("select field, count(*) from changed group by 1 order by 2 desc").fetchall()),
-        "gone": dict(con.execute("select reason, count(*) from gone group by 1 order by 1").fetchall()),
+        "newly_ready_samples": one(f"""select count(distinct sample) from n_s where {ready} and sample in (select sample from o_s)
+            and sample not in (select sample from o_s where {ready})"""),
+        "changed_samples": one("select count(distinct sample) from changed_s where field <> 'status'"),
+        "changed_fields": dict(con.execute("select field, count(distinct sample) c from changed_s group by 1 order by 2 desc, 1").fetchall()),
+        "gone_samples": one("select count(distinct sample) from lost_s"),
+        "gone": dict(con.execute("select reason, count(distinct sample) from lost_s group by 1 order by 1").fetchall()),
     }
-    studies = con.execute("""select a.study, st.title, count(*) filter (a.status = 'ready') ready, count(*) runs,
+    studies = con.execute(f"""select a.study, any_value(st.title), count(distinct sample) filter (a.{ready}) ready, count(distinct sample) samples,
           list_sort(list(distinct a.country)) countries
-        from added a left join st using (study) where a.study not in (select study from o where study is not null)
-        group by 1, 2 order by ready desc, runs desc""").fetchall()
-    gone = con.execute("select study, reason, count(*) c from gone group by all order by c desc").fetchall()
+        from added_s a left join st using (study) where a.study not in (select study from o where study is not null)
+        group by 1 order by ready desc, samples desc, 1""").fetchall()
+    gone = con.execute("select study, reason, count(distinct sample) c from lost_s group by all order by c desc, 1").fetchall()
     clean = lambda s: re.sub(r"[\s|]+", " ", s or "no title").strip()[:160]
     lines = [f"# {name} update, {today}", "",
              f"Compared with the catalog of {since}." if since else "First catalog; nothing to compare with.", "",
-             f"- Ready: {r['ready_runs']:,} runs of {r['ready_samples']:,} samples in {r['ready_studies']:,} studies",
-             f"- Added: {r['added_runs']:,} runs, {r['added_ready_runs']:,} of them ready ({r['added_ready_samples']:,} samples); {r['new_studies']:,} new studies",
-             f"- Became ready after opening reads or a changed record: {r['newly_ready_runs']:,} runs",
-             f"- Records changed: {r['changed_runs']:,} runs",
-             f"- Left the catalog: {sum(r['gone'].values()):,} runs"
-             + (f" ({', '.join(f'{n:,} {k}' for k, n in r['gone'].items())})" if r["gone"] else ""),
-             f"- Runs opened: {facts['opened']:,}; still waiting to be opened: {facts['waiting']:,}"]
+             f"- Ready: {r['ready_samples']:,} samples in {r['ready_studies']:,} studies"]
+    if since:
+        lines += [
+             f"- New: {r['added_samples']:,} samples, {r['added_ready_samples']:,} of them ready; {r['new_studies']:,} new studies",
+             f"- Became ready, after a look at the reads or a changed record: {r['newly_ready_samples']:,} samples",
+             f"- Records changed: {r['changed_samples']:,} samples",
+             f"- Left the catalog: {r['gone_samples']:,} samples"
+             + (f" ({', '.join(f'{n:,} {k}' for k, n in r['gone'].items())})" if r["gone"] else "")]
+    lines += [f"- Not settled yet: {r['unsettled_samples']:,} samples"]
     if studies and since:
-        lines += ["", "## New studies", "", "| Study | Title | Ready runs | Runs | Countries |", "| --- | --- | --- | --- | --- |"]
+        lines += ["", "## New studies", "", "| Study | Title | Ready samples | Samples | Countries |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| [{s}](https://www.ncbi.nlm.nih.gov/sra/?term={s}) | {clean(t)} | {a:,} | {b:,} | {', '.join(c)} |"
                   for s, t, a, b, c in studies[:200]]
         if len(studies) > 200:
             lines += ["", f"{len(studies) - 200} more are in added_runs.parquet."]
     if gone:
-        lines += ["", "## Left the catalog", "", "| Study | Why | Runs |", "| --- | --- | --- |"]
+        lines += ["", "## Left the catalog", "", "| Study | Why | Samples |", "| --- | --- | --- |"]
         lines += [f"| {s} | {why} | {c:,} |" for s, why, c in gone[:100]]
     if r["changed_fields"]:
-        lines += ["", "## Changed fields", "", "| Field | Runs |", "| --- | --- |"]
+        lines += ["", "## Changed fields", "", "| Field | Samples |", "| --- | --- |"]
         lines += [f"| {f} | {c:,} |" for f, c in r["changed_fields"].items()]
     return r, "\n".join(lines) + "\n"
 
@@ -361,7 +376,7 @@ def main():
         con.execute(f"copy (select * from read_parquet('{out}/runs.parquet') limit 0) to '{old}'")
     compare(con, old, out / "runs.parquet", work / "seen", a.date)
     check(con, con.execute("select count(*) from o").fetchone()[0])
-    summary, text = report(con, out, a.date, since, facts, a.name)
+    summary, text = report(con, out, a.date, since, facts, a.name, state / "sample_units.parquet")
 
     changes = work / "changes"
     changes.mkdir(exist_ok=True)
