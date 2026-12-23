@@ -12,9 +12,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 pub mod distances;
+pub mod questions;
 pub mod tree;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -79,6 +80,10 @@ pub struct Edition {
     connections: Mutex<Vec<Connection>>,
     /// How many samples had their reads of each region counted, and how many studies those are from.
     checked: [(usize, usize); 2],
+    /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
+    names: OnceLock<Value>,
+    settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
+    wide: OnceLock<Vec<questions::Wide>>,
 }
 
 /// What a person asked for cannot be answered, and why.
@@ -215,6 +220,7 @@ impl Edition {
             marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
+            names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);

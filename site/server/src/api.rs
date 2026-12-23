@@ -149,6 +149,58 @@ pub fn checked(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     }
 }
 
+/// The filters among some options, those that were given.
+fn filters<'a>(q: &'a Query, names: &[&'static str]) -> Vec<(&'static str, &'a str)> {
+    names.iter().filter_map(|n| q.get(*n).map(|v| (*n, v.trim())).filter(|x| !x.1.is_empty())).collect()
+}
+
+/// Totals of the samples searched so far that fit the filters of `samples`.
+pub fn sample_totals(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    let names = ["study", "country", "state", "material", "habitat", "host"];
+    known(q, &names)?;
+    Ok(Answer::Json(e.totals(&filters(q, &names))?))
+}
+
+/// The specimens of a genus or species, and where the sequences that only they carry were found.
+pub fn name(e: &Edition, name: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["country", "state"])?;
+    Ok(Answer::Json(e.about_name(name, &filters(q, &["country", "state"]))?))
+}
+
+/// The sequences in the most studies that no named specimen comes close to.
+pub fn widespread(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region", "country", "state", "limit"])?;
+    Ok(Answer::Json(e.widespread(region(q)?, &filters(q, &["country", "state"]), number(q, "limit", 10, 25)?)?))
+}
+
+/// The words of one of the site's own pages about its methods.
+pub fn words_of(page: &str) -> String {
+    let main = page.split_once("<main").and_then(|(_, rest)| rest.split_once('>')).map_or(page, |(_, rest)| rest.split("</main>").next().unwrap_or(rest));
+    let (mut out, mut rest) = (String::new(), main);
+    while let Some((text, more)) = rest.split_once('<') {
+        out += &text.split_whitespace().fold(if text.starts_with(char::is_whitespace) { " ".to_owned() } else { String::new() }, |s, w| if s.is_empty() || s == " " { s + w } else { s + " " + w });
+        if text.len() > 1 && text.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        let (tag, after) = more.split_once('>').unwrap_or((more, ""));
+        let name = tag.trim_start_matches('/').split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+        rest = after;
+        match name.as_str() {
+            // Drawings and code have no words for a reader.
+            "svg" | "script" | "style" if !tag.starts_with('/') && !tag.ends_with('/') => rest = after.split_once(&format!("</{name}>")).map_or("", |x| x.1),
+            // A bold number and the words after it, as in a row of totals, are drawn apart.
+            "b" | "strong" if tag.starts_with('/') && rest.starts_with(char::is_alphanumeric) => out.push(' '),
+            "a" | "b" | "i" | "em" | "strong" | "sup" | "sub" | "code" | "abbr" => {}
+            "li" if !tag.starts_with('/') => out += "\n- ",
+            "span" | "td" | "th" => out.push(' '),
+            _ => out.push('\n'),
+        }
+    }
+    out += rest;
+    let out = [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")].iter().fold(out, |s, (a, b)| s.replace(a, b));
+    out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l != "-").collect::<Vec<_>>().join("\n") + "\n"
+}
+
 const SAMPLE_COLUMNS: [&str; 24] = ["id", "run", "study", "reads", "region_reads", "share", "country", "state", "latitude", "longitude", "collected_from", "collected_to",
     "collected_precision", "material", "material_group", "material_basis", "habitat", "habitat_basis", "setting", "host", "host_relation", "ecoregion", "instrument", "submitted_words"];
 
@@ -446,6 +498,12 @@ mod tests {
     fn a_misspelled_option_is_refused_not_ignored() {
         let q = Query::from([("sate".into(), "Ohio".into())]);
         assert!(matches!(known(&q, &["state"]), Err(Refusal::Bad(m)) if m.contains("sate")));
+    }
+
+    #[test]
+    fn a_page_is_read_as_its_words_without_its_drawings() {
+        let page = "<head><title>No</title></head><main class=\"x\"><h1>What  counts</h1>\n<p>One <b>exact</b> sequence, <i>not</i> two &amp; more.</p><svg><text>no</text></svg><ul><li>First</li><li><b>2</b>samples</li></ul></main><footer>no</footer>";
+        assert_eq!(words_of(page), "What counts\nOne exact sequence, not two & more.\n- First\n- 2 samples\n");
     }
 
     #[test]

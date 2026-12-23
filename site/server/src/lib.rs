@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod current;
 pub mod edition;
+pub mod fungai;
 pub mod keys;
 pub mod library;
 pub mod mycoblast;
