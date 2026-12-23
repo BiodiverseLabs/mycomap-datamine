@@ -10,7 +10,7 @@ use std::time::Instant;
 
 const HELP: &str = "\
 load QUERIES PERCENT USERS THREADS plain|random|batch SEGMENT...
-    QUERIES has one complete sequence a line. USERS searches run at the same time, and each one spreads its segments over
+    QUERIES has one sequence a line, complete unless a tab and its open ends follow (1 left, 2 right). USERS searches run at the same time, and each one spreads its segments over
     THREADS threads. plain leaves reading to the system's defaults, random turns off reading ahead, and batch also asks for
     all the pages of a step together. Prints one line of JSON: times in ms, and pages read from disk per search.";
 
@@ -30,8 +30,11 @@ fn main() -> Result<(), Failure> {
     if args.len() < 6 {
         return Err(HELP.into());
     }
-    let queries: Vec<Vec<u8>> = std::fs::read_to_string(&args[0])?.lines()
-        .map(|l| dna::parse(l.as_bytes()).map_err(|c| format!("'{c}' is not a base"))).collect::<Result<_, _>>()?;
+    let queries: Vec<(Vec<u8>, u8)> = std::fs::read_to_string(&args[0])?.lines()
+        .map(|l| {
+        let (bases, open) = l.split_once('\t').unwrap_or((l, "0"));
+        Ok::<_, Failure>((dna::parse(bases.as_bytes()).map_err(|c| format!("'{c}' is not a base"))?, open.parse()?))
+    }).collect::<Result<_, _>>()?;
     let limit = args[1].parse::<f64>()? / 100.0;
     let (users, threads): (usize, usize) = (args[2].parse()?, args[3].parse()?);
     let mode = args[4].as_str();
@@ -47,11 +50,11 @@ fn main() -> Result<(), Failure> {
         Ok::<_, Failure>(segment)
     }).collect::<Result<_, _>>()?;
 
-    let one = |q: &[u8]| -> (usize, usize) {
+    let one = |(q, open): &(Vec<u8>, u8)| -> (usize, usize) {
         let next = AtomicUsize::new(0);
         let sums = Mutex::new((0, 0));
         let work = || while let Some(s) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (hits, w) = search(s, q, 0, limit);
+            let (hits, w) = search(s, q, *open, limit);
             let mut sums = sums.lock().unwrap();
             sums.0 += hits.len();
             sums.1 += w.compared;
