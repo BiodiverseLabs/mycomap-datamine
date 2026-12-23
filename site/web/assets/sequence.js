@@ -134,8 +134,10 @@ const placeList = (places, more) => E(and(more > 0 ? [...places, many(more, 'mor
 const groupsOf = v => E([v?.family, v?.order].filter(Boolean).join(', '));
 /** How far a name or type record is from this sequence. A base that could not be read clearly is not counted as a difference, but the match is not exact. */
 const apart = v => v.exact ? 'Exactly the same' : v.differences ? `${many(v.differences, 'base')} different` : 'No base different';
+/** Identity over the bases compared. Never rounded up to 100% when a base differs. */
+const identical = v => `${v.exact ? 100 : v.differences ? Math.min(v.identity, 99.9).toFixed(1) : v.identity}%`;
 /** One name on one line. The bar is this sequence from end to end, marked where the other one differs. */
-const line = v => `<li><span class="nm">${link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="d">${apart(v)}</span><span class="w">${v.about}</span>
+const line = v => `<li><span class="nm">${link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="pc"><b>${identical(v)}</b> identical</span><span class="d">${apart(v)}</span><span class="w">${v.about}</span>
 <span class="strip" role="img" aria-label="${v.positions.length ? `Differs at ${many(v.positions.length, 'place')}` : 'No difference'}">${v.positions.map(p => `<i style="left:${100 * p / s.length}%"></i>`).join('')}</span>${v.note ? `<small>${v.note}</small>` : ''}</li>`;
 const shorter = v => v.compared < .9 * s.length ? `Compared over the ${F(v.compared)} bases they share.` : '';
 function drawVouchers() {
