@@ -34,7 +34,7 @@ async function showExample(i, asked) {
   s.samples = samplesOf(columns);
   if (genus || example !== i) return;
   const reads = s.region === 'ITS1' ? 4 : 5, checked = pilot.samples.filter(p => p[reads] > 0);
-  $('map').innerHTML = land + checked.filter(p => p[0] !== null).map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
+  $('map').innerHTML = land + [...new Map(checked.filter(p => p[0] !== null).map(p => [`${p[0]} ${p[1]}`, p])).values()].map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
   $('scope').textContent = `So far: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
