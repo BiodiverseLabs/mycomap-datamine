@@ -58,6 +58,9 @@ up a whole server in a container and uses it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
   validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. The server sends everything either
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
+- **In the classic view, a finished MycoBLAST search shows MycoMap.org's own table** in a frame, `/embed/mycoblast/<job>?db=…` there
+  (`web/assets/theirs.js`). If it doesn't say it is shown within 8 seconds, the page shows DataMine's table of the same matches, and doesn't
+  wait again until it is reloaded.
 - **ITS1 and ITS2 are combined through specimens.** When a pasted sequence holds both regions, the list opens with both: records that hold a
   listed ITS1 and a listed ITS2 make one line, compared over both. A public read holds one region, so a sequence that no listed record ties
   to the other region stands alone. The page does this (`join()` in `web/assets/search.js`); samples are added up by the server.

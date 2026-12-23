@@ -950,7 +950,13 @@ function mycoblast(db, one, r) {
   const list = state.modern, about = `<div class="wrap fine"><span>${ABOUT_DATABASE[db]} Up to 100 matches are listed, under the names they carry there. Adjusted identity is MycoMap’s: it leaves out differences that are likely read errors.</span>
 ${state.complete ? '' : '<span>Some names, places or adjusted identities could not be read this time.</span>'}</div>`;
   const link = `<a class="lk" href="${E(state.address)}" target="_blank" rel="noopener">See this search on mycomap.org</a>`;
-  if (view === 'classic') return `<div class="wrap tools">${VIEWS()}${link}</div>${blastTable(sorted(state.matches.map((m, i) => ({ ...m, i })), blastColumns(db), 'blast').slice(0, page).map(m => [m, m.i]), db, length)}${moreOf(state.matches.length, 'match')}${about}`;
+  if (view === 'classic') {
+    const tools = `<div class="wrap tools">${VIEWS()}${link}</div>`, status = theirs.status(state, db, name);
+    framed = [state, db];
+    if (status === 'waiting') return `${tools}${idle(`<b>Opening the table from MycoMap.org…</b> This usually takes a few seconds.`)}`;
+    if (status === 'shown') return `${tools}<div class="wrap fine"><span>${ABOUT_DATABASE[db]} This is MycoMap.org’s own table.</span></div>`;
+    return `${tools}${blastTable(sorted(state.matches.map((m, i) => ({ ...m, i })), blastColumns(db), 'blast').slice(0, page).map(m => [m, m.i]), db, length)}${moreOf(state.matches.length, 'match')}${about}`;
+  }
   const listed = list.groups.slice(0, page).map((g, i) => [g, `${db}:${i}`]);
   const section = (title, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3></div>${list.map(([g, key]) => blastGroup(g, key, length)).join('')}` : '';
   const tools = `<div class="wrap tools">${VIEWS()}<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>${link}</div>${leftOut('match', 'matches', list.out)}`;
@@ -964,19 +970,22 @@ ${about}`;
 }
 
 /** What a database's box says before and after it is searched. */
-function blastBox(state) {
+function blastBox(state, db) {
   if (!state) return [null, 'Not searched', 'Select to search'];
   if (state.status !== 'done') return [null, ...{ running: ['Searching…', ''], failed: ['Not searched', 'Select to see why'], off: ['Not switched on yet', ''] }[state.status]];
   const { groups: [top], count } = state.modern;
   if (view === 'classic' && state.matches.length) {
     const [first] = byName(state.matches);
-    return [F(state.matches.length), styled(first.name), `Closest is ${pct(first.best)}%`];
+    return [F(theirs.matches(state, db) ?? state.matches.length), styled(first.name), `Closest is ${pct(first.best)}%`];
   }
   return top ? [F(count), styled(top.name), `Closest is ${pct(top.best)}%`] : state.matches.length ? ['0', 'No validated match', `${F(state.matches.length)} left out`] : ['0', 'No match', ''];
 }
 
 // ---------------------------------------------------------------- the page
 
+/** MycoMap.org's own tables, in theirs.js, and the search and database whose table the page being drawn wants. */
+const theirs = shownBy ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
+let framed = null;
 /** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
 const tree = shownBy ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
 
@@ -988,7 +997,9 @@ function draw() {
   const down = $('out').querySelector('.all')?.scrollTop || 0;
   tree.before($('out'));
   tree.start(one, tab === 'tree');
+  framed = null;
   write(one, r);
+  theirs.show(...(framed || []));
   tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
 }
@@ -1015,7 +1026,7 @@ ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${
 ${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Adjusted identity</span><span>Built by Dikarya</span><span>MycoBLAST</span>
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
 ${box('tree', 'Tree', ...tree.box(one), 'first')}
-${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
+${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key], key), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
 <section aria-label="Matches">${linkRow}${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 

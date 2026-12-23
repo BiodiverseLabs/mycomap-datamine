@@ -235,6 +235,8 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
     assert_eq!(ask(&app, "POST", "/api/v1/search", r#"{"sequences": "ACGT"}"#).await.0, 401, "its searches still need a sign-in");
+    let search = ask(&app, "GET", "/search", "").await.1["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(search.split("; ").any(|x| x == "frame-src https://mycomap.org"), "pages may show MycoMap's own tables, and no other site's");
 }
 
 #[tokio::test]
