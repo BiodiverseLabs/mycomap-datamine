@@ -64,7 +64,7 @@ def main(tables, out):
     os.makedirs(out, exist_ok=True)
     con = duckdb.connect()
     con.execute(f"""create table r as
-        select r.* exclude (reads), {STATUS} as k, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
+        select r.* exclude (reads) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {STATUS} as k, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
@@ -120,15 +120,18 @@ def main(tables, out):
         names = [d[0] for d in largest.description]
         return {"studies": n[0], "samples": n[1], "reads": n[2], "years": years, "largest": [dict(zip(names, row)) for row in largest.fetchall()]}
 
-    share = lambda x: f"round(100 * avg(({x})::int))::int"
+    # Of the ready samples, not of their runs: a sample counts if any of its runs has the value.
+    con.execute(f"""create view held as select bool_or(lat is not null) as coordinates, bool_or(has_date) as dated, bool_or(state is not null) as state,
+        bool_or(material_group is not null) as sampled, bool_or(habitat_term is not null) as habitat, bool_or(host_group is not null) as host {ready} group by sample""")
+    shares = lambda *of: one("select " + ", ".join(f"round(100 * avg(coalesce({x}, false)::int))::int" for x in of) + " from held")
     dump(f"{out}/facts.json", {
         "date": one("select max(released) from r")[0],
         "status": [[KEYS[k], *v] for k, *v in con.execute(
             "select k, count(distinct study), count(distinct sample), round(sum(sra_mb) / 1e6, 2) from r group by 1 order by 1").fetchall()],
         # Pairs count once. About 1 run in 100 comes without a count, so this is a little low.
         "reads": one(f"select sum(reads)::bigint {ready}")[0],
-        "coordinates_dates_states": one(f"select {share('lat is not null')}, {share('has_date')}, {share('state is not null')} {ready}"),
-        "terms": one(f"select {share('material_group is not null')}, {share('habitat_term is not null')}, {share('host_group is not null')} {ready}"),
+        "coordinates_dates_states": shares("coordinates", "dated", "state"),
+        "terms": shares("sampled", "habitat", "host"),
         "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
         "regions": {"all": usage(None), **{g: usage(g) for g in REGIONS}},
