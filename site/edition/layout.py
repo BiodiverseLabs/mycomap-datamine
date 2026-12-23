@@ -11,16 +11,21 @@ def checksum(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def write_manifest(out, name, counts, checks, catalog=None, specimens=None, changes_after=None):
+def write_manifest(out, name, counts, checks, catalog=None, specimens=None, changes_after=None, old=None):
     """`catalog` is the date of the weekly catalog release the studies come from, if they come from one, and `specimens` that of
     the nightly files from MycoMap.org that the specimens come from. `changes_after` is the place in MycoMap.org's list of changed
-    sequences that those files go up to (follow_changes.py)."""
-    files = {}
+    sequences that those files go up to (follow_changes.py). `old` is the edition this one was made from: a file that is a hard
+    link to one there keeps the checksum it has there, because reading tens of gigabytes again takes minutes."""
+    files, known = {}, {}
+    if old:
+        with open(f"{old}/manifest.json") as f:
+            known = json.load(f)["files"]
     for folder, _, names in os.walk(out):
         for n in names:
             path = os.path.join(folder, n)
             if (rel := os.path.relpath(path, out)) != "manifest.json":
-                files[rel] = {"bytes": os.path.getsize(path), "sha256": checksum(path)}
+                shared = rel in known and os.path.exists(f"{old}/{rel}") and os.path.samefile(path, f"{old}/{rel}")
+                files[rel] = known[rel] if shared else {"bytes": os.path.getsize(path), "sha256": checksum(path)}
     manifest = {"edition": name, "format": 1, "made": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"), "counts": counts, "checks": checks, "files": dict(sorted(files.items()))}
     if catalog:
         manifest["catalog"] = catalog

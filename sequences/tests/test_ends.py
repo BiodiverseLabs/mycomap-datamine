@@ -57,7 +57,7 @@ def test_learn_takes_ends_seen_in_two_runs(tmp_path):
     out = io.StringIO()
     ends.learn(f"{tmp_path}/o.parquet", out)
     (tmp_path / "ends.tsv").write_text(out.getvalue())
-    assert ends.load(tmp_path / "ends.tsv") == {seen_twice[:16]: {"s58_end"}, seen_twice[-16:]: {"lsu_start"}}
+    assert ends.commonest(tmp_path / "ends.tsv") == {seen_twice[:16]: {"s58_end"}, seen_twice[-16:]: {"lsu_start"}}
 
 
 def test_derive_marks_the_method_and_leaves_ordinary_runs_alone(tmp_path):
@@ -66,14 +66,29 @@ def test_derive_marks_the_method_and_leaves_ordinary_runs_alone(tmp_path):
     with open(tmp_path / "reads.fastq", "w") as f:
         for i, s in enumerate(FUNGI):
             for j in range(2):
-                f.write(f"@{i}.{j}\nTTA{s}A\n+\n{'I' * 184}\n")
+                f.write(f"@{i}.{j}\n{reverse_complement('TTA' + s + 'A') if i % 2 else 'TTA' + s + 'A'}\n+\n{'I' * 184}\n")
     write_run.write_run("RUN1", str(tmp_path), single=str(tmp_path / "reads.fastq"))
     plain = derive.derive("RUN1", tmp_path, flanks, out=tmp_path / "plain")
     assert plain["observations"] == 0
     derive.derive("RUN1", tmp_path, flanks, out=tmp_path / "ends", ends_path=known)
     assert duckdb.execute(f"select distinct method, rules from '{tmp_path}/ends/RUN1.placements.parquet'").fetchall() == \
-        [("ends", "flanks-2026-12-23+2+ends-test+1")]
+        [("ends", "flanks-2026-12-23+2+ends-test+2")]
     got = duckdb.execute(f"select sequence, copies, left_edge::varchar, right_edge::varchar, region::varchar from '{tmp_path}/ends/RUN1.observations.parquet'").fetchall()
     assert sorted(got) == sorted((f, 2, "closed", "closed", "ITS1") for f in FUNGI)
     with pytest.raises(ValueError):
         derive.derive("RUN1", tmp_path, HERE / "windows-2026-12-23b.tsv", out=tmp_path / "w", ends_path=known)
+
+
+def test_a_long_list_cuts_more_but_only_the_commonest_ends_show_the_place(tmp_path, monkeypatch):
+    monkeypatch.setattr(ends, "COMMONEST", 2 * len(FUNGI))
+    rare = rand(180)
+    rows = [(b, k, 50) for k, v in KNOWN.items() for b in v] + [("ssu_end", rare[:16], 1), ("s58_start", reverse_complement(rand(16)), 1)]
+    rows += [("ssu_end", f[1:17], 1) for f in FUNGI]                                            # every end again, a base off
+    (tmp_path / "ends.tsv").write_text("boundary\tbases\tsequences\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
+    reads = ["TTA" + f + "A" for f in FUNGI] + [reverse_complement("TTA" + rare + "A")]
+    duckdb.execute("create or replace table r as select unnest(?) as sequence, unnest(range(?)) read_no, 1 copies", [reads, len(reads)])
+    duckdb.execute(f"copy r to '{tmp_path}/reads.parquet'")
+    known, d = ends.find(tmp_path / "ends.tsv", tmp_path / "reads.parquet")
+    assert d == {"ssu_end": 3, "s58_start": 1}
+    assert len(known) == 2 * len(FUNGI) + 1                                                     # only ends this run has
+    assert ends.place(reads[-1], known, d) == ("placed", True, {"ssu_end": 3})

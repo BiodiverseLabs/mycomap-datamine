@@ -12,6 +12,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -26,6 +27,8 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub const SHORTEST: usize = 50;
 pub const LONGEST: usize = 5000;
 pub const MOST_SEQUENCES: usize = 100;
+/// The tables of datamine.sqlite that no daily update of the specimens changes.
+const SAMPLE_TABLES: [&str; 5] = ["summary", "found", "studied", "sample", "study"];
 /// Largest share of scored places that may differ in a search.
 pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
@@ -87,6 +90,8 @@ pub struct Base {
     sampled: Vec<Sample>, // by number
     /// The studies, the states and countries, and what was sampled, that the samples point at.
     studied: Vec<String>,
+    /// For each study, the number of the first of its group. Studies that deposited the same samples again are a group, and count as one study.
+    group: Vec<usize>,
     places: Vec<(Option<String>, Option<String>)>,
     materials: Vec<String>,
     /// The values of each of SAMPLE_FIELDS.
@@ -101,6 +106,8 @@ pub struct Base {
     checked: [(usize, usize); 2],
     /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
     names: OnceLock<Value>,
+    /// What the home page loads, as JSON: the names without each genus's sequences, and pages/pilot.json without a line for each sample.
+    home: OnceLock<[String; 2]>,
     settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
     wide: OnceLock<Vec<questions::Wide>>,
     genera: OnceLock<Vec<(String, Vec<u32>)>>,
@@ -238,10 +245,11 @@ impl Edition {
         let mut edition = Edition { marks: [0, 1].map(|r: usize| vec![vec![0; vouchers[r].0[0].len]]), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
-            names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), genera: OnceLock::new(),
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
+            names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
+        let mut groups = HashMap::new();
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);
         edition.with(|db| {
             let mut all = db.prepare("select number, id, study, facts from sample order by number")?;
@@ -252,8 +260,11 @@ impl Edition {
                 let facts: Value = serde_json::from_str(row.get_ref(3)?.as_str()?).expect("facts are JSON");
                 let text = |field: &str| facts[field].as_str().map(str::to_owned);
                 let place = (text("state"), text("country"));
+                let group = text("study_group").unwrap_or_else(|| study.clone());
+                let study = studied.number(study);
+                groups.insert(study, group);
                 sampled.push(Sample {
-                    study: studied.number(study),
+                    study,
                     place: (place != (None, None)).then(|| places.number(place)),
                     material: text("material").map(|m| materials.number(m)),
                     reads: ["its1_reads", "its2_reads"].map(|f| facts[f].as_i64().unwrap_or(0)),
@@ -271,6 +282,8 @@ impl Edition {
             Arc::get_mut(&mut edition.base).expect("nothing shares it yet")
         }
         base(&mut edition).sampled = sampled;
+        let mut first = HashMap::new();
+        base(&mut edition).group = (0..studied.list.len()).map(|n| *first.entry(&groups[&n]).or_insert(n)).collect();
         (base(&mut edition).studied, base(&mut edition).places, base(&mut edition).materials) = (studied.list, places.list, materials.list);
         base(&mut edition).values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
         let has = |table: &str| edition.with(|db| db.prepare("select 1 from sqlite_master where name = ?")?.exists([table]));
@@ -281,7 +294,7 @@ impl Edition {
         let checked = [0, 1].map(|r| {
             let mut could = Tally::new(&edition);
             edition.sampled.iter().filter(|s| s.reads[r] > 0).for_each(|s| could.add(s));
-            (could.samples, could.studies())
+            (could.samples, could.studies(&edition))
         });
         (base(&mut edition).out_of, base(&mut edition).checked) = (out_of, checked);
         let searched: HashMap<String, i64> = edition.with(|db| db.prepare("select study, count(*) from sample group by study")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
@@ -396,9 +409,19 @@ impl Edition {
         answer
     }
 
-    /// Everything the manifest promises: each file's size and checksum, row counts, and the answers to known questions.
-    pub fn check(&self) -> Result<(), Failure> {
+    /// Everything the manifest promises: each file's checksum, row counts, and the answers to known questions. A file that is the very
+    /// one in `before`, an edition that passed this, and listed there alike, is not read again: editions of tens of gigabytes share most.
+    pub fn check(&self, before: Option<&Path>) -> Result<(), Failure> {
+        let known = before.map(|b| read_json(b.join("manifest.json"))).transpose()?.unwrap_or(Value::Null);
+        let one = |file: PathBuf| std::fs::metadata(file).map(|m| (m.dev(), m.ino())).ok();
+        let same = |name: &str| {
+            let here = one(self.folder.join(name));
+            here.is_some() && before.is_some_and(|b| one(b.join(name)) == here) && known["files"][name] == self.manifest["files"][name]
+        };
         for (name, expected) in self.manifest["files"].as_object().ok_or("the manifest lists no files")? {
+            if same(name) {
+                continue;
+            }
             let mut file = std::fs::File::open(self.folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
             let mut hash = Sha256::new();
             std::io::copy(&mut file, &mut hash)?;
@@ -410,7 +433,14 @@ impl Edition {
             if !table.bytes().all(|c| c.is_ascii_lowercase()) {
                 return Err(format!("{table} is not a table").into());
             }
-            let rows: i64 = self.with(|db| db.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0)))?;
+            let rows: i64 = if same("datamine.sqlite") && SAMPLE_TABLES.contains(&table.as_str()) && known["counts"][table] == *expected {
+                continue;
+            } else if same("datamine.sqlite") && table == "sequence" && self.folder.join("specimens.sqlite").exists() {
+                // The samples' sequences have one row of `summary` each, and only the specimens' can have changed.
+                self.with(|db| db.query_row("select count(*) from specimen_sequence", [], |r| r.get::<_, i64>(0)))? + self.manifest["counts"]["summary"].as_i64().unwrap_or(0)
+            } else {
+                self.with(|db| db.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0)))?
+            };
             if Some(rows) != expected.as_i64() {
                 return Err(format!("table {table} has {rows} rows, not {expected}").into());
             }
@@ -444,6 +474,11 @@ impl Edition {
         json!({"region": REGIONS[region], "negative_controls": pilot["negatives"], "mock_communities": pilot["mocks"], "found_by_studies": pilot["bins"][REGIONS[region]],
             "unflagged_by_studies": pilot["unflagged"][REGIONS[region]],
             "spots": spots.iter().map(|([m, g, h], n)| json!([of(map, *m), of(group, *g), of(habitat, *h), n])).collect::<Vec<_>>()})
+    }
+
+    /// How many separate studies these are: a group of studies that share their samples counts once.
+    fn count_studies(&self, studies: impl IntoIterator<Item = usize>) -> usize {
+        studies.into_iter().map(|s| self.group[s]).collect::<HashSet<_>>().len()
     }
 
     pub fn checked(&self, region: usize) -> &Value {
@@ -596,7 +631,7 @@ impl Edition {
                 }
             }
             if order.get(i + 1).is_none_or(|next| merged[next].1.score.edits != score.edits) {
-                within.push(json!({"differences": score.edits, "samples": sum.samples, "studies": sum.studies(),
+                within.push(json!({"differences": score.edits, "samples": sum.samples, "studies": sum.studies(self),
                     "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}));
             }
             let mut vouchers: Vec<Value> = Vec::new();
@@ -606,7 +641,7 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(self), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
@@ -621,7 +656,7 @@ impl Edition {
         self.holding(sequences)?.keys().for_each(|n| sum.add(&self.sampled[*n]));
         let mut all = Tally::new(self);
         self.sampled.iter().filter(|s| among.iter().any(|r| s.reads[*r] > 0)).for_each(|s| all.add(s));
-        Ok(json!({"regions": among.iter().map(|r| REGIONS[*r]).collect::<Vec<_>>(), "sequences": sequences.len(), "checked": {"samples": all.samples, "studies": all.studies()}, "samples": sum.samples, "studies": sum.studies(),
+        Ok(json!({"regions": among.iter().map(|r| REGIONS[*r]).collect::<Vec<_>>(), "sequences": sequences.len(), "checked": {"samples": all.samples, "studies": all.studies(self)}, "samples": sum.samples, "studies": sum.studies(self),
             "places": most_first(&sum.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
             "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}))
     }
@@ -726,7 +761,7 @@ impl Edition {
         Ok(json!({
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
-            "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": studies.len(), "reads": reads},
+            "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": self.count_studies(samples.iter().map(|s| s.sample.study)), "reads": reads},
             "checks": {
                 "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
                 "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
@@ -1105,7 +1140,7 @@ impl Edition {
                 .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
             let samples = at.map_or(Ok(Vec::new()), |n| self.found_in(region, n))?;
             list.push(json!({"id": hex(&id), "region": REGIONS[region], "complete": self.vouchers[region].0[number / MAX_SEQUENCES].class_of(number % MAX_SEQUENCES).open == 0,
-                "studies": samples.iter().map(|s| &s.sample.study).collect::<HashSet<_>>().len(), "samples": samples.len()}));
+                "studies": self.count_studies(samples.iter().map(|s| s.sample.study)), "samples": samples.len()}));
         }
         out["sequences"] = list.into();
         out["edition"] = self.name().into();
@@ -1167,8 +1202,8 @@ impl Tally {
         s.material.into_iter().for_each(|m| self.materials[m] += 1);
     }
 
-    fn studies(&self) -> usize {
-        self.by_study.iter().filter(|n| **n > 0).count()
+    fn studies(&self, e: &Edition) -> usize {
+        e.count_studies((0..self.by_study.len()).filter(|s| self.by_study[*s] > 0))
     }
 }
 

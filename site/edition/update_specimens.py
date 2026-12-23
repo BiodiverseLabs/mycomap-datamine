@@ -66,10 +66,10 @@ def samples_with(con, samples):
         for number, open_ends in samples.execute(f"select number, open_ends from sequence where id = ? and region = ? and collection = {build.SAMPLES}", (sid, region)):
             same.append((sid, region, number, open_ends))
             found += ((region, number, sample, study) for sample, study in samples.execute(
-                "select f.sample, s.study from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?", (region, number)))
+                "select f.sample, coalesce(json_extract(s.facts, '$.study_group'), s.study) from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?", (region, number)))
     if same:
         con.execute(f"insert into numbered select unnest(?::blob[]), unnest(?::int[]), {build.SAMPLES}, unnest(?::bigint[]), unnest(?::int[])", [list(x) for x in zip(*same)])
-    con.execute("create table found (region int, number bigint, sample int, study varchar)")
+    con.execute("create table found (region int, number bigint, sample int, study_group varchar)")
     if found:
         con.execute("insert into found select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*found)])
 
@@ -84,8 +84,9 @@ def specimen_tables(con, path, vouchers):
     return db
 
 
-def specimens_of(edition, work):
-    """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts."""
+def specimens_of(edition, work, sample_sequences=None):
+    """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts.
+    `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file."""
     vouchers = f"{edition}/vouchers"
     build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt")
     for region in build.REGIONS:
@@ -105,7 +106,7 @@ def specimens_of(edition, work):
     listed = [{**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number")]
     names = build.home_genera(con, f"{edition}/pages/place-genera.json", listed)
     replace(f"{edition}/pages/names.json", lambda path: catalog.dump(path, names))
-    counts["sequence"] += samples.execute(f"select count(*) from sequence where collection = {build.SAMPLES}").fetchone()[0]
+    counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from sequence where collection = {build.SAMPLES}").fetchone()[0]
     samples.close()
     del counts["marks"]
     return counts
@@ -142,8 +143,8 @@ def update(old, editions, downloads_url=DOWNLOADS):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")
         replace(f"{work}/edition/vouchers/linked_observations.csv", lambda path: linked_observations(made, path))
         os.mkdir(f"{work}/search")
-        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search")
-        write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"))
+        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"))
+        write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"), old)
         os.rename(f"{work}/edition", target)
     return target
 

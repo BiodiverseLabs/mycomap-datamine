@@ -211,7 +211,7 @@ fn short(b: &str) -> String {
 #[tokio::test]
 async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
     let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
-    Edition::open(&after).unwrap().check().unwrap();
+    Edition::open(&after).unwrap().check(None).unwrap();
     let (before, after) = (site_at(&before, "open"), site_at(&after, "open"));
     let s = sequences();
     let same = |v: &Value| v.to_string().replace("before-the-update", "").replace("updated-specimens", "");
@@ -709,13 +709,13 @@ async fn a_study_page_lists_its_papers_samples_and_sequences() {
 #[test]
 fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
     let folder = edition("check");
-    Edition::open(&folder).unwrap().check().unwrap();
+    Edition::open(&folder).unwrap().check(None).unwrap();
     let manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     let with = |change: &dyn Fn(&mut Value)| {
         let mut m = manifest.clone();
         change(&mut m);
         std::fs::write(folder.join("manifest.json"), m.to_string()).unwrap();
-        Edition::open(&folder).and_then(|e| e.check()).map_err(|e| e.to_string())
+        Edition::open(&folder).and_then(|e| e.check(None)).map_err(|e| e.to_string())
     };
     assert!(with(&|m| m["counts"]["found"] = 5.into()).unwrap_err().contains("table found"));
     assert!(with(&|m| m["checks"][0]["samples"] = 4.into()).unwrap_err().contains("has counts"));
@@ -723,6 +723,59 @@ fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
     assert!(with(&|m| m["format"] = 2.into()).unwrap_err().contains("format 1"));
     std::fs::write(folder.join("pages/studies.json"), "[]").unwrap();
     assert!(with(&|_| ()).unwrap_err().contains("checksum"));
+}
+
+#[test]
+fn what_an_edition_shares_with_a_checked_one_is_not_read_again_but_everything_else_is() {
+    let (old, new) = (edition("checked"), edition("checked-next"));
+    let link = |name: &str| {
+        std::fs::remove_file(new.join(name)).unwrap();
+        std::fs::hard_link(old.join(name), new.join(name)).unwrap();
+    };
+    let check = || Edition::open(&new).and_then(|e| e.check(Some(&old))).map_err(|e| e.to_string());
+    let manifest: Value = serde_json::from_slice(&std::fs::read(old.join("manifest.json")).unwrap()).unwrap();
+    let says = |folder: &std::path::Path, m: &Value| std::fs::write(folder.join("manifest.json"), m.to_string()).unwrap();
+    says(&new, &manifest);
+    link("datamine.sqlite");
+    check().unwrap();
+
+    // The shared file was not read: damage that both manifests agree on goes unseen. A check without the old edition sees it.
+    let mut both = manifest.clone();
+    both["files"]["datamine.sqlite"]["sha256"] = "0".into();
+    both["counts"]["found"] = 5.into();
+    says(&old, &both);
+    says(&new, &both);
+    check().unwrap();
+    assert!(Edition::open(&new).unwrap().check(None).is_err());
+
+    says(&old, &manifest);
+    assert!(check().unwrap_err().contains("datamine.sqlite does not match"), "the two manifests must say the same of it");
+    let mut fewer = manifest.clone();
+    fewer["counts"]["record"] = 1.into();
+    says(&new, &fewer);
+    assert!(check().unwrap_err().contains("table record"), "the specimens are always counted");
+    says(&new, &manifest);
+    std::fs::write(new.join("pages/studies.json"), "[]").unwrap();
+    assert!(check().unwrap_err().contains("studies.json"), "a file of its own is read");
+}
+
+#[tokio::test]
+async fn studies_that_hold_the_same_samples_count_as_one_but_are_listed_apart() {
+    let folder = edition("study-groups");
+    let id = short(&sequences().shared);
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    assert_eq!(db.execute("update sample set facts = json_set(facts, '$.study_group', 'SRP1') where study = 'SRP2'", []).unwrap(), 1);
+    db.execute("update summary set studies = 1", []).unwrap();
+    drop(db);
+    let app = site_at(&folder, "open");
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{id}")).await;
+    assert_eq!((&page["counts"]["studies"], page["studies"].as_array().unwrap().len()), (&json!(1), 2));
+    let (_, _, found) = ask_json(&app, "/api/v1/search", &json!({"sequences": sequences().shared})).await;
+    let text = found.to_string();
+    assert!(text.contains("\"studies\":1") && !text.contains("\"studies\":2"), "{found}");
+    let (_, all) = json_of(&app, "/api/v1/samples/totals").await;
+    assert_eq!((&all["studies"], all["by"]["study"].as_array().unwrap().len()), (&json!(1), 2));
+    assert_eq!(all["by"]["state"], json!([["Ohio", 2, 1], ["Indiana", 1, 1]]));
 }
 
 /// A site that asks for a sign-in, and the cookies of three people who have signed in to it.
@@ -1288,6 +1341,27 @@ async fn distances_refuse_what_they_cannot_count() {
         json!({"sequence": shared, "region": "ITS2", "likely_errors": "maybe"}), json!({"sequence": shared, "region": "ITS2", "limit": 3}), json!({"sequence": format!(">a\n{shared}\n>b\n{shared}"), "region": "ITS2"}), json!([1])] {
         assert_eq!(ask_json(&app, "/api/v1/distances", &body).await.0, 400, "{body}");
     }
+}
+
+#[tokio::test]
+async fn the_home_page_gets_no_line_for_each_sample_and_a_genuss_sequences_only_when_asked() {
+    let app = with_names("home-files");
+    let (status, names) = json_of(&app, "/data/names.json").await;
+    assert_eq!((status, &names["genera"]["Psathyrella"]), (200, &json!([{"0": [0, 3, 1, 2], "1": [0, 1]}])));
+    assert_eq!(names["names"][1], json!("Psathyrella typica"));
+    let (status, found) = json_of(&app, "/data/names/Psathyrella").await;
+    assert_eq!((status, found), (200, json!([[short(&sequences().shared), "ITS2"]])));
+    assert_eq!(json_of(&app, "/data/names/Nosuch").await.0, 404);
+
+    let folder = edition("home-totals");
+    std::fs::write(folder.join("pages/pilot.json"), json!({"runs": 3, "bins": {"ITS2": [[1, 1, 5]]}, "samples": [[1, 2, "Soil", "forest", 0, 9]]}).to_string()).unwrap();
+    // Two of its three samples are from the same spot, and one has none.
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    assert_eq!(db.execute("update sample set facts = json_set(facts, '$.map', json('[700,400]')) where number < 2", []).unwrap(), 2);
+    drop(db);
+    let (_, totals) = json_of(&site_at(&folder, "open"), "/data/pilot.json").await;
+    assert_eq!((&totals["runs"], &totals["bins"]["ITS2"], &totals["samples"]), (&json!(3), &json!([[1, 1, 5]]), &Value::Null));
+    assert_eq!(totals["checked"], json!({"ITS1": {"samples": 0, "spots": []}, "ITS2": {"samples": 3, "spots": [[700, 400]]}}));
 }
 
 /// The test edition with the files behind the totals and the names.
