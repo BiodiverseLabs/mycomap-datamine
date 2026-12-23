@@ -373,8 +373,7 @@ impl MycoBlast {
         let records = texts(matches, "sequence_id");
         for some in records.chunks(BATCH) {
             let answer = lookup(&format!("mycomap/sequences/batch?ids={}", some.join(",")), None);
-            let known: HashMap<&str, &Value> = answer["sequences"].as_array().into_iter().flatten().filter_map(|s| Some((s["id"].as_str()?, s))).collect();
-            matches.retain_mut(|m| m["sequence_id"].as_str().and_then(|id| known.get(id)).is_none_or(|s| add_record(m, s, database)));
+            add_records(matches, some, &answer, database);
         }
         let observations = texts(matches, "observation");
         if !observations.is_empty() {
@@ -465,6 +464,22 @@ fn place(state: &Value, country: &Value) -> Option<String> {
     }
 }
 
+/// Adds what MycoMap answered about the sequences it was asked for. One it no longer has a record of isn't validated by anything.
+fn add_records(matches: &mut Vec<Value>, asked: &[String], answer: &Value, database: Database) {
+    let Some(records) = answer["sequences"].as_array() else { return };
+    let known: HashMap<&str, &Value> = records.iter().filter_map(|s| Some((s["id"].as_str()?, s))).collect();
+    matches.retain_mut(|m| {
+        let id = m["sequence_id"].as_str().unwrap_or("").to_owned();
+        if let Some(record) = known.get(id.as_str()) {
+            return add_record(m, record, database);
+        }
+        if database == Database::MycoMap && asked.contains(&id) {
+            m["validation"] = "not assessed".into();
+        }
+        true
+    });
+}
+
 /// What MycoMap's record of a sequence says. False if the record has been thrown out since the search.
 fn add_record(m: &mut Value, record: &Value, database: Database) -> bool {
     if database != Database::Trash && (record["approvalStatus"] == "trash" || record["categoryName"].as_str().is_some_and(|c| c.eq_ignore_ascii_case("ONT Trashcan"))) {
@@ -550,6 +565,8 @@ fn name_hit(m: &mut Value, id: &str, accession: &str, def: &str, database: Datab
                 m["label"] = format!("MM{n}").into();
                 // A sequence in Trash has no page of its own.
                 m["url"] = if database == Database::MycoMap { own(n).into() } else { Value::Null };
+            } else if database == Database::MycoMap {
+                m["validation"] = "not assessed".into(); // without a number it has no record that could be validated
             }
             m["name"] = parts.get("sp").map_or(Value::Null, |s| text(&(*s).into()));
             m["flags"] = parts.get("flags").map_or(Value::Null, |s| text(&(*s).into()));
@@ -610,6 +627,8 @@ mod tests {
     fn each_databases_hits_get_a_label_a_link_and_the_name_they_carry() {
         let m = only(Database::MycoMap, "102017", "102017", "D02-1001181311786-1");
         assert_eq!((&m["label"], &m["url"], &m["identity"]), (&json!("MM102017"), &json!("https://mycomap.org/sequences/102017"), &json!(95.0)));
+        assert_eq!(m["validation"], Value::Null, "its record says");
+        assert_eq!(only(Database::MycoMap, "df-39-45-419", "df-39-45-419", "No number")["validation"], "not assessed");
         let m = only(Database::GenBank, "gi|2211451020|gb|ON059226.1|", "ON059226", "Cortinarius sp. 'IN48' isolate S.D. Russell");
         assert_eq!((&m["label"], &m["accession"], &m["url"]), (&json!("ON059226"), &json!("ON059226"), &json!("https://www.ncbi.nlm.nih.gov/nuccore/ON059226")));
         let m = only(Database::Types, "lcl|N_NR_153001", "N_NR_153001", "Cortinarius elatior ITS region |sp=Cortinarius elatior |type=holotype");
@@ -644,6 +663,19 @@ mod tests {
         let record = json!({"approvalStatus": "trash"});
         assert!(!add_record(&mut json!({}), &record, Database::MycoMap));
         assert!(add_record(&mut json!({}), &record, Database::Trash));
+    }
+
+    #[test]
+    fn a_sequence_mycomap_has_no_record_of_is_not_validated_unless_it_could_not_say() {
+        let after = |answer: Value, database| {
+            let mut matches = vec![json!({"sequence_id": "1", "validation": null}), json!({"sequence_id": "2", "validation": null}), json!({"sequence_id": "3", "validation": null})];
+            add_records(&mut matches, &["1".into(), "2".into()], &answer, database);
+            matches.iter().map(|m| m["validation"].as_str().unwrap_or("unknown").to_owned()).collect::<Vec<_>>()
+        };
+        let answer = json!({"sequences": [{"id": "1", "validationStatus": "verified"}]});
+        assert_eq!(after(answer.clone(), Database::MycoMap), ["validated", "not assessed", "unknown"], "3 wasn't asked for");
+        assert_eq!(after(Value::Null, Database::MycoMap), ["unknown"; 3], "the lookup failed");
+        assert_eq!(after(answer, Database::Types), ["unknown"; 3]);
     }
 
     #[test]
