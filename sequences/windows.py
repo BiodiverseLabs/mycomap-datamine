@@ -16,8 +16,11 @@ from common import reverse_complement
 
 # Start and end on the 18S and 25S genes of yeast (NC_001144.5, 455933-457732 and 451786-455181, reverse strand), counted from 0
 WINDOWS = {
+    "18S_V2": ("18S", 104, 360),
     "18S_V4": ("18S", 642, 789),
-    "18S_V7V8": ("18S", 1336, 1636),
+    "18S_V5": ("18S", 860, 1082),
+    "18S_V5S": ("18S", 1000, 1082),    # the end of V5, for studies whose reads start too late for the whole of it
+    "18S_V7V8": ("18S", 1336, 1626),
     "18S_V9": ("18S", 1667, 1769),
     "28S_D1": ("28S", 110, 298),
     "28S_D2": ("28S", 423, 635),
@@ -25,7 +28,7 @@ WINDOWS = {
 }
 ORDER = [(w, end) for gene in ("18S", "28S") for _, w, end in sorted((x[1 + end], w, end) for w, x in WINDOWS.items() for end in (0, 1) if x[0] == gene)]
 NAMES = {b: f"{b[0]} {('start', 'end')[b[1]]}" for b in ORDER}
-RULES = 1                      # raise when the code here would place a read differently
+RULES = 2                      # raise when the code here would place a read differently
 
 
 def load(path):

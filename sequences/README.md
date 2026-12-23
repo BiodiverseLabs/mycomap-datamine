@@ -107,25 +107,31 @@ Checked 2026-12-23. Not being in the other platform's reads is no proof of an er
 
 These genes have no natural start and end, and studies read different parts. So `windows.py` cuts fixed windows between conserved places,
 clear of the common primer sites. Each window is a region of its own. **Never add windows together, or to ITS.** Reads are saved with
-`write_run.py` as for ITS, then cut with `derive.py --flanks windows-2026-12-23.tsv`, which can be repeated with better windows later.
+`write_run.py` as for ITS, then cut with `derive.py --flanks windows-2026-12-23b.tsv`, which can be repeated with better windows later.
 
 | Region | Place on the yeast gene (from 0) | |
 |---|---|---|
+| `18S_V2` | 104-360 | |
 | `18S_V4` | 642-789 | |
-| `18S_V7V8` | 1336-1636 | |
+| `18S_V5` | 860-1082 | The part most used for arbuscular mycorrhizal fungi |
+| `18S_V5S` | 1000-1082 | The end of V5, for studies whose reads start too late for all of it. A read with V5 has this too |
+| `18S_V7V8` | 1336-1626 | |
 | `18S_V9` | 1667-1769 | |
 | `28S_D1` | 110-298 | |
 | `28S_D2` | 423-635 | |
 | `28S_AGF` | inside D2 | Anaerobic gut fungi, read with primers of their own that lie inside D2 |
 
 - **Uncut reads** stay in `placements` as `unplaced`, `conflict` or `joined`. Count them, because a run of them can mean another window
-  is needed: SRR1868522 reads 28S 638-975 and SRR28324369 reads 18S 817-1198, so neither has a window.
-- **The list** was learned by `learn_windows.py` from NCBI reference sequences (`loci/references.py`), and from reads of the test runs for groups the
-  references lack, such as arbuscular mycorrhizal fungi. It is not limited to fungi.
-- **Tried on 44 runs** (2026-12-23), the same runs that some flanks were learned from, so expect
-  somewhat less elsewhere. Of 133,142 reads of 120 bases or more seen twice or more in a run, 82% held a whole window. The rest mostly stop
-  before a window ends. The same bases were cut in two places in at most 0.35% of reads, except the start of V4 (1.0%) and the end of V7-V8
-  (0.8%), nearly all in one Nanopore run. No person has checked these cuts, and the `likely_errors` rule is untested on these genes.
+  is needed. SRR1868522, for one, reads 28S 638-975, which has none. Many are bacteria or primer dimers.
+- **Partial is common in V4** where a study's primer ends at its first base (ERP185190) or the two reads of a pair do not meet (SRP750490).
+- **The list** was learned by `learn_windows.py` from NCBI reference sequences (`loci/references.py`), and from reads of the test runs for groups
+  the references lack, such as arbuscular mycorrhizal fungi. It is not limited to fungi. Use `windows-2026-12-23b.tsv`. The first list,
+  `windows-2026-12-23.tsv`, lacks V2 and V5, ends V7-V8 at 1636, inside a common primer, and learned some ends of V9 from stray DNA. Its
+  cuts do not mix with the new ones: V7-V8 differs in every read, and V9 in about 3%. Cut those runs again.
+- **Tried on 73 runs** (2026-12-23). In 5 studies the list never saw, 92 to 98% of reads in four hold the whole of V5, and 99% in one the whole of V7-V8.
+  In two that start later, 80 and 100% hold V5S. On the first 44 runs, the same bases were cut in two places in at most 0.5% of
+  reads, except the start of V4 (1.1%) and the end of V2 (1.3%), nearly all in one Nanopore run. No person has checked these cuts, and the
+  `likely_errors` rule is untested on these genes.
 
 ## The second count
 
@@ -164,7 +170,7 @@ python totals.py segments shared --observations 'out/*.observations.parquet' --r
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
-python derive.py RUN out --flanks windows-2026-12-23.tsv --out windows      # 18S and 28S runs
+python derive.py RUN out --flanks windows-2026-12-23b.tsv --out windows      # 18S and 28S runs
 python -m pytest tests
 ```
 
