@@ -5,6 +5,7 @@ use crate::auth::{now, Access, Reply};
 use crate::edition::{Edition, Failure, Refusal};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
+use crate::species::Species;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -26,6 +27,7 @@ pub struct Site {
     edition: Edition,
     library: Library,
     mycoblast: Arc<MycoBlast>,
+    species: Species,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -102,7 +104,7 @@ fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result
     Ok(pages)
 }
 
-pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, access: Access, web: &Path) -> Result<Router, Failure> {
+pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species: Species, access: Access, web: &Path) -> Result<Router, Failure> {
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
@@ -113,12 +115,13 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, access: 
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
         .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
+        .route("/species/{name}", get(about_species))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
@@ -225,6 +228,15 @@ async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Byt
     match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
         Ok(value) => axum::Json(value).into_response(),
         Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
+    }
+}
+
+/// Waits on mycomap.org, so it doesn't take one of the turns that searches of our own data need.
+async fn about_species(State(site): State<Shared>, InPath(name): InPath<String>) -> Response {
+    match tokio::task::spawn_blocking(move || site.species.about(&name)).await {
+        Ok(Some(value)) => axum::Json(value).into_response(),
+        Ok(None) => error(StatusCode::BAD_REQUEST, "bad_request", "That is not a scientific name."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "It could not be looked up. Try again in a moment."),
     }
 }
 
