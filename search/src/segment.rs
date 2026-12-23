@@ -300,6 +300,22 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
     }
 }
 
+/// Segments that together hold one collection. A sequence's number is its segment's place in the list, then its number there,
+/// so a collection of one segment has the segment's own numbers.
+pub struct Parts<B>(pub Vec<Segment<B>>);
+
+pub fn number(part: usize, id: usize) -> usize {
+    part * MAX_SEQUENCES + id
+}
+
+impl<B: Deref<Target = [u8]>> Parts<B> {
+    /// Writes the sequence with this number into `out` as masks.
+    pub fn read(&self, number: usize, out: &mut Vec<u8>) {
+        let (s, id) = (&self.0[number / MAX_SEQUENCES], number % MAX_SEQUENCES);
+        s.read(s.class_of(id), id, out);
+    }
+}
+
 /// Opens a file that may be larger than memory. It must not change while it is open.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_file(path: &std::path::Path) -> Result<Segment<memmap2::Mmap>, String> {

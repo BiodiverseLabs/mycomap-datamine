@@ -2,8 +2,9 @@
 
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
-use its_search::search::{search, Hit, OVERRUNS};
-use its_search::{dna, segment, segment::Segment};
+use its_search::search::{search, search_parts, Hit, OVERRUNS};
+use its_search::segment::{self, Parts, Segment};
+use its_search::dna;
 use memmap2::Mmap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -47,7 +48,10 @@ pub struct Edition {
     /// Each study's own control samples, from pages/controls.json. Null in an edition made without them.
     controls: Value,
     flanks: Flanks,
-    segments: [[Segment<Mmap>; 2]; 2], // by region, then collection
+    // By region.
+    vouchers: [Segment<Mmap>; 2],
+    samples: [Parts<Mmap>; 2],
+    sampled: Vec<Sample>, // by number
     /// All marks of the records behind each voucher sequence, by region and number.
     marks: [Vec<u8>; 2],
     connections: Mutex<Vec<Connection>>,
@@ -115,6 +119,12 @@ struct Found {
     hit: Hit,
 }
 
+/// The matches of one search: every one in the voucher collection, the closest public ones, and the numbers of the other public ones.
+struct Near {
+    found: Vec<Found>,
+    rest: HashSet<usize>,
+}
+
 /// A voucher sequence near another one, and where along that other one its bases differ.
 struct Neighbour {
     id: usize,
@@ -153,11 +163,14 @@ impl Edition {
         if manifest["format"] != 1 {
             return Err(format!("this program reads edition format 1, not {}", manifest["format"]).into());
         }
-        let segment = |region: &str, collection: &str| -> Result<_, Failure> { Ok(segment::open_file(&folder.join(format!("{collection}.{region}.seg")))?) };
-        let segments = [
-            [segment("ITS1", "vouchers")?, segment("ITS1", "samples")?],
-            [segment("ITS2", "vouchers")?, segment("ITS2", "samples")?],
-        ];
+        let open = |file: String| segment::open_file(&folder.join(file));
+        // A segment holds up to 67 million sequences. What does not fit goes on in samples.ITS2.1.seg, samples.ITS2.2.seg and so on.
+        let parts = |region: &str| -> Result<_, String> {
+            let more = (1..).map(|i| format!("samples.{region}.{i}.seg")).take_while(|f| manifest["files"].get(f).is_some());
+            Ok(Parts(std::iter::once(format!("samples.{region}.seg")).chain(more).map(open).collect::<Result<_, _>>()?))
+        };
+        let vouchers = [open("vouchers.ITS1.seg".into())?, open("vouchers.ITS2.seg".into())?];
+        let samples = [parts("ITS1")?, parts("ITS2")?];
         let studies = match read_json(folder.join("pages/studies.json"))? {
             Value::Array(list) => list,
             _ => return Err("pages/studies.json is not a list".into()),
@@ -165,13 +178,17 @@ impl Edition {
         let mut studies = studies;
         let mut edition = Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
-            marks: [vec![0; segments[0][VOUCHERS].len], vec![0; segments[1][VOUCHERS].len]],
+            marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), segments, connections: Mutex::new(Vec::new()), checked: [0, 0],
+            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), connections: Mutex::new(Vec::new()), checked: [0, 0],
         };
-        for (i, name) in ["its1_reads", "its2_reads"].iter().enumerate() {
-            edition.checked[i] = edition.with(|db| db.query_row(&format!("select count(*) from sample where json_extract(facts, '$.{name}') > 0"), [], |r| r.get(0)))?;
+        let sampled: Vec<(usize, Sample)> = edition.with(|db| db.prepare("select number, id, study, coalesce(json_extract(facts, '$.its1_reads'), 0), coalesce(json_extract(facts, '$.its2_reads'), 0) from sample order by number")?
+            .query_map([], |r| Ok((r.get(0)?, Sample { id: r.get(1)?, study: r.get(2)?, reads: [r.get(3)?, r.get(4)?] })))?.collect())?;
+        if sampled.iter().enumerate().any(|(i, s)| i != s.0) {
+            return Err("the samples are not numbered from 0 without gaps".into());
         }
+        edition.sampled = sampled.into_iter().map(|s| s.1).collect();
+        edition.checked = [0, 1].map(|r| edition.sampled.iter().filter(|s| s.reads[r] > 0).count() as i64);
         let searched: HashMap<String, i64> = edition.with(|db| db.prepare("select study, count(*) from sample group by study")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
         for s in &mut studies {
             let n = s["id"].as_str().and_then(|id| searched.get(id)).copied().unwrap_or(0);
@@ -264,12 +281,23 @@ impl Edition {
         Ok(json!({"status": placed.status, "reversed": placed.reversed, "pieces": pieces}))
     }
 
-    fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Vec<Found> {
-        let mut all = Vec::new();
-        for collection in [VOUCHERS, SAMPLES] {
-            all.extend(search(&self.segments[region][collection], q, ends, limit).0.into_iter().map(|hit| Found { collection, hit }));
+    /// Reads a sequence of either collection into `out`.
+    fn read(&self, region: usize, collection: usize, number: usize, out: &mut Vec<u8>) {
+        if collection == VOUCHERS {
+            let segment = &self.vouchers[region];
+            segment.read(segment.class_of(number), number, out);
+        } else {
+            self.samples[region].read(number, out);
         }
-        all
+    }
+
+    fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Near {
+        let vouchers = search(&self.vouchers[region], q, ends, limit).0.into_iter().map(|hit| Found { collection: VOUCHERS, hit });
+        let samples = search_parts(&self.samples[region], q, ends, limit, MOST_LISTED);
+        Near {
+            found: vouchers.chain(samples.hits.into_iter().map(|hit| Found { collection: SAMPLES, hit })).collect(),
+            rest: samples.rest.into_iter().map(|r| r.1).collect(),
+        }
     }
 
     /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit`, a share of the bases, of each.
@@ -283,7 +311,7 @@ impl Edition {
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
             for region in 0..2 {
                 let (one, two) = (self.find_in(region, &s, ends, limit), self.find_in(region, &turned, ends, limit));
-                let (q, found) = if two.len() > one.len() { (&turned, two) } else { (&s, one) };
+                let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
                 pieces.push(self.piece(region, q, 0, ["open", "open"], found)?);
             }
         } else {
@@ -303,13 +331,12 @@ impl Edition {
     }
 
     /// The matches of one region. A sequence held by both collections is one match.
-    fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], found: Vec<Found>) -> Result<Value, Refusal> {
+    fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], near: Near) -> Result<Value, Refusal> {
         let mut order: Vec<[u8; 32]> = Vec::new();
         let mut merged: HashMap<[u8; 32], ([Option<usize>; 2], Found, String)> = HashMap::new();
         let mut t = Vec::new();
-        for f in found {
-            let segment = &self.segments[region][f.collection];
-            segment.read(segment.class_of(f.hit.id), f.hit.id, &mut t);
+        for f in near.found {
+            self.read(region, f.collection, f.hit.id, &mut t);
             let bases = dna::to_string(&t);
             let id = identify(&bases);
             match merged.get_mut(&id) {
@@ -331,7 +358,19 @@ impl Edition {
                 }
             }
         }
-        let total = order.len();
+        // A specimen's sequence can also be one of the public matches too far down to be lined up. It still counts once.
+        let mut both = 0;
+        if !near.rest.is_empty() {
+            for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_none()) {
+                let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1")?
+                    .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
+                if let Some(n) = number.filter(|n| near.rest.contains(n)) {
+                    at[SAMPLES] = Some(n);
+                    both += 1;
+                }
+            }
+        }
+        let total = order.len() + near.rest.len() - both;
         order.sort_by_key(|id| {
             let a = &merged[id].1.hit.alignment;
             (a.edits, a.compatible, std::cmp::Reverse(a.span()), *id)
@@ -343,7 +382,7 @@ impl Edition {
             // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
             let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
             let samples = match at[SAMPLES] {
-                Some(n) => self.with(|db| found_in(db, region, n))?,
+                Some(n) => self.found_in(region, n)?,
                 None => Vec::new(),
             };
             let vouchers = match at[VOUCHERS] {
@@ -353,8 +392,8 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "studies": samples.iter().map(|s| &s.study).collect::<HashSet<_>>().len(),
-                "samples": samples.iter().map(|s| json!([s.id, s.reads])).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
+                "studies": samples.iter().map(|s| &s.sample.study).collect::<HashSet<_>>().len(),
+                "samples": samples.iter().map(|s| json!([s.sample.id, s.reads])).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total, "matches": matches}))
@@ -390,13 +429,12 @@ impl Edition {
         let (id, region, at) = self.look_up(id, region)?;
         let (collection, number, _) = at[0];
         let open = at.iter().map(|a| a.2).min().unwrap_or(0);
-        let segment = &self.segments[region][collection];
         let mut bases = Vec::new();
-        segment.read(segment.class_of(number), number, &mut bases);
+        self.read(region, collection, number, &mut bases);
         let length = bases.len();
         let in_samples = at.iter().find(|a| a.0 == SAMPLES).map(|a| a.1);
 
-        let samples = in_samples.map_or(Ok(Vec::new()), |n| self.with(|db| found_in(db, region, n)))?;
+        let samples = in_samples.map_or(Ok(Vec::new()), |n| self.found_in(region, n))?;
         let [reads, negatives, mocks] = match in_samples {
             Some(n) => self.with(|db| db.prepare_cached("select reads, negatives, mocks from summary where region = ? and number = ?")?
                 .query_row(params![region + 1, n], |r| Ok([r.get::<_, i64>(0)?, r.get(1)?, r.get(2)?])))?,
@@ -417,8 +455,12 @@ impl Edition {
         let similar = self.similar(region, &bases, open, &id, &samples)?;
         let studies = self.studies_of(&samples)?;
         let share_name = ["its1_reads", "its2_reads"][region];
-        let sample_rows: Vec<Value> = samples.iter().map(|s| {
-            let mut facts: Map<String, Value> = serde_json::from_str(&s.facts).expect("facts are JSON");
+        let texts: Vec<String> = self.with(|db| {
+            let mut one = db.prepare_cached("select facts from sample where number = ?")?;
+            samples.iter().map(|s| one.query_row([s.number], |r| r.get(0))).collect()
+        })?;
+        let sample_rows: Vec<Value> = samples.iter().zip(&texts).map(|(s, text)| {
+            let mut facts: Map<String, Value> = serde_json::from_str(text).expect("facts are JSON");
             let of = facts.get(share_name).and_then(Value::as_i64).unwrap_or(0).max(1);
             facts.remove("its1_reads");
             facts.remove("its2_reads");
@@ -444,7 +486,7 @@ impl Edition {
     /// The closest names on specimens without exactly these bases, and the closest type record, looking up to 20% away.
     /// `exact` holds the names of the specimens that do have them: a name is listed once, at its closest.
     fn near(&self, region: usize, bases: &[u8], open: u8, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
-        let segment = &self.segments[region][VOUCHERS];
+        let segment = &self.vouchers[region];
         // Partial vouchers count too, so widen the search first; beyond 10% only complete ones are compared, one by one.
         let mut answer = (Vec::new(), Value::Null);
         for difference in [0.03, 0.1] {
@@ -527,7 +569,7 @@ impl Edition {
 
     /// The closest complete voucher sequences up to `k` bases away, by comparing with every one that `wanted` picks.
     fn far(&self, region: usize, bases: &[u8], mut k: usize, wanted: impl Fn(usize) -> bool) -> Vec<Neighbour> {
-        let segment = &self.segments[region][VOUCHERS];
+        let segment = &self.vouchers[region];
         let (pattern, mut t) = (Pattern::new(bases), Vec::new());
         let mut best: Vec<(usize, usize)> = Vec::new();
         // Distances up to 31 are quick to measure, so go farther only when nothing is that close.
@@ -563,21 +605,23 @@ impl Edition {
 
     /// Sequences of public samples up to three bases away, and in how many samples a neighbour one base away is ten times commoner.
     fn similar(&self, region: usize, bases: &[u8], open: u8, id: &[u8; 32], samples: &[InSample]) -> Result<(Value, usize), Refusal> {
-        let segment = &self.segments[region][SAMPLES];
-        let hits = search(segment, bases, open, 3.0 / bases.len() as f64).0;
-        let here: HashMap<&str, i64> = samples.iter().map(|s| (s.id.as_str(), s.reads)).collect();
+        let hits = search_parts(&self.samples[region], bases, open, 3.0 / bases.len() as f64, usize::MAX).hits;
+        let here: HashMap<usize, i64> = samples.iter().map(|s| (s.number, s.reads)).collect();
         let (mut list, mut apart, mut errors) = (Vec::new(), BTreeMap::from([(1, 0), (2, 0), (3, 0)]), HashSet::new());
         let mut t = Vec::new();
         for h in hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)) {
             *apart.get_mut(&h.alignment.edits).unwrap() += 1;
-            let found = self.with(|db| found_in(db, region, h.id))?;
             if h.alignment.edits == 1 {
-                errors.extend(found.iter().filter(|s| here.get(s.id.as_str()).is_some_and(|n| s.reads >= 10 * n)).map(|s| s.id.clone()));
+                let found: Vec<(usize, i64)> = self.with(|db| db.prepare_cached("select sample, reads from found where region = ? and number = ?")?
+                    .query_map(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+                errors.extend(found.iter().filter(|s| here.get(&s.0).is_some_and(|n| s.1 >= 10 * n)).map(|s| s.0));
             }
-            segment.read(segment.class_of(h.id), h.id, &mut t);
+            let (studies, in_samples): (usize, usize) = self.with(|db| db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?
+                .query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            self.samples[region].read(h.id, &mut t);
             let other = identify(&dna::to_string(&t));
             if other != *id {
-                list.push((found.iter().map(|s| &s.study).collect::<HashSet<_>>().len(), found.len(), h.alignment.edits, other));
+                list.push((studies, in_samples, h.alignment.edits, other));
             }
         }
         list.sort_by_key(|x| (std::cmp::Reverse(x.0), x.2, x.3));
@@ -585,8 +629,18 @@ impl Edition {
         Ok((json!({"by_differences": {"1": apart[&1], "2": apart[&2], "3": apart[&3]}, "most_widespread": nearest}), errors.len()))
     }
 
+    /// The samples a sequence was found in, the largest share of the sample's reads first.
+    fn found_in(&self, region: usize, number: usize) -> Result<Vec<InSample<'_>>, Refusal> {
+        let rows: Vec<(usize, i64)> = self.with(|db| db.prepare_cached("select sample, reads from found where region = ? and number = ?")?
+            .query_map(params![region + 1, number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        let mut list: Vec<InSample> = rows.into_iter().map(|(number, reads)| InSample { number, sample: &self.sampled[number], reads }).collect();
+        let share = |s: &InSample| s.reads as f64 / s.sample.reads[region].max(1) as f64;
+        list.sort_by(|a, b| share(b).total_cmp(&share(a)).then_with(|| a.sample.id.cmp(&b.sample.id)));
+        Ok(list)
+    }
+
     fn studies_of(&self, samples: &[InSample]) -> Result<Vec<Value>, Refusal> {
-        let ids: std::collections::BTreeSet<&str> = samples.iter().map(|s| s.study.as_str()).collect();
+        let ids: std::collections::BTreeSet<&str> = samples.iter().map(|s| s.sample.study.as_str()).collect();
         Ok(self.with(|db| {
             let mut one = db.prepare_cached("select facts from study where id = ?")?;
             ids.iter().map(|id| Ok(one.query_row([id], |r| r.get::<_, String>(0)).optional()?.map_or_else(|| json!({"id": id}), |t| serde_json::from_str(&t).expect("facts are JSON")))).collect()
@@ -634,9 +688,8 @@ impl Edition {
 
     /// One of those sequences as a row of a list: its ID, how widespread it is, and the name most specimens with exactly these bases carry.
     pub fn found_row(&self, (region, number, samples, reads): (usize, usize, i64, i64)) -> Result<Value, Refusal> {
-        let segment = &self.segments[region][SAMPLES];
         let mut bases = Vec::new();
-        segment.read(segment.class_of(number), number, &mut bases);
+        self.samples[region].read(number, &mut bases);
         let id = identify(&dna::to_string(&bases));
         let [all_samples, all_studies, negatives, mocks]: [i64; 4] = self.with(|db| db.prepare_cached("select samples, studies, negatives, mocks from summary where region = ? and number = ?")?
             .query_row(params![region + 1, number], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])))?;
@@ -677,10 +730,10 @@ impl Edition {
             .query_map([number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;
         let mut list = Vec::new();
         for (id, region, open, at) in rows {
-            let samples = at.map_or(Ok(Vec::new()), |n| self.with(|db| found_in(db, region - 1, n)))?;
+            let samples = at.map_or(Ok(Vec::new()), |n| self.found_in(region - 1, n))?;
             list.push(json!({"id": hex(&id), "region": REGIONS[region - 1], "complete": open == 0,
-                "studies": samples.iter().map(|s| &s.study).collect::<HashSet<_>>().len(),
-                "samples": samples.iter().map(|s| json!({"sample": s.id, "study": s.study, "reads": s.reads})).collect::<Vec<_>>()}));
+                "studies": samples.iter().map(|s| &s.sample.study).collect::<HashSet<_>>().len(),
+                "samples": samples.iter().map(|s| json!({"sample": s.sample.id, "study": s.sample.study, "reads": s.reads})).collect::<Vec<_>>()}));
         }
         out["sequences"] = list.into();
         out["edition"] = self.name().into();
@@ -688,19 +741,19 @@ impl Edition {
     }
 }
 
-struct InSample {
+/// What a list of matches needs to know about a sample. Kept in memory, because one search can name the same samples thousands of times.
+struct Sample {
     id: String,
     study: String,
-    facts: String,
-    reads: i64,
+    /// Reads of each region.
+    reads: [i64; 2],
 }
 
-/// The samples a sequence was found in, the largest share of the sample's reads first.
-fn found_in(db: &Connection, region: usize, number: usize) -> rusqlite::Result<Vec<InSample>> {
-    let share = ["its1_reads", "its2_reads"][region];
-    db.prepare_cached(&format!("select s.id, s.study, s.facts, f.reads from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?
-            order by 1.0 * f.reads / max(1, json_extract(s.facts, '$.{share}')) desc, s.id"))?
-        .query_map(params![region + 1, number], |r| Ok(InSample { id: r.get(0)?, study: r.get(1)?, facts: r.get(2)?, reads: r.get(3)? }))?.collect()
+/// A sample that a sequence was found in, and its reads of that sequence there.
+struct InSample<'a> {
+    number: usize,
+    sample: &'a Sample,
+    reads: i64,
 }
 
 fn records_of(db: &Connection, region: usize, number: usize) -> rusqlite::Result<Vec<Value>> {

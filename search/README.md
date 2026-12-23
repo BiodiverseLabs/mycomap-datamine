@@ -108,9 +108,6 @@ results for the examples. None of these, nor the page's data files, belong in th
 
 ## Not done yet
 
-- The site opens one segment for each region and collection, which holds up to 67 million sequences. More needs several.
-- The site still lines up every match of a search and lists 1,000. `search_closest` avoids that, but the site must first count
-  sequences held by both collections once.
 - Sequences from public studies beyond the pilot. Those seen in one sample are left out, and none has been checked for chimeras
   or contamination.
 - Running MycoBLAST from its tabs, which needs the finished site and a signed-in visitor.
