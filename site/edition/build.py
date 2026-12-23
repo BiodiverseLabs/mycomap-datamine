@@ -1,7 +1,7 @@
 """Build an edition: every file the website reads, in one folder that never changes once it is made.
 
     python build.py --out OUT --name 2026-12-22 --catalog DIR --terms DIR --papers DIR --vouchers DIR --leave-out FILE
-                    --observations observations.parquet --pilot-runs pilot_runs.csv --places DIR
+                    --observations observations.parquet --pilot-runs pilot_runs.csv --places DIR [--controls DIR]
 
 --catalog    runs.parquet, studies.parquet and sample_units.parquet (catalog/, or a weekly release)
 --terms      sample_terms.parquet (terms/)
@@ -9,6 +9,7 @@
 --vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads
 --leave-out  voucher records to leave out, one ID a line: suspected chimeras and reads on the wrong specimen
 --places     places.json, genera.json and accumulation.json, the data behind the Places page
+--controls   control_samples.parquet and control_sequences.parquet (controls/). Then --terms needs run_roles.parquet too
 
 Needs `cargo build --release` in search/ first. OUT gets:
 
@@ -32,6 +33,7 @@ import sys
 import duckdb
 
 import catalog
+import controls
 from geo import BOTTOM, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
@@ -287,6 +289,8 @@ def main(a):
     checks = [{"id": x["id"], **dict(zip(("samples", "studies"), db.execute(
         "select samples, studies from summary join sequence using (region, number) where collection = ? and hex(substr(id, 1, 16)) = upper(?)", (SAMPLES, x["id"])).fetchone()))} for x in examples]
     db.close()
+    if a.controls:
+        controls.controls(a.out, f"{work}/t", f"{a.terms}/run_roles.parquet", a.controls)
     write_manifest(a.out, a.name, counts, checks)
     shutil.rmtree(work)
     print(json.dumps(counts))
@@ -296,4 +300,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for x in ("out", "name", "catalog", "terms", "papers", "vouchers", "leave-out", "observations", "pilot-runs", "places"):
         p.add_argument(f"--{x}", required=True)
+    p.add_argument("--controls")
     main(p.parse_args())
