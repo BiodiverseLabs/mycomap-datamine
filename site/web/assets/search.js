@@ -405,9 +405,9 @@ let showLost = false;
 /** The line that says what was left out of a region's matches, and the list of it. */
 function leftOutPart(p) {
   if (!p.lost?.length) return '';
-  const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of specimens that are listed.` : '';
+  const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
-  return `${leftOut('MycoMap specimen', 'MycoMap specimens', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Specimen</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
+  return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
     `<tr><td>${source(reads[0][0]) || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
 }
 
