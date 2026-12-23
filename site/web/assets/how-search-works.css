@@ -14,4 +14,5 @@
 .chart .cost,.chart .blast{background:#a99784}.same td:last-child,.same th:last-child{width:32%}.same td{width:auto}.same td:nth-child(2){width:32%}.cost td:nth-child(2){width:40%}
 .versus td{width:41%}.versus td:first-child{width:18%;color:var(--head)}
 .gone{fill:#fff;background:#fff;stroke:#8b7565;stroke-dasharray:5 4}.key .gone{border:1.5px dashed #8b7565}.edge{stroke:var(--head);stroke-width:2;stroke-dasharray:3 3}.short{max-width:640px!important}
-@media(max-width:640px){.wide-map text{display:none}.only-small{display:flex}.blocks{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.blocks code{font-size:13px}.versus td{width:auto!important}.versus td[data-l]::before{content:attr(data-l) ": ";font-weight:600;color:var(--dim)}.how .chart td{width:auto}.how .chart td.n::before{display:inline;content:attr(data-l) ": "}}
+@media(max-width:640px){.blocks{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.blocks code{font-size:13px}.versus td{width:auto!important}.versus td[data-l]::before{content:attr(data-l) ": ";font-weight:600;color:var(--dim)}.how .chart td{width:auto}.how .chart td.n::before{display:inline;content:attr(data-l) ": "}}
+@media(max-width:900px){.wide-map text{display:none}.only-small{display:flex}.wide-map{margin-bottom:-26px}}
