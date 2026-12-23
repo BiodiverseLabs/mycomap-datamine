@@ -462,18 +462,35 @@ const moreOf = (n, one) => n > page ? `<div class="wrap" style="padding-top:16px
 
 /** The classic view: one plain line for each match, none left out and none grouped. A line's button opens the same details. */
 function plainTable(titles, lines) {
-  return `<div class="wrap classic"><table class="stack"><thead><tr>${titles.map(([t, look = '']) => `<th class="${look}">${t}</th>`).join('')}</tr></thead><tbody>${lines.map(({ key, cells, held }) => {
+  return `<div class="wrap classic${lines.some(x => x.strong !== undefined) ? ' weighed' : ''}"><table class="stack"><thead><tr>${titles.map(([t, look = '']) => `<th class="${look}">${t}</th>`).join('')}</tr></thead><tbody>${lines.map(({ key, cells, held, strong }) => {
     rows.set(key, held);
     const isOpen = open.has(key);
-    return `<tr>${cells.map((c, i) => `<td class="${titles[i][1] || ''}" data-l="${titles[i][0]}">${i ? c : `<button type="button" class="lk" data-row="${E(key)}" aria-expanded="${isOpen}">${c}</button>`}</td>`).join('')}</tr>${isOpen ? `<tr class="inside"><td colspan="${titles.length}">${held.inside(open.get(key), key)}</td></tr>` : ''}`;
+    return `<tr${strong ? ' class="strong"' : ''}>${cells.map((c, i) => `<td class="${titles[i][1] || ''}" data-l="${titles[i][0]}">${i ? c : `<button type="button" class="lk" data-row="${E(key)}" aria-expanded="${isOpen}">${c}</button>`}</td>`).join('')}</tr>${isOpen ? `<tr class="inside"><td colspan="${titles.length}">${held.inside(open.get(key), key)}</td></tr>` : ''}`;
   }).join('')}</tbody></table></div>`;
 }
 
-const datamineTable = (hits, p) => plainTable([['Sequence'], ['Specimen names'], ['Identity, %', 'n'], ['Bases apart', 'n'], ['Compared', 'n'], ['Samples', 'n'], ['Specimen records', 'n'], ['Not validated', 'n'], ['Flagged']], hits.map(h => {
+const MUSHROOM = [['M9.4 13h5.2l.8 5.7c.2 1.3-.8 2.5-2.1 2.5h-2.6c-1.3 0-2.3-1.2-2.1-2.5z', 'stem'], ['M12 3C6.4 3 2.4 6.9 2.4 11c0 1.1.9 2 2 2h15.2c1.1 0 2-.9 2-2C21.6 6.9 17.6 3 12 3z', 'cap']];
+/**
+ * How much stands behind a sequence that specimens have: a mushroom with the number of their records. It is filled in, and the
+ * line shaded, if one of them is a record the modern view would show: validated and not flagged as a stray, or a GenBank type.
+ */
+function weight(records) {
+  if (!records.length) return { strong: false, chip: '' };
+  const own = records.filter(x => /^MM\d+$/.test(x.record)), types = records.length - own.length, why = own.map(x => whyNot(x.flags, x.marks & VALIDATED));
+  const good = why.filter(x => !x).length, strays = why.filter(x => x === 'nontarget' || x === 'wrong').length, strong = good + types > 0;
+  const all = records.length, are = n => (n === 1 ? 'is' : 'are'), flagged = 'flagged as non-target or from the wrong specimen.';
+  const text = (all === 1 ? ['1 specimen record has this exact sequence.', types ? 'It is a GenBank type.' : strays ? `It is ${flagged}` : `It is ${good ? '' : 'not '}validated.`]
+    : [`${F(all)} specimen records have this exact sequence.`, types && `${F(types)} ${are(types)} from GenBank types.`, strays && `${F(strays)} ${are(strays)} ${flagged}`,
+      own.length - strays === 1 ? `The other is ${good ? '' : 'not '}validated.` : own.length > strays && `${good ? F(good) : 'None'} of ${types || strays ? 'the others' : 'them'} ${are(good || 1)} validated.`]).filter(Boolean).join(' ');
+  return { strong, chip: `<span class="chip" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${MUSHROOM.map(([d, part]) => `<path class="${part}" d="${d}"/>`).join('')}</svg>${F(all)}</span>` };
+}
+
+const datamineTable = (hits, p) => plainTable([['Sequence'], ['Specimens'], ['Specimen names'], ['Identity, %', 'n'], ['Bases apart', 'n'], ['Compared', 'n'], ['Samples', 'n'], ['Not validated', 'n'], ['Flagged']], hits.map(h => {
   along(h, p);
   const names = tally(h.records.map(x => x.name).filter(Boolean)), flags = tally(h.records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean));
-  return { key: `classic:${p.region}:${h.id}`, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id) + errorTag(h), some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
-    pct(100 * (1 - h.edits / h.span)), h.edits, h.span, h.samples ? F(h.samples) : '–', h.records.length || '–', h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
+  const { strong, chip } = weight(h.records);
+  return { key: `classic:${p.region}:${h.id}`, strong, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id) + errorTag(h), chip, some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
+    pct(100 * (1 - h.edits / h.span)), h.edits, h.span, h.samples ? F(h.samples) : '–', h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
 }));
 
 function datamine(one, r) {
@@ -489,7 +506,7 @@ ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><
 ${classic || !p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
 ${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above still include them.</span></div>` : ''}
-${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
+${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged. A mushroom shows how many specimen records have that exact sequence. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
 ${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
@@ -794,6 +811,23 @@ $('out').addEventListener('click', e => {
   if (b.id === 'copy') { const all = table(); copy(b, [Object.keys(all[0]), ...all.map(Object.values)].map(x => x.join('\t')).join('\n'), `Copied ${many(all.length, 'row')}`); }
   if (b.id === 'bases-out') copy(b, results[shown].bases, 'Copied');
 });
+// What a mushroom stands for, beside it while the mouse or the keyboard is on it. Outside the table, which would cut it off.
+const tip = Object.assign(document.createElement('div'), { className: 'tip', hidden: true });
+document.body.append(tip);
+const hideTip = () => { tip.hidden = true; };
+for (const kind of ['mouseover', 'focusin']) $('out').addEventListener(kind, e => {
+  const on = e.target.closest('[data-tip]');
+  tip.hidden = !on;
+  if (!on) return;
+  tip.textContent = on.dataset.tip;
+  const at = on.getBoundingClientRect(), below = at.bottom + 6 + tip.offsetHeight < innerHeight;
+  tip.style.left = `${Math.max(8, Math.min(at.left, innerWidth - tip.offsetWidth - 8))}px`;
+  tip.style.top = `${below ? at.bottom + 6 : at.top - 6 - tip.offsetHeight}px`;
+});
+$('out').addEventListener('mouseleave', hideTip);
+$('out').addEventListener('focusout', hideTip);
+addEventListener('scroll', hideTip, { passive: true });
+addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
 $('out').addEventListener('change', e => {
   if (e.target.id === 'which') { choose(Number(e.target.value)); draw(); }
   if (e.target.id === 'merge-on') { merge = { ...merge, on: e.target.checked }; page = PAGE; redraw(); }
