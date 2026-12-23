@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -13,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import build  # noqa: E402
 import catalog  # noqa: E402
+import controls  # noqa: E402
 import refresh  # noqa: E402
 import names  # noqa: E402
 from geo import xy  # noqa: E402
@@ -73,6 +75,7 @@ def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_
     assert {s["id"]: s["status"] for s in (first, second)} == {"SRP1": "ready", "SRP2": "check"}
     ready = first if first["id"] == "SRP1" else second
     assert (ready["samples"], ready["places"], ready["habitats"]) == (1, ["Indiana"], ["Forest"])
+    assert (ready["negative_controls"], ready["mock_communities"]) == (0, 0)
     facts = json.loads((tmp_path / "out/facts.json").read_text())
     assert facts["date"] == "2022-01-01" and facts["reads"] == 7 and facts["states"] == [["USA", "Indiana", 1]]
 
@@ -104,6 +107,50 @@ def test_samples_filed_under_one_biosample_are_counted_apart_and_repeated_files_
     assert (samples, place) == (3, "Indiana") and [(listed[i]["id"], n) for i, n in found] == [("SRP1", 3)], "a dot names its studies by their place in studies.json"
     facts = json.loads((tmp_path / "out/facts.json").read_text())
     assert facts["states"] == [["USA", "Indiana", 3]] and facts["reads"] == 27
+
+
+def test_samples_that_share_their_values_are_counted_together_for_the_filters(tmp_path):
+    row = "('SRR{0}', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', '{2}', 'ILLUMINA', 'USA', '{1}', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(*x) for x in ((11, "Indiana", "ITS2"), (12, "Ohio", "ITS2"), (13, "Ohio", "ITS1"))) + "\n  ) t(")
+    units = UNITS.replace("  ) t(", ", ('SRR11', 'SAMN1|b', null, 1), ('SRR12', 'SAMN1|c', null, 1), ('SRR13', 'SAMN1|c', null, 1)\n  ) t(")
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
+    studies, groups = (json.loads((tmp_path / f"out/{n}.json").read_text()) for n in ("studies", "groups"))
+    values, names = groups["values"], ["place", "platform", "sampled", "habitat", "host", "region"]
+    found = groups["studies"][[s["id"] for s in studies].index("SRP1")]
+    assert [(n, *(values[k][i] for k, i in zip(names, at))) for n, *at in found] == [
+        (2, ["Indiana", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS2"]),
+        (1, ["Ohio", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS1", "ITS2"])], "a sample read in two runs counts once, with both regions"
+    assert [sum(g[0] for g in of) for of in groups["studies"]] == [s["samples"] for s in studies]
+
+
+def test_control_samples_are_counted_by_themselves(tmp_path):
+    con, folder = duckdb.connect(), tables(tmp_path / "t")
+    con.execute(f"copy ({TERMS} union all select 'SAMN3', null, null, null, null, null, 'negative') to '{folder}/sample_terms.parquet' (format parquet)")
+    catalog.main(folder, tmp_path / "out")
+    listed = {s["id"]: s for s in json.loads((tmp_path / "out/studies.json").read_text())}
+    assert [(listed[i]["samples"], listed[i]["negative_controls"], listed[i]["mock_communities"]) for i in ("SRP1", "SRP2")] == [(1, 0, 0), (1, 1, 0)]
+
+
+def test_a_studys_own_controls_are_listed_and_unread_ones_have_no_counts(tmp_path):
+    con, folder, edition = duckdb.connect(), tables(tmp_path / "t"), tmp_path / "e"
+    (edition / "pages").mkdir(parents=True)
+    save = lambda query, name: con.execute(f"copy ({query}) to '{tmp_path}/{name}.parquet' (format parquet)")
+    con.execute(f"""copy (select 'SAMN1' as sample, 'sample' as sample_role, null as sample_role_original
+        union all select 'SAMN3', 'negative', 'water') to '{folder}/sample_terms.parquet' (format parquet)""")
+    save("select 'SRR1' as run, 'negative' as control_role", "roles")
+    save("""select 'SRP1' as study, 'SAMN1' as sample, 'SRR1' as run, 'negative' as kind, 'PCR blank' as words, 'PCR' as step, null as known_from, null as doubt,
+        20 as reads_opened, 0 as its1_reads, 9 as its2_reads""", "control_samples")
+    save("""select 'SRP1' as study, unnest(['AA', 'BB']) as sequence_id, 'ITS2' as region, 9 as negative_reads, 1 as negative_runs,
+        null::int as positive_reads, null::int as positive_runs""", "control_sequences")
+    db = sqlite3.connect(edition / "datamine.sqlite")
+    db.executescript(build.SCHEMA + "insert into sample values (0, 'SAMN1', 'SRR1', 'SRP1', '{}'); insert into found values (2, 0, 0, 5); insert into sequence values (x'aa', 2, 1, 0, 0);")
+    db.close()
+    made = controls.controls(edition, folder, tmp_path / "roles.parquet", tmp_path)
+    assert made == json.loads((edition / "pages/controls.json").read_text())
+    assert made["SRP1"]["samples"][0]["step"] == "PCR" and made["SRP1"]["samples"][0]["its2_reads"] == 9
+    assert made["SRP1"]["sequences"] == {"aa": [9, 1, 0, 0]}, "only sequences the edition lists for the study"
+    unread = made["SRP2"]["samples"][0]
+    assert (unread["words"], unread["runs_read"]) == ("water", 0) and "its2_reads" not in unread
 
 
 def test_a_release_that_cannot_tell_samples_apart_is_not_used(live, tmp_path):

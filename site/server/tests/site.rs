@@ -101,6 +101,9 @@ fn edition(name: &str) -> PathBuf {
     let studies = json!([{"id": "SRP1", "title": "Soil fungi of Indiana", "bioproject": "PRJNA1", "status": "ready", "places": ["Indiana", "Ohio"], "countries": ["USA"], "region": "ITS2", "platforms": ["Illumina"]},
         {"id": "SRP2", "title": "Oak leaves", "bioproject": "PRJNA2", "status": "check", "places": ["Ohio"], "countries": ["USA"], "region": "ITS1, ITS2", "platforms": ["PacBio"]}]);
     std::fs::write(folder.join("pages/studies.json"), studies.to_string()).unwrap();
+    let controls = json!({"SRP1": {"samples": [{"kind": "negative", "words": "blank", "run": "SRR9", "runs": 1, "runs_read": 1, "its2_reads": 5}, {"kind": "positive", "run": "SRR8", "runs": 1, "runs_read": 0}],
+        "sequences": {hex(&identify(&s.shared)): [5, 1, 0, 0]}}});
+    std::fs::write(folder.join("pages/controls.json"), controls.to_string()).unwrap();
     std::fs::write(folder.join("downloads/datamine-studies.csv"), "title\n").unwrap();
     let flanks = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sequences")).unwrap().map(|f| f.unwrap().path())
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
@@ -149,7 +152,7 @@ fn short(b: &str) -> String {
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/no-such-page", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/methods/chimeras", "/no-such-page", &format!("/sequences/{id}")] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!((302..=303).contains(&status), "{page} answered {status}");
         assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
@@ -177,7 +180,7 @@ async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() 
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/downloads", "/methods", "/methods/chimeras", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
@@ -325,11 +328,38 @@ async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
     assert_eq!(json_of(&app, "/api/v1/studies?state=indiana").await.1["studies"][0]["id"], "SRP1");
     assert_eq!(json_of(&app, "/api/v1/studies?region=ITS1").await.1["total"], 1);
     assert_eq!(json_of(&app, "/api/v1/studies/PRJNA2").await.1["id"], "SRP2");
+    let (_, searched) = json_of(&app, "/api/v1/studies?searched=yes").await;
+    assert_eq!((&searched["total"], &searched["studies"][0]["samples_searched"]), (&json!(2), &json!(2)));
+    assert_eq!(json_of(&app, "/api/v1/studies?searched=no").await.1["total"], 0);
     assert_eq!(json_of(&app, "/api/v1/studies?stat=ohio").await.0, 400, "a misspelled filter is refused, not ignored");
     assert_eq!(json_of(&app, "/api/v1/samples?state=Ohio").await.1["total"], 2);
     let (_, voucher) = json_of(&app, "/api/v1/vouchers/mm1/matches").await;
     assert_eq!(voucher["sequences"][0]["samples"].as_array().unwrap().len(), 3);
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM9/matches").await.0, 404);
+}
+
+#[tokio::test]
+async fn a_study_page_lists_its_papers_samples_and_sequences() {
+    let app = site("study", "open");
+    let s = sequences();
+    let (_, study) = json_of(&app, "/api/v1/studies/prjna1").await;
+    assert_eq!((&study["id"], study["papers"].as_array().unwrap().len(), study["searched"].as_array().unwrap().len()), (&json!("SRP1"), 2, 2));
+    let (_, found) = json_of(&app, "/api/v1/studies/SRP1/sequences").await;
+    assert_eq!(found["total"], 2);
+    let first = &found["sequences"][0];
+    assert_eq!((&first["id"], &first["reads_here"], &first["samples_here"], &first["samples"], &first["studies"]), (&json!(hex(&identify(&s.shared))), &json!(200), &json!(2), &json!(3), &json!(2)));
+    assert_eq!((&first["specimen_name"], &first["specimens"]), (&json!("Psathyrella candolleana"), &json!(1)), "only confirmed names count");
+    assert_eq!((&first["negative_controls"], &first["mock_communities"]), (&json!(1), &json!(0)));
+    assert_eq!((&first["own_negative_reads"], &first["own_positive_reads"]), (&json!(5), &Value::Null), "a control nobody read is not a zero");
+    assert_eq!(found["sequences"][1]["own_negative_reads"], 0);
+    assert_eq!(study["controls"].as_array().unwrap().len(), 2);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP2").await.1["controls"], json!([]));
+    assert_eq!(found["sequences"][1]["specimen_name"], Value::Null, "one base apart is another sequence");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?region=ITS1").await.1["total"], 0);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?limit=1&offset=1").await.1["sequences"].as_array().unwrap().len(), 1);
+    assert_eq!(ask(&app, "GET", "/api/v1/studies/SRP2/sequences?format=tsv", "").await.2.lines().count(), 2);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP9").await.0, 404);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP9/sequences").await.0, 404);
 }
 
 #[test]

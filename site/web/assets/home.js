@@ -10,15 +10,22 @@ const tally = list => [...list.reduce((m, v) => m.set(v, (m.get(v) || 0) + 1), n
 const size = share => share >= .01 ? 17 : share >= .001 ? 12 : 8;
 const press = (group, on) => { for (const b of group.children) b.setAttribute('aria-pressed', on(b)); };
 
-let land = '', pilot, names, genus = '', all = false, example = 0;
+let land = '', pilot, names, genus = '', species = '', all = false, example = 0;
 
 // ---------------------------------------------------------------- the map and what it says
 
+/** Keeps the genus and place in the address, so that the view can be shared and survives a reload. */
+function remember() {
+  const place = $('pl').value === '' ? '' : names.places[$('pl').value][0], view = new URLSearchParams([['genus', genus], ['species', species], ['place', genus && place]].filter(x => x[1]));
+  if (view.size || location.hash.includes('=')) history.replaceState(null, '', view.size ? `#${view}` : location.pathname);
+}
 function clear() {
-  genus = ''; $('wh').hidden = true; $('pl').value = ''; $('sp').innerHTML = ''; $('res').className = 'res';
+  genus = species = ''; remember(); $('wh').hidden = true; $('pl').value = ''; $('sp').innerHTML = ''; $('res').className = 'res';
 }
 
 const view = zoomMap($('map'));
+const SEE = '<button type="button" class="link" data-see>See the result</button>';
+$('msg').addEventListener('click', e => { if (e.target.closest('[data-see]')) $('ct').scrollIntoView(); });
 async function showExample(i, asked) {
   const x = pilot.examples[example = i];
   clear();
@@ -31,19 +38,19 @@ async function showExample(i, asked) {
   view.reset();
   $('scope').textContent = `Pilot: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
-  const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state || r.country).filter(Boolean)).size;
+  const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
   // A specimen with several reads counts once, as on the sequence's own page.
   const specimens = [...new Map(s.vouchers.filter(v => v.name_counted && !v.flags).map(v => [v.observation || v.id, v])).values()], [first] = tally(specimens.map(v => v.name));
   $('res').innerHTML = [
-    [many(c.samples, 'sample'), places > 1 ? `in ${places} states, provinces or countries` : 'in 1 place'],
+    [many(c.samples, 'sample'), places ? `in ${many(places, 'state or province', 'states and provinces')}` : 'state or province not stated'],
     [E(group), c.samples > 1 ? `${held} of its ${c.samples} samples` : 'its only sample'],
     [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : 'have this sequence', one],
-    first ? [many(specimens.length, 'voucher'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
+    first ? [many(specimens.length, 'specimen'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
       : ['No specimen', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');
   $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Chimeras and known contaminants have not been checked yet. Hawaii is moved closer.`;
-  if (asked) $('msg').innerHTML = `<b>Example loaded.</b> <a href="/sequences/${s.id}">Open its page</a>`;
+  if (asked) $('msg').innerHTML = `<b>${short(s.id)}</b> is in ${many(c.samples, 'sample')} from ${many(c.studies, 'study', 'studies')}. ${SEE} · <a href="/sequences/${s.id}">Open its page</a>`;
 }
 
 function showGenus() {
@@ -55,7 +62,8 @@ function showGenus() {
     for (let i = 0; i < byName[n].length; i += 2) if (place === null || byName[n][i] === place) count += byName[n][i + 1];
     if (count) { list.push([names.names[n], count]); specimens += count; }
   }
-  list.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  list.sort((a, b) => (b[0] === species) - (a[0] === species) || b[1] - a[1] || a[0].localeCompare(b[0]));
+  const asked = species && (list.find(x => x[0] === species)?.[1] || 0);
   const sequences = found.map(([id, region, studies, samples]) => ({ id, region, studies, n: samples.filter(here).length })).filter(q => q.n);
   const dots = [...new Set(found.flatMap(q => q[3]))].filter(i => names.samples[i][0] !== null).sort((a, b) => here(a) - here(b));
   $('map').innerHTML = land + dots.map(i => `<circle class="yes${here(i) ? '' : ' far'}" cx="${names.samples[i][0]}" cy="${names.samples[i][1]}" r="8"/>`).join('');
@@ -66,18 +74,19 @@ function showGenus() {
   $('res').innerHTML = `<div><b${list.length ? '' : ' class="soft"'}>${list.length ? many(list.length, 'species name') : 'No species names'}</b><span>${specimens ? `from ${many(specimens, 'specimen')}` : 'on specimens from here'}</span></div>
 <div><b${sequences.length ? '' : ' class="soft"'}>${sequences.length ? many(sequences.length, 'sequence') : 'No sequences'}</b><span>${sequences.length ? 'in public samples, identical to a specimen of this genus' : 'in the pilot’s samples from here so far'}</span></div>`;
   const shown = all ? list : list.slice(0, 10);
-  $('sp').innerHTML = (shown.length ? `<ul class="names">${shown.map(x => `<li><span>${styled(x[0])}</span><span>${F(x[1])}</span></li>`).join('')}</ul>` : '')
+  $('sp').innerHTML = (shown.length ? `<ul class="names">${shown.map(x => `<li${x[0] === species ? ' class="on"' : ''}><span>${styled(x[0])}</span><span>${F(x[1])}</span></li>`).join('')}</ul>` : '')
     + (list.length > 10 ? `<button type="button" class="link" id="ma">${all ? 'Show fewer' : `Show all ${F(list.length)} names`}</button>` : '')
     + (sequences.length ? `<p>Sequences: ${sequences.slice(0, 6).map(q => `<a href="/sequences/${q.id}">${short(q.id)}</a> (${q.region}, ${many(q.studies, 'study', 'studies')})`).join(', ')}${sequences.length > 6 ? ` and ${F(sequences.length - 6)} more` : ''}.</p>` : '');
   if ($('ma')) $('ma').onclick = () => { all = !all; showGenus(); };
   $('cap').textContent = `${place === null ? '' : `The pilot has ${many(names.samples.filter(s => s[2] === place).length, 'sample')} from ${at}. Pale dots are other places with this genus. `}Names are the ones on MycoMap specimens, temporary codes included. Specimens named only to genus are left out. One species can carry several sequences, so the sequence count is not a species count.`;
-  $('msg').innerHTML = `<b>${list.length ? many(list.length, 'species name') : 'No species names'}</b> of <i>${E(genus)}</i> in ${E(at)}. <a href="#ct">See the result</a>`;
+  $('msg').innerHTML = `${species ? `<b>${asked ? many(asked, 'specimen') : 'No specimens'}</b> named ${styled(species)} in ${E(at)}. DataMine shows the whole genus: ` : ''}<b>${list.length ? many(list.length, 'species name') : 'no species names'}</b>${species ? '' : ` of <i>${E(genus)}</i> in ${E(at)}`}${sequences.length ? ` and ${many(sequences.length, 'sequence')}` : ''}. ${SEE}`;
+  remember();
 }
 
-function pick(name, place) {
+function pick(name, place, one = '') {
   if (!name) { if (genus) { $('msg').textContent = ''; showExample(0).catch(noExample); } return; }
   if (!names) return;
-  genus = name; all = false; $('wh').hidden = false;
+  genus = name; species = one; all = false; $('wh').hidden = false;
   if (place !== undefined) $('pl').value = place;
   showGenus();
 }
@@ -85,15 +94,31 @@ function pick(name, place) {
 // ---------------------------------------------------------------- the search box
 
 let genera = [];
-const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', active: t => /^[\p{L}-]{2,40}$/u.test(t) && !(t.length > 5 && /^[ACGTUN]+$/i.test(t)) });
+const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', none: t => placeOf(t) ? `Press Enter to see ${placeOf(t)} in Places` : 'No genus with that name here', active: t => WORD.test(t) && !(t.length > 5 && /^[ACGTUN]+$/i.test(t)) });
 
-/** What is in the box: a genus, some other word, a DataMine ID or bases. */
+const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+/** The state, province or country that a text names, as DataMine writes it. */
+const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas'.split(','); // no specimen or pilot sample yet, so not in names.json
+const placeOf = text => ['USA', 'Canada', 'Mexico', ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
+const WORD = /^[\p{L}-]{2,40}$/u;
+
+/** What is in the box: a genus or species, a place, a number, some other words, or bases. */
 function read() {
   const raw = $('q').value.trim();
   if (!raw) return {};
   const known = genera.find(x => x[0].toLowerCase() === raw.toLowerCase());
   if (known) return { genus: known[0] };
-  if (/^[\p{L}-]{2,40}$/u.test(raw) && /[^ACGTUN]/i.test(raw)) return { word: raw };
+  if (placeOf(raw)) return { place: placeOf(raw) };
+  const [first, ...rest] = raw.length < 100 && !raw.includes('\n') ? raw.split(/\s+/) : [''], of = rest.length && genera.find(x => x[0].toLowerCase() === first.toLowerCase());
+  if (of) {
+    const typed = [of[0], ...rest].join(' ');
+    return { genus: of[0], species: names.names.find(n => n.toLowerCase() === typed.toLowerCase()) || typed };
+  }
+  if (/^([SED]RP\d+|PRJ[A-Z]{2}\d+)$/i.test(raw)) return { study: raw.toUpperCase() };
+  if (/^([SED]R[RSX]\d+|SAM[A-Z]+\d+)$/i.test(raw)) return { file: raw };
+  if (/^(MM ?\d+|(?!DM)[A-Z]{1,2}_?\d{5,8}(\.\d+)?)$/i.test(raw)) return { record: raw.replace(' ', '').replace(/\.\d+$/, '').toUpperCase() };
+  // Words, unless every letter could be a base.
+  if (first && [first, ...rest].every(w => /^[\p{L}.'’-]+$/u.test(w)) && /[^ACGTUN\s]/i.test(raw) && (rest.length || WORD.test(raw)) && !(raw.length > 40 && /^[ACGTURYSWKMBDHVN\s-]+$/i.test(raw))) return { word: raw };
   const id = raw.replace(/^DM/i, '').replace(/[\s_]/g, '').toLowerCase();
   if (/^DM/i.test(raw) || /^(?=.*\d)[0-9a-f]{12,64}$/.test(id)) return { id };
   const bases = raw.replace(/^>.*$/gm, '').replace(/[\s\d-]/g, '').toUpperCase();
@@ -102,12 +127,26 @@ function read() {
 function hint() {
   const r = read();
   if (genus && $('q').value.trim() === genus) return;
-  $('msg').textContent = r.id !== undefined ? 'DataMine ID' : r.bad ? 'That has letters that are not DNA bases.' : r.bases ? (r.count > 1 ? `${r.count} sequences, ${F(r.bases.length)} bases` : many(r.bases.length, 'base')) : '';
+  const unfinished = !r.bad && r.count === 1 && r.bases?.length < 15; // may still become a name
+  $('msg').textContent = unfinished ? '' : r.id !== undefined ? 'DataMine ID' : r.study ? 'Study accession' : r.record ? 'Specimen record' : r.place ? `${r.place}, a place` : r.bad ? 'That has letters that are not DNA bases.' : r.bases ? (r.count > 1 ? `${r.count} sequences, ${F(r.bases.length)} bases` : many(r.bases.length, 'base')) : '';
+}
+/** Shows which sequences a specimen's record holds, or opens its page when it holds one. */
+async function record(id) {
+  $('msg').textContent = 'Looking it up…';
+  const response = await fetch(`/api/v1/vouchers/${encodeURIComponent(id)}/matches`).catch(() => null), r = await response?.json().catch(() => null);
+  if ($('q').value.trim().replace(' ', '').replace(/\.\d+$/, '').toUpperCase() !== id) return;
+  if (!response?.ok) { $('msg').textContent = response?.status === 404 ? `No specimen record here has the number ${id}. DataMine holds MycoMap's sequenced specimens and GenBank type records.` : 'It could not be looked up. Try again in a moment.'; return; }
+  if (r.sequences.length === 1) return location.assign(`/sequences/${r.sequences[0].id}?region=${r.sequences[0].region}`);
+  $('msg').innerHTML = `<b>${E(id)}</b>${r.name ? `, ${styled(r.name)}` : ''}${r.sequences.length ? `<br>${r.sequences.map(q => `${E(q.region)}: <a href="/sequences/${E(q.id)}?region=${E(q.region)}">${short(q.id)}</a>, ${q.samples.length ? `in ${many(q.samples.length, 'public sample')}` : 'not found in public samples yet'}`).join('<br>')}` : ' has no ITS1 or ITS2 that can be compared.'}`;
 }
 function search() {
   const r = read(), say = text => { $('msg').textContent = text; };
-  if (r.genus) { box.set(r.genus); return pick(r.genus); }
-  if (r.word) return say(names ? `No genus called ${r.word} here. Pick one from the list as you type.` : 'The genus list is still loading. Try again in a moment.');
+  if (r.genus) { box.set(r.species || r.genus); return pick(r.genus, undefined, r.species); }
+  if (r.place) return location.assign(['USA', 'Canada', 'Mexico'].includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
+  if (r.study) return location.assign(`/studies/${r.study}`);
+  if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA575004.');
+  if (r.record) return record(r.record);
+  if (r.word) return say(names ? `No genus, state or province called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
   if (r.id !== undefined) return /^[0-9a-f]{12,64}$/.test(r.id) ? location.assign(`/sequences/${r.id}`) : say('A DataMine ID has at least 12 characters, 0 to 9 and a to f.');
   if (!r.bases) { $('q').focus(); return say('Type a genus or paste a sequence first.'); }
   if (r.bad) return hint();
@@ -119,7 +158,7 @@ function search() {
 }
 $('pl').onchange = () => { all = false; showGenus(); };
 $('q').addEventListener('input', hint);
-$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('f').requestSubmit(); } });
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && (e.ctrlKey || e.metaKey || ($('q').value.trim() && read().bases === undefined))) { e.preventDefault(); $('f').requestSubmit(); } });
 $('f').addEventListener('submit', e => { e.preventDefault(); search(); });
 
 // ---------------------------------------------------------------- the pilot
@@ -206,21 +245,22 @@ function usage() {
   $('lh').textContent = chosen ? `Largest studies with ${chosen.replace('Full', 'full')}` : 'Largest studies';
   $('all').textContent = `Browse ${chosen ? '' : 'all '}${F(now.studies)} studies`;
   $('all').href = chosen ? `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}` : '/studies';
-  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
+  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
 }
 
 // ---------------------------------------------------------------- loading
 
 const noExample = () => { $('ct').textContent = 'The example did not load. Reload the page to try again.'; };
-Promise.all([json('/data/land.json'), json('/data/pilot.json')]).then(async ([ground, p]) => {
-  land = `<path class="land" d="${ground.paths.join('')}"/>`; pilot = p;
+const ground = json('/data/land.json').then(g => { land = `<path class="land" d="${g.paths.join('')}"/>`; });
+Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
+  pilot = p;
   $('ex').insertAdjacentHTML('beforeend', p.examples.map((x, i) => `<button type="button" class="pill" data-i="${i}">${E(x.label)}</button>`).join(''));
   for (const b of $('ex').querySelectorAll('[data-i]')) b.onclick = () => { box.set(''); showExample(Number(b.dataset.i), true).catch(noExample); };
   $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
   if (p.repeated) total('asvs', F(p.repeated.ITS1 + p.repeated.ITS2), `exact ITS1 or ITS2 sequences in 2 or more samples, from the first ${F(p.runs)} samples counted`);
-  if (!genus) await showExample(0);
+  if (!genus && !new URLSearchParams(location.hash.slice(1)).get('genus')) await showExample(0);
 }).catch(noExample);
 json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 json('/data/names.json').then(n => {
@@ -232,6 +272,12 @@ json('/data/names.json').then(n => {
   b.dataset.g = 'Psathyrella';
   b.onclick = () => { box.set('Psathyrella'); pick('Psathyrella', n.places.findIndex(p => p[0] === 'Indiana')); };
   $('ex').prepend(b);
+  const from = new URLSearchParams(location.hash.slice(1)), asked = genera.find(x => x[0] === from.get('genus'));
+  if (asked) {
+    const at = n.places.findIndex(p => p[0] === from.get('place'));
+    box.set(from.get('species') || asked[0]);
+    ground.then(() => pick(asked[0], at < 0 ? '' : at, from.get('species') || '')).catch(() => {});
+  }
   if (document.activeElement === $('q')) $('q').dispatchEvent(new Event('input'));
-}).catch(() => { $('msg').textContent = 'Genus search did not load. Reload the page to try again.'; });
+}).catch(() => { $('msg').textContent = 'Genus search did not load. Reload the page to try again.'; if (!genus) ground.then(() => showExample(0)).catch(noExample); });
 }

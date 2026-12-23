@@ -37,12 +37,18 @@ up a whole server in a container and uses it.
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
+- **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
+  validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. The server sends everything either
+  way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
   search". Their account must be linked to MycoMap.com; if it isn't, the tab says how to link it. A person can start 15 in 10 minutes.
   Someone who is not signed in can't run one, also once the site is open to everyone.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
+- **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
+- **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
+- **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
 

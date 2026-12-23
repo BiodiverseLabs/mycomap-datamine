@@ -6,9 +6,10 @@ TABLES_DIR holds runs.parquet, studies.parquet, sample_units.parquet and sample_
 (https://github.com/BiodiverseLabs/mycomap-datamine/releases). The website's server runs this every week, so it needs only duckdb.
 
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
+Control samples count as samples, and are also counted by themselves, by the role that terms/ read from the submitters' labels.
 Reads leave out runs that repeat_of marks as the same data deposited again.
 
-Writes studies.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
+Writes studies.json, groups.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
 """
 import json
 import os
@@ -38,6 +39,27 @@ def dump(path, value):
         json.dump(value, f, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+# What the Studies page filters by, as (name, the value or values of one run). A sample with several runs has the values of all of them.
+FILTERS = [("place", "[state, country]"), ("platform", "[platform]"), ("sampled", "[material_group]"), ("habitat", "[habitat_term]"), ("host", "[host_group]"), ("region", "[nullif(read_region, '')]")]
+
+
+def groups(con, studies):
+    """How many samples of each study share the same values, so that the Studies page can count those that fit its filters.
+
+    {"values": {filter: [[value, ...], ...]}, "studies": [[[samples, position in values.place, in values.platform, ...], ...], ...]}, in the order of studies.json.
+    """
+    names = [n for n, _ in FILTERS]
+    held = ", ".join(f"list_sort(list_distinct(list_filter(flatten(list({values})), lambda x: x is not null))) as {n}" for n, values in FILTERS)
+    rows = con.execute(f"""with a as (select *, min(k) over (partition by study) as best from r),
+        one as (select study, sample, {held} from a where k = best group by study, sample)
+        select study, count(*)::int as n, {', '.join(names)} from one group by all order by study, n desc, {', '.join(names)}""").fetchall()
+    known, out = {n: {} for n in names}, {s["id"]: [] for s in studies}
+    for study, n, *values in rows:
+        values[1] = [PLATFORMS.get(p, p) for p in values[1]]
+        out[study].append([n, *(known[name].setdefault(tuple(v), len(known[name])) for name, v in zip(names, values))])
+    return {"values": {n: [list(v) for v in known[n]] for n in names}, "studies": list(out.values())}
+
+
 def main(tables, out):
     os.makedirs(out, exist_ok=True)
     con = duckdb.connect()
@@ -58,7 +80,8 @@ def main(tables, out):
                coalesce(list_sort(list(distinct material_group) filter (material_group is not null)), []) as sampled,
                coalesce(list_sort(list(distinct habitat_term) filter (habitat_term is not null)), []) as habitats,
                coalesce(list_sort(list(distinct host_group) filter (host_group is not null)), []) as hosts,
-               count(distinct a.sample)::int as samples, sum(a.reads)::bigint as reads,
+               count(distinct a.sample)::int as samples, count(distinct a.sample) filter (sample_role = 'negative')::int as negative_controls,
+               count(distinct a.sample) filter (sample_role = 'mock')::int as mock_communities, sum(a.reads)::bigint as reads,
                count(a.read_count) < .95 * count(*) as reads_partial, round(100 * avg((lat is not null)::int))::int as coordinates,
                round(100 * avg(has_date::int))::int as dated, year(min(a.released))::int as released
           from a join '{tables}/studies.parquet' s on s.study = a.study where a.k = best group by a.study""")
@@ -72,6 +95,7 @@ def main(tables, out):
         s["platforms"] = [PLATFORMS.get(p, p) for p in s["platforms"] or []]
         studies.append(s)
     dump(f"{out}/studies.json", studies)
+    dump(f"{out}/groups.json", groups(con, studies))
 
     ready = "from r where k = 0"
     # Each dot: x, y, samples, place, and its studies as [position in studies.json, samples there], the largest first.
@@ -114,7 +138,7 @@ def main(tables, out):
     con.executemany("update s set submitter = ? where id = ?", [(s["center"], s["id"]) for s in studies])
     con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, array_to_string(places, '; ') as places, region as its_region,
         array_to_string(platforms, '; ') as platforms, array_to_string(sampled, '; ') as sampled_from, array_to_string(habitats, '; ') as habitats,
-        array_to_string(hosts, '; ') as hosts, samples, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
+        array_to_string(hosts, '; ') as hosts, samples, negative_controls, mock_communities, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
         {LABELS}[k + 1] as status, released as first_released from s order by samples desc, id) to '{out}/datamine-studies.csv' (header)""")
     con.execute(f"""copy (select run, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region, platform, country, state,
         round(lat, 4) as latitude, round(lon, 4) as longitude, {SAFE.format("collection_date")} as collection_date, released, sra_mb, material_group as sampled_from,

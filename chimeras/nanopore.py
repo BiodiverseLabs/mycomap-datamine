@@ -330,7 +330,16 @@ def suspected(call, length):
 
 
 def without_fused(found, skew=2.0):
-    """(parents, fused): takes out consensus sequences that two others, at least skew times commoner, could make."""
-    parents = Parents(found)
-    fused = [suspected(parents.test(s, need=skew * n, skip=i), len(s)) for i, (s, n) in enumerate(found)]
-    return [c for c, f in zip(found, fused) if not f], [c for c, f in zip(found, fused) if f]
+    """(parents, fused): takes out consensus sequences that two others, at least skew times commoner, could make.
+
+    Repeats until none are left, because many fused sequences can crowd the real parents out of the candidates.
+    """
+    parents, fused = list(found), []
+    while parents:
+        test = Parents(parents).test
+        bad = {i for i, (s, n) in enumerate(parents) if suspected(test(s, need=skew * n, skip=i), len(s))}
+        if not bad:
+            break
+        fused += [parents[i] for i in sorted(bad)]
+        parents = [c for i, c in enumerate(parents) if i not in bad]
+    return parents, fused

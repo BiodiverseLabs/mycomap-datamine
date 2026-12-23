@@ -14,7 +14,7 @@ const STATUS = {
   other: ['Likely not fungal', '#b3a493', 'ITS of plants, coral algae, parasites or oomycetes. Kept on record, not processed as fungi.'],
 };
 
-let studies = [], area = null; // area: the studies of the dot that was chosen on the map, if one was
+let studies = [], area = null; // area: the studies of the dot that was chosen on the map and their samples there, if one was
 
 // ---------------------------------------------------------------- what the catalog holds
 
@@ -53,7 +53,7 @@ Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots
     const b = Object.assign(document.createElement('button'), { type: 'button', textContent: found.length === 1 ? 'See this study' : `See these ${F(found.length)} studies` });
     b.onclick = () => {
       $('f').reset();
-      area = { studies: new Set(found.map(([i]) => studies[i])), place };
+      area = { studies: new Map(found.map(([i, here]) => [studies[i], here])), place };
       filter();
       $('studies').scrollIntoView();
     };
@@ -88,32 +88,88 @@ Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots
 // ---------------------------------------------------------------- the table
 
 let listed = [], shown = 100, sortBy = 'reads', direction = -1;
+let groups = null; // how many samples of each study share the same values; see groups() in site/edition/catalog.py
 /** Each filter: the control, the field it looks at, and its name in the address. */
 const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host'], ['rg', s => s.region ? s.region.split(', ') : [], 'region']];
-const row = s => `<tr><td><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}" title="Opens the NCBI record">${E(s.title || s.id)} <span aria-hidden="true">↗</span></a>${s.center ? `<br><small class="by">${E(s.center)}</small>` : ''}<br><small>${E([s.id, s.bioproject].filter(Boolean).join(' · '))}</small>${
+const CONTROLS = ['q', 's', 'sq', 'ct', ...FILTERS.map(f => f[0])], REGION = 5; // the place of the region in groups.values: a run can hold two
+const row = s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a>${s.searched ? ` <span class="in-search">${s.searched === s.samples ? '' : `${F(s.searched)} of ${F(s.samples)} `}searchable</span>` : ''}${s.center ? `<br><small class="by">${E(s.center)}</small>` : ''}<br><small><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}" title="Opens the NCBI record">${E(s.id)} <span aria-hidden="true">↗</span></a>${s.bioproject ? ` · ${E(s.bioproject)}` : ''}</small>${
   s.sampled.length || s.habitats.length ? `<br><small>${E([s.sampled, s.habitats].map(x => x.slice(0, 3).join(', ') + (x.length > 3 ? ` and ${x.length - 3} more` : '')).filter(Boolean).join(' · '))}</small>` : ''}</td><td>${
   s.places.length > 3 ? `${E(s.places.slice(0, 3).join(', '))}<details class="more"><summary>and ${s.places.length - 3} more</summary>${E(s.places.slice(3).join(', '))}</details>` : E(s.places.join(', '))}</td>
-<td data-l="Region">${E(s.region || 'not read')}</td><td data-l="Platform">${E(s.platforms.join(', '))}</td><td class="r" data-l="Samples">${F(s.samples)}</td><td class="r" data-l="Reads">${reads(s)}</td><td class="r" data-l="Released">${s.released}</td></tr>`;
+<td data-l="Region">${E(s.region || 'not read')}</td><td data-l="Platform">${E(s.platforms.join(', '))}</td><td class="r" data-l="Samples">${s.matching === null ? F(s.samples) : `<b>${F(s.matching)}</b><small> of ${F(s.samples)}</small>`}</td><td class="r" data-l="Reads">${reads(s)}</td><td class="r" data-l="Released">${s.released}</td></tr>`;
 
 function draw() {
   $('t').tBodies[0].innerHTML = listed.slice(0, shown).map(row).join('');
   $('more').hidden = listed.length <= shown;
-  $('n').textContent = `${many(listed.length, 'study', 'studies')}, ${many(listed.reduce((n, s) => n + s.samples, 0), 'sample')}${area || FILTERS.some(([id]) => $(id).value) ? ' in total. A study is listed if any of its samples match, and its counts cover all of them' : ''}${listed.length > shown ? `. Showing the first ${F(shown)}.` : ''}`;
+  const sum = field => listed.reduce((n, s) => n + s[field], 0), counted = listed.length && listed[0].matching !== null;
+  $('n').textContent = !listed.length ? '' : `${many(listed.length, 'study', 'studies')}, ${counted ? `${many(sum('matching'), 'matching sample')} of ${F(sum('samples'))}. Reads cover each whole study` : `${many(sum('samples'), 'sample')}${area || chosen().some(x => x.of) ? ' in total. A study is listed if any of its samples match, and its counts cover all of them' : ''}`}${listed.length > shown ? `. Showing the first ${F(shown)}.` : ''}`;
+  $('t').hidden = !listed.length;
+  $('none').hidden = listed.length > 0;
+  $('d1').disabled = !listed.length;
+}
+/** The filters in use: a name to show, whether a study passes, and how to let go of it. */
+function chosen() {
+  const words = $('q').value.toLowerCase().split(/\s+/).filter(Boolean), status = $('s').value, drop = (id, to = '') => () => { $(id).value = to; };
+  return [
+    ...(area ? [{ name: 'the area on the map', fits: s => area.studies.has(s), drop: () => { area = null; } }] : []),
+    ...(words.length ? [{ name: `“${$('q').value.trim()}”`, fits: s => words.every(w => s.words.includes(w)), drop: drop('q') }] : []),
+    ...(status ? [{ name: STATUS[status][0].toLowerCase(), usual: status === 'ready', fits: s => s.status === status, drop: drop('s') }] : []),
+    ...($('sq').value ? [{ name: 'searchable in DataMine', fits: s => s.searched > 0, drop: drop('sq') }] : []),
+    ...($('ct').value ? [{ name: $('ct').selectedOptions[0].textContent.toLowerCase(), fits: s => s[$('ct').value] > 0, drop: drop('ct') }] : []),
+    ...FILTERS.flatMap(([id, of, name]) => $(id).value ? [{ name: $(id).value, of: name, fits: s => of(s).includes($(id).value), drop: drop(id) }] : []),
+  ];
+}
+/** How many of a study's samples fit every filter at once, or null when no filter looks at samples or their groups did not load. */
+function matching(s) {
+  const by = FILTERS.filter(([id]) => $(id).value).map(([id, , name]) => [Object.keys(groups?.values || {}).indexOf(name), $(id).value]);
+  if (!by.length) return area ? area.studies.get(s) ?? 0 : null;
+  if (!groups) return null;
+  const values = Object.values(groups.values);
+  return groups.studies[s.at].reduce((n, g) => n + (by.every(([k, wanted]) => values[k][g[k + 1]].some(v => v === wanted || k === REGION && v.split(', ').includes(wanted))) ? g[0] : 0), 0);
+}
+/** Finds the studies that pass every filter in use, apart from `but`. */
+const passing = (all, but) => studies.filter(s => all.every(x => x === but || x.fits(s)));
+/** When nothing fits: each filter that is in the way, with what letting go of it would show. */
+function suggest(all) {
+  const ways = all.map(x => {
+    const was = [area, ...CONTROLS.map(id => $(id).value)];
+    x.drop();
+    const n = passing(all, x).filter(s => matching(s) !== 0).length;
+    [area] = was; CONTROLS.forEach((id, i) => { $(id).value = was[i + 1]; });
+    return [x, n];
+  }).filter(x => x[1]).sort((a, b) => b[1] - a[1]);
+  $('none').innerHTML = `<b>No study fits all of these filters.</b> ${ways.length ? 'Try without one of them:' : 'Clear them to start again.'}<span></span>`;
+  for (const [x, n] of ways) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: `Without ${x.name}: ${many(n, 'study', 'studies')}` });
+    b.onclick = () => { x.drop(); filter(); $('q').focus(); };
+    $('none').lastChild.append(b);
+  }
 }
 function filter() {
-  const words = $('q').value.toLowerCase().split(/\s+/).filter(Boolean), status = $('s').value;
+  const status = $('s').value, all = chosen(), used = all.filter(x => !x.usual);
+  for (const s of studies) s.matching = matching(s);
   const key = s => Array.isArray(s[sortBy]) ? s[sortBy].join() : s[sortBy] || '';
-  listed = studies.filter(s => (!area || area.studies.has(s)) && (!status || s.status === status) && FILTERS.every(([id, of]) => !$(id).value || of(s).includes($(id).value)) && words.every(w => s.words.includes(w)))
+  listed = passing(all).filter(s => s.matching !== 0)
     .sort((a, b) => { a = key(a); b = key(b); return a === '' || b === '' ? (a === '') - (b === '') : direction * (typeof a === 'number' ? a - b : a.localeCompare(b)); });
   shown = 100;
   $('area').hidden = !area;
   if (area) $('area').firstChild.textContent = `Showing only studies sampled in one area of ${area.place}.`;
   draw();
-  const address = new URLSearchParams([['q', $('q').value], ['status', status === 'ready' ? '' : status || 'any'], ...FILTERS.map(([id, , name]) => [name, $(id).value])].filter(x => x[1]));
+  if (!listed.length) suggest(all);
+  $('clear').hidden = !used.length && status === 'ready';
+  for (const id of CONTROLS) $(id).classList.toggle('set', id === 's' ? status !== 'ready' : !!$(id).value);
+  for (const th of $('t').tHead.rows[0].cells) {
+    if (th.firstChild.dataset.k === sortBy) th.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
+  }
+  const order = `${direction < 0 ? '-' : ''}${sortBy}`;
+  const address = new URLSearchParams([['q', $('q').value], ['status', status === 'ready' ? '' : status || 'any'], ['searchable', $('sq').value], ['controls', $('ct').value], ['sort', order === '-reads' ? '' : order], ...FILTERS.map(([id, , name]) => [name, $(id).value])].filter(x => x[1]));
   history.replaceState(null, '', address.size ? `#${address}` : location.pathname);
 }
-json('/data/studies.json').then(all => {
+// The catalog's page works without the other two: no mark, or no count of matching samples.
+Promise.all([json('/data/studies.json'), json('/api/v1/studies?searched=yes&limit=5000').catch(() => null), json('/data/groups.json').catch(() => null)]).then(([all, marked, g]) => {
   studies = all;
+  groups = g?.studies.length === all.length ? g : null;
+  const searched = new Map(marked?.studies.map(s => [s.id, s.samples_searched]));
+  studies.forEach((s, i) => { s.at = i; s.searched = searched.get(s.id) || 0; });
   for (const s of studies) s.words = `${s.title} ${s.id} ${s.bioproject} ${s.center || ''}`.toLowerCase();
   const from = new URLSearchParams(location.hash.slice(1));
   for (const [id, of, name] of FILTERS) {
@@ -122,26 +178,30 @@ json('/data/studies.json').then(all => {
   }
   if (from.get('q')) $('q').value = from.get('q');
   if (from.get('status')) $('s').value = from.get('status') === 'any' ? '' : from.get('status');
+  if (from.get('searchable') === 'yes') $('sq').value = 'yes';
+  $('ct').hidden = studies[0]?.negative_controls === undefined; // an edition made before they were counted
+  if (!$('ct').hidden && [...$('ct').options].some(o => o.value === from.get('controls'))) $('ct').value = from.get('controls');
+  const order = /^(-?)(title|places|region|platforms|samples|reads|released)$/.exec(from.get('sort') || '');
+  if (order) [direction, sortBy] = [order[1] ? -1 : 1, order[2]];
   filter();
 }).catch(() => { $('n').textContent = 'The study list did not load. Reload the page to try again.'; });
 $('f').addEventListener('input', filter);
 $('f').addEventListener('submit', e => e.preventDefault());
 $('area').lastChild.onclick = () => { area = null; filter(); };
+$('clear').onclick = () => { $('f').reset(); area = null; filter(); $('q').focus(); };
 $('more').onclick = () => { shown += 100; draw(); };
 $('t').tHead.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b) return;
   direction = b.dataset.k === sortBy ? -direction : ['samples', 'reads', 'released'].includes(b.dataset.k) ? -1 : 1;
   sortBy = b.dataset.k;
-  for (const th of $('t').tHead.rows[0].cells) th.removeAttribute('aria-sort');
-  b.parentNode.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending');
   filter();
 });
 
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 $('d1').onclick = () => {
-  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
+  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, 'Samples that match the filters': s => s.matching ?? s.samples, 'Samples searchable in DataMine': s => s.searched, 'Negative controls': s => s.negative_controls, 'Mock communities': s => s.mock_communities, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
   const text = [Object.keys(columns), ...listed.map(s => Object.values(columns).map(of => of(s)))].map(r => r.map(cell).join()).join('\n');
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'datamine-studies-selected.csv' });
   a.click();

@@ -42,8 +42,10 @@ const NAMED: i64 = 8;
 pub struct Edition {
     pub folder: PathBuf,
     pub manifest: Value,
-    /// Every study in the catalog, as pages/studies.json lists them.
+    /// Every study in the catalog, as pages/studies.json lists them, and how many of its samples had their sequences counted.
     pub studies: Vec<Value>,
+    /// Each study's own control samples, from pages/controls.json. Null in an edition made without them.
+    controls: Value,
     flanks: Flanks,
     segments: [[Segment<Mmap>; 2]; 2], // by region, then collection
     /// All marks of the records behind each voucher sequence, by region and number.
@@ -160,14 +162,22 @@ impl Edition {
             Value::Array(list) => list,
             _ => return Err("pages/studies.json is not a list".into()),
         };
+        let mut studies = studies;
         let mut edition = Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             marks: [vec![0; segments[0][VOUCHERS].len], vec![0; segments[1][VOUCHERS].len]],
-            folder, manifest, studies, segments, connections: Mutex::new(Vec::new()), checked: [0, 0],
+            controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
+            folder, manifest, studies: Vec::new(), segments, connections: Mutex::new(Vec::new()), checked: [0, 0],
         };
         for (i, name) in ["its1_reads", "its2_reads"].iter().enumerate() {
             edition.checked[i] = edition.with(|db| db.query_row(&format!("select count(*) from sample where json_extract(facts, '$.{name}') > 0"), [], |r| r.get(0)))?;
         }
+        let searched: HashMap<String, i64> = edition.with(|db| db.prepare("select study, count(*) from sample group by study")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        for s in &mut studies {
+            let n = s["id"].as_str().and_then(|id| searched.get(id)).copied().unwrap_or(0);
+            s["samples_searched"] = n.into();
+        }
+        edition.studies = studies;
         let marks: Vec<(usize, usize, u8)> = edition.with(|db| db.prepare("select region, number, marks from marks")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())?;
         for (region, number, m) in marks {
             *edition.marks[region - 1].get_mut(number).ok_or("the marks name a sequence that is not in the segment")? = m;
@@ -581,6 +591,69 @@ impl Edition {
             let mut one = db.prepare_cached("select facts from study where id = ?")?;
             ids.iter().map(|id| Ok(one.query_row([id], |r| r.get::<_, String>(0)).optional()?.map_or_else(|| json!({"id": id}), |t| serde_json::from_str(&t).expect("facts are JSON")))).collect()
         })?)
+    }
+
+    /// The study with this accession or BioProject, with its papers and the samples whose sequences have been counted.
+    pub fn study(&self, id: &str) -> Result<Value, Refusal> {
+        let is = |v: &Value| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(id.trim()));
+        let mut study = self.studies.iter().find(|s| is(&s["id"])).or_else(|| self.studies.iter().find(|s| is(&s["bioproject"])))
+            .ok_or_else(|| Refusal::Missing("no study in the catalog has that accession".into()))?.clone();
+        let id = study["id"].as_str().unwrap_or("").to_owned();
+        let known: Option<String> = self.with(|db| db.prepare_cached("select facts from study where id = ?")?.query_row([&id], |r| r.get(0)).optional())?;
+        let known: Value = known.map_or(Value::Null, |t| serde_json::from_str(&t).expect("facts are JSON"));
+        for field in ["papers", "sample_places"] {
+            study[field] = if known[field].is_array() { known[field].clone() } else { json!([]) };
+        }
+        let samples: Vec<String> = self.with(|db| db.prepare_cached("select facts from sample where study = ? order by number")?.query_map([&id], |r| r.get(0))?.collect())?;
+        study["searched"] = samples.iter().map(|t| serde_json::from_str::<Value>(t).expect("facts are JSON")).collect();
+        if self.controls.is_object() {
+            study["controls"] = self.controls[&id]["samples"].as_array().cloned().unwrap_or_default().into();
+        }
+        study["edition"] = self.name().into();
+        Ok(study)
+    }
+
+    /// Adds to a row of `found_row` the reads and runs of the study's own controls that held the sequence. Null if no such control was read.
+    pub fn in_own_controls(&self, study: &str, row: &mut Value) {
+        let own = &self.controls[study];
+        let counts = &own["sequences"][row["id"].as_str().unwrap_or("")];
+        for (i, kind) in ["negative", "positive"].iter().enumerate() {
+            let read = own["samples"].as_array().is_some_and(|l| l.iter().any(|s| s["kind"] == *kind && s["runs_read"].as_i64() > Some(0)));
+            for (j, what) in ["reads", "runs"].iter().enumerate() {
+                row[format!("own_{kind}_{what}")] = if read { counts[2 * i + j].as_i64().unwrap_or(0).into() } else { Value::Null };
+            }
+        }
+    }
+
+    /// The repeated sequences found in a study's samples, those with the most reads there first: (region, number, samples there, reads there).
+    pub fn found_in_study(&self, study: &str) -> Result<Vec<(usize, usize, i64, i64)>, Refusal> {
+        Ok(self.with(|db| db.prepare_cached("select region - 1, number, count(*), sum(reads) from found where sample in (select number from sample where study = ?)
+                group by region, number order by sum(reads) desc, region, number")?
+            .query_map([study], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?)
+    }
+
+    /// One of those sequences as a row of a list: its ID, how widespread it is, and the name most specimens with exactly these bases carry.
+    pub fn found_row(&self, (region, number, samples, reads): (usize, usize, i64, i64)) -> Result<Value, Refusal> {
+        let segment = &self.segments[region][SAMPLES];
+        let mut bases = Vec::new();
+        segment.read(segment.class_of(number), number, &mut bases);
+        let id = identify(&dna::to_string(&bases));
+        let [all_samples, all_studies, negatives, mocks]: [i64; 4] = self.with(|db| db.prepare_cached("select samples, studies, negatives, mocks from summary where region = ? and number = ?")?
+            .query_row(params![region + 1, number], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])))?;
+        let vouchers: Vec<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 0 and open_ends = 0")?
+            .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
+        let mut names: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+        for n in vouchers {
+            for r in self.with(|db| records_of(db, region, n))? {
+                if let Some(name) = r["name"].as_str().filter(|_| marks(&r) & NAMED != 0) {
+                    names.entry(name.to_owned()).or_default().insert(r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned());
+                }
+            }
+        }
+        let most = names.iter().max_by_key(|n| (n.1.len(), std::cmp::Reverse(n.0)));
+        Ok(json!({"id": hex(&id), "region": REGIONS[region], "length": bases.len(), "samples_here": samples, "reads_here": reads, "samples": all_samples, "studies": all_studies,
+            "negative_controls": negatives, "mock_communities": mocks,
+            "specimen_name": most.map(|n| n.0), "specimens": names.values().flatten().collect::<HashSet<_>>().len()}))
     }
 
     // ------------------------------------------------------------ samples and vouchers

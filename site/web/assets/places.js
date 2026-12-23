@@ -26,7 +26,8 @@
     view,
     country = 'USA',
     all = false,
-    ex = 0;
+    ex = 0,
+    picked = false; // whether the reader chose the spot, so that it belongs in the address
   const mat = () => +$('mat').value,
     reg = () => +$('reg').value;
   // The map's projection: Albers equal-area, 1 map unit = 9.95 km, Hawaii moved closer. places.json is drawn in the same projection.
@@ -133,6 +134,69 @@
     card();
     states();
   }
+  /** Keeps what the reader chose in the address, so that the view can be shared and survives a reload. */
+  const AREAS = ['50', '100', '250', '0'];
+  function remember() {
+    if (!D) return;
+    const R = $('area').value,
+      a = [
+        ['sampled', mat() ? D.mats[mat()] : ''],
+        ['region', reg() ? `ITS${reg()}` : ''],
+        ['state', R === '0' ? D.names[stateAt(at)] : ''],
+        ['within', R === '0' || R === '100' ? '' : R],
+        ['at', R !== '0' && picked ? at.map((v) => +v.toFixed(3)).join(',') : ''],
+        ...(genus === 'Psathyrella' && place === 'Indiana'
+          ? []
+          : [
+              ['genus', genus || 'any'],
+              ['place', place || 'any'],
+            ]),
+      ].filter((x) => x[1]),
+      q = new URLSearchParams(a);
+    if (a.length || location.hash.includes('=')) history.replaceState(null, '', a.length ? `#${q}` : location.pathname);
+  }
+  /** Sets the page to what an address asks for. Unknown values are left alone. */
+  function recall() {
+    const q = new URLSearchParams(location.hash.slice(1)),
+      m = D.mats.indexOf(q.get('sampled')),
+      [lat, lon] = (q.get('at') || '').split(',').map(Number);
+    if (m >= 0 && m < 9) $('mat').value = m;
+    if (/^ITS[12]$/.test(q.get('region'))) $('reg').value = q.get('region')[3];
+    if (AREAS.includes(q.get('within'))) $('area').value = q.get('within');
+    if (lat > 5 && lat < 85 && lon > -180 && lon < -50) {
+      at = [lat, lon];
+      picked = true;
+    }
+    if (D.names.includes(q.get('state'))) toState(q.get('state'));
+  }
+  /** Picks a whole state or province: its busiest site that lies inside the outline, or else any spot inside it. */
+  function toState(name) {
+    const st = D.names.indexOf(name),
+      n = (s) => s[3].reduce((t, v) => t + v[1], 0),
+      own = D.sites
+        .filter((s) => s[6] === st)
+        .sort((a, b) => n(b) - n(a))
+        .find((s) => stateAt([s[4], s[5]]) === st);
+    if (own) at = [own[4], own[5]];
+    else {
+      const e = $('states-g').children[st],
+        b = e.getBBox();
+      search: for (let i = 1; i < 20; i++)
+        for (let j = 1; j < 20; j++) {
+          // the middle of the outline first
+          const u = 0.5 + ((i % 2 ? 1 : -1) * (i >> 1)) / 20,
+            v = 0.5 + ((j % 2 ? 1 : -1) * (j >> 1)) / 20,
+            x = b.x + u * b.width,
+            y = b.y + v * b.height;
+          if (e.isPointInFill(new DOMPoint(x, y))) {
+            at = toLL(x, y);
+            break search;
+          }
+        }
+    }
+    $('area').value = '0';
+    picked = true;
+  }
   const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function card() {
     const m = mat(),
@@ -219,10 +283,13 @@
       h += `<h3>Largest ${w} studies here</h3><ul class="std">${L.slice(0, 3)
         .map(([a, q]) => {
           const [id, t] = D.studies[a];
-          return `<li><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
+          return `<li><a href="/studies/${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
         })
         .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS samples are counted, even when its title names another marker.</p>`;
     $('card').innerHTML = h;
+    // On a small screen the panel is below the map, so the answer is also given right under it.
+    $('brief').innerHTML = `<b>${E(where)}:</b> ${n ? `${pl(n, w + ' sample')} from ${pl(p, 'site')}, ${pl(L.length, 'study', 'studies')}` : `no ${w} samples mapped`}. <a href="#card">See the details</a>`;
+    remember();
     for (const b of $('card').querySelectorAll('.mm'))
       b.onclick = () => {
         $('mat').value = b.dataset.m;
@@ -241,7 +308,7 @@
     $('tb').innerHTML =
       V.map(
         (s) =>
-          `<tr><td>${E(s[1])}</td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies">${F(s[3])}</td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
+          `<tr><td><a href="#${E(new URLSearchParams({ state: s[1] }))}" data-state="${E(s[1])}">${E(s[1])}</a></td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies"><a href="/studies#${E(new URLSearchParams({ place: s[1] }))}" aria-label="${pl(s[3], 'study', 'studies')} in ${E(s[1])}">${F(s[3])}</a></td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
       ).join('') || '<tr><td colspan="5">No sampled state or province has that name.</td></tr>';
     $('more').hidden = q || L.length <= 10;
     $('more').textContent = all ? 'Show the top 10' : `Show all ${L.length}`;
@@ -249,7 +316,9 @@
   function example() {
     const e = D.ex[ex];
     for (const b of $('ex').children) b.setAttribute('aria-pressed', +b.dataset.i === ex);
-    $('es').textContent = `Sequence ${e.sid}, ITS2, matched exactly.`;
+    const id = `DM ${E(e.sid.replace(/(.{4})(?=.)/g, '$1 '))}`;
+    $('es').innerHTML =
+      e.why === 'once' ? `Sequence ${id}, ITS2, matched exactly. It was seen in one sample only, so it has no page yet.` : `Sequence <a href="/sequences/${E(e.sid)}">${id}</a>, ITS2, matched exactly.`;
     $('ab').innerHTML = Object.entries(D.checked)
       .sort((a, b) => b[1][0] - a[1][0])
       .map(([b, [si, sm]]) => {
@@ -365,8 +434,12 @@
   let GEN,
     genus = 'Psathyrella',
     place = 'Indiana';
+  const asked = new URLSearchParams(location.hash.slice(1)),
+    given = (k, was) => (asked.get(k) === 'any' ? '' : asked.get(k) || (asked.get('genus') ? '' : was));
+  [genus, place] = [given('genus', genus), given('place', place)];
   function species() {
     if (!GEN || !D) return;
+    remember();
     const spec = GEN.genera[genus],
       P = GEN.places.findIndex((p) => p[1] === place),
       st = D.states.find((s) => s[1] === place),
@@ -452,6 +525,7 @@
       if (!$('place').value) $('place').value = place;
       for (const i of ['genus', 'place']) $(i).dispatchEvent(new Event('change'));
       species();
+      if (asked.get('genus') && !['at', 'state'].some((k) => asked.get(k))) $('species').scrollIntoView();
     })
     .catch(() => {
       $('gr').textContent = 'The species data did not load. Reload the page to try again.';
@@ -516,6 +590,12 @@
         [0, d.sites[0]],
       )[1];
       at = [start[4], start[5]];
+      recall();
+      $('brief').onclick = (e) => {
+        if (!e.target.closest('a')) return;
+        e.preventDefault(); // the address holds the view, not a place on the page
+        $('card').scrollIntoView();
+      };
       $('cc').innerHTML = ['USA', 'Canada', 'Mexico'].map((c) => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
       for (const b of $('cc').children)
         b.onclick = () => {
@@ -559,6 +639,7 @@
       view = zoomMap(S, { keys: false });
       const go = (x, y) => {
         at = toLL(x, y);
+        picked = true;
         view.show(x, y);
         card();
       };
@@ -600,6 +681,16 @@
       });
       for (const i of ['mat', 'reg']) $(i).addEventListener('change', draw);
       $('find').addEventListener('input', states);
+      $('tb').addEventListener('click', (e) => {
+        const a = e.target.closest('[data-state]');
+        if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        toState(a.dataset.state);
+        view.show(...xy(...at));
+        card();
+        $('map').closest('figure').scrollIntoView();
+        $('map').focus({ preventScroll: true });
+      });
       $('more').onclick = () => {
         all = !all;
         states();
