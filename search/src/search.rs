@@ -52,20 +52,38 @@ pub const OVERRUNS: u8 = 4;
 
 /// `q_open` holds LEFT_OPEN and RIGHT_OPEN, each also times OVERRUNS. `limit` is the largest share of differing bases, from 0 up to 0.2.
 pub fn search<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
+    let (hits, _, work) = search_closest(s, q, q_open, limit, usize::MAX);
+    (hits, work)
+}
+
+/// The `most` closest matches, and how many there are in all. A common species can have tens of thousands, and lining each
+/// one up takes most of the time.
+pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> (Vec<Hit>, usize, Work) {
     let limit = limit.clamp(0.0, 0.2);
     let (q_open, overruns) = (q_open % OVERRUNS, q_open / OVERRUNS);
     let mut work = Work::default();
     let words = windows(q);
-    let mut hits = Vec::new();
+    let (mut hits, mut plain) = (Vec::new(), Vec::new());
     if q_open | overruns == 0 {
-        complete(s, q, &words, limit, &mut hits, &mut work);
+        complete(s, q, &words, limit, &mut hits, &mut plain, &mut work);
     }
     partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut work);
+    let total = hits.len() + plain.len();
+    plain.sort_unstable();
+    let mut t = Vec::new();
+    for &(edits, id) in plain.iter().take(most) {
+        let class = s.class_of(id);
+        s.read(class, id, &mut t);
+        let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
+        hits.push(Hit { id, open: 0, length: class.length, alignment });
+    }
     hits.sort_by_key(|h| (h.alignment.edits, h.alignment.compatible, h.open != 0, h.id));
-    (hits, work)
+    hits.truncate(most);
+    (hits, total, work)
 }
 
-fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, work: &mut Work) {
+/// Matches without ambiguity codes go to `plain`, as edits and number, because nothing more is needed to rank them.
+fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, plain: &mut Vec<(usize, usize)>, work: &mut Work) {
     let k = edits_allowed(q.len(), limit);
     let ids = s.complete_ids(q.len().saturating_sub(k)..q.len() + k + 1);
     if ids.is_empty() {
@@ -78,20 +96,30 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
         ids.collect()
     });
     let (pattern, mut t) = (Pattern::new(q), Vec::new());
+    let plain_query = q.iter().all(|&m| dna::is_plain(m));
     let mut class = s.class_of(found.first().copied().unwrap_or(0));
     for (at, &id) in found.iter().enumerate() {
         if at % AHEAD == 0 {
-            expect_all(s, found[at..].iter().take(AHEAD).copied());
+            s.expect_bases(found[at..].iter().take(AHEAD).copied());
         }
         if !class.ids.contains(&id) {
             class = s.class_of(id);
         }
-        if !filter.may_match(s.packed(class, id), class.length) && !s.is_ambiguous(id) {
+        let (packed, ambiguous) = (s.packed(class, id), s.is_ambiguous(id));
+        if !ambiguous && !filter.may_match(packed, class.length) {
             continue;
         }
-        s.read(class, id, &mut t);
         work.compared += 1;
-        if pattern.distance(&t, k).is_some() {
+        if plain_query && !ambiguous {
+            let Some(edits) = pattern.distance_packed(packed, class.length, k) else { continue };
+            if edits as f64 <= limit * q.len().max(class.length) as f64 + 1e-9 {
+                plain.push((edits, id));
+            }
+        } else {
+            s.read(class, id, &mut t);
+            if pattern.distance(&t, k).is_none() {
+                continue;
+            }
             let a = align(q, 0, &t, 0, 0, k).expect("the band holds this alignment");
             if within(&a, limit) {
                 hits.push(Hit { id, open: 0, length: class.length, alignment: a });
@@ -102,16 +130,6 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
 
 /// Sequences to start loading together.
 const AHEAD: usize = 1024;
-
-fn expect_all<B: Deref<Target = [u8]>>(s: &Segment<B>, ids: impl Iterator<Item = usize>) {
-    let mut class = &s.classes[0];
-    for id in ids {
-        if !class.ids.contains(&id) {
-            class = s.class_of(id);
-        }
-        s.expect_bases(class, id);
-    }
-}
 
 /// Candidates from the k + 1 rarest blocks. None if there are too few blocks, or if a scan is cheaper.
 fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Option<Vec<u32>>], k: usize, ids: &Range<usize>, work: &mut Work) -> Option<Vec<usize>> {
@@ -142,7 +160,7 @@ fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Opti
     if costs.iter().map(|c| c.0).sum::<usize>() > ids.len() / 20 + 1000 {
         return None;
     }
-    costs.iter().flat_map(|c| &c.1).for_each(|r| s.expect_postings(r.clone()));
+    s.expect_postings(costs.iter().flat_map(|c| c.1.iter().cloned()));
     let mut found: Vec<usize> = costs.into_iter().flat_map(|c| c.1).flatten().map(|at| s.posting(at).1).collect();
     found.extend(s.unindexed.iter().map(|&id| id as usize).filter(|id| ids.contains(id)));
     found.sort_unstable();
@@ -187,9 +205,7 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
     }
     let keys: Vec<u64> = words.iter().flatten().flatten().map(|&w| entry(w, 0, 0)).collect();
     s.expect(&keys);
-    for key in &keys {
-        s.expect_postings(s.seek(*key)..s.seek(key | ((1 << 32) - 1)));
-    }
+    s.expect_postings(keys.iter().map(|key| s.seek(*key)..s.seek(key | ((1 << 32) - 1))));
     let mut shared: Vec<(usize, i64)> = Vec::new(); // sequence, and target position minus query position
     for (at, readings) in words.iter().enumerate() {
         for &w in readings.iter().flatten() {
@@ -211,7 +227,7 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
     let groups: Vec<_> = shared.chunk_by(|a, b| a.0 == b.0).collect();
     for (at, group) in groups.iter().enumerate() {
         if at % AHEAD == 0 {
-            expect_all(s, groups[at..].iter().take(AHEAD).map(|g| g[0].0));
+            s.expect_bases(groups[at..].iter().take(AHEAD).map(|g| g[0].0));
         }
         let id = group[0].0;
         let class = s.class_of(id);

@@ -45,51 +45,60 @@ pub fn distance(q: &[u8], t: &[u8], k: usize) -> Option<usize> {
 /// A query prepared for comparing with many sequences: which positions allow each base, as bits.
 pub struct Pattern<'a> {
     q: &'a [u8],
-    allows: [Vec<u64>; 4],
+    allows: [Vec<u64>; 4], // with a spare word before the first base and two after the last
 }
 
 impl<'a> Pattern<'a> {
     pub fn new(q: &'a [u8]) -> Self {
-        // One spare word at the end lets `slice` read past the last base.
-        let mut allows: [Vec<u64>; 4] = std::array::from_fn(|_| vec![0; q.len() / 64 + 2]);
+        let mut allows: [Vec<u64>; 4] = std::array::from_fn(|_| vec![0; q.len() / 64 + 4]);
         for (i, &m) in q.iter().enumerate() {
             for (b, bits) in allows.iter_mut().enumerate() {
-                bits[i / 64] |= (m as u64 >> b & 1) << (i % 64);
+                bits[i / 64 + 1] |= (m as u64 >> b & 1) << (i % 64);
             }
         }
         Pattern { q, allows }
     }
 
-    /// 64 positions from `start`, which may lie before the query.
-    fn slice(&self, start: i64, target: u8) -> u64 {
-        let mut out = 0;
-        for (_, bits) in self.allows.iter().enumerate().filter(|(b, _)| target >> b & 1 == 1) {
-            out |= if start < 0 {
-                bits[0] << -start
-            } else {
-                let (word, shift) = (start as usize / 64, start as u32 % 64);
-                let get = |w: usize| bits.get(w).copied().unwrap_or(0);
-                get(word) >> shift | (get(word + 1) << 1) << (63 - shift)
-            };
+    /// Which of the 64 positions from `start` allow the target's base. `start` may lie up to 64 before the query.
+    #[inline(always)]
+    fn slice(&self, start: i64, base: usize) -> u64 {
+        let at = (start + 64) as usize;
+        let bits = &self.allows[base];
+        if at / 64 + 1 >= bits.len() {
+            return 0;
         }
-        out
+        bits[at / 64] >> (at % 64) | (bits[at / 64 + 1] << 1) << (63 - at % 64)
     }
 
     /// Same answer as `distance`. Computes the whole band one target base at a time (Hyyro 2003) while it fits in 64 bits.
     pub fn distance(&self, t: &[u8], k: usize) -> Option<usize> {
-        let (n, m) = (self.q.len(), t.len());
+        if k > 31 || self.q.len() <= k {
+            return distance(self.q, t, k);
+        }
+        self.band(t.len(), k, |start, i| (0..4).filter(|b| t[i] >> b & 1 == 1).fold(0, |same, b| same | self.slice(start, b)))
+    }
+
+    /// The same for a target of `m` plain bases packed four to a byte, as a segment stores them.
+    pub fn distance_packed(&self, packed: &[u8], m: usize, k: usize) -> Option<usize> {
+        if k > 31 || self.q.len() <= k {
+            let t: Vec<u8> = (0..m).map(|i| 1 << (packed[i / 4] >> (6 - i % 4 * 2) & 3)).collect();
+            return distance(self.q, &t, k);
+        }
+        self.band(m, k, |start, i| self.slice(start, (packed[i / 4] >> (6 - i % 4 * 2) & 3) as usize))
+    }
+
+    #[inline(always)]
+    fn band(&self, m: usize, k: usize, same: impl Fn(i64, usize) -> u64) -> Option<usize> {
+        let n = self.q.len();
         if n.abs_diff(m) > k {
             return None;
-        }
-        if k > 31 || n <= k {
-            return distance(self.q, t, k);
         }
         let (mut plus, mut minus) = (u64::MAX << (63 - k), 0u64); // where the cost rises or falls by one down the band
         let mut cost = k as i64;
         let hopeless = 2 * k as i64 + m as i64 - n as i64; // the last row can still take this much back
         let mut last_row = 1u64 << 62;
-        for (i, &base) in t.iter().enumerate() {
-            let same = self.slice(i as i64 + k as i64 - 63, base);
+        for i in 0..m {
+            let same = same(i as i64 + k as i64 - 63, i);
             let level = ((same & plus).wrapping_add(plus) ^ plus) | same | minus;
             let up = minus | !(level | plus);
             let down = level & plus;

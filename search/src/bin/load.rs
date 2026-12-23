@@ -1,6 +1,6 @@
 //! Measures searches over many segments at once, with files that may not fit in memory. See HELP.
 
-use its_search::search::search;
+use its_search::search::search_closest;
 use its_search::segment::{self, Segment};
 use its_search::dna;
 use memmap2::Mmap;
@@ -12,7 +12,7 @@ const HELP: &str = "\
 load QUERIES PERCENT USERS THREADS plain|random|batch SEGMENT...
     QUERIES has one sequence a line, complete unless a tab and its open ends follow (1 left, 2 right). USERS searches run at the same time, and each one spreads its segments over
     THREADS threads. plain leaves reading to the system's defaults, random turns off reading ahead, and batch also asks for
-    all the pages of a step together. Prints one line of JSON: times in ms, and pages read from disk per search.";
+    all the pages of a step together. MOST in the environment is how many matches are lined up (200), as a page would show. Prints one line of JSON: times in ms, and pages read from disk per search.";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -38,6 +38,7 @@ fn main() -> Result<(), Failure> {
     let limit = args[1].parse::<f64>()? / 100.0;
     let (users, threads): (usize, usize) = (args[2].parse()?, args[3].parse()?);
     let mode = args[4].as_str();
+    let most = std::env::var("MOST").map_or(Ok(200), |m| m.parse())?;
     let segments: Vec<Segment<Mmap>> = args[5..].iter().map(|path| {
         let mut segment = segment::open_file(path.as_ref())?;
         if mode != "batch" {
@@ -53,9 +54,9 @@ fn main() -> Result<(), Failure> {
         let next = AtomicUsize::new(0);
         let sums = Mutex::new((0, 0));
         let work = || while let Some(s) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (hits, w) = search(s, q, *open, limit);
+            let (_, total, w) = search_closest(s, q, *open, limit, most);
             let mut sums = sums.lock().unwrap();
-            sums.0 += hits.len();
+            sums.0 += total;
             sums.1 += w.compared;
         };
         if threads == 1 {

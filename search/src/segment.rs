@@ -14,6 +14,7 @@ use std::ops::{Deref, Range};
 pub const BLOCK: usize = 16;
 pub const MAX_BLOCKS: usize = 64; // later blocks of a very long sequence are not indexed
 pub const MAX_SEQUENCES: usize = 1 << 26;
+const PAGE: usize = 4096;
 const MAGIC: u64 = u64::from_le_bytes(*b"ITSSEG01");
 const HEADER: usize = 8;
 const CLASS: usize = 24;
@@ -225,23 +226,42 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
     pub fn expect(&self, keys: &[u64]) {
         let Some(x) = &self.index else { return };
         let slots = || keys.iter().map(|key| x.directory + (key >> (64 - x.bits)) as usize * 4);
-        slots().for_each(|at| (self.hint)(&self.bytes, at..at + 8));
-        for at in slots() {
-            let edge = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize;
-            self.expect_postings(edge(at)..edge(at + 4));
+        self.expect_bytes(slots().map(|at| at..at + 8).collect());
+        let edge = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize;
+        self.expect_postings(slots().map(|at| edge(at)..edge(at + 4)));
+    }
+
+    pub fn expect_postings(&self, at: impl Iterator<Item = Range<usize>>) {
+        if let Some(x) = &self.index {
+            self.expect_bytes(at.filter(|r| !r.is_empty()).map(|r| x.entries + r.start * x.width..x.entries + r.end * x.width).collect());
         }
     }
 
-    pub fn expect_postings(&self, at: Range<usize>) {
-        if let Some(x) = self.index.as_ref().filter(|_| !at.is_empty()) {
-            (self.hint)(&self.bytes, x.entries + at.start * x.width..x.entries + at.end * x.width);
-        }
+    pub fn expect_bases(&self, ids: impl Iterator<Item = usize>) {
+        let mut class = &self.classes[0];
+        self.expect_bytes(ids.map(|id| {
+            if !class.ids.contains(&id) {
+                class = self.class_of(id);
+            }
+            let size = class.length.div_ceil(4);
+            let at = self.bases + class.offset + (id - class.ids.start) * size;
+            at..at + size
+        }).collect());
     }
 
-    pub fn expect_bases(&self, class: &Class, id: usize) {
-        let size = class.length.div_ceil(4);
-        let at = self.bases + class.offset + (id - class.ids.start) * size;
-        (self.hint)(&self.bytes, at..at + size);
+    /// Asks once for places that share a page or lie on neighbouring pages, since each request takes time of its own.
+    fn expect_bytes(&self, mut places: Vec<Range<usize>>) {
+        places.sort_unstable_by_key(|r| r.start);
+        let mut places = places.into_iter();
+        let Some(mut now) = places.next() else { return };
+        for r in places {
+            if r.start / PAGE <= (now.end - 1) / PAGE + 1 {
+                now.end = now.end.max(r.end);
+            } else {
+                (self.hint)(&self.bytes, std::mem::replace(&mut now, r));
+            }
+        }
+        (self.hint)(&self.bytes, now);
     }
 
     /// Position of the first index entry that is not below `key`.

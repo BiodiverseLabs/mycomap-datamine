@@ -1,5 +1,5 @@
 use its_search::align::{align, distance, Pattern, LEFT_OPEN, RIGHT_OPEN};
-use its_search::search::{edits_allowed, search, within, OVERRUNS};
+use its_search::search::{edits_allowed, search, search_closest, within, OVERRUNS};
 use its_search::segment::{build, Segment};
 use its_search::{cut, dna};
 
@@ -56,6 +56,9 @@ fn three_ways_to_count_edits_agree() {
         let expected = Some(plain_distance(&q, &t)).filter(|d| *d <= k);
         assert_eq!(distance(&q, &t, k), expected);
         assert_eq!(Pattern::new(&q).distance(&t, k), expected);
+        let plain: Vec<u8> = t.iter().map(|m| m & m.wrapping_neg()).collect();
+        let packed: Vec<u8> = plain.chunks(4).map(|c| c.iter().enumerate().fold(0, |b, (i, m)| b | (m.trailing_zeros() as u8) << (6 - 2 * i))).collect();
+        assert_eq!(Pattern::new(&q).distance_packed(&packed, t.len(), k), Some(plain_distance(&q, &plain)).filter(|d| *d <= k));
         assert_eq!(align(&q, 0, &t, 0, 0, k).map(|a| a.edits).filter(|d| *d <= k), expected);
     }
 }
@@ -110,6 +113,10 @@ fn search_finds_everything_within_the_limit() {
                 found.sort_unstable();
                 assert_eq!(found, expected);
             }
+            let all: Vec<_> = search(&with, &q, 0, limit).0.iter().map(|h| (h.alignment.edits, h.id)).collect();
+            let (closest, total, _) = search_closest(&with, &q, 0, limit, 5);
+            assert_eq!(total, all.len());
+            assert_eq!(closest.iter().map(|h| (h.alignment.edits, h.id)).collect::<Vec<_>>(), all[..total.min(5)]);
         }
     }
 }
