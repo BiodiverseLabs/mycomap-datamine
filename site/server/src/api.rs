@@ -1,6 +1,6 @@
 //! The API, version 1. The pages use these same addresses.
 
-use crate::edition::{Edition, Refusal, LONGEST, MOST_SEQUENCES, WIDEST};
+use crate::edition::{Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
 use crate::library::Library;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -269,6 +269,21 @@ pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
         Err(other) => json!({"name": name, "error": format!("{other:?}")}),
     }).collect();
     Ok(Answer::Json(json!({"edition": e.name(), "difference": difference, "results": results})))
+}
+
+/// The samples that hold any of up to `MOST_LISTED` sequences, each counted once: what a group of matches adds up to.
+pub fn together(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let ask: Value = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not JSON: {x}")))?;
+    let Some(fields) = ask.as_object() else { return bad("the request is a JSON object with region and ids") };
+    if let Some(k) = fields.keys().find(|k| !["region", "ids"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: region, ids"));
+    }
+    let Some(region) = region(&ask["region"].as_str().map(|r| Query::from([("region".into(), r.into())])).unwrap_or_default())? else { return bad("region is ITS1 or ITS2") };
+    let ids: Option<Vec<String>> = ask["ids"].as_array().and_then(|a| a.iter().map(|x| x.as_str().map(str::to_owned)).collect());
+    match ids.filter(|a| (1..=MOST_LISTED).contains(&a.len())) {
+        Some(ids) => Ok(Answer::Json(e.together(region, &ids)?)),
+        None => bad(format!("ids is a list of 1 to {MOST_LISTED} sequence IDs")),
+    }
 }
 
 /// Where ITS1 and ITS2 lie in one sequence, for the map under the search box.

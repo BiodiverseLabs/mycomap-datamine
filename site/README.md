@@ -53,6 +53,8 @@ up a whole server in a container and uses it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
   validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. The server sends everything either
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
+- **Close matches are merged on the page, not in the data.** The DataMine tab's modern view shows everything at least 99.2% identical to
+  the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine

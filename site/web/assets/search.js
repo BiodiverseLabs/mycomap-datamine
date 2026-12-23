@@ -13,6 +13,8 @@ const ABOUT_DATABASE = {
 };
 
 let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE, hideErrors = false;
+const MERGE_AT = 99.2; // percent identical to the pasted sequence
+let merge = { on: true, at: MERGE_AT }; // the DataMine tab's modern view shows everything this close as one result
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
 try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
@@ -188,7 +190,7 @@ async function search(before) {
 const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
-  const last = { text: submitted, limit: $('limit').value, shown, tab, region, cut, page, open: [...open], scroll: scrollY };
+  const last = { text: submitted, limit: $('limit').value, shown, tab, region, cut, page, merge, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -198,6 +200,7 @@ function keep() {
 function lookAgain(before) {
   ({ shown, tab, region, cut, page } = before);
   open = new Map(before.open);
+  merge = before.merge || merge;
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
   });
@@ -360,19 +363,68 @@ ${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Sampl
 ${body[now]()}</div></div>`;
 }
 
-function datamineRow(h, p, length) {
+/** The most common places with their counts, and how many more there are. */
+const placesOf = (where, most) => [...where.slice(0, most).map(([x, c]) => `${/^(US|CA)$/.test(x) ? `${x}, no state` : x.replace(/, (US|CA)$/, '')} ${F(c)}`), where.length > most ? `and ${many(where.length - most, 'more place')}` : ''];
+
+function datamineRow(h, p, length, kid = false) {
   along(h, p);
   const labels = bySpecimen(h.records.filter(r => r.name), 'name'), type = h.records.some(r => r.marks & TYPE), n = specimens(h.records);
   const spots = [...h.places, ...h.records.map(x => ({ ...x, n: 1 }))], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
   return line(`${p.region}:${h.id}`, {
-    kind: h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
+    kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
     note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => [x.square, x.n]),
-    where: [...where.slice(0, h.same ? 3 : 1).map(([x, c]) => `${/^(US|CA)$/.test(x) ? `${x}, no state` : x.replace(/, (US|CA)$/, '')} ${F(c)}`), where.length > (h.same ? 3 : 1) ? `and ${many(where.length - (h.same ? 3 : 1), 'more place')}` : '', h.materials.join(', ')].filter(Boolean),
+    where: [...placesOf(where, h.same && !kid ? 3 : 1), h.materials.join(', ')].filter(Boolean),
     first: [h.samples ? F(h.samples) : '–', 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
     held: { inside: (detail, key) => dataminePanel(h, p, detail, key) },
   });
+}
+
+/** How alike a match and the pasted region are, in percent, as the page writes it: so 99.2 holds what reads 99.20. */
+const alike = h => Number(pct(100 * (1 - h.edits / h.span)));
+/** The matches that are merged into one result, closest first, and the others. One alone has nothing to be merged with. */
+function merged(hits) {
+  const close = merge.on && view === 'modern' ? hits.filter(h => alike(h) >= merge.at) : [];
+  return close.length > 1 ? { group: close, rest: hits.filter(h => alike(h) < merge.at) } : { group: [], rest: hits };
+}
+
+const sums = new Map(); // region and IDs → the samples that hold any of them, or why they could not be counted
+/** What the merged matches add up to over the public samples, each sample counted once. Undefined while the server counts. */
+function addedUp(group, p) {
+  const ids = group.filter(h => h.samples).map(h => h.id), what = `${p.region}:${ids}`;
+  if (!ids.length) return { samples: 0, studies: 0, places: [], materials: [] };
+  if (!sums.has(what)) {
+    sums.set(what, undefined);
+    ask('sequences/together', { region: p.region, ids }).catch(e => ({ error: e.message })).then(sum => { sums.set(what, sum); redraw(); });
+  }
+  return sums.get(what);
+}
+
+function mergedRow(group, p, length) {
+  const key = `${p.region}:merged`, best = along(group[0], p), sum = addedUp(group, p), records = group.flatMap(h => h.records), n = specimens(records);
+  const labels = bySpecimen(records.filter(r => r.name), 'name'), least = Math.min(...group.map(alike)), far = Math.max(...group.map(h => h.edits));
+  // A specimen can have records under several of the sequences. It counts once for its place.
+  const homes = [...new Map(records.map(x => [x.observation || x.record, x])).values()].map(x => ({ ...x, n: 1 }));
+  const spots = [...(sum?.places || []).map(([state, country, c]) => ({ place: placeOf(state, country), square: squareOf(state, country), n: c })), ...homes], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
+  const count = !sum ? '…' : sum.error ? '?' : sum.samples ? F(sum.samples) : '–';
+  return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${p.region}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
+    : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>${line(key, {
+    kind: 'lead', name: `${F(group.length)} sequences merged`, tag: records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : '',
+    note: labels.length ? `Specimen names: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimens without a name' : 'No specimen',
+    bar: bar([{ from: best.from, to: best.to, marks: best.marks, close: !best.edits, height: 16 }], length),
+    identity: [least === alike(best) ? pct(least) : `${pct(least)}–${alike(best)}`, far === best.edits ? far : `${best.edits}–${far}`], squares: spots.map(x => [x.square, x.n]),
+    where: [...placesOf(where, 3), (sum?.materials || []).slice(0, 3).map(x => x[0]).join(', ')].filter(Boolean),
+    first: [count, 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
+    held: { inside: () => group.slice(0, page).map(h => datamineRow(h, p, length, true)).join('') + moreOf(group.length, 'merged sequence') },
+  })}`;
+}
+
+/** The switch for merging and its percentage, and what that does when it isn't plain to see. */
+function mergeTools(inside) {
+  const close = inside.filter(h => alike(h) >= merge.at).length, short = merge.at < 100 * (1 - searched) - 1e-9;
+  return `<span class="merge"><label><input type="checkbox" id="merge-on"${merge.on ? ' checked' : ''}> Merge if at least</label> <input class="b" type="number" id="merge-at" min="50" max="100" step="0.1" value="${merge.at}" aria-label="Percent identical to yours"> <label for="merge-at">% identical</label></span>${!merge.on ? ''
+    : short ? `<span>This search only looks up to ${searched * 100}% away. Choose more under “Show matches” to merge more.</span>` : close < 2 ? `<span>${close ? 'Only one sequence is' : 'No sequence is'} that close, so nothing is merged.</span>` : ''}`;
 }
 
 /**
@@ -406,7 +458,7 @@ function piecesOf(r) {
   return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
 }
 
-const moreOf = (n, one) => n > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, n - page)} more of ${one ? many(n, one) : F(n)}</button></div>` : '';
+const moreOf = (n, one) => n > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" data-more>Show ${Math.min(PAGE, n - page)} more of ${one ? many(n, one) : F(n)}</button></div>` : '';
 
 /** The classic view: one plain line for each match, none left out and none grouped. A line's button opens the same details. */
 function plainTable(titles, lines) {
@@ -428,22 +480,24 @@ function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const bins = Array.from({ length: widest + 1 }, () => 0);
   p.hits.forEach(h => bins[h.edits]++);
-  const tallest = Math.max(1, ...bins), listed = inside.slice(0, page);
+  const { group, rest } = merged(inside), tallest = Math.max(1, ...bins), listed = rest.slice(0, page);
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => datamineRow(h, p, length)).join('')}` : '';
-  const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = inside.filter(h => h.edits).length;
+  const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
+${classic || !p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
 ${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above still include them.</span></div>` : ''}
 ${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
 ${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
+${group.length ? mergedRow(group, p, length) : ''}
 ${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
-${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
-${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
-${moreOf(inside.length)}
+${section('No difference counted', `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
+${section(group.length ? 'Other close matches' : 'Close matches', `${many(apart, 'sequence')}${group.length ? ` below ${merge.at}%` : ''}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
+${moreOf(rest.length)}
 <div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies searched so far. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
     : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${p.region} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
@@ -693,7 +747,8 @@ const yesNo = v => v === true ? 'yes' : v === false ? 'no' : '';
 const table = () => {
   const r = results[shown]?.result;
   if (!r?.pieces?.length) return [];
-  return piecesOf(r).inside.map(h => ({ 'Sequence ID': h.id, 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+  const { inside } = piecesOf(r), { group } = merged(inside);
+  return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
     'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
 async function copy(button, text, done) {
@@ -734,11 +789,20 @@ $('out').addEventListener('click', e => {
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
   if (b.dataset.samples) { listedSamples.delete(b.dataset.samples.replace(/^classic:/, '')); redraw(`[data-of="${CSS.escape(b.dataset.samples)}"][data-detail="samples"]`); }
   if (b.dataset.file) save(b.dataset.file);
-  if (b.id === 'more') { page += PAGE; draw(); }
+  if ('more' in b.dataset) { page += PAGE; draw(); }
+  if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); redraw(); }
   if (b.id === 'copy') { const all = table(); copy(b, [Object.keys(all[0]), ...all.map(Object.values)].map(x => x.join('\t')).join('\n'), `Copied ${many(all.length, 'row')}`); }
   if (b.id === 'bases-out') copy(b, results[shown].bases, 'Copied');
 });
-$('out').addEventListener('change', e => { if (e.target.id === 'which') { choose(Number(e.target.value)); draw(); } });
+$('out').addEventListener('change', e => {
+  if (e.target.id === 'which') { choose(Number(e.target.value)); draw(); }
+  if (e.target.id === 'merge-on') { merge = { ...merge, on: e.target.checked }; page = PAGE; redraw(); }
+  if (e.target.id === 'merge-at') {
+    const at = e.target.value === '' ? MERGE_AT : Math.min(100, Math.max(50, Number(e.target.value)));
+    merge = { on: true, at }; page = PAGE;
+    setTimeout(redraw, 200); // leaving the box by a click on something else fires this first, and that click has to find its target
+  }
+});
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
 $('limit').addEventListener('change', () => { if (results.length) search(); });
 EXAMPLES.forEach(x => {

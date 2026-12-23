@@ -95,6 +95,11 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .db .h span + span { font-weight: 400; color: var(--soft); }
 .db .a { margin-top: 4px; font-weight: 600; }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; padding-top: 18px; padding-bottom: 12px; font-size: 13px; color: var(--soft); }
+.slimmer { padding-top: 0; }
+.merge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 14px; color: var(--ink); }
+.merge label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }
+.merge input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--chosen); }
+.merge input[type=number] { width: 84px; min-height: 36px; padding: 0 8px; }
 .sw { display: inline-flex; background: var(--well); border-radius: 8px; padding: 3px; font-size: 14px; color: var(--ink); }
 .sw button { border: 0; background: none; min-height: 36px; padding: 0 16px; border-radius: 6px; }
 @media (max-width: 640px) { .sw { max-width: 100%; } .sw button { padding: 0 9px; white-space: nowrap; } .slim { display: none; } }
@@ -120,6 +125,7 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .lead .id b { font-size: 18px; }
 .kid { min-height: 42px; }
 .kid .open { padding-inline-start: 20px; }
+.kid .only { padding-inline-start: 0; }
 .kid .t { font-weight: 500; }
 .sec { padding-top: 16px; padding-bottom: 6px; }
 .sec h3 { display: inline; font-size: 15px; font-weight: 700; }
