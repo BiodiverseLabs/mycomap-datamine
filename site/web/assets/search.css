@@ -165,6 +165,12 @@ pre { font: 13px/1.6 ui-monospace, Consolas, Menlo, monospace; white-space: pre-
 .idle .links { justify-content: center; }
 .idle .go { margin: 0; }
 a.lk { display: inline-flex; align-items: center; }
+.left { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-bottom: 10px; font-size: 14px; }
+.classic { overflow-x: auto; }
+.classic table { margin-top: 0; font-size: 14px; }
+.classic .n { text-align: end; }
+.classic .lk { min-height: 24px; white-space: nowrap; }
+.classic .inside > td { padding: 0; }
 .fold { padding: 4px 0; }
 .warn { background: #fdf1e7; border-radius: 8px; padding: 12px 14px; max-width: 80ch; font-size: 15px; }
 .fine { margin-top: 18px; font-size: 13px; color: var(--soft); }
@@ -217,5 +223,7 @@ a.lk { display: inline-flex; align-items: center; }
   .stack tr { display: block; border-bottom: 1px solid var(--line); padding: 7px 0; }
   .stack td { display: block; border: 0; padding: 1px 0; }
   .stack td:empty { display: none; }
+  .classic .n { text-align: start; }
+  .classic td[data-l]:not(:first-child)::before { content: attr(data-l) ': '; color: var(--soft); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

@@ -16,6 +16,8 @@ let samples = new Map();
 const checked = { ITS1: { samples: 0, studies: 0 }, ITS2: { samples: 0, studies: 0 } }; // the pilot samples with reads of each region
 let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE;
 let open = new Map(); // row → which of its details is showing
+let view = 'modern'; // or 'classic', which leaves nothing out
+try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
@@ -189,7 +191,7 @@ const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
   const last = { text: submitted, limit: $('limit').value, shown, tab, region, cut, page, open: [...open], scroll: scrollY };
-  const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done')));
+  const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
     else try { sessionStorage.setItem(KEPT, JSON.stringify({ ...last, blast: done })); } catch { sessionStorage.setItem(KEPT, JSON.stringify(last)); } // without MycoBLAST's answers when they don't fit
@@ -198,7 +200,9 @@ function keep() {
 function lookAgain(before) {
   ({ shown, tab, region, cut, page } = before);
   open = new Map(before.open);
-  before.blast?.forEach((done, i) => { if (results[i]) results[i].blast = done; });
+  before.blast?.forEach((done, i) => {
+    if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
+  });
 }
 addEventListener('pagehide', keep);
 
@@ -206,6 +210,20 @@ addEventListener('pagehide', keep);
 function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); }
 
 // ---------------------------------------------------------------- pieces shared by every tab
+
+/**
+ * Why the modern view leaves out a MycoMap record, or ''. A flag is worded one way in MycoMap's data downloads ("contaminant",
+ * "wrong") and another in its live answers ("non-target", "wrong-specimen").
+ */
+const REASONS = { unvalidated: 'not validated', nontarget: 'non-target', wrong: 'from the wrong specimen' };
+const whyNot = (flags, validated) => /(^|,)\s*(contaminant|non[-_ ]?target)\s*(,|$)/i.test(flags || '') ? 'nontarget' : /(^|,)\s*wrong([-_ ]specimen)?\s*(,|$)/i.test(flags || '') ? 'wrong' : validated ? '' : 'unvalidated';
+const total = out => Object.values(out).reduce((a, b) => a + b, 0);
+const VIEWS = () => `<div class="sw" role="group" aria-label="View">${[['modern', 'Modern'], ['classic', 'Classic']].map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
+/** What the modern view left out, so that nobody takes a short list for everything. */
+const leftOut = (one, more, out) => {
+  const n = total(out);
+  return n ? `<div class="wrap left"><span>${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.</span> <button type="button" class="lk" data-view="classic">Show everything in classic view</button></div>` : '';
+};
 
 const styled = n => { const m = /^(\S+)( sp\. .*| sp\.)$/.exec(n); return m ? `<i>${E(m[1])}</i>${E(m[2])}` : n ? `<i>${E(n)}</i>` : 'No name'; };
 const short = id => `DM ${id.slice(0, 4)} ${id.slice(4, 8)} ${id.slice(8, 12)}`;
@@ -340,32 +358,68 @@ function datamineRow(h, p, length) {
   });
 }
 
-function piecesOf(r) {
-  const p = r.pieces.find(x => x.region === region) || r.pieces.reduce((a, b) => b.total > a.total ? b : a);
-  region = p.region;
-  const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
-  return { p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
+/**
+ * A region's matches as the chosen view shows them. The modern view leaves out MycoMap records that are not validated, are
+ * non-targets or come from the wrong specimen, and with them a sequence that nothing else vouches for. GenBank types are not MycoMap's to validate, so they stay.
+ */
+function seen(p) {
+  if (view === 'classic') return p;
+  if (p.modern) return p.modern;
+  const out = { unvalidated: new Set(), nontarget: new Set(), wrong: new Set() };
+  const hits = p.hits.map(h => ({ ...h, records: h.records.filter(x => {
+    const why = /^MM\d+$/.test(x.record) ? whyNot(x.flags, x.marks & VALIDATED) : '';
+    if (why) out[why].add(x.record);
+    return !why;
+  }) })).filter(h => h.found.length || h.records.length);
+  return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, out: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.size])) };
 }
 
+function piecesOf(r) {
+  const pieces = r.pieces.map(seen), p = pieces.find(x => x.region === region) || pieces.reduce((a, b) => b.total > a.total ? b : a);
+  region = p.region;
+  const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
+  return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
+}
+
+const moreOf = (n, one) => n > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, n - page)} more of ${one ? many(n, one) : F(n)}</button></div>` : '';
+
+/** The classic view: one plain line for each match, none left out and none grouped. A line's button opens the same details. */
+function plainTable(titles, lines) {
+  return `<div class="wrap classic"><table class="stack"><thead><tr>${titles.map(([t, look = '']) => `<th class="${look}">${t}</th>`).join('')}</tr></thead><tbody>${lines.map(({ key, cells, held }) => {
+    rows.set(key, held);
+    const isOpen = open.has(key);
+    return `<tr>${cells.map((c, i) => `<td class="${titles[i][1] || ''}" data-l="${titles[i][0]}">${i ? c : `<button type="button" class="lk" data-row="${E(key)}" aria-expanded="${isOpen}">${c}</button>`}</td>`).join('')}</tr>${isOpen ? `<tr class="inside"><td colspan="${titles.length}">${held.inside(open.get(key), key)}</td></tr>` : ''}`;
+  }).join('')}</tbody></table></div>`;
+}
+
+const datamineTable = (hits, p) => plainTable([['Sequence'], ['Specimen names'], ['Identity, %', 'n'], ['Bases apart', 'n'], ['Compared', 'n'], ['Samples', 'n'], ['Specimen records', 'n'], ['Not validated', 'n'], ['Flagged']], hits.map(h => {
+  along(h, p);
+  const names = tally(h.records.map(x => x.name).filter(Boolean)), flags = tally(h.records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean));
+  return { key: `classic:${p.region}:${h.id}`, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id), some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
+    pct(100 * (1 - h.edits / h.span)), h.edits, h.span, h.found.length || '–', h.records.length || '–', h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
+}));
+
 function datamine(one, r) {
-  const length = one.bases.length, { p, widest, upTo, inside } = piecesOf(r), limit = searched;
+  const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const bins = Array.from({ length: widest + 1 }, () => 0);
   p.hits.forEach(h => bins[h.edits]++);
   const tallest = Math.max(1, ...bins), listed = inside.slice(0, page);
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => datamineRow(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = inside.filter(h => h.edits).length;
-  return `<div class="wrap tools">${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${r.pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
-${p.total ? `<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span><button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
-${p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
+  return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
+${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
+${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
+${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
 ${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
 ${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
 ${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
-${inside.length > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, inside.length - page)} more of ${F(inside.length)}</button></div>` : ''}
+${moreOf(inside.length)}
 <div class="wrap fine"><span>Samples are the ${F(checked[p.region].samples)} public samples with ${p.region} reads, from ${F(checked[p.region].studies)} studies in the first DataMine pilot. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
+    : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${p.region} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${p.region} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
 }
 
@@ -407,7 +461,7 @@ async function blast(one, db) {
   try {
     for (let wait = 1500; ; wait = Math.min(wait * 1.3, 8000)) {
       const answer = await ask('mycoblast', { database: db, bases: forward(one) });
-      if (answer.status === 'done') { set({ status: 'done', ...groupsOf(answer.result) }); return; }
+      if (answer.status === 'done') { answer.result.matches.forEach(m => { m.db = db; }); set({ status: 'done', ...groupsOf(answer.result) }); return; }
       if (answer.status === 'failed') { set({ status: 'failed', code: answer.code, message: answer.message }); return; }
       await pause(wait);
       if (!results.includes(one)) return; // another search has taken its place
@@ -420,7 +474,6 @@ const identityOf = m => m.adjusted ?? m.identity;
 const specific = name => /\s/.test(name) && !/\ssp\.?$/.test(name) && !/^uncultured/i.test(name);
 /** One entry for each name, closest first; among equals, the ones with more validated matches, a species name, then more matches. */
 function groupsOf({ matches, address, complete }) {
-  const names = new Map();
   for (const m of matches) {
     let at = m.from;
     m.marks = []; m.ops = '';
@@ -430,6 +483,19 @@ function groupsOf({ matches, address, complete }) {
       if (a !== b) m.marks.push([a === '-' ? at - 1 : at, counted ? 0 : 1]);
       if (a !== '-') at++;
     });
+  }
+  return { matches, modern: listOf(matches), address, complete };
+}
+
+/** What the modern view keeps of a database's matches. The rule is for MycoMap's own records, and is the same as on mycomap.org. A match whose record could not be read stays. */
+function listOf(all) {
+  const out = { unvalidated: 0, nontarget: 0, wrong: 0 }, names = new Map();
+  const matches = all.filter(m => {
+    const why = m.db === 'mycomap' ? whyNot(m.flags, !m.validation || m.validation === 'validated') : '';
+    if (why) out[why]++;
+    return !why;
+  });
+  for (const m of matches) {
     const key = (m.name || '').toLowerCase();
     names.set(key, [...(names.get(key) || []), m]);
   }
@@ -437,7 +503,7 @@ function groupsOf({ matches, address, complete }) {
     rows.sort((a, b) => identityOf(b) - identityOf(a) || b.query.length - a.query.length);
     return { name: rows[0].name || '', rows, best: identityOf(rows[0]), validated: rows.filter(m => m.validation === 'validated').length };
   }).sort((a, b) => b.best - a.best || b.validated - a.validated || specific(b.name) - specific(a.name) || !a.name - !b.name || b.rows.length - a.rows.length);
-  return { groups, address, complete, count: matches.length, close: matches.filter(m => identityOf(m) >= HIGH).length };
+  return { groups, out, count: matches.length };
 }
 
 const barOf = (m, height) => ({ from: m.from, to: m.to, marks: m.marks, close: identityOf(m) >= HIGH, height });
@@ -464,6 +530,11 @@ function blastRow(m, key, length, kid) {
   });
 }
 
+const blastTable = (matches, db, length) => plainTable([['Match'], ['Name'], ['Adjusted, %', 'n'], ['BLAST, %', 'n'], ['Bases lined up', 'n'], ['Found in'], ['Collected'], ...(db === 'mycomap' ? [['Validated']] : []), ['Flagged']], matches.map((m, i) => ({
+  key: `classic:${db}:${i}`, held: { inside: () => blastPanel(m, length) }, cells: [E(m.label), styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''), m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity),
+    `${F(m.to - m.from + 1)} of ${F(length)}`, E(m.place || ''), E((m.when || '').slice(0, 7)), ...(db === 'mycomap' ? [{ validated: 'Yes', rejected: 'Rejected', 'not assessed': 'No' }[m.validation] || ''] : []), E(m.flags || '')],
+})));
+
 function blastGroup(g, key, length) {
   if (g.rows.length === 1) return blastRow(g.rows[0], key, length, false);
   const [best] = g.rows, where = tally(g.rows.map(m => m.place).filter(Boolean)), years = g.rows.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
@@ -486,24 +557,33 @@ function mycoblast(db, one, r) {
     `${state.code === 'not_linked' ? '<a class="b" href="https://mycomap.org/profile?tab=settings" target="_blank" rel="noopener">Open your MycoMap.org profile</a>' : ''}<button type="button" class="b" data-blast="${db}">Try again</button>`);
   if (state.status === 'off') return idle(`<b>MycoBLAST is not switched on here yet.</b> ${ABOUT_DATABASE[db]} Until then, copy your sequence and paste it in on mycomap.org.`,
     '<button type="button" class="b" id="bases-out">Copy the sequence</button><a class="b" href="https://mycomap.org/mycoblast" target="_blank" rel="noopener">Open MycoBLAST</a>');
-  if (!state.count) return idle(`<b>No match in ${name}.</b> ${ABOUT_DATABASE[db]}`);
-  const listed = state.groups.slice(0, page).map((g, i) => [g, `${db}:${i}`]);
+  if (!state.matches.length) return idle(`<b>No match in ${name}.</b> ${ABOUT_DATABASE[db]}`);
+  const list = state.modern, about = `<div class="wrap fine"><span>${ABOUT_DATABASE[db]} Up to 100 matches are listed, under the names they carry there. Adjusted identity is MycoMap’s: it leaves out differences that are likely read errors.</span>
+${state.complete ? '' : '<span>Some names, places or adjusted identities could not be read this time.</span>'}</div>`;
+  const link = `<a class="lk" href="${E(state.address)}" target="_blank" rel="noopener">See this search on mycomap.org</a>`;
+  if (view === 'classic') return `<div class="wrap tools">${VIEWS()}${link}</div>${blastTable(state.matches.slice(0, page), db, length)}${moreOf(state.matches.length, 'match')}${about}`;
+  const listed = list.groups.slice(0, page).map((g, i) => [g, `${db}:${i}`]);
   const section = (title, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3></div>${list.map(([g, key]) => blastGroup(g, key, length)).join('')}` : '';
-  return `<div class="wrap tools"><span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span><a class="lk" href="${E(state.address)}" target="_blank" rel="noopener">See this search on mycomap.org</a></div>
+  const tools = `<div class="wrap tools">${VIEWS()}<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>${link}</div>${leftOut('match', 'matches', list.out)}`;
+  if (!list.count) return `${tools}${idle(`<b>No validated match in ${name}.</b> Everything it found was left out.`)}`;
+  return `${tools}
 ${listHead(length, r.regions, ['Name', 'Adjusted, %', 'BLAST, %', 'Collected', 'Validated'])}
 ${section(`${HIGH}% or closer`, listed.filter(([g]) => g.best >= HIGH))}
 ${section(`Under ${HIGH}%`, listed.filter(([g]) => g.best < HIGH))}
-${state.groups.length > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, state.groups.length - page)} more of ${many(state.groups.length, 'name')}</button></div>` : ''}
-<div class="wrap fine"><span>${ABOUT_DATABASE[db]} Up to 100 matches are listed, under the names they carry there. Adjusted identity is MycoMap’s: it leaves out differences that are likely read errors.</span>
-${state.complete ? '' : '<span>Some names, places or adjusted identities could not be read this time.</span>'}</div>`;
+${moreOf(list.groups.length, 'name')}
+${about}`;
 }
 
 /** What a database's box says before and after it is searched. */
 function blastBox(state) {
   if (!state) return [null, 'Not searched', 'Select to search'];
   if (state.status !== 'done') return [null, ...{ running: ['Searching…', ''], failed: ['Not searched', 'Select to see why'], off: ['Not switched on yet', ''] }[state.status]];
-  const [top] = state.groups;
-  return top ? [F(state.count), styled(top.name), `Closest is ${pct(top.best)}%`] : ['0', 'No match', ''];
+  const { groups: [top], count } = state.modern;
+  if (view === 'classic' && state.matches.length) {
+    const first = state.matches.reduce((a, b) => identityOf(b) > identityOf(a) ? b : a);
+    return [F(state.matches.length), styled(first.name || ''), `Closest is ${pct(identityOf(first))}%`];
+  }
+  return top ? [F(count), styled(top.name), `Closest is ${pct(top.best)}%`] : state.matches.length ? ['0', 'No validated match', `${F(state.matches.length)} left out`] : ['0', 'No match', ''];
 }
 
 // ---------------------------------------------------------------- the page
@@ -518,7 +598,7 @@ function draw() {
 }
 function write(one, r) {
   const picker = results.length > 1 ? `<label>Result for <select class="b" id="which">${results.map((s, i) =>
-    `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => p.total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
+    `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => seen(p).total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
   const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div><h2>${E(one.name)}</h2>${text}</div>${picker}</div>`;
   if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
   if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
@@ -537,33 +617,37 @@ ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key])
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
 function inShort(p) {
   const samplesOf = [...new Set(p.hits.flatMap(h => h.found.map(f => f.sample)))], named = p.hits.find(h => bySpecimen(h.records.filter(x => x.name), 'name').length);
-  return { region: p.region, total: p.total, closest: p.hits[0], samples: samplesOf.length, studies: new Set(samplesOf.map(x => x.study)).size, named, name: named && bySpecimen(named.records.filter(x => x.name), 'name')[0][0] };
+  return { region: p.region, total: p.total, hidden: !p.total && !!p.out && total(p.out) > 0, closest: p.hits[0], samples: samplesOf.length, studies: new Set(samplesOf.map(x => x.study)).size, named, name: named && bySpecimen(named.records.filter(x => x.name), 'name')[0][0] };
 }
 const likeness = h => pct(100 * (1 - h.edits / h.span));
+/** A pasted sequence's regions in short, as the chosen view shows them. */
+const shorts = x => (x.result?.pieces || []).map(seen).map(p => p.short ||= inShort(p));
+/** Why a region shows no match, so that a list emptied by the modern view isn't read as nothing found. */
+const nothing = p => p.hidden ? `Only ${p.region} matches the modern view leaves out` : `No ${p.region} match within ${searched * 100}%`;
 /** Every pasted sequence in one table, when there are several. Each shows the region with the closest match. */
 function batch() {
   if (results.length < 2) return '';
   const waiting = results.filter(x => !x.result).length;
   const lines = results.map((x, i) => {
-    const r = x.result, all = (x.short ||= r?.pieces?.map(inShort)) || [], [best] = [...all].sort((a, b) => !a.closest - !b.closest || (a.closest && b.closest ? a.closest.edits / a.closest.span - b.closest.edits / b.closest.span : 0) || b.total - a.total);
-    const cells = !r ? '<td colspan="6" class="soft">Waiting…</td>' : r.error ? `<td colspan="6">${E(r.error)}</td>` : !best ? '<td colspan="6">No ITS region found</td>' : !best.closest ? `<td colspan="6">No ${r.placed ? best.region : ''} match within ${searched * 100}%</td>`
+    const r = x.result, all = shorts(x), [best] = [...all].sort((a, b) => !a.closest - !b.closest || (a.closest && b.closest ? a.closest.edits / a.closest.span - b.closest.edits / b.closest.span : 0) || b.total - a.total);
+    const cells = !r ? '<td colspan="6" class="soft">Waiting…</td>' : r.error ? `<td colspan="6">${E(r.error)}</td>` : !best ? '<td colspan="6">No ITS region found</td>' : !best.closest ? `<td colspan="6">${r.placed || best.hidden ? nothing(best) : `No match within ${searched * 100}%`}</td>`
       : `<td data-l="Region">${best.region}</td><td class="n" data-l="Closest, %">${likeness(best.closest)}</td><td class="n" data-l="Matches">${F(best.total)}</td><td class="n" data-l="Samples">${F(best.samples)}</td><td class="n" data-l="Studies">${F(best.studies)}</td><td data-l="Closest specimen name">${best.named ? `${styled(best.name)} <span class="soft">${likeness(best.named)}%</span>` : 'None'}</td>`;
     return `<tr data-which="${i}"${i === shown ? ' class="on"' : ''}><td><button type="button" class="lk" data-pasted="${i}" aria-pressed="${i === shown}">${E(x.name)}</button></td>${cells}</tr>`;
   });
   return `<div class="wrap batch"><h2>${many(results.length, 'sequence')}</h2><div class="all" tabindex="0" role="region" aria-label="All pasted sequences"><table class="stack"><thead><tr><th>Yours</th><th>Region</th><th class="n">Closest, %</th><th class="n">Matches</th><th class="n">Samples</th><th class="n">Studies</th><th>Closest specimen name</th></tr></thead><tbody>${lines.join('')}</tbody></table></div>
-<div class="links"><button type="button" class="b" data-file="table"${waiting ? ' disabled' : ''}>Download this table (CSV)</button><button type="button" class="b" data-file="matches"${waiting ? ' disabled' : ''}>Download every match (CSV)</button><span class="soft" style="align-self:center">${waiting ? 'The files are ready when all are searched.' : 'The table shows the region with the closest match. The files hold both. Select a sequence for its details.'}</span></div></div>`;
+<div class="links"><button type="button" class="b" data-file="table"${waiting ? ' disabled' : ''}>Download this table (CSV)</button><button type="button" class="b" data-file="matches"${waiting ? ' disabled' : ''}>Download every match (CSV)</button><span class="soft" style="align-self:center">${waiting ? 'The files are ready when all are searched.' : 'The table shows the region with the closest match. The files hold both. Select a sequence for its details.'}${view === 'modern' ? ' MycoMap records that are not validated, are non-targets or come from the wrong specimen are left out of both.' : ''}</span></div></div>`;
 }
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 function save(kind) {
   const of = {
-    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : x.short.map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
-      Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : `No match within ${searched * 100}%` })),
-    matches: x => (x.result.pieces || []).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.found.length, Studies: new Set(h.found.map(f => f.sample.study)).size,
+    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
+      Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
+    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.found.length, Studies: new Set(h.found.map(f => f.sample.study)).size,
       Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([[columns, ...lines.map(l => columns.map(c => l[c]))].map(l => l.map(cell).join()).join('\n')], { type: 'text/csv' })), download: `datamine-search-${kind}.csv` });
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([[columns, ...lines.map(l => columns.map(c => l[c]))].map(l => l.map(cell).join()).join('\n')], { type: 'text/csv' })), download: `datamine-search-${kind}-${view}.csv` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
@@ -592,7 +676,7 @@ $('out').addEventListener('click', e => {
   if (pasted !== undefined) { choose(Number(pasted)); redraw(`[data-pasted="${pasted}"]`); $('one').scrollIntoView(); }
   if (row !== undefined) { if (!open.delete(row)) open.set(row, ''); redraw(`[data-row="${CSS.escape(row)}"]`); }
   if (!b) return;
-  const { detail, of, tab: next, region: spacer, cut: upTo, blast: again } = b.dataset;
+  const { detail, of, tab: next, region: spacer, cut: upTo, blast: again, view: look } = b.dataset;
   if (detail) { open.set(of, detail); redraw(`[data-of="${CSS.escape(of)}"][data-detail="${detail}"]`); }
   if (next) {
     const one = results[shown];
@@ -600,6 +684,11 @@ $('out').addEventListener('click', e => {
     tab = next;
     if (next !== 'datamine' && !one.blast?.[next]) blast(one, next); // a database is searched when its tab is chosen, and only then
     redraw(`[data-tab="${next}"]`);
+  }
+  if (look) {
+    view = look; cut = null; page = PAGE; open = new Map();
+    try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
+    redraw(`[data-view="${view}"]`);
   }
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
