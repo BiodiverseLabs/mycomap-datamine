@@ -42,8 +42,10 @@ up a whole server in a container and uses it.
   samples copied to 299,880, a search for the commonest species took 1.0 to 1.7 seconds and its answer was under 1 MB.
 - **The build keeps the public sequences on disk,** so there can be more of them than fit in memory. With 8 million
   made-up sequences beside the pilot's and `--memory 1500MB --segment-size 2097152`, it took 6.5 minutes on 4 cores and no program used more than 1.8 GB.
-- **Two answers are still too big for all of North America.** A sequence's page lists every sample it was found in: 50 to 64 MB and 2 to 4 seconds
-  for the commonest species in the same test. The list of a study's sequences reads the whole `found` table each time: 1 second at 19 million rows.
+- **A sequence's page gets its samples in columns,** with the first 100 in full and the rest of a sample's facts when someone opens it or copies the list
+  (`web/assets/samples.js`). In the same test the commonest species' page opened in 2 seconds with 6 MB; sending every sample in full took 6 seconds and 64 MB.
+  On a map of more than 2,000 samples, dots hidden under others of the same size and place are left out. The first step, 0.7 to 1.5 seconds, still grows with the samples.
+- **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and

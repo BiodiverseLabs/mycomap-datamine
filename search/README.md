@@ -80,8 +80,9 @@ MycoMap specimens. AWS c7g.4xlarge held to four cores, each search using four th
 
 ### Projected, not measured
 
-- All of North America has about 16 times as many runs. If growth stays in step, that is about 260 million sequences found in two or more
-  samples, 27 GB with the index. If it speeds up, up to three times that. North America and the rest of the world together: about 1 billion, 105 GB.
+- Sequences found in two or more samples, by the number of runs: 2.0 million in 2,463, 3.9 in 4,761, 6.7 in 8,717 and 15.7 in 18,985. That is in step, or the power 1.1 of the runs at the end.
+- All of North America (312,000 runs): 260 to 340 million, 27 to 35 GB with the index. With the rest of the world (1.22 million runs in all): 1 to 1.5 billion, 105 to 155 GB.
+  Leaving out sequences explained by errors would make these smaller; faster growth would make them larger.
 - One-time sequences of North America: about 3 billion.
 
 ## Run it
