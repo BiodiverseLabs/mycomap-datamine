@@ -76,17 +76,34 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'u
 /// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
 /// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
 /// They are read once at the start, because a deploy replaces the folder while the old program still runs.
+///
+/// The styles and scripts that a page names are joined into /assets/<version>/page-<name>.css and .js. After an install no browser has any
+/// of them, and every file more is one more that can hold the page up.
 struct Assets {
     version: String,
     files: BTreeMap<String, Bytes>,
 }
 
 impl Assets {
-    fn read(folder: &Path) -> Result<Assets, Failure> {
+    fn read(web: &Path) -> Result<Assets, Failure> {
         let mut files = BTreeMap::new();
-        for file in std::fs::read_dir(folder)? {
+        for file in std::fs::read_dir(web.join("assets"))? {
             let file = file?;
             files.insert(file.file_name().to_string_lossy().into_owned(), Bytes::from(std::fs::read(file.path())?));
+        }
+        for file in std::fs::read_dir(web.join("pages"))? {
+            let path = file?.path();
+            let (text, name) = (std::fs::read_to_string(&path)?, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            let (head, _) = head_of(&text, &path)?;
+            // base.css comes first, as every page uses it. A line of its own and a semicolon keep the end of one script out of the next.
+            for (kind, first, between) in [("css", "base.css", "\n"), ("js", "", "\n;\n")] {
+                let parts = first.split_whitespace().chain(said(head, kind).split_whitespace())
+                    .map(|f| files.get(f).map(|b| &b[..]).ok_or_else(|| format!("{} names {f}, which is not in web/assets", path.display()))).collect::<Result<Vec<_>, _>>()?;
+                if !parts.is_empty() {
+                    let joined = parts.join(between.as_bytes());
+                    files.insert(format!("page-{name}.{kind}"), joined.into());
+                }
+            }
         }
         let mut all = Sha256::new();
         for (name, content) in &files {
@@ -116,24 +133,34 @@ impl Assets {
     }
 }
 
+/// The lines about a page, and the page itself.
+fn head_of<'a>(text: &'a str, path: &Path) -> Result<(&'a str, &'a str), Failure> {
+    Ok(text.split_once("\n---\n").ok_or_else(|| format!("{} has no --- line", path.display()))?)
+}
+
+/// What a line about a page says, such as "js: map.js places.js".
+fn said<'a>(head: &'a str, name: &str) -> &'a str {
+    head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim()
+}
+
 /// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
 /// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, version: &str, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
+fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
     for file in std::fs::read_dir(web.join("pages"))? {
         let path = file?.path();
         let text = std::fs::read_to_string(&path)?;
-        let (head, main) = text.split_once("\n---\n").ok_or_else(|| format!("{} has no --- line", path.display()))?;
-        let of = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim();
-        let css: String = of("css").split_whitespace().map(|f| format!("<link rel=\"stylesheet\" href=\"/assets/{f}\">\n")).collect();
-        let js: String = of("js").split_whitespace().map(|f| format!("<script src=\"/assets/{f}\" defer></script>\n")).collect();
+        let (head, main) = head_of(&text, &path)?;
+        let (of, name) = (|line: &str| said(head, line), path.file_stem().unwrap_or_default().to_string_lossy());
+        let css = format!("<link rel=\"stylesheet\" href=\"/assets/page-{name}.css\">\n");
+        let js = if of("js").is_empty() { String::new() } else { format!("<script src=\"/assets/page-{name}.js\" defer></script>\n") };
         let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
-            .replace("\"/assets/", &format!("\"/assets/{version}/"))
+            .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
             .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
-        pages.insert(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), html);
+        pages.insert(name.into_owned(), html);
     }
     Ok(pages)
 }
@@ -176,8 +203,8 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
     let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
     let preview = matches!(access, Access::SignedIn(_));
-    let assets = Assets::read(&web.join("assets"))?;
-    let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
+    let assets = Assets::read(web)?;
+    let pages = read_pages(web, &assets, edition.name(), preview, access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
