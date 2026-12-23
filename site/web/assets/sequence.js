@@ -229,6 +229,7 @@ function draw() {
   document.title = `${short(s.id)} | MycoMap DataMine`;
   const some = s.counts.samples > 0;
   $('top').innerHTML = hero() + jump() + (some ? whereBand() + evidenceBand() : '') + voucherBand() + (some ? studiesBand() + samplesBand() : '') + lastBand();
+  zoomMap($('map'));
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
   if (some) { redraw(); drawStudies(); listen(); } else drawMap();
   $('all').onchange = e => $('map').classList.toggle('hide', !e.target.checked);
