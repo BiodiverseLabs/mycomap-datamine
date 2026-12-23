@@ -114,8 +114,8 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .key i.ig { background: var(--ignored); }
 .chart { padding-bottom: 14px; }
 .bins { position: relative; display: flex; align-items: end; gap: 3px; height: 100px; }
-.bins.marked { margin-top: 44px; }
-.bins.lined { margin-top: 88px; }
+.bins.marked { margin-top: 62px; }
+.bins.lined { margin-top: 106px; }
 .bins > button, .bins > div { position: relative; flex: 1 1 0; max-width: 56px; min-width: 0; height: 100%; border: 0; background: none; padding: 0; display: flex; flex-direction: column; justify-content: end; align-items: stretch; text-align: center; font-size: 12.5px; color: var(--soft); }
 .bins b { font-weight: inherit; white-space: nowrap; }
 .bins i { display: block; background: var(--close-valid); border-radius: 3px 3px 0 0; margin-top: 2px; }
@@ -130,12 +130,16 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .bins.split .next i, .bins .next i { background: #c07a2c; }
 .bins.split .next.off i, .bins .next.off i { background: #e6cba9; }
 .bins .last { font-weight: 700; color: var(--ink); }
-.bins .edge::after, .bins .step::after { content: ""; position: absolute; top: -40px; bottom: 0; right: -2px; border-right: 2px dashed var(--ink); }
+.bins .edge::after, .bins .step::after { content: ""; position: absolute; top: -58px; bottom: 0; right: -2px; border-right: 2px dashed var(--ink); }
 .bins .step::after { top: -18px; right: -2px; border-right: 1px solid #cfcfc8; }
-.bins em { position: absolute; z-index: 1; top: -42px; left: calc(100% + 8px); white-space: nowrap; font-style: normal; font-weight: 600; color: var(--ink); }
-.bins em.left { left: auto; right: 8px; }
-.bins small { position: absolute; top: -20px; right: 3px; font-size: 12px; font-weight: 400; color: #73736b; }
-.bins .cluster { position: absolute; bottom: calc(100% + 44px); margin: 0; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
+.bins .high::after { top: -38px; }
+.bins em { position: absolute; z-index: 1; top: -60px; left: calc(100% + 8px); white-space: nowrap; font-size: 12.5px; line-height: 16px; font-style: normal; font-weight: 600; color: var(--ink); }
+.bins em span { border: 0; padding: 0; font-size: inherit; }
+.bins em.back { left: auto; right: 8px; }
+.bins small { position: absolute; z-index: 1; top: -20px; left: calc(100% + 5px); padding: 0 2px; background: #fff; font-size: 12px; font-weight: 400; line-height: 16px; white-space: nowrap; color: #73736b; }
+.bins small.back { left: auto; right: 2px; }
+.bins .high small { top: -40px; }
+.bins .cluster { position: absolute; bottom: calc(100% + 62px); margin: 0; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
 .bins .cluster i { display: inline; background: none; }
 .bins .cluster b { display: block; font-weight: 600; color: #8a5216; }
 .bins span { border-top: 1px solid var(--rule); padding-top: 2px; }
@@ -143,7 +147,9 @@ main { padding: 28px 0 56px; min-height: 160px; }
   .bins.tight > :not(.cluster) > b, .bins.dense > :not(.cluster) > b { display: none; }
   .bins.dense > * > span { font-size: 0; line-height: 19px; }
   .bins.dense > .five > span { font-size: 12px; white-space: nowrap; }
-  .bins.dense small, .bins.tight small { display: none; }
+}
+@media (max-width: 360px) {
+  .bins em span { display: none; }
 }
 
 .row { display: grid; gap: 0 18px; align-items: center; padding: 0 24px; max-width: 1392px; margin: 0 auto; grid-template-columns: 284px minmax(0, 1fr) 164px 290px 78px 78px; }
