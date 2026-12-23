@@ -75,6 +75,9 @@ up a whole server in a container and uses it.
 - **ITS1 and ITS2 have a tree each.** Nothing lines up an ITS1 read with an ITS2 read. In tests on 2026-12-23 with MAFFT, trimAl and IQ-TREE, trees with
   both put some sequences more than 100% change away that differ by a few bases, and trimAl's gappyout cut away most of the region that fewer sequences
   had. The same sequences in a tree of one region were all in place.
+- **MycoMap.org can show the results inside MycoBLAST,** from `/embed/search`: the results alone, in `web/bare.html`. It is the only page
+  another site can frame, and only MycoMap.org can. It opens without a sign-in and holds no data; its searches need one like all others.
+  The two pages talk by `postMessage`, as `web/assets/search.js` describes at `shownBy`.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.

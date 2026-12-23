@@ -199,6 +199,19 @@ fn short(b: &str) -> String {
 }
 
 #[tokio::test]
+async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
+    let app = site("embed", "signin");
+    let (status, headers, page) = ask(&app, "GET", "/embed/search", "").await;
+    let policy = |h: &axum::http::HeaderMap| h["content-security-policy"].to_str().unwrap().split("; ").find(|x| x.starts_with("frame-ancestors")).unwrap().to_owned();
+    assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
+    assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
+    for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
+        assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
+    }
+    assert_eq!(ask(&app, "POST", "/api/v1/search", r#"{"sequences": "ACGT"}"#).await.0, 401, "its searches still need a sign-in");
+}
+
+#[tokio::test]
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
@@ -257,7 +270,9 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
             std::fs::copy(f.path(), web.join(d).join(f.file_name())).unwrap();
         }
     }
-    std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
+    for f in ["layout.html", "bare.html"] {
+        std::fs::copy(Path::new(WEB).join(f), web.join(f)).unwrap();
+    }
     let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), alone(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
