@@ -68,3 +68,13 @@ def test_add_replace_and_drop_equal_a_clean_build(files):
     totals.segments(con, d / "clean3", d / "o.parquet", d / "runs.csv", ["B", "C"])
     totals.build(con, d / "clean3", d / "c.parquet")
     assert rows(con, d / "t.parquet") == rows(con, d / "c.parquet")
+
+
+def test_studies_that_share_data_count_once(files):
+    con, d = files
+    groups = {"A": "A", "B": "B", "C": "A"}
+    lines = RUNS.split()
+    (d / "grouped.csv").write_text("\n".join([lines[0] + ",study_group"] + [f"{x},{groups[x.split(',')[2]]}" for x in lines[1:]]) + "\n")
+    totals.segments(con, d / "seg", d / "o.parquet", d / "grouped.csv")
+    totals.build(con, d / "seg", d / "g.parquet")
+    assert con.execute(f"select full_copies, full_samples, full_studies from '{d}/g.parquet' where sequence = 'ACGT'").fetchone() == (13, 3, 2)

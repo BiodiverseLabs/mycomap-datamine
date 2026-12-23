@@ -26,7 +26,12 @@ def listed(tmp_path):
         ("r4", "b2", "record", None), ("r5", "b3", "record", "r6"), ("r7", "b5", "record", None)])
     save("sample_terms", "sample sample_role", [("b1", "sample"), ("b2", "mixed"), ("b3", "sample"), ("b5", "mixed"), ("b6", "mock")])
     save("run_roles", "run control_role", [("r4", "negative")])
-    return {r[0]: r[1:] for r in run_list(con, tmp_path, tmp_path).select("run, sample, biosample, control_role, sample_from").fetchall()}
+    save("copies", "run copy_of", [("r7", "r3"), ("r8", "gone")])     # r3 is itself a repeat of r2
+    save("groups", "study study_group", [("A", "G")])
+    listed = {r[0]: r[1:] for r in run_list(con, tmp_path, tmp_path).select("run, sample, biosample, control_role, sample_from").fetchall()}
+    listed["copies"] = dict(run_list(con, tmp_path, tmp_path, f"{tmp_path}/groups.parquet", f"{tmp_path}/copies.parquet").select(
+        "run, study_group").fetchall())
+    return listed
 
 
 def test_samples_filed_under_one_biosample_are_counted_apart(listed):
@@ -43,3 +48,11 @@ def test_role_comes_from_the_run_first_and_mixed_is_unknown(listed):
 
 def test_a_run_without_a_unit_falls_back_to_its_biosample(listed):
     assert listed["r8"][0] == "b6"
+
+
+def test_a_run_copied_into_another_study_is_left_out_if_any_original_is_listed(listed):
+    assert "r7" in listed and set(listed["copies"]) == {"r1", "r2", "r4", "r5", "r8"}
+
+
+def test_study_group_comes_from_the_groups_file(listed):
+    assert set(listed["copies"].values()) == {"G"}
