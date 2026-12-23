@@ -294,7 +294,7 @@ impl Edition {
 
     fn tip(&self, t: &Tip, candidates: &[Candidate], public: bool) -> Result<Value, Refusal> {
         let trusted = |r: &&Value| r["flags"].as_str().unwrap_or("").is_empty();
-        let specimen = |r: &Value| r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned();
+        let specimen = |r: &Value| specimen_of(r).to_owned();
         let common = |of: &dyn Fn(&Value) -> Option<String>| {
             let mut found: BTreeMap<String, HashSet<String>> = BTreeMap::new();
             for r in t.records.iter().filter(trusted) {

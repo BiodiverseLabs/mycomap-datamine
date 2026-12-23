@@ -690,7 +690,7 @@ impl Edition {
                     (kind, kind_at) = (with(&r), n.id);
                 }
                 let Some(name) = r["name"].as_str().filter(|name| marks(&r) & NAMED != 0 && !exact.contains(*name)) else { continue };
-                let specimen = r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned();
+                let specimen = specimen_of(&r).to_owned();
                 let place = r["state"].as_str().or(r["country"].as_str()).map(str::to_owned);
                 match names.iter().position(|x| x.name == name) {
                     Some(i) => {
@@ -950,7 +950,7 @@ impl Edition {
         for n in vouchers {
             for r in self.with(|db| records_of(db, region, n))? {
                 if let Some(name) = r["name"].as_str().filter(|_| marks(&r) & NAMED != 0) {
-                    names.entry(name.to_owned()).or_default().insert(r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned());
+                    names.entry(name.to_owned()).or_default().insert(specimen_of(&r).to_owned());
                 }
             }
         }
@@ -1092,10 +1092,15 @@ fn plain(r: &Value) -> Value {
     out
 }
 
+/// Which specimen a record is of. An edition names it only if it is not the record's own observation.
+fn specimen_of(r: &Value) -> &str {
+    ["specimen", "observation", "id"].iter().find_map(|k| r[k].as_str().filter(|x| !x.is_empty())).unwrap_or("")
+}
+
 /// What a list of matches needs to know about a record.
 fn brief(r: &Value) -> Value {
     let m = marks(r);
-    let mut out = json!({"id": r["id"], "name": r["name"], "place": place_of(r), "observation": r["observation"]});
+    let mut out = json!({"id": r["id"], "name": r["name"], "place": place_of(r), "observation": r["observation"], "specimen": r["specimen"]});
     let fields = out.as_object_mut().expect("a record");
     fields.retain(|_, v| !v.is_null() && v != "");
     for (name, bit) in [("type", TYPE), ("validated", VALIDATED), ("in_fungarium", FUNGARIUM)] {

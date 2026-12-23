@@ -353,7 +353,7 @@ function draw() {
   flagged = s.vouchers.filter(v => v.flags);
   // A specimen can have several reads with the same bases. It counts once.
   const seen = new Set();
-  exact = s.vouchers.filter(v => !v.flags).sort((a, b) => !!b.name_counted - !!a.name_counted).filter(v => !seen.has(v.observation || v.id) && seen.add(v.observation || v.id));
+  exact = s.vouchers.filter(v => !v.flags).sort((a, b) => !!b.name_counted - !!a.name_counted).filter(v => { const key = v.specimen || v.observation || v.id; return !seen.has(key) && seen.add(key); });
   named = exact.filter(v => v.name_counted);
   names = tally(named.map(v => v.name));
   // Names from another order than the main one, which has more specimens: most likely DNA from another fungus on the same specimen.

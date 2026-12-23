@@ -54,7 +54,7 @@ function prepare(result, pasted) {
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
       likelyError: m.likely_error, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
-      records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '',
+      records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
         marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
     })),
   }));
@@ -287,9 +287,16 @@ const tally = values => addUp(values.map(v => [v, 1]));
 /** Records flagged as contaminants or wrong sequences stay in the list of records, but give no name and are not counted. */
 const trusted = records => records.filter(r => !r.flags);
 /** How many specimens carry each value of a field. */
-const bySpecimen = (records, field) => tally([...new Set(trusted(records).map(r => `${r.observation || r.record}\t${r[field]}`))].map(x => x.slice(x.indexOf('\t') + 1)));
-const specimenOf = r => r.observation || r.record;
-const specimens = records => new Set(trusted(records).map(r => r.observation || r.record)).size;
+const bySpecimen = (records, field) => tally([...new Set(trusted(records).map(r => `${specimenOf(r)}\t${r[field]}`))].map(x => x.slice(x.indexOf('\t') + 1)));
+/** Which specimen a record is of. Records of one specimen are linked in the edition: two reads of an observation, or one collection on two sites. */
+const specimenOf = r => r.specimen || r.observation || r.record;
+const specimens = records => new Set(trusted(records).map(specimenOf)).size;
+/** The records of each specimen, by specimen. */
+const linked = records => {
+  const all = new Map();
+  for (const x of new Map(records.map(r => [r.record, r])).values()) all.has(specimenOf(x)) ? all.get(specimenOf(x)).push(x) : all.set(specimenOf(x), [x]);
+  return all;
+};
 const some = (list, most, one) => `${list.slice(0, most).join(', ')}${list.length > most ? ` and ${many(list.length - most, `other ${one}`)}` : ''}`;
 
 const SQUARES = `YT0,0 NT1,0 NU2,0 AK0,1 BC1,1 AB2,1 SK3,1 MB4,1 ON6,1 QC8,1 NL12,0 NB11,1 NS12,1 PE12,2 ME11,2 VT9,2 NH10,2 WA1,2 ID2,2 MT3,2 ND4,2 MN5,2 WI6,3 MI7,3 NY8,3 MA9,3 RI10,3
@@ -408,7 +415,7 @@ function leftOutPart(p) {
   const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
   return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
-    `<tr><td>${source(reads[0][0]) || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
+    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
 }
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
@@ -434,13 +441,21 @@ const regionTag = p => `<span class="reg ${p.region}">${p.region}</span>`;
 /** What people call a region, or both of them together. */
 const named = p => (p.region === 'both' ? 'ITS1 and ITS2' : p.region);
 
+/** The other records of a record's specimen among a region's matches, each with the sequence it has. */
+function kinOf(x, p) {
+  if (!p.kin) {
+    p.kin = new Map();
+    for (const h of p.hits) for (const r of h.records) p.kin.set(specimenOf(r), [...(p.kin.get(specimenOf(r)) || []), [r, h.id]]);
+  }
+  return (p.kin.get(specimenOf(x)) || []).filter(([r]) => r.record !== x.record);
+}
 function dataminePanel(h, p, detail, key) {
   const now = detail || 'alignment', whole = h.span >= p.bases.length;
   const body = {
     alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${h.unsure ? '<span><i class="u"></i>Unclear base that fits, not counted</span>' : ''}${whole ? '' : `<span>Compared over ${h.span} bases, because one of the two stops there</span>`}</div>`,
     samples: () => samplesTable(h, p, key),
     vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
-      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
+      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
   return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a>${regionTag(p)}</h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
@@ -490,7 +505,7 @@ const inLines = texts => texts.map(x => `<span class="each">${x}</span>`).join('
 /** The details of each sequence on a line, one under the other, each with its own switch. */
 const panelsOf = row => row.parts.map(({ h, p }) => { along(h, p); const key = `${row.key}:${p.region}:${h.id}`; return dataminePanel(h, p, open.get(key), key); }).join('');
 /** Where the specimens of some records come from. One with several records counts once. */
-const homesOf = records => [...new Map(records.map(x => [x.observation || x.record, x])).values()].map(x => ({ ...x, n: 1 }));
+const homesOf = records => [...new Map(records.map(x => [specimenOf(x), x])).values()].map(x => ({ ...x, n: 1 }));
 
 /** How alike a match and the pasted region are, in percent, as the page writes it: so 99.2 holds what reads 99.20. */
 const alike = h => Number(pct(100 * (1 - h.edits / h.span)));
@@ -526,7 +541,7 @@ const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redra
 function mergedNote(group, p, sum) {
   const far = Math.max(...group.map(h => h.edits));
   return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${named(p)}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
-    : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen record counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
+    : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
 }
 const mergedName = (group, p) => `${F(group.length)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`;
 /** The samples of what is merged: '…' while the server counts them. */
@@ -654,34 +669,40 @@ function plainTable(columns, lines, which) {
 }
 
 const MUSHROOM = [['M9.4 13h5.2l.8 5.7c.2 1.3-.8 2.5-2.1 2.5h-2.6c-1.3 0-2.3-1.2-2.1-2.5z', 'stem'], ['M12 3C6.4 3 2.4 6.9 2.4 11c0 1.1.9 2 2 2h15.2c1.1 0 2-.9 2-2C21.6 6.9 17.6 3 12 3z', 'cap']];
+const isRead = x => /^MM\d+$/.test(x.record);
 /**
- * How much stands behind a sequence that specimens have: a mushroom with the number of their records. It is filled in, and the
- * line shaded, if one of them is a record the modern view would show: validated and not flagged as a stray, or a GenBank type.
+ * How much stands behind a sequence that specimens have: a mushroom with the number of specimens. It is filled in, and the line
+ * shaded, if one of them has a record the modern view would show: validated and not flagged as a stray, or a GenBank type.
+ * `all` has every record of each specimen in the results: "+2" says that these specimens have two more than one each.
  */
-function weight(records, what) {
+function weight(records, what, all) {
   if (!records.length) return { strong: false, chip: '' };
-  const own = records.filter(x => /^MM\d+$/.test(x.record)), types = records.length - own.length, why = own.map(x => whyNot(x.flags, x.marks & VALIDATED));
-  const good = why.filter(x => !x).length, strays = why.filter(x => x === 'nontarget' || x === 'wrong').length, strong = good + types > 0;
-  const all = records.length, are = n => (n === 1 ? 'is' : 'are'), flagged = 'flagged as non-target or from the wrong specimen.';
-  const text = (all === 1 ? [`1 specimen record has ${what}.`, types ? 'It is a GenBank type.' : strays ? `It is ${flagged}` : `It is ${good ? '' : 'not '}validated.`]
-    : [`${F(all)} specimen records have ${what}.`, types && `${F(types)} ${are(types)} from GenBank types.`, strays && `${F(strays)} ${are(strays)} ${flagged}`,
-      own.length - strays === 1 ? `The other is ${good ? '' : 'not '}validated.` : own.length > strays && `${good ? F(good) : 'None'} of ${types || strays ? 'the others' : 'them'} ${are(good || 1)} validated.`]).filter(Boolean).join(' ');
-  return { strong, chip: `<span class="chip" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${MUSHROOM.map(([d, part]) => `<path class="${part}" d="${d}"/>`).join('')}</svg>${F(all)}</span>` };
+  const kinds = tally([...linked(records).values()].map(own => {
+    const why = own.filter(isRead).map(x => whyNot(x.flags, x.marks & VALIDATED));
+    return why.includes('') ? 'good' : why.length < own.length ? 'type' : why.includes('unvalidated') ? 'plain' : 'stray';
+  })), { good = 0, type = 0, stray = 0, plain = 0 } = Object.fromEntries(kinds), n = good + type + stray + plain;
+  const more = [...linked(records).keys()].reduce((sum, key) => sum + (all.get(key)?.length || 1) - 1, 0);
+  const says = { good: 'validated', type: n === 1 ? 'a GenBank type' : 'GenBank types', plain: 'not validated', stray: 'flagged as non-target or from the wrong specimen' };
+  const text = [n === 1 ? `1 specimen has ${what}. It is ${says[kinds[0][0]]}.` : `${F(n)} specimens have ${what}: ${Object.keys(says).map(k => [k, { good, type, plain, stray }[k]]).filter(x => x[1]).map(([k, c]) => `${F(c)} ${says[k]}`).join(', ')}.`,
+    more && `${n === 1 ? 'It has' : 'They have'} ${many(more, 'more linked record')} in these results.`].filter(Boolean).join(' ');
+  return { strong: good + type > 0, chip: `<span class="chip" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${MUSHROOM.map(([d, part]) => `<path class="${part}" d="${d}"/>`).join('')}</svg>${F(n)}${more ? `<small>+${F(more)}</small>` : ''}</span>` };
 }
 
 /** The classic view of a region's matches, with those that are merged as one line above the rest. */
-const unvalidated = records => records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length;
+const unvalidated = records => [...linked(records.filter(isRead)).values()].filter(own => !own.some(x => x.marks & VALIDATED)).length;
+/** The names on some specimens, flagged ones too, with how many specimens carry each. */
+const namesOn = records => addUp([...linked(records).values()].flatMap(own => [...new Set(own.map(x => x.name).filter(Boolean))].map(name => [name, 1])));
 const flagsOn = records => tally(records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean));
 const COLUMNS = {
   datamine: [
     { title: 'Sequence', tip: 'DataMine’s ID for one exact sequence. Select an ID in the list for its samples, specimens and bases.' },
-    { title: 'Specimens', by: h => h.records.length, tip: 'How many specimen records have exactly this sequence. A filled mushroom on a green line means at least one is validated or a GenBank type.' },
-    { title: 'Specimen names', up: true, by: h => tally(h.records.map(x => x.name).filter(Boolean))[0]?.[0], tip: 'The names on those specimen records, most common first, with the number of records. They are labels on specimens, not an identification of your sequence.' },
+    { title: 'Specimens', by: h => linked(h.records).size, tip: 'How many specimens have exactly this sequence. Linked records count once: several reads of one observation, or one collection on both iNaturalist and Mushroom Observer. A number such as +2 is how many more records those specimens have in these results. A filled mushroom on a green line means at least one is validated or a GenBank type.' },
+    { title: 'Specimen names', up: true, by: h => namesOn(h.records)[0]?.[0], tip: 'The names on those specimens, most common first, with the number of specimens. They are labels on specimens, not an identification of your sequence.' },
     { title: 'Identity, %', number: true, by: h => alike(h), tip: 'The share of the bases compared that are the same as yours. Every changed, missing or extra base counts. It is not MycoMap’s adjusted identity, which leaves out differences that are likely read errors. Only unclear bases, such as N or R, are not counted when they could match.' },
     { title: 'Bases apart', number: true, up: true, by: h => h.edits, tip: 'How many bases are changed, missing or extra, compared with yours.' },
     { title: 'Bases compared', number: true, by: h => h.span, tip: 'How many bases of the sequence could be lined up with yours. It is lower for sequences that are cut short, so their identity rests on less.' },
     { title: 'Samples', number: true, by: h => Math.max(...(h.parts || [{ h }]).map(x => x.h.samples || 0)), tip: 'How many public samples have exactly this sequence. On a line with an ITS1 and an ITS2, each has its own number, and sorting uses the larger.' },
-    { title: 'Not validated', number: true, by: h => unvalidated(h.records), tip: 'How many of the MycoMap specimen records are not validated on MycoMap.' },
+    { title: 'Not validated', number: true, by: h => unvalidated(h.records), tip: 'How many of the MycoMap specimens are not validated on MycoMap.' },
     { title: 'Flagged', by: h => flagsOn(h.records).reduce((n, x) => n + x[1], 0) || null, tip: 'Flags on the specimen records in MycoMap, with how many have each: low is low quality, non-target is another organism, and wrong is the wrong specimen. Sorted by the number of flags.' },
   ],
   blast: [
@@ -700,9 +721,10 @@ const COLUMNS = {
 const blastColumns = db => COLUMNS.blast.filter(c => !c.only || c.only === db);
 
 function datamineTable(group, rest, p) {
+  const all = linked(p.hits.flatMap(h => h.records));
   const about = (records, what) => {
-    const names = tally(records.map(x => x.name).filter(Boolean)), flags = flagsOn(records);
-    return { ...weight(records, what), names: some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
+    const names = namesOn(records), flags = flagsOn(records);
+    return { ...weight(records, what, all), names: some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
       unvalidated: unvalidated(records) || '–', flags: flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ') };
   };
   const one = h => {

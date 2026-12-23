@@ -220,7 +220,7 @@ impl Edition {
             let mut names: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
             for r in found.iter().filter(|x| (from..=to).contains(&x.0)).flat_map(|x| &x.1) {
                 if let Some(name) = r["name"].as_str().filter(|n| !n.is_empty()) {
-                    names.entry(name).or_default().insert(r["observation"].as_str().or(r["id"].as_str()).unwrap_or(""));
+                    names.entry(name).or_default().insert(specimen_of(r));
                 }
             }
             let mut names: Vec<(&str, usize)> = names.into_iter().map(|(name, on)| (name, on.len())).collect();
