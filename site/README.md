@@ -56,7 +56,7 @@ up a whole server in a container and uses it.
 - **ITS1 and ITS2 are combined through specimens.** When a pasted sequence holds both regions, the list opens with both: records that hold a
   listed ITS1 and a listed ITS2 make one line, compared over both. A public read holds one region, so a sequence that no listed record ties
   to the other region stands alone. The page does this (`join()` in `web/assets/search.js`); samples are added up by the server.
-- **Close matches are merged on the page, not in the data.** The DataMine tab's modern view shows everything at least 99.2% identical to
+- **Close matches are merged on the page, not in the data.** The DataMine tab, in either view, shows everything at least 99.2% identical to
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
