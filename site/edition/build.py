@@ -68,6 +68,8 @@ SCHEMA = """
 create table sequence (id blob, region int, collection int, number int, open_ends int, primary key (id, region, collection, number)) without rowid;
 create table summary (region int, number int, samples int, studies int, reads int, negatives int, mocks int, primary key (region, number)) without rowid;
 create table found (region int, number int, sample int, reads int, primary key (region, number, sample)) without rowid;
+-- Each study's sequences, those with the most reads there first. A study is named by the number of its first sample.
+create table studied (study int, reads int, region int, number int, samples int, primary key (study, reads desc, region, number)) without rowid;
 create table sample (number integer primary key, id text unique, run text, study text, facts text);
 create table study (id text primary key, facts text) without rowid;
 create table record (number integer primary key, id text unique, facts text);
@@ -162,8 +164,10 @@ def samples_and_studies(con, db, a, work):
         from '{work}/s/found.parquet' f join samples s on s.id = f.sample
         join numbered n on n.id = unhex(sha256(f.sequence)) and n.region = right(f.region, 1)::int and n.collection = {SAMPLES}""")
     copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
+    con.execute("create table by_study as select region, number, study, count(*) as samples, sum(reads)::bigint as reads from found group by all")
+    copy(con, db, "studied", """select f.first, reads, region, number, samples from by_study
+        join (select study, min(number) as first from samples group by study) f using (study) order by f.first, reads desc, region, number""")
     con.execute("""create table summary as
-        with by_study as (select region, number, study, count(*) as samples, sum(reads) as reads from found group by all)
         select region, number, sum(samples)::bigint as samples, count(*) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"""create table in_controls as
         with c as (select region, sequence, count(distinct run) filter (role = 'negative') as negatives, count(distinct run) filter (role = 'mock') as mocks
@@ -312,7 +316,7 @@ def main(a):
         shutil.copy(f"{REPO}/preview/{name}", f"{a.out}/downloads/preview-{name}")
     db.commit()
     db.execute("analyze")
-    counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("sequence", "summary", "found", "sample", "study", "record", "link")}
+    counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("sequence", "summary", "found", "studied", "sample", "study", "record", "link")}
     checks = [{"id": x["id"], **dict(zip(("samples", "studies"), of_example(db, x)))} for x in examples]
     db.close()
     if a.controls:

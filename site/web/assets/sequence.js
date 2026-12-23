@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id), F = n => Number(n).toLocaleString('
 const E = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const many = (n, one, more = `${one}s`) => `${F(n)} ${n === 1 ? one : more}`;
 const unique = list => [...new Set(list.filter(Boolean))], capital = t => t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
-const tally = list => [...list.reduce((m, v) => m.set(v, (m.get(v) || 0) + 1), new Map())].sort((a, b) => b[1] - a[1]);
+const addUp = pairs => [...pairs.reduce((m, [v, n]) => m.set(v, (m.get(v) || 0) + n), new Map())].sort((a, b) => b[1] - a[1]), tally = list => addUp(list.map(v => [v, 1]));
 const and = a => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a.at(-1)}`;
 const short = id => `DM ${id.slice(0, 4)} ${id.slice(4, 8)} ${id.slice(8, 12)}`;
 const styled = n => { const m = /^(.*?)( sp\. '.*| sp\..*| sect\. .*)$/.exec(n); return m ? `<i>${E(m[1])}</i>${E(m[2])}` : n ? `<i>${E(n)}</i>` : 'No name'; };
@@ -15,7 +15,7 @@ const ncbi = (kind, id) => `https://www.ncbi.nlm.nih.gov/${kind}/${encodeURIComp
 const studyLink = id => `/studies/${encodeURIComponent(id)}`;
 const doi = d => `https://doi.org/${encodeURI(d).replaceAll('#', '%23')}`;
 const paperLink = p => p.library_id ? `https://library.mycomap.org/works/${encodeURIComponent(p.library_id)}` : doi(p.doi);
-const json = path => fetch(path).then(async r => { const body = await r.json(); if (!r.ok) throw Object.assign(new Error(body.error?.message || 'It did not load.'), body.error); return body; });
+const json = (path, options) => fetch(path, options).then(async r => { const body = await r.json(); if (!r.ok) throw Object.assign(new Error(body.error?.message || 'It did not load.'), body.error); return body; });
 
 /** "2017-05-18" as "May 2017". The day says little here and is often made up by the submitter's form. */
 function month(date) {
@@ -29,7 +29,8 @@ const place = r => r.state ? r.state + (r.country === 'USA' || !r.country ? '' :
 const groupOf = r => capital(r.material_group) || NONE, habitatOf = r => capital(r.habitat) || NONE, year = r => (r.collected_from || r.collected_to || '').slice(0, 4);
 const grown = r => /^greenhouse/.test(r.setting || '');
 
-let s, land, pilot, total, checked, study, exact, named, listed, names, others, flagged;
+let s, land, checked, total, study, exact, named, listed, names, others, flagged;
+let chosen = null; // the sample last chosen on the map, when it is far down the list
 let filter = {}, words = '', kind = '', samplesShown = 12, studiesShown = 6, vouchersShown = 6;
 
 const papers = id => study[id]?.papers || [], sure = id => papers(id).some(p => p.confirmed), held = id => papers(id).some(p => p.library_id);
@@ -40,24 +41,58 @@ const byline = p => `${E(p.authors[0] || 'Paper')}${p.author_count > 1 ? ' and o
 const FILTERS = [['place', 'Place', place], ['material', 'Sampled from', r => capital(r.material) || groupOf(r)], ['habitat', 'Habitat', habitatOf],
   ['host', 'Host', r => capital(r.host_common_name) || r.host || NONE], ['year', 'Year', r => year(r) || NONE],
   ['paper', 'Paper', r => held(r.study) ? 'In MycoMap Library' : sure(r.study) ? 'At the publisher' : papers(r.study).length ? 'Probable paper' : 'None found yet']];
-const textOf = r => r.text ??= [place(r), r.material, r.material_group, r.habitat, r.host, r.host_common_name, r.submitted_words, r.ecoregion, r.study, r.id, r.run,
+const textOf = r => r.text ??= [place(r), r.material, r.material_group, r.habitat, r.host, r.host_common_name, r.study,
   study[r.study]?.title, study[r.study]?.center, ...papers(r.study).flatMap(p => [p.title, ...p.authors])].join(' ').toLowerCase();
 const passes = (r, but) => FILTERS.every(([k, , value]) => k === but || !filter[k] || value(r) === filter[k]) && (!filter.group || groupOf(r) === filter.group)
-  && words.split(/\s+/).every(w => textOf(r).includes(w));
+  && words.split(/\s+/).every(w => textOf(r).includes(w) || said.get(w)?.has(r.i));
+
+// A sample's accessions, ecoregion and the submitter's own words come with the first samples, and for the others when they are needed.
+const about = () => `/api/v1/sequences/${s.id}/samples`, MOST_ROWS = 5000;
+const said = new Map(); // word → the places in the list of the samples with it in those fields
+const known = r => r.id !== undefined;
+/** Finds the samples with the words typed, and then draws. */
+async function find() {
+  const typed = words, fresh = unique(typed.split(/\s+/)).filter(w => !said.has(w));
+  const here = r => [r.submitted_words, r.ecoregion, r.id, r.run].join(' ').toLowerCase();
+  try {
+    if (s.samples.every(known)) for (const w of fresh) said.set(w, new Set(s.samples.filter(r => here(r).includes(w)).map(r => r.i)));
+    else for (let at = 0; at < fresh.length; at += 20) {
+      const found = await json(`${about()}/saying?${new URLSearchParams({ region: s.region, words: fresh.slice(at, at + 20).join(' ') })}`);
+      for (const [w, list] of Object.entries(found)) said.set(w, new Set(list));
+    }
+  } catch (e) { $('count').textContent = e.message; $('count-more').textContent = ''; return; }
+  if (typed === words) { drawFilters(); drawSamples(); drawMap(); }
+}
+/** Loads the rest of what is known about some samples. */
+async function load(list) {
+  const missing = list.filter(r => !known(r));
+  for (let at = 0; at < missing.length; at += MOST_ROWS) {
+    const some = missing.slice(at, at + MOST_ROWS), { samples } = await json(`${about()}/rows?region=${s.region}`, { method: 'POST', body: JSON.stringify(some.map(r => r.i)) });
+    samples.forEach((x, i) => Object.assign(some[i], x));
+  }
+  return list;
+}
 
 const aboutDot = r => `Sample: ${place(r)}, ${percent(r.share)} of reads`;
 const size = share => share >= .01 ? 13 : share >= .001 ? 9 : 6.5;
+const ALIKE = 4; // Dots of one size on one spot can't be told apart beyond this many, so a map of thousands leaves out the ones underneath.
+function dots() {
+  const mapped = s.samples.filter(r => r.map).map(r => [r, passes(r)]);
+  if (mapped.length <= 2000) return mapped;
+  const above = new Map();
+  return mapped.reverse().filter(([r, live]) => { const key = `${r.map} ${size(r.share)} ${live}`, n = above.get(key) || 0; above.set(key, n + 1); return n < ALIKE; }).reverse();
+}
 function drawMap() {
-  const out = p => filter.group && (capital(p[2]) || NONE) !== filter.group || filter.habitat && (capital(p[3]) || NONE) !== filter.habitat;
+  const out = p => filter.group && (capital(p[1]) || NONE) !== filter.group || filter.habitat && (capital(p[2]) || NONE) !== filter.habitat;
   $('map').innerHTML = `<path class="land" d="${land.paths.join('')}"/>`
-    + checked.filter(p => p[0] !== null).map(p => `<circle class="no${out(p) ? ' off' : ''}" cx="${p[0]}" cy="${p[1]}" r="3.2"/>`).join('')
+    + checked.spots.filter(p => p[0]).map(p => `<circle class="no${out(p) ? ' off' : ''}" cx="${p[0][0]}" cy="${p[0][1]}" r="3.2"/>`).join('')
     + listed.map((v, i) => v.map ? `<path class="sp" data-v="${i}" tabindex="-1" role="button" aria-label="${E(`Specimen: ${v.name || 'No name'}, ${v.state || v.country || 'place not stated'}`)}" d="M${v.map[0]} ${v.map[1] - 6.6}l6.6 6.6l-6.6 6.6l-6.6-6.6z"><title>${E(v.name || 'No name')}, ${recordName(v)}</title></path>` : '').join('')
-    + s.samples.map((r, i) => r.map ? `<circle class="yes${passes(r) ? '' : ' off'}" data-i="${i}" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}" tabindex="-1" role="button" aria-label="${E(aboutDot(r))}"><title>${E(place(r))}: ${percent(r.share)} of reads</title></circle>` : '').join('');
+    + dots().map(([r, live]) => `<circle class="yes${live ? '' : ' off'}" data-i="${r.i}" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}" tabindex="-1" role="button" aria-label="${E(aboutDot(r))}"><title>${E(place(r))}: ${percent(r.share)} of reads</title></circle>`).join('');
   reachable();
 }
-/** The share of the checked samples of each kind that hold the sequence. Column 2 of a checked sample is its group, 3 its habitat. */
+/** The share of the checked samples of each kind that hold the sequence. Checked samples come added up, as [spot on the map, group, habitat, samples]. */
 function drawBars(id, key, column, value) {
-  const all = new Map(tally(checked.map(p => capital(p[column]) || NONE))), share = ([name, n]) => n / all.get(name), few = ([name]) => all.get(name) < 20;
+  const all = new Map(addUp(checked.spots.map(p => [capital(p[column]) || NONE, p[3]]))), share = ([name, n]) => n / all.get(name), few = ([name]) => all.get(name) < 20;
   const list = tally(s.samples.map(value)).filter(x => x[0] !== NONE).sort((a, b) => few(a) - few(b) || share(b) - share(a)).slice(0, 8), most = Math.max(...list.map(share));
   $(id).innerHTML = list.map(x => `<button type="button" class="hb${few(x) ? ' few' : ''}" data-k="${key}" data-v="${E(x[0])}" aria-pressed="${filter[key] === x[0]}"><span>${E(x[0])}</span><span><i style="width:${100 * share(x) / most}%"></i></span><span><b>${percent(share(x))}</b> · ${F(x[1])} of ${F(all.get(x[0]))}</span></button>`).join('')
     || '<p class="none">Not stated for these samples.</p>';
@@ -73,14 +108,20 @@ function drawFilters() {
 
 // ---------------------------------------------------------------- samples
 
-function sampleRow(r, most) {
+/** What a line of the list shows when it is opened. */
+function sampleDetails(r) {
+  if (!known(r)) return '<div><dd>Loading this sample…</dd></div>';
   const x = study[r.study] || {}, found = papers(r.study), fromStudy = [r.material && r.material_basis === 'study' && 'material', r.habitat && r.habitat_basis === 'study' && 'habitat'].filter(Boolean);
   const item = (term, text) => `<div><dt>${term}</dt><dd>${text}</dd></div>`;
-  return `<details class="row" data-s="${s.samples.indexOf(r)}"><summary class="gr"><span><b>${E(place(r))}</b></span><span>${when(r) || `<small>${NONE}</small>`}</span><span>${r.material || r.material_group ? E(capital(r.material || r.material_group)) : `<small>${NONE}</small>`}${r.habitat || r.host ? `<small>${E(capital([r.habitat, r.host_common_name || r.host].filter(Boolean).join(', ')))}</small>` : ''}</span><span class="st">${E(x.title || r.study)}</span><span class="sh"><i><u style="width:${Math.max(3, 100 * Math.sqrt(r.share / most))}%"></u></i>${percent(r.share)}</span><span class="ar"></span></summary>
-<dl>${item('Study', `${E(x.title || r.study)}<br><small>${x.center ? `${E(x.center)}, ` : ''}<a href="${studyLink(r.study)}">${E(r.study)}</a></small>`)}${item(found.length > 1 ? 'Papers' : 'Paper', found.map(p => `<a href="${E(paperLink(p))}">${byline(p)}</a>${p.confirmed ? '' : ' (probable)'}`).join('<br>') || 'None found yet')}
+  return `${item('Study', `${E(x.title || r.study)}<br><small>${x.center ? `${E(x.center)}, ` : ''}<a href="${studyLink(r.study)}">${E(r.study)}</a></small>`)}${item(found.length > 1 ? 'Papers' : 'Paper', found.map(p => `<a href="${E(paperLink(p))}">${byline(p)}</a>${p.confirmed ? '' : ' (probable)'}`).join('<br>') || 'None found yet')}
 ${item('Reads', `${F(r.reads)} of ${F(r.region_reads)}, ${E(r.instrument || 'sequencer not stated')}`)}${item('In the submitter’s words', E(r.submitted_words || 'Nothing stated'))}
 ${item('Host', r.host ? `${r.host_common_name ? `${E(capital(r.host_common_name))}, ` : ''}<i>${E(r.host)}</i>${r.host_relation === 'associated' ? ' (growing with it)' : ''}` : NONE)}${item('Collected', `${when(r) || 'Date not stated'}${r.ecoregion ? `<br><small>${E(r.ecoregion)}</small>` : ''}${grown(r) ? '<br><small>Greenhouse or laboratory</small>' : ''}`)}
-${item('Archive records', `${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a>, ` : ''}<a href="${ncbi('sra', r.run)}">${E(r.run)}</a>`)}${fromStudy.length ? item('How we know', `The ${and(fromStudy)} comes from the study’s description, so it may not fit this sample.`) : ''}</dl></details>`;
+${item('Archive records', `${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a>, ` : ''}<a href="${ncbi('sra', r.run)}">${E(r.run)}</a>`)}${fromStudy.length ? item('How we know', `The ${and(fromStudy)} comes from the study’s description, so it may not fit this sample.`) : ''}`;
+}
+function sampleRow(r, most) {
+  const x = study[r.study] || {};
+  return `<details class="row" data-s="${r.i}"><summary class="gr"><span><b>${E(place(r))}</b></span><span>${when(r) || `<small>${NONE}</small>`}</span><span>${r.material || r.material_group ? E(capital(r.material || r.material_group)) : `<small>${NONE}</small>`}${r.habitat || r.host ? `<small>${E(capital([r.habitat, r.host_common_name || r.host].filter(Boolean).join(', ')))}</small>` : ''}</span><span class="st">${E(x.title || r.study)}</span><span class="sh"><i><u style="width:${Math.max(3, 100 * Math.sqrt(r.share / most))}%"></u></i>${percent(r.share)}</span><span class="ar"></span></summary>
+<dl>${sampleDetails(r)}</dl></details>`;
 }
 /** The samples that pass the filters, as the list shows them. */
 function inOrder() {
@@ -94,13 +135,16 @@ function drawSamples() {
   $('count').textContent = any ? `${F(list.length)} of ${many(s.samples.length, 'sample')}` : many(list.length, 'sample');
   $('count-more').textContent = list.length ? `from ${many(unique(list.map(r => r.study)).length, 'study', 'studies')}${filter.group ? `, sampled from ${filter.group.toLowerCase()}` : ''}` : '';
   $('clear').hidden = !any;
-  const most = Math.max(...s.samples.map(r => r.share));
-  $('list').innerHTML = list.slice(0, samplesShown).map(r => sampleRow(r, most)).join('') || '<p class="none">No sample fits all of these filters.</p>';
+  // A sample chosen on the map can be far down a long list. Then it is shown after the others.
+  const shown = list.slice(0, samplesShown), far = chosen && !shown.includes(chosen) && list.includes(chosen) ? [chosen] : [];
+  $('list').innerHTML = [...shown, ...far].map(r => sampleRow(r, s.samples[0].share)).join('') || '<p class="none">No sample fits all of these filters.</p>';
   $('more-samples').hidden = list.length <= samplesShown;
   $('more-samples').textContent = `Show ${Math.min(25, list.length - samplesShown)} more`;
+  const missing = [...shown, ...far].filter(r => !known(r)), into = r => $('list').querySelector(`[data-s="${r.i}"] dl`);
+  if (missing.length) load(missing).then(() => missing.forEach(r => { const dl = into(r); if (dl) dl.innerHTML = sampleDetails(r); }), e => missing.forEach(r => { const dl = into(r); if (dl) dl.textContent = e.message; }));
 }
 const COPIED = ['study', 'run', 'id', 'state', 'country', 'collected_from', 'collected_to', 'material', 'habitat', 'host', 'submitted_words', 'reads', 'region_reads'];
-const copied = () => [COPIED.join('\t'), ...s.samples.filter(r => passes(r)).map(r => COPIED.map(c => String(r[c] ?? '').replace(/\s+/g, ' ')).join('\t'))].join('\n');
+const copied = list => [COPIED.join('\t'), ...list.map(r => COPIED.map(c => String(r[c] ?? '').replace(/\s+/g, ' ')).join('\t'))].join('\n');
 /** Keeps the filters in the address, after "?" because "#" names a part of the page, so that a filtered list can be shared and survives a reload. */
 const NAMES = [...FILTERS.map(f => f[0]), 'group'];
 function remember() {
@@ -114,7 +158,7 @@ function recall() {
   if ([...$('sort').options].some(o => o.value === view.get('sort'))) $('sort').value = view.get('sort');
   if (KINDS.some(k => k[0] === view.get('papers') && s.studies.some(x => k[2](x.id)))) kind = view.get('papers');
 }
-const redraw = () => { drawBars('groups', 'group', 2, groupOf); drawBars('habitats', 'habitat', 3, habitatOf); drawFilters(); drawSamples(); drawMap(); };
+const redraw = () => { drawBars('groups', 'group', 1, groupOf); drawBars('habitats', 'habitat', 2, habitatOf); drawFilters(); drawSamples(); drawMap(); };
 
 // ---------------------------------------------------------------- studies and papers
 
@@ -258,7 +302,7 @@ const whereBand = () => `<section id="where"><div class="in"><div class="top"><d
 const mark = (fill, path, ring) => `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="${ring ? 10 : 11}" ${ring ? 'fill="none" stroke="#cbb9a6" stroke-width="2" stroke-dasharray="4 3"' : `fill="${fill}"`}/>${path}</svg>`;
 const GOOD = mark('#96c43f', '<path d="M7 12.5l3.4 3.4L17 9" fill="none" stroke="#2f241b" stroke-width="2.4"/>'), LOOK = mark('#f0b95a', '<path d="M12 6v7.5M12 16.5v1.6" stroke="#2f241b" stroke-width="2.6"/>'), UNKNOWN = mark('', '', true);
 function evidenceBand() {
-  const c = s.counts, k = s.checks, one = c.studies === 1, bins = pilot.bins[s.region], total = bins.reduce((n, b) => n + b[2], 0);
+  const c = s.counts, k = s.checks, one = c.studies === 1, bins = checked.found_by_studies, total = bins.reduce((n, b) => n + b[2], 0);
   const mine = bins.findIndex(([lo, hi]) => c.studies >= lo && (hi === null || c.studies <= hi)), asMany = bins.slice(mine).reduce((n, b) => n + b[2], 0) / total, tallest = Math.log10(Math.max(...bins.map(b => b[2])));
   const single = s.samples.filter(r => r.reads === 1).length, years = unique(s.samples.map(year)).sort(), centers = unique(s.studies.map(x => x.center)).length;
   const share = v => v >= .01 ? percent(v) : v >= .0001 ? `${(100 * v).toFixed(v >= .001 ? 1 : 2)}%` : '<0.01%', blanks = k.negative_controls, mocks = k.mock_communities;
@@ -269,8 +313,8 @@ function evidenceBand() {
 <p class="sub" style="font-size:14px">Number of studies that found a sequence, and the share of all sequences that is. Column heights are on a log scale. This one is green.</p></div>
 <div><h3 style="margin-bottom:12px">Checks</h3><ul class="chk">
 ${check(k.possible_copying_error ? LOOK : GOOD, k.possible_copying_error ? `Could be a copying error in ${many(k.possible_copying_error, 'sample')}` : 'No sign of a copying error', `${k.possible_copying_error ? 'There, a' : 'No'} repeated sequence one base away has 10 times as many reads.`)}
-${check(single > c.samples * .4 ? LOOK : GOOD, single && c.samples === 1 ? 'Only a single read' : single ? `A single read in ${F(single)} of ${many(c.samples, 'sample')}` : 'More than one read in every sample', `Highest share of a sample: ${percent(Math.max(...s.samples.map(r => r.share)))} of its ${s.region} reads.`)}
-${check(blanks ? LOOK : UNKNOWN, blanks ? `Also in ${F(blanks)} of ${many(pilot.negatives, 'negative control')}` : `In none of the ${many(pilot.negatives, 'negative control')}`, `${blanks ? 'It could be a lab contaminant in some studies.' : `Only ${F(pilot.negatives)} could be read, so this is a weak check.`}${mocks ? ` It is also in ${F(mocks)} of ${F(pilot.mocks)} mock communities, which are known mixtures made in a laboratory.` : ''}`)}
+${check(single > c.samples * .4 ? LOOK : GOOD, single && c.samples === 1 ? 'Only a single read' : single ? `A single read in ${F(single)} of ${many(c.samples, 'sample')}` : 'More than one read in every sample', `Highest share of a sample: ${percent(s.samples[0].share)} of its ${s.region} reads.`)}
+${check(blanks ? LOOK : UNKNOWN, blanks ? `Also in ${F(blanks)} of ${many(checked.negative_controls, 'negative control')}` : `In none of the ${many(checked.negative_controls, 'negative control')}`, `${blanks ? 'It could be a lab contaminant in some studies.' : `Only ${F(checked.negative_controls)} could be read, so this is a weak check.`}${mocks ? ` It is also in ${F(mocks)} of ${F(checked.mock_communities)} mock communities, which are known mixtures made in a laboratory.` : ''}`)}
 ${check(centers > 1 ? GOOD : LOOK, centers ? `Sent in by ${many(centers, 'institution')}` : 'Institution not stated', `${years.length ? `Collected ${years.length === 1 ? `in ${years[0]}` : `${years[0]} to ${years.at(-1)}`}` : 'Collection years not stated'}, on ${many(unique(s.samples.map(r => r.instrument)).length, 'sequencer model')}. Studies can share a lab or a contaminant, so many studies is support, not proof.`)}
 ${check(UNKNOWN, 'Not checked yet', 'Chimeras and known contaminants. These checks are still being built.')}</ul></div></div></section>`;
 }
@@ -293,12 +337,14 @@ function lastBand() {
 
 function say(button, text) {
   const was = button.textContent;
-  navigator.clipboard.writeText(text).then(() => 'Copied', () => 'Copying was blocked').then(t => { button.textContent = t; setTimeout(() => { button.textContent = was; }, 1800); });
+  // Text that is still loading is handed over as a promise, because browsers only allow copying right after a click.
+  (typeof text === 'string' ? navigator.clipboard.writeText(text) : navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })])).then(() => 'Copied', () => 'Copying was blocked').then(t => { button.textContent = t; setTimeout(() => { button.textContent = was; }, 1800); });
 }
 function draw() {
   study = Object.fromEntries(s.studies.map(x => [x.id, { ...x, papers: x.papers || [] }]));
   s.studies = Object.values(study);
-  checked = pilot.samples.filter(p => p[s.region === 'ITS1' ? 4 : 5] > 0);
+  // The first samples came with everything that is known about them.
+  s.first.forEach((x, i) => Object.assign(s.samples[i], x));
   flagged = s.vouchers.filter(v => v.flags);
   // A specimen can have several reads with the same bases. It counts once.
   const seen = new Set();
@@ -318,7 +364,7 @@ function draw() {
   zoomMap($('map'));
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
   aboutSpecies();
-  if (some) { recall(); redraw(); drawStudies(); listen(); } else drawMap();
+  if (some) { recall(); redraw(); drawStudies(); listen(); if (words) find(); } else drawMap();
   for (const box of document.querySelectorAll('[data-hide]')) box.onchange = () => { $('map').classList.toggle(box.dataset.hide, !box.checked); reachable(); };
   $('map').onclick = pick;
   $('map').addEventListener('keydown', onKey, true);
@@ -337,10 +383,13 @@ function listen() {
     document.querySelector(`.hb[data-k="${k}"][data-v="${CSS.escape(v)}"]`)?.focus();
   };
   $('fil').onchange = e => { const k = e.target.dataset.k; change(k, e.target.value); $(`f-${k}`).focus(); };
-  $('q').oninput = e => { words = e.target.value.trim().toLowerCase(); samplesShown = 12; drawFilters(); drawSamples(); drawMap(); remember(); };
+  $('q').oninput = e => { words = e.target.value.trim().toLowerCase(); samplesShown = 12; remember(); find(); };
   $('sort').onchange = () => { drawSamples(); remember(); };
   $('clear').onclick = () => { filter = {}; words = $('q').value = ''; samplesShown = 12; redraw(); remember(); $('q').focus(); };
-  $('copy').onclick = e => say(e.target, copied());
+  $('copy').onclick = e => {
+    const list = s.samples.filter(r => passes(r));
+    say(e.target, list.every(known) ? copied(list) : load(list).then(copied));
+  };
   $('more-samples').onclick = () => { samplesShown += 25; drawSamples(); };
   $('more-studies').onclick = () => { studiesShown += 10; drawStudies(); };
   $('chips').onclick = e => {
@@ -368,7 +417,8 @@ function onKey(e) {
 }
 /** Opens the sample's line in the list below. Its dot is only live when it passes the filters, so it is in the list. */
 function toSample(i) {
-  samplesShown = Math.max(samplesShown, inOrder().indexOf(s.samples[i]) + 1);
+  const at = inOrder().indexOf(s.samples[i]) + 1;
+  if (at <= samplesShown + 500) samplesShown = Math.max(samplesShown, at); else chosen = s.samples[i];
   drawSamples();
   const row = $('list').querySelector(`[data-s="${i}"]`);
   if (!row) return;
@@ -397,6 +447,8 @@ function sorry(e) {
 ${(e.ids || []).map(id => `<p><a href="/sequences/${E(id)}">${E(typeof id === 'string' ? short(id) : '')}</a></p>`).join('')}<p><a href="/search">Search with your own sequence</a></p></div>`;
 }
 const id = decodeURIComponent(location.pathname.split('/').pop()), region = new URLSearchParams(location.search).get('region');
-Promise.all([json(`/api/v1/sequences/${encodeURIComponent(id)}${region ? `?region=${encodeURIComponent(region)}` : ''}`), json('/data/land.json'), json('/data/pilot.json'), json('/data/facts.json').catch(() => null)])
-  .then(([sequence, l, p, f]) => { s = sequence; land = l; pilot = p; total = f?.status.find(x => x[0] === 'ready')?.[2]; draw(); }).catch(sorry);
+const asked = region ? `?region=${encodeURIComponent(region)}` : '', at = `/api/v1/sequences/${encodeURIComponent(id)}`;
+const sequence = json(at + asked), out = sequence.then(x => json(`/api/v1/checked?region=${x.region}`));
+Promise.all([sequence, json(`${at}/samples/columns${asked}`), out, json('/data/land.json'), json('/data/facts.json').catch(() => null)])
+  .then(([one, columns, c, l, f]) => { s = { ...one, first: one.samples, samples: samplesOf(columns) }; checked = c; land = l; total = f?.status.find(x => x[0] === 'ready')?.[2]; draw(); }).catch(sorry);
 }

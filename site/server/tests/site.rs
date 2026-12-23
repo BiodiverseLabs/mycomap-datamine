@@ -102,6 +102,7 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into found values (2, ?, ?, 100)", [samples[0], n]).unwrap();
     }
     db.execute("insert into found values (2, ?, 0, 2)", [samples[1]]).unwrap();
+    db.execute("insert into studied select (select min(number) from sample t where t.study = s.study), sum(reads), region, f.number, count(*) from found f join sample s on s.number = f.sample group by s.study, region, f.number", []).unwrap();
     db.execute("insert into summary values (2, ?, 3, 2, 300, 1, 0), (2, ?, 1, 1, 2, 0, 0)", [samples[0], samples[1]]).unwrap();
     for (id, dois) in [("SRP1", vec!["10.1/held", "10.1/not-held"]), ("SRP2", vec![])] {
         let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
@@ -149,8 +150,12 @@ fn no_mycoblast() -> MycoBlast {
 }
 
 fn site(name: &str, access: &str) -> Router {
+    site_at(&edition(name), access)
+}
+
+fn site_at(folder: &Path, access: &str) -> Router {
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
-    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap()
+    site::router(Edition::open(folder).unwrap(), Library::default(), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap()
 }
 
 async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
@@ -374,6 +379,57 @@ async fn a_search_counts_samples_and_a_match_lists_them_when_asked() {
 }
 
 #[tokio::test]
+async fn a_page_gets_all_samples_by_column_and_the_rest_of_one_when_asked() {
+    let folder = edition("columns");
+    std::fs::write(folder.join("pages/pilot.json"), json!({"negatives": 7, "mocks": 8, "bins": {"ITS2": [[1, 1, 5]]}, "samples": []}).to_string()).unwrap();
+    let app = site_at(&folder, "open");
+    let s = sequences();
+    let address = format!("/api/v1/sequences/{}/samples", short(&s.shared));
+    let (_, all) = json_of(&app, &address).await;
+    let (status, columns) = json_of(&app, &format!("{address}/columns")).await;
+    assert_eq!((status, &columns["total"], &columns["reads"], &columns["share"]), (200, &json!(3), &json!([100, 100, 100]), &json!([0.1, 0.1, 0.1])));
+    for field in ["state", "country", "study", "material", "habitat"] {
+        let c = &columns["columns"][field];
+        let told: Vec<Value> = c["at"].as_array().unwrap().iter().map(|at| at.as_u64().map_or(Value::Null, |i| c["values"][i as usize].clone())).collect();
+        assert_eq!(told, all["samples"].as_array().unwrap().iter().map(|x| x[field].clone()).collect::<Vec<_>>(), "{field}");
+    }
+
+    let rows = |body: &'static str| { let (app, address) = (app.clone(), format!("{address}/rows")); async move { ask(&app, "POST", &address, body).await } };
+    let two: Value = serde_json::from_str(&rows("[2, 0]").await.2).unwrap();
+    assert_eq!((&two["samples"][0]["id"], &two["samples"][1]["id"]), (&all["samples"][2]["id"], &all["samples"][0]["id"]));
+    for refused in ["[3]", "{}", "[-1]"] {
+        assert_eq!(rows(refused).await.0, 400, "{refused}");
+    }
+
+    let (_, found) = json_of(&app, &format!("{address}/saying?words=samn1%20SRR%20oak")).await;
+    assert_eq!(found, json!({"samn1": [1], "SRR": [0, 1, 2], "oak": []}));
+    assert_eq!(json_of(&app, &format!("{address}/saying?words=%20")).await.0, 400);
+
+    let (_, checked) = json_of(&app, "/api/v1/checked?region=its2").await;
+    assert_eq!((&checked["negative_controls"], &checked["mock_communities"], &checked["found_by_studies"], &checked["spots"]), (&json!(7), &json!(8), &json!([[1, 1, 5]]), &json!([[null, null, null, 3]])));
+    assert_eq!(json_of(&app, "/api/v1/checked?region=ITS1").await.1["spots"], json!([]));
+    assert_eq!(json_of(&app, "/api/v1/checked").await.0, 400);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["checked_against"], json!({"negative_controls": 7, "mock_communities": 8}));
+}
+
+#[tokio::test]
+async fn a_study_lists_the_same_sequences_with_and_without_a_table_of_them() {
+    let folder = edition("by-study");
+    let ask_all = |app: Router| async move {
+        let mut said = Vec::new();
+        for options in ["", "?limit=1", "?limit=1&offset=1", "?offset=9", "?region=ITS1", "?region=ITS2", "?format=tsv"] {
+            said.push(ask(&app, "GET", &format!("/api/v1/studies/SRP1/sequences{options}"), "").await.2);
+        }
+        said
+    };
+    let with = ask_all(site_at(&folder, "open")).await;
+    rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap().execute_batch("drop table studied").unwrap();
+    assert_eq!(with, ask_all(site_at(&folder, "open")).await);
+    let page: Value = serde_json::from_str(&with[2]).unwrap();
+    assert_eq!((&page["total"], page["sequences"].as_array().unwrap().len(), &page["sequences"][0]["reads_here"]), (&json!(2), 1, &json!(2)));
+}
+
+#[tokio::test]
 async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
     let app = site("lists", "open");
     assert_eq!(json_of(&app, "/api/v1/studies").await.1["total"], 2);
@@ -386,7 +442,7 @@ async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
     assert_eq!(json_of(&app, "/api/v1/studies?stat=ohio").await.0, 400, "a misspelled filter is refused, not ignored");
     assert_eq!(json_of(&app, "/api/v1/samples?state=Ohio").await.1["total"], 2);
     let (_, voucher) = json_of(&app, "/api/v1/vouchers/mm1/matches").await;
-    assert_eq!(voucher["sequences"][0]["samples"].as_array().unwrap().len(), 3);
+    assert_eq!((&voucher["sequences"][0]["samples"], &voucher["sequences"][0]["studies"]), (&json!(3), &json!(2)));
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM9/matches").await.0, 404);
 }
 

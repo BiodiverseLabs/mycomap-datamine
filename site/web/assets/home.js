@@ -30,7 +30,8 @@ async function showExample(i, asked) {
   const x = pilot.examples[example = i];
   clear();
   press($('ex'), b => b.dataset.i === String(i));
-  const s = await json(`/api/v1/sequences/${x.id}`);
+  const at = `/api/v1/sequences/${x.id}`, [s, columns] = await Promise.all([json(at), json(`${at}/samples/columns`)]);
+  s.samples = samplesOf(columns);
   if (genus || example !== i) return;
   const reads = s.region === 'ITS1' ? 4 : 5, checked = pilot.samples.filter(p => p[reads] > 0);
   $('map').innerHTML = land + checked.filter(p => p[0] !== null).map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
@@ -137,7 +138,7 @@ async function record(id) {
   if ($('q').value.trim().replace(' ', '').replace(/\.\d+$/, '').toUpperCase() !== id) return;
   if (!response?.ok) { $('msg').textContent = response?.status === 404 ? `No specimen record here has the number ${id}. DataMine holds MycoMap's sequenced specimens and GenBank type records.` : 'It could not be looked up. Try again in a moment.'; return; }
   if (r.sequences.length === 1) return location.assign(`/sequences/${r.sequences[0].id}?region=${r.sequences[0].region}`);
-  $('msg').innerHTML = `<b>${E(id)}</b>${r.name ? `, ${styled(r.name)}` : ''}${r.sequences.length ? `<br>${r.sequences.map(q => `${E(q.region)}: <a href="/sequences/${E(q.id)}?region=${E(q.region)}">${short(q.id)}</a>, ${q.samples.length ? `in ${many(q.samples.length, 'public sample')}` : 'not found in public samples yet'}`).join('<br>')}` : ' has no ITS1 or ITS2 that can be compared.'}`;
+  $('msg').innerHTML = `<b>${E(id)}</b>${r.name ? `, ${styled(r.name)}` : ''}${r.sequences.length ? `<br>${r.sequences.map(q => `${E(q.region)}: <a href="/sequences/${E(q.id)}?region=${E(q.region)}">${short(q.id)}</a>, ${q.samples ? `in ${many(q.samples, 'public sample')}` : 'not found in public samples yet'}`).join('<br>')}` : ' has no ITS1 or ITS2 that can be compared.'}`;
 }
 function search() {
   const r = read(), say = text => { $('msg').textContent = text; };
