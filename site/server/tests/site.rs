@@ -1809,7 +1809,9 @@ async fn a_job_searches_more_sequences_than_one_request_does() {
     assert_eq!(job["state"], "done", "{job}");
     assert!(job["request"]["sequences"].is_null(), "what was pasted is not sent back");
     let table = results(&app, &key, &job).await;
-    assert_eq!((table.lines().count(), table.matches("no match").count()), (151, 149));
+    // A random sequence can look as if it held another region's boundary, and then its row says that instead.
+    let missed = table.matches("no match").count() + table.matches("the region asked for is not in this sequence").count();
+    assert_eq!((table.lines().count(), missed, table.contains(&s.shared)), (151, 149, true));
     assert_eq!(script(&app, &key, "GET", job["credits"].as_str().unwrap(), Value::Null).await.1["total"], 2);
 }
 
