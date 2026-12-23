@@ -1,6 +1,6 @@
 # How DataMine stores sequences
 
-Format 1. `schema.sql` holds the exact tables. The Python files are a reference writer: slow, but they define
+Format 1. `schema.sql` holds the exact tables. The Python files write the tables and define
 what each column means.
 
 ## Layers
@@ -120,9 +120,14 @@ on 2026-12-23. Nothing is removed or hidden by default, because some flagged seq
 - **What the rule costs:** of sequences in two or more studies, 1.6% of known one-base errors and 90.7% of specimen matches stay unflagged.
 - **Time and size:** 17 minutes on 16 cores and 32 GB of memory (AWS c7g.4xlarge), 6.6 GB of memory at most, 3 GB of working files and a
   1.1 GB result, for 22 GB of observations. All of North America should take about ten times as long and as much disk.
+
 ## Run it
 
 Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_mergepairs`, keeping both unjoined files.
+
+`write_run.py` and `derive.py` work in parts, so a run may be larger than memory. For large runs give both `--jobs`, the processes to
+use, and `--memory` for DuckDB, such as 20GB. The files are the same whatever you give. `write_run.py` needs up to about 1 GB more per process and
+temporary disk about the size of the FASTQ files.
 
 ```bash
 python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq

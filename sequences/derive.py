@@ -7,18 +7,24 @@ Reads the flank list cannot fully place are left for pyitsx: status "incomplete"
 
 If the run's read_quality file was not kept, expected errors are carried over from the observations already in DIR for
 every piece whose sequence, edges and copies did not change, and left empty for the rest.
+
+The reads are cut in parts by --jobs processes, and counted by DuckDB, which writes to disk beyond --memory (such as 20GB).
 """
 import argparse
 import json
-from collections import Counter
+import shutil
+import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import duckdb
 import numpy as np
 
 import boundaries
-from common import reverse_complement, write_table
-from write_run import SCHEMA, load
+from common import insert_sorted, reverse_complement, write_table
+from write_run import SCHEMA, load, workers
+
+PART = 50_000               # reads cut at a time
 
 
 def region_errors(quality, start, end, reversed_):
@@ -28,78 +34,111 @@ def region_errors(quality, start, end, reversed_):
     return float(np.power(10.0, -(q[start:end] * 6 + 2.5) / 10).sum())
 
 
-def observe(reads, pairs, quality, flanks):
-    """reads: {read_no: (kind, sequence, copies)}. Returns placements, observations."""
-    placements, pieces = {}, {}
-    for no, (kind, s, copies) in reads.items():
+def pieces_of(reads, quality, flanks):
+    """reads: [(read_no, kind, sequence, copies)]. Yields (read_no, placement, pieces), pieces being the ITS parts to count."""
+    for no, kind, s, copies in reads:
         p = boundaries.place(s, flanks)
         status = p.status
         if status in ("unplaced", "incomplete", "conflict") and copies == 1:
             status = "deferred"
-        placements[no] = (status, p.reversed, p.cuts)
         oriented = reverse_complement(s) if p.reversed else s
-        pieces[no] = [(name, oriented[i:j], left, right, i, j)
-                      for name, i, j, left, right in boundaries.regions(oriented, p.cuts, flanks)
-                      if "missed" not in (left, right)]
-    totals = {}
-
-    def count(no, piece, copies, mate):
-        name, s, left, right, i, j = piece
-        t = totals.setdefault((name, s, left, right), [0, 0, 0.0, None])
-        t[0] += copies
-        t[1] += copies if mate else 0
-        if no in quality:
-            ee = region_errors(quality[no], i, j, placements[no][1])
-            t[2] += ee * copies
-            t[3] = ee if t[3] is None else min(t[3], ee)
-
-    for no, (kind, s, copies) in reads.items():
-        if kind in ("joined", "single"):
-            for piece in pieces[no]:
-                count(no, piece, copies, False)
-    for a, b, copies in pairs:                       # one pair is one count per region, and a complete read beats a partial
-        for name in ("ITS1", "ITS2", "ITS"):
-            both = [(no, p) for no in (a, b) for p in pieces[no] if p[0] == name]
-            whole = [(no, p) for no, p in both if p[2] == p[3] == "closed"]
-            for i, (no, piece) in enumerate(whole[:1] or both):
-                count(no, piece, copies, i > 0)
-    return placements, totals
+        q = quality.get(no)
+        yield no, (status, p.reversed, p.cuts), [
+            (name, oriented[i:j], left, right, "" if q is None else region_errors(q, i, j, p.reversed))
+            for name, i, j, left, right in boundaries.whole(boundaries.regions(oriented, p.cuts, flanks))]
 
 
-def kept_errors(con, path):
-    """Expected errors in an earlier observations file, by piece and copies."""
-    if not path.exists():
-        return {}
-    return {tuple(row[:5]): row[5:] for row in con.execute(
-        f"select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from '{path}'").fetchall()}
+@lru_cache(1)
+def flank_list(path, _changed):
+    return boundaries.load(path)
 
 
-def derive(run, directory, flanks_path):
-    d = Path(directory)
-    flanks = boundaries.load(flanks_path)
-    rules = f"{Path(flanks_path).stem}+{boundaries.RULES}"
-    con = duckdb.connect()
+def cut_part(run, directory, flanks_path, first, last, out):
+    """Cut reads first..last, and write OUT.placements.parquet, OUT.pieces.parquet and OUT.todo.fa."""
+    d, con = Path(directory), duckdb.connect()
+    con.execute("set threads = 1")
     con.execute(SCHEMA)
-    read = lambda name, cols: con.execute(f"select {cols} from '{d / run}.{name}.parquet'").fetchall()
-    reads = {no: (k, s, n) for no, k, s, n in read("reads", "read_no, kind, sequence, copies")}
-    has_quality = (d / f"{run}.read_quality.parquet").exists()
-    quality = dict(read("read_quality", "read_no, quality7")) if has_quality else {}
-    kept = {} if has_quality else kept_errors(con, d / f"{run}.observations.parquet")
-    placements, totals = observe(reads, read("pairs", "r1_no, r2_no, copies"), quality, flanks)
-    load(con, "placements", "run, read_no, rules, status, method, reversed, ssu_end, s58_start, s58_end, lsu_start",
-         [(run, no, rules, status, "flanks" if cuts else "", "" if rev is None else rev,
-           *(cuts.get(b, "") for b in boundaries.ORDER)) for no, (status, rev, cuts) in placements.items()])
-    load(con, "observations", "run, rules, region, sequence, left_edge, right_edge, copies, copies_mate, ee_mean, ee_min",
-         [(run, rules, *key, n, mate, *(("" if v is None else v for v in kept.get((*key, n), (None, None)))
-                                        if low is None else (ee / n, low)))
-          for key, (n, mate, ee, low) in sorted(totals.items(), key=lambda x: (x[0][0], -x[1][0], x[0][1]))])
-    write_table(con, "placements", str(d / f"{run}.placements.parquet"))
-    write_table(con, "observations", str(d / f"{run}.observations.parquet"))
-    with open(d / f"{run}.todo.fa", "w") as f:
-        for no, (status, _, _) in placements.items():
+    con.execute(PIECES)
+    read = lambda name, cols: con.execute(
+        f"select {cols} from '{d / run}.{name}.parquet' where read_no between ? and ? order by read_no", [first, last]).fetchall()
+    reads = read("reads", "read_no, kind, sequence, copies")
+    quality = dict(read("read_quality", "read_no, quality7")) if (d / f"{run}.read_quality.parquet").exists() else {}
+    flanks = flank_list(flanks_path, Path(flanks_path).stat().st_mtime_ns)
+    rules, placements, rows = rules_of(flanks_path), [], []
+    with open(f"{out}.todo.fa", "w") as todo:
+        for (no, kind, s, copies), (_, (status, rev, cuts), pieces) in zip(reads, pieces_of(reads, quality, flanks)):
+            placements.append((run, no, rules, status, "flanks" if cuts else "", "" if rev is None else rev,
+                               *(cuts.get(b, "") for b in boundaries.ORDER)))
+            rows += [(no, kind in ("joined", "single"), copies, *piece) for piece in pieces]
             if status in ("unplaced", "incomplete", "conflict"):
-                f.write(f">{run}.{no}\n{reads[no][1]}\n")
-    return {"reads": dict(Counter(s for s, _, _ in placements.values())), "observations": len(totals)}
+                todo.write(f">{run}.{no}\n{s}\n")
+    load(con, "placements", "run, read_no, rules, status, method, reversed, ssu_end, s58_start, s58_end, lsu_start", placements)
+    load(con, "pieces", "read_no, alone, copies, region, sequence, left_edge, right_edge, ee", rows)
+    write_table(con, "placements", f"{out}.placements.parquet")
+    write_table(con, "pieces", f"{out}.pieces.parquet")
+
+
+PIECES = """create table pieces (read_no integer, alone boolean, copies integer, region region, sequence varchar, left_edge edge,
+    right_edge edge, ee double)"""
+
+# One pair is one count per region, and a complete read beats a partial one. When neither is complete, both are kept and the second
+# is a mate. A read has at most one piece per region, so the two name a piece. The choice is made on those alone, so the sequences need not be sorted.
+COUNTED = """create table counted as
+    with piece as (select read_no * 4::bigint + enum_code(region::region) id, * from pieces_file),
+    sides as (select p.rowid pair, p.copies, 0 side, x.id, x.region, x.left_edge = 'closed' and x.right_edge = 'closed' complete
+            from pairs p join piece x on x.read_no = p.r1_no
+        union all select p.rowid, p.copies, 1, x.id, x.region, x.left_edge = 'closed' and x.right_edge = 'closed'
+            from pairs p join piece x on x.read_no = p.r2_no),
+    ranked as (select *, row_number() over side k, bool_or(complete) over (partition by pair, region) any_complete
+        from sides window side as (partition by pair, region order by complete desc, side)),
+    chosen as (select id, sum(copies) copies, sum(if(k > 1, copies, 0)) mates from ranked where k = 1 or not any_complete group by id)
+    select region, sequence, left_edge, right_edge, copies::bigint copies, 0::bigint mates, ee from piece where alone
+    union all select region, sequence, left_edge, right_edge, c.copies, c.mates, ee from chosen c join piece using (id)"""
+
+
+def rules_of(flanks_path):
+    return f"{Path(flanks_path).stem}+{boundaries.RULES}"
+
+
+def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART):
+    """jobs processes cut the reads, part reads at a time. The files do not depend on either."""
+    d, flanks_path, rules = Path(directory), str(flanks_path), rules_of(flanks_path)
+    with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=d) as work:
+        con = duckdb.connect(f"{work}/db")
+        con.execute(f"set temp_directory = '{work}/spill'")
+        if memory:
+            con.execute(f"set memory_limit = '{memory}'")
+        con.execute(f"set threads = {jobs}")
+        con.execute(SCHEMA)
+        n = con.execute(f"select coalesce(max(read_no), 0) from '{d / run}.reads.parquet'").fetchone()[0]
+        tasks = [(run, str(d), flanks_path, i + 1, i + part, f"{work}/{i // part:06}") for i in range(0, max(n, 1), part)]
+        with workers(jobs if len(tasks) > 1 else 1) as start:
+            for done in [start(cut_part, *t) for t in tasks]:
+                done.result()
+        con.execute(f"create view placed as select * from read_parquet('{work}/*.placements.parquet')")
+        write_table(con, "(select * from placed order by read_no)", str(d / f"{run}.placements.parquet"))
+        con.execute(f"create view pieces_file as select * from read_parquet('{work}/*.pieces.parquet')")
+        con.execute(f"insert into pairs select * from '{d / run}.pairs.parquet'")
+        con.execute(COUNTED)
+        old = d / f"{run}.observations.parquet"
+        keep = not (d / f"{run}.read_quality.parquet").exists() and old.exists()
+        kept = f"select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from '{old}'" if keep else \
+            "select region, sequence, left_edge, right_edge, copies, ee_mean, ee_min from observations where false"
+        con.execute(f"""create table result as
+            with n as (select region, sequence, left_edge, right_edge, sum(copies)::int copies, sum(mates)::int copies_mate,
+                fsum(ee * copies) / sum(copies) ee_mean, min(ee) ee_min from counted group by all)
+            select ?::varchar run, ?::varchar rules, n.region::varchar region, n.sequence, n.left_edge, n.right_edge, n.copies, n.copies_mate,
+                coalesce(n.ee_mean::float, k.ee_mean) ee_mean, coalesce(n.ee_min::float, k.ee_min) ee_min
+            from n left join ({kept}) k on k.region::varchar = n.region::varchar and k.sequence = n.sequence and k.copies = n.copies
+                and k.left_edge::varchar = n.left_edge::varchar and k.right_edge::varchar = n.right_edge::varchar""", [run, rules])
+        insert_sorted(con, "observations", "result", "region", ", left_edge, right_edge")
+        write_table(con, "observations", str(old))
+        with open(d / f"{run}.todo.fa", "wb") as f:
+            for *_, name in tasks:
+                with open(f"{name}.todo.fa", "rb") as g:
+                    shutil.copyfileobj(g, f)
+        return {"reads": dict(con.execute("select status, count(*) from placed group by 1 order by 2 desc, 1").fetchall()),
+                "observations": con.execute("select count(*) from result").fetchone()[0]}
 
 
 def main():
@@ -107,8 +146,10 @@ def main():
     p.add_argument("run")
     p.add_argument("directory")
     p.add_argument("--flanks", required=True)
+    p.add_argument("--jobs", type=int, default=1)
+    p.add_argument("--memory")
     a = p.parse_args()
-    print(json.dumps(derive(a.run, a.directory, a.flanks)))
+    print(json.dumps(derive(a.run, a.directory, a.flanks, a.jobs, a.memory)))
 
 
 if __name__ == "__main__":

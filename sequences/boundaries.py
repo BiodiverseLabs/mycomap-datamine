@@ -10,7 +10,10 @@ Rows with a date in the "added" column were learned later. They are tried only o
 and only fill in missing boundaries, so adding rows never changes a cut or a piece that was already counted.
 """
 import csv
+from bisect import bisect_left, bisect_right
 from collections import namedtuple
+
+import numpy as np
 
 from common import reverse_complement
 
@@ -24,6 +27,14 @@ RULES = 2                      # raise when the code here would place a read dif
 Placement = namedtuple("Placement", "status reversed cuts")
 
 
+def fingerprints(text):
+    """A 22-bit number for each 16-base window of the text, the same for the same bases."""
+    h = np.frombuffer(text.encode(), np.uint8).astype(np.uint32)
+    for width, factor in ((1, 0x9E3779B1), (2, 0x85EBCA77), (4, 0xC2B2AE3D), (8, 0x27D4EB2F)):
+        h = h[:-width] * np.uint32(factor) + h[width:]
+    return h >> 10
+
+
 class Flanks:
     def __init__(self, known, genes=(), anchors=None, added=None):
         """known, anchors and added: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
@@ -35,6 +46,21 @@ class Flanks:
                     other = flank[:i] + base + flank[i + 1:]
                     if other not in known:
                         self.near.setdefault(other, []).extend(hits)
+        self.listed = np.zeros(1 << 22, np.uint8)           # bit 1: a boundary flank or anchor, bit 2: inside a gene
+        for bit, pieces in ((1, [*self.known, *self.near, *self.anchors, *self.added]),
+                            (2, [x for gene in self.genes.values() for x in gene])):
+            if pieces:
+                self.listed[fingerprints("".join(pieces))[::K]] |= bit
+
+    def positions(self, s):
+        """(flanks, genes): where s may hold a listed flank, and a gene piece. Includes every place that does and a few that
+        do not, so look each one up."""
+        if len(s) < K:
+            return [], []
+        found = self.listed[fingerprints(s)]
+        at = found.nonzero()[0]
+        kinds = found[at]
+        return at[(kinds & 1) > 0].tolist(), at[kinds > 1].tolist()
 
 
 def load(path):
@@ -50,13 +76,14 @@ def load(path):
     return Flanks(known, genes, anchors, added)
 
 
-def scan(s, flanks):
+def scan(s, flanks, at):
     """(cuts, known, repeated): the best cut for each boundary, the boundaries whose exact flank is present, and whether
-    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end."""
+    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end. at: flanks.positions(s)[0]."""
     best, seen = {}, {}
-    for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
-        for i in range(len(s) - K + 1):
-            for boundary, shift, support in table.get(s[i:i + K], ()):
+    for i in at:
+        window = s[i:i + K]
+        for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
+            for boundary, shift, support in table.get(window, ()):
                 cut = i + (K if boundary in BEFORE else 0) + shift
                 if rank == 2:
                     seen.setdefault(boundary, []).append(cut)
@@ -77,8 +104,10 @@ def consistent(cuts):
 
 def place_known(s, flanks):
     """The placement without the added flanks."""
-    forward, forward_known, forward_twice = scan(s, flanks)
-    backward, backward_known, backward_twice = scan(reverse_complement(s), flanks)
+    other = reverse_complement(s)
+    at, other_at = flanks.positions(s), flanks.positions(other)
+    forward, forward_known, forward_twice = scan(s, flanks, at[0])
+    backward, backward_known, backward_twice = scan(other, flanks, other_at[0])
     if forward_twice or backward_twice or (forward_known and backward_known):
         return Placement("joined", None, {})
     if len(forward) == len(backward) and forward:
@@ -89,8 +118,8 @@ def place_known(s, flanks):
         return Placement("unplaced", None, {})
     if not consistent(cuts):
         return Placement("conflict", rev, {})
-    oriented = reverse_complement(s) if rev else s
-    missed = any("missed" in (left, right) for _, _, _, left, right in regions(oriented, cuts, flanks))
+    pieces = regions(other, cuts, flanks, other_at[1]) if rev else regions(s, cuts, flanks, at[1])
+    missed = any("missed" in (left, right) for _, _, _, left, right in pieces)
     return Placement("incomplete" if missed else "placed", rev, cuts)
 
 
@@ -124,7 +153,7 @@ def whole(pieces):
 def fill(s, cuts, flanks):
     """(cuts plus the missing boundaries that an added flank shows, whether one is found twice as in joined copies)."""
     seen, best = {}, {}
-    for i in range(len(s) - K + 1):
+    for i in flanks.positions(s)[0]:
         for boundary, shift, support in flanks.added.get(s[i:i + K], ()):
             cut = i + (K if boundary in BEFORE else 0) + shift
             seen.setdefault(boundary, [cuts[boundary]] if boundary in cuts else []).append(cut)
@@ -137,21 +166,22 @@ def fill(s, cuts, flanks):
 NEIGHBOURS = {("ITS1", "left"): "SSU", ("ITS1", "right"): "5.8S", ("ITS2", "left"): "5.8S", ("ITS2", "right"): "LSU"}
 
 
-def holds_gene(piece, gene, flanks):
+def holds_gene(s, start, end, gene, flanks, at):
     known = flanks.genes.get(gene)
-    return bool(known) and any(piece[i:i + K] in known for i in range(len(piece) - K + 1))
+    return bool(known) and any(s[i:i + K] in known for i in at[bisect_left(at, start):bisect_right(at, end - K)])
 
 
-def regions(s, cuts, flanks):
-    """(region, start, end, left_edge, right_edge) of each ITS piece in an oriented read."""
+def regions(s, cuts, flanks, at=None):
+    """(region, start, end, left_edge, right_edge) of each ITS piece in an oriented read. at: flanks.positions(s)[1], if known."""
+    at = flanks.positions(s)[1] if at is None else at
     n = len(s)
     a, b, c, d = (cuts.get(x) for x in ORDER)
     out = []
 
     def add(name, start, end, left, right):
-        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "left"], flanks):
+        if name != "ITS" and holds_gene(s, start, end, NEIGHBOURS[name, "left"], flanks, at):
             left = "missed"
-        if name != "ITS" and holds_gene(s[start:end], NEIGHBOURS[name, "right"], flanks):
+        if name != "ITS" and holds_gene(s, start, end, NEIGHBOURS[name, "right"], flanks, at):
             right = "missed"
         if end - start >= MIN_REGION:
             out.append((name, start, end, left, right))

@@ -39,3 +39,36 @@ def read_runs(con, path):
         if column not in have:
             con.execute(f"alter table run_info add column {column} varchar")
     con.execute("update run_info set study_group = study where study_group is null")
+
+
+def insert_sorted(con, table, source, group, tail="", rows=None):
+    """Insert source into table, ordered by group, copies (most first), sequence and tail, a slice at a time.
+
+    DuckDB cannot sort whole reads that are larger than its memory, so each slice is made small enough. rows: the most in a slice."""
+    text = f"{group}::varchar"
+    if rows is None:
+        n, bases = con.execute(f"select count(*), sum(length(sequence)) from {source}").fetchone()
+        rows = max(1, int(memory_limit(con) / 8 / (bases / n + 100))) if n else 1
+    counts = con.execute(f"select {group}, copies, count(*) from {source} group by all order by 1, 2 desc").fetchall()
+    slices = []                                     # [group, most copies, fewest copies, rows]
+    for g, copies, n in counts:
+        if slices and slices[-1][0] == g and slices[-1][3] + n <= rows:
+            slices[-1][2:] = [copies, slices[-1][3] + n]
+        else:
+            slices.append([g, copies, copies, n])
+    for g, most, fewest, n in slices:
+        where, values, edges = f"{text} = ? and copies between ? and ?", [str(g), fewest, most], [None, None]
+        if n > rows:                                # so many with the same number of copies: split them by sequence
+            sample = sorted(x for x, in con.execute(
+                f"select sequence from {source} where {where} order by random() limit 2000", values).fetchall())
+            pieces = 2 * n // rows + 1
+            edges = [None, *sorted({sample[len(sample) * i // pieces] for i in range(1, pieces)}), None]
+        for low, high in zip(edges, edges[1:]):
+            limits = [(c, v) for c, v in ((" and sequence >= ?", low), (" and sequence < ?", high)) if v is not None]
+            con.execute(f"insert into {table} select * from {source} where {where}{''.join(c for c, _ in limits)} "
+                        f"order by copies desc, sequence{tail}", values + [v for _, v in limits])
+
+
+def memory_limit(con):
+    value, unit = con.execute("select current_setting('memory_limit')").fetchone()[0].split()
+    return float(value) * 1024 ** ("bytes", "KiB", "MiB", "GiB", "TiB").index(unit)
