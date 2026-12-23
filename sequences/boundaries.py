@@ -5,6 +5,9 @@ the starts of 5.8S and LSU. flanks.tsv lists the known ones: boundary, flank, re
 cut to where the commonest similar flank has it. When no known flank is present, a flank one base away from a known one
 is accepted, then an anchor: 16 bases further inside the gene that sit at a fixed distance (reach) from the cut. Rows named SSU, 5.8S and LSU hold 16-base pieces from inside those genes: an ITS piece whose contains
 one runs into the gene, so its boundary was missed. learn_flanks.py makes the file.
+
+Rows with a date in the "added" column were learned later. They are tried only on reads the other rows could not finish,
+and only fill in missing boundaries, so adding rows never changes a cut or a piece that was already counted.
 """
 import csv
 from collections import namedtuple
@@ -22,9 +25,9 @@ Placement = namedtuple("Placement", "status reversed cuts")
 
 
 class Flanks:
-    def __init__(self, known, genes=(), anchors=None):
-        """known and anchors: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
-        self.known, self.genes, self.anchors = known, dict(genes), anchors or {}
+    def __init__(self, known, genes=(), anchors=None, added=None):
+        """known, anchors and added: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
+        self.known, self.genes, self.anchors, self.added = known, dict(genes), anchors or {}, added or {}
         self.near = {}
         for flank, hits in known.items():
             for i in range(K):
@@ -35,16 +38,16 @@ class Flanks:
 
 
 def load(path):
-    known, genes, anchors = {}, {}, {}
+    known, genes, anchors, added = {}, {}, {}, {}
     with open(path) as f:
         for r in csv.DictReader(f, delimiter="\t"):
             if r["boundary"] in ORDER:
                 reach = int(r["reach"])
                 shift = int(r["shift"]) + (reach if r["boundary"] in BEFORE else -reach)
-                (anchors if reach else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
+                (anchors if reach else added if r.get("added") else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
             else:
                 genes.setdefault(r["boundary"], set()).add(r["flank"])
-    return Flanks(known, genes, anchors)
+    return Flanks(known, genes, anchors, added)
 
 
 def scan(s, flanks):
@@ -72,8 +75,8 @@ def consistent(cuts):
     return True
 
 
-def place(s, flanks):
-    """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
+def place_known(s, flanks):
+    """The placement without the added flanks."""
     forward, forward_known, forward_twice = scan(s, flanks)
     backward, backward_known, backward_twice = scan(reverse_complement(s), flanks)
     if forward_twice or backward_twice or (forward_known and backward_known):
@@ -89,6 +92,45 @@ def place(s, flanks):
     oriented = reverse_complement(s) if rev else s
     missed = any("missed" in (left, right) for _, _, _, left, right in regions(oriented, cuts, flanks))
     return Placement("incomplete" if missed else "placed", rev, cuts)
+
+
+def place(s, flanks):
+    """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
+    first = place_known(s, flanks)
+    if first.status not in ("unplaced", "incomplete") or not flanks.added:
+        return first
+    options = [(s, False), (reverse_complement(s), True)]
+    filled = []
+    for oriented, rev in options if first.reversed is None else [options[first.reversed]]:
+        cuts, twice = fill(oriented, first.cuts, flanks)
+        if twice:
+            return first
+        if len(cuts) > len(first.cuts) and consistent(cuts):
+            filled.append((oriented, rev, cuts))
+    if len(filled) != 1:
+        return first
+    oriented, rev, cuts = filled[0]
+    pieces = regions(oriented, cuts, flanks)
+    if not set(whole(regions(oriented, first.cuts, flanks))) <= set(whole(pieces)):
+        return first
+    return Placement("incomplete" if len(whole(pieces)) < len(pieces) else "placed", rev, cuts)
+
+
+def whole(pieces):
+    """The pieces that are counted: those that do not run into a gene."""
+    return [p for p in pieces if "missed" not in p[3:]]
+
+
+def fill(s, cuts, flanks):
+    """(cuts plus the missing boundaries that an added flank shows, whether one is found twice as in joined copies)."""
+    seen, best = {}, {}
+    for i in range(len(s) - K + 1):
+        for boundary, shift, support in flanks.added.get(s[i:i + K], ()):
+            cut = i + (K if boundary in BEFORE else 0) + shift
+            seen.setdefault(boundary, [cuts[boundary]] if boundary in cuts else []).append(cut)
+            if boundary not in cuts and 0 <= cut <= len(s) and (support, -cut) > best.get(boundary, (-1,)):
+                best[boundary] = (support, -cut)
+    return cuts | {b: -x[1] for b, x in best.items()}, any(max(c) - min(c) > REPEAT_GAP for c in seen.values())
 
 
 # The gene an ITS piece would run into if the boundary at that edge was missed.
