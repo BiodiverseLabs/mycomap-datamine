@@ -42,6 +42,8 @@ For 260 sequences of specimens (130 ITS1, 130 ITS2; edition 2026-12-23g), lookin
    untouched and sits within k bases of its place. So the k + 1 blocks with the fewest entries are enough, and blocks that a
    whole genus shares are stepped around. When there are too few blocks, or they are all common, it checks every sequence
    of similar length instead, which needs no index.
+   A quick check comes first: k edits leave all but k of a sequence's 8-base pieces in the query, at most k places off. Two to
+   four in five sequences keep fewer and are dropped there. No match can be. Long lists are split over the cores.
 4. `src/align.rs` counts the edits and lines the two sequences up.
 
 Between complete regions no match inside the limit is skipped, at any length. With an open end that is not guaranteed when the
@@ -140,3 +142,8 @@ results for the examples. None of these, nor the page's data files, belong in th
 - Running MycoBLAST from its tabs, which needs the finished site and a signed-in visitor.
 - The background search of one-time sequences as a service. Only the scan itself exists.
 - A hosted service. The page runs the whole search in the visitor's browser, which works up to a few hundred thousand sequences.
+
+The quick check and the use of every core came later (2026-12-23). Against the version before, on edition 2026-12-23j: 780 searches made from real
+sequences with 0 to 7 random edits, some with ambiguity codes or cut short, at 0, 0.8, 3, 5 and 10%. The 3.3 million matches were the same. On 4 cores the median
+search by adjusted identity went from 1.2 to 0.4 s in the largest ITS1 file and from 1.5 to 0.3 s in ITS2. On the website with 2 cores, the *Trametes versicolor* example
+went from 1.5 to 0.7 s with the files in memory.
