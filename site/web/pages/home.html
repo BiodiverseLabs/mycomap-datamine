@@ -6,7 +6,7 @@ js: map.js genus.js home.js
 <main>
 <div class="hero" id="top"><div class="in top"><div>
 <h1>See where a fungal sequence has been found</h1>
-<p>DataMine gathers ITS sequences from public sequencing studies and shows where each one was found, what it was found in, how many studies have it, and its closest voucher specimen.</p>
+<p>DataMine gathers ITS sequences from public sequencing studies and shows where each one was found, what it was found in, how many studies have it, and its closest specimen.</p>
 <form id="f"><label class="l" for="q">Search by genus or sequence</label>
 <textarea id="q" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="how" placeholder="Type a genus, or paste an ITS sequence or DataMine ID"></textarea><div id="wh" hidden><label class="l" for="pl">Found in</label><select id="pl"><option value="">All of North America</option></select></div><p id="how">For sequences: ITS1, ITS2 or both, 50 bases or more, up to 100 at once as FASTA. Results show exact and near matches.</p>
 <div class="go"><button class="btn" id="go">Search</button><a class="alt" href="/places">Explore by place</a></div>
@@ -20,7 +20,7 @@ js: map.js genus.js home.js
 <div class="in"><dl class="totals" id="totals" aria-label="What DataMine holds"><div><dt>Studies</dt><dd id="t-studies"></dd></div><div><dt>Samples</dt><dd id="t-samples"></dd></div><div><dt>Reads</dt><dd id="t-reads"></dd></div><div><dt>ASVs</dt><dd id="t-asvs"></dd></div><div class="later"><dt>Taxa</dt><dd><b>Coming</b><span>once sequences are grouped and named</span></dd></div></dl></div>
 
 <section class="dark" id="evidence"><div class="in two"><div><h2>Sequences earn support as more studies find them</h2>
-<p>Finding a sequence again in a separate study adds evidence. It isn't proof, because some errors and contaminants repeat too. A sequence from one study may still be real, so DataMine keeps it and marks it as not yet replicated. A matching voucher is a second, separate kind of evidence.</p><p><a href="/methods">How DataMine weighs evidence</a></p></div>
+<p>Finding a sequence again in a separate study adds evidence. It isn't proof, because some errors and contaminants repeat too. A sequence from one study may still be real, so DataMine keeps it and marks it as not yet replicated. A matching specimen is a second, separate kind of evidence.</p><p><a href="/methods">How DataMine weighs evidence</a></p></div>
 <div><div class="seg" id="rg" role="group" aria-label="ITS region"></div><div class="hist" id="hist"></div><p class="small" id="hn"></p></div></div></section>
 
 <section id="places"><div class="in two"><div><h2>Places</h2><p>An empty spot on a map can mean the fungus isn't there, or that nobody has looked. The Places map shows each site where people have sampled soil, leaves, wood and other materials.</p>
@@ -46,7 +46,7 @@ js: map.js genus.js home.js
 <ol class="steps"><li><h3>Find the studies</h3><p>Search the public archives for fungal ITS, including studies that don't label it.</p><span class="st y">North America cataloged</span></li>
 <li><h3>Check the reads</h3><p>Open sample reads from each study. Of 398 random sequencing files we had judged only by their study, 96% were ITS and 92% were clearly fungal.</p><span class="st">Mixed studies under review</span></li>
 <li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Pilot complete</span></li>
-<li><h3>Compare with vouchers</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Pilot complete</span></li></ol></div></section>
+<li><h3>Compare with specimens</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Pilot complete</span></li></ol></div></section>
 
 <section id="planned"><div class="in"><h2>Planned data</h2><p class="sub">DataMine starts with ITS. None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>
 <ul class="plan"><li><strong>Other marker genes</strong>LSU, SSU and protein genes, to separate close species and place deep branches.</li><li><strong>Shotgun metagenomes</strong>All the DNA in a sample, for finding fungi without ITS primers.</li><li><strong>Whole genomes</strong>Including the different ITS copies one fungus can carry.</li><li><strong>Vision embeddings</strong>How specimens look, as measured by MycoMap Vision.</li><li><strong>Human observations</strong>Fungi that people have seen and identified in the field.</li><li><strong>Fungal specimens</strong>Full specimen records. For now, only their ITS sequences are compared.</li></ul></div></section>
