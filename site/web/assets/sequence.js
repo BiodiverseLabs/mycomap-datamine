@@ -158,7 +158,10 @@ function typeVerdict({ verdict, status, nearest, held, cannot_separate_from: ali
     provisional: ['', 'Provisional name', 'A code for a species not described yet, so it has no type.'],
     noType: ['', 'No type found', ''] }[verdict];
 }
-function markerVerdict({ verdict, gap, nearest, shares_with: shares }) {
+function markerVerdict({ verdict, gap, nearest, shares_with: shares }, name) {
+  // A species of another genus with the same ITS is most often a stray read on one of its records, so it is not repeated here.
+  const alike = { doesNotSeparate: nearest, shares }[verdict];
+  if (alike && alike.split(' ')[0] !== name.split(' ')[0]) return null;
   const other = nearest ? `The nearest other species, ${styled(nearest)}, is ` : '', times = gap ? `${gap.toFixed(1)} times` : '';
   return { separates: ['good', 'ITS separates it', other && times && `${other}${times} the species’ own variation away.`],
     narrow: ['care', 'ITS separates it, narrowly', other && times && `${other}only ${times} the species’ own variation away.`],
@@ -173,7 +176,7 @@ async function aboutSpecies() {
   if (!box) return;
   const { totals, author, name_check: check } = await json(`/api/v1/species/${encodeURIComponent(box.dataset.name)}`).catch(() => ({}));
   if (author) $('author').textContent = ` ${author}`;
-  const verdicts = check ? [typeVerdict(check.type), markerVerdict(check.marker)].filter(Boolean) : [];
+  const verdicts = check ? [typeVerdict(check.type), markerVerdict(check.marker, box.dataset.name)].filter(Boolean) : [];
   box.querySelector('div').innerHTML = (totals ? `<dl>${[[totals.records, 'record', 'records'], [totals.states, 'state or province', 'states and provinces'], [totals.contributors, 'contributor', 'contributors']].map(([n, one, more]) => `<div><dd>${F(n)}</dd><dt>${n === 1 ? one : more}</dt></div>`).join('')}</dl>` : '')
     + (verdicts.length ? `<ul>${verdicts.map(([look, title, more]) => `<li class="${look}"><b>${title}</b>${more ? `<small>${more}</small>` : ''}</li>`).join('')}</ul><small>DNA name check, from ${many(check.records, 'DNA-validated record')} on MycoMap.</small>` : '');
 }
