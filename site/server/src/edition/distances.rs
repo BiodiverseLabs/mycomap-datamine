@@ -126,8 +126,8 @@ impl Edition {
             if pieces.is_empty() {
                 // No boundary found, so it is the whole sequence, the way round that a search within `listed` finds more.
                 let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
-                let fits = |q: &[u8]| { let near = self.find_in(region, q, ends, listed); near.found.len() + near.rest.len() };
-                pieces.push((region, if fits(&turned) > fits(&s) { &turned } else { &s }, ends));
+                let fits = |q: &[u8]| { let near = self.find_in(region, q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
+                pieces.push((region, if fits(&turned)? > fits(&s)? { &turned } else { &s }, ends));
             }
             pieces.retain(|p| p.0 == region);
         }

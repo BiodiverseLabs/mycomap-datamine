@@ -13,6 +13,7 @@ const WINDOW: Duration = Duration::from_secs(60);
 pub const MOST: usize = 120;
 
 struct Key {
+    name: String,
     hash: String,
     asked: Mutex<VecDeque<Instant>>,
 }
@@ -22,7 +23,8 @@ pub struct Keys(Vec<Key>);
 
 #[derive(Debug, PartialEq)]
 pub enum Pass {
-    Yes,
+    /// The key's name.
+    Yes(String),
     No,
     TooMany,
 }
@@ -34,7 +36,7 @@ impl Keys {
         for one in get("DATAMINE_API_KEYS").unwrap_or_default().split(',').map(str::trim).filter(|x| !x.is_empty()) {
             match one.split_once(':') {
                 Some((name, hash)) if !name.trim().is_empty() && hash.trim().len() == 64 && hash.trim().bytes().all(|c| c.is_ascii_hexdigit()) => {
-                    keys.push(Key { hash: hash.trim().to_ascii_lowercase(), asked: Mutex::default() });
+                    keys.push(Key { name: name.trim().to_owned(), hash: hash.trim().to_ascii_lowercase(), asked: Mutex::default() });
                 }
                 _ => alerts.push("DATAMINE_API_KEYS has an entry that is not a name, a colon and a SHA-256: that key does not work".to_owned()),
             }
@@ -60,7 +62,7 @@ impl Keys {
             return Pass::TooMany;
         }
         asked.push_back(now);
-        Pass::Yes
+        Pass::Yes(key.name.clone())
     }
 }
 
@@ -77,7 +79,7 @@ mod tests {
             assert_eq!(keys.check(no), Pass::No, "{no}");
         }
         for _ in 0..MOST {
-            assert_eq!(keys.check("Bearer secret"), Pass::Yes);
+            assert_eq!(keys.check("Bearer secret"), Pass::Yes("dikarya".into()));
         }
         assert_eq!(keys.check("bearer secret"), Pass::TooMany);
         assert_eq!(Keys::default().check("Bearer secret"), Pass::No);

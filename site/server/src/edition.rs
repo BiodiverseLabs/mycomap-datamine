@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod distances;
+pub mod narrow;
 pub mod questions;
 pub mod tree;
 
@@ -478,19 +479,28 @@ impl Edition {
         }
     }
 
-    fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Near {
-        let (vouchers, mut samples) = std::thread::scope(|scope| {
+    fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Near, Refusal> {
+        let (mut vouchers, mut samples) = std::thread::scope(|scope| {
             let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limit));
             (self.specimens_close(region, q, ends, limit), samples.join().expect("a search does not fail"))
         });
+        if let Some(only) = only {
+            self.keep_fitting(region, only, &mut vouchers, &mut samples)?;
+        }
         samples.sort_by_cached_key(|c| (c.score.edits, c.hit.alignment.edits, c.hit.alignment.compatible, c.hit.open != 0, c.hit.id));
         let rest = samples.split_off(MOST_LISTED.min(samples.len())).into_iter().map(|c| (c.hit.id, c.score.edits)).collect();
         let found = |collection: usize| move |c: Close| Found { collection, hit: c.hit, score: c.score };
-        Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest }
+        Ok(Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest })
     }
 
     /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit` of each, by adjusted identity.
     pub fn find(&self, bases: &str, limit: f64) -> Result<Value, Refusal> {
+        self.find_fitting(bases, limit, None)
+    }
+
+    /// The same, with only the regions, samples and specimens that fit, when some are asked for.
+    fn find_fitting(&self, bases: &str, limit: f64, only: Option<&narrow::Fits>) -> Result<Value, Refusal> {
+        let looked_at = |region: usize| only.is_none_or(|o| o.looks_at(region));
         let s = Self::parse(bases)?;
         let placed = self.flanks.place(&s);
         let turned = dna::reverse_complement(&s);
@@ -498,24 +508,24 @@ impl Edition {
         if placed.pieces.is_empty() {
             // No boundary found: try the whole sequence, both ways round, against both regions.
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
-            for region in 0..2 {
-                let (one, two) = (self.find_in(region, &s, ends, limit), self.find_in(region, &turned, ends, limit));
+            for region in (0..2).filter(|r| looked_at(*r)) {
+                let (one, two) = (self.find_in(region, &s, ends, limit, only)?, self.find_in(region, &turned, ends, limit, only)?);
                 let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
-                pieces.push(self.piece(region, q, 0, ["open", "open"], found)?);
+                pieces.push(self.piece(region, q, 0, ["open", "open"], found, only)?);
             }
         } else {
             let s = if placed.reversed { &turned } else { &s };
-            for p in &placed.pieces {
+            for p in placed.pieces.iter().filter(|p| looked_at(usize::from(p.region == "ITS2"))) {
                 let (region, q) = (usize::from(p.region == "ITS2"), &s[p.start..p.end]);
-                let found = self.find_in(region, q, open_ends(p.left, p.right), limit);
-                pieces.push(self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found)?);
+                let found = self.find_in(region, q, open_ends(p.left, p.right), limit, only)?;
+                pieces.push(self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found, only)?);
             }
         }
         Ok(json!({"length": s.len(), "status": placed.status, "reversed": placed.reversed, "pieces": pieces}))
     }
 
     /// The matches of one region. A sequence held by both collections is one match.
-    fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], near: Near) -> Result<Value, Refusal> {
+    fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], near: Near, only: Option<&narrow::Fits>) -> Result<Value, Refusal> {
         let mut order: Vec<[u8; 32]> = Vec::new();
         // By ID: its numbers in each collection, the match and the bases.
         let mut merged: HashMap<[u8; 32], ([Vec<usize>; 2], Found, String)> = HashMap::new();
@@ -574,7 +584,7 @@ impl Edition {
             }).collect();
             let sample = at[SAMPLES].first().copied();
             let samples = match sample {
-                Some(n) => self.samples_with(region, n)?,
+                Some(n) => self.samples_with(region, n)?.into_iter().filter(|s| only.is_none_or(|o| o.sample(&self.sampled[s.0]))).collect(),
                 None => Vec::new(),
             };
             let mut here = Tally::new(self);
@@ -590,7 +600,7 @@ impl Edition {
             }
             let mut vouchers: Vec<Value> = Vec::new();
             for n in &at[VOUCHERS] {
-                vouchers.extend(self.with(|db| records_of(db, region, *n))?.iter().map(brief));
+                vouchers.extend(self.with(|db| records_of(db, region, *n))?.iter().filter(|r| only.is_none_or(|o| o.record(r))).map(brief));
             }
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
@@ -600,7 +610,7 @@ impl Edition {
             }));
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,
-            "checked": {"samples": self.checked[region].0, "studies": self.checked[region].1}, "within": within, "matches": matches}))
+            "checked": self.checked_among(region, only), "within": within, "matches": matches}))
     }
 
     /// The samples that hold any of some sequences, given with their regions, each counted once however many of them it holds.
