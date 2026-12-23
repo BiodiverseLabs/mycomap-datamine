@@ -2,6 +2,7 @@
 //! take many pages of a list.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// What the totals of some samples are listed by, beside their settings and studies.
 const TOTALLED: [&str; 6] = ["country", "state", "material_group", "material", "habitat", "host"];
@@ -10,6 +11,8 @@ const MOST_TOTALS: usize = 30;
 const MOST_STUDIES: usize = 20;
 /// Most sequences listed for a name.
 const MOST_OF_NAME: usize = 50;
+/// Most names listed as found.
+const MOST_NAMES: usize = 60;
 /// The most widespread sequences of each region that are compared with the specimens.
 const WIDE: usize = 500;
 /// A sequence has no specimen if none is within this share of its bases, by adjusted identity.
@@ -48,6 +51,11 @@ fn tidy(name: &str) -> String {
         }
         _ => name.to_owned(),
     }
+}
+
+/// Without the records named only to a genus, which don't say whose DNA it is.
+fn species_among(names: BTreeSet<String>) -> Vec<String> {
+    names.into_iter().filter(|n| n.contains(' ')).collect()
 }
 
 /// Samples and studies counted for each value.
@@ -209,14 +217,19 @@ impl Edition {
         let fits: HashSet<usize> = self.fitting(only).into_iter().collect();
         let (mut sequences, mut found, mut shared) = (Vec::new(), Tally::new(self), 0);
         let mut holding = HashSet::new();
+        let mut under: HashMap<Vec<String>, HashSet<usize>> = HashMap::new(); // the samples that hold the DNA of a name, or of names it can't tell apart
         for listed in list(&entry[1]) {
             let region = usize::from(listed[1] == "ITS2");
             let Ok((id, _, at)) = self.look_up(listed[0].as_str().unwrap_or(""), Some(region)) else { continue };
-            if let Some(species) = species {
-                let mut called = HashSet::new();
+            let named = || -> Result<BTreeSet<String>, Refusal> {
+                let mut called = BTreeSet::new();
                 for (_, number, _) in at.iter().filter(|a| a.0 == VOUCHERS && a.2 == 0) {
                     called.extend(self.with(|db| records_of(db, region, *number))?.iter().filter(|r| marks(r) & NAMED != 0).filter_map(|r| r["name"].as_str().map(tidy)));
                 }
+                Ok(called)
+            };
+            if let Some(species) = species {
+                let called = named()?;
                 if !called.contains(species) {
                     continue;
                 }
@@ -232,6 +245,8 @@ impl Edition {
             }
             let studies = there.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
             sequences.push((studies, there.len(), hex(&id), region));
+            let called = if let Some(s) = species { vec![s.to_owned()] } else { species_among(named()?) };
+            under.entry(called).or_default().extend(&there);
             holding.extend(there);
         }
         holding.iter().for_each(|n| found.add(&self.sampled[*n]));
@@ -240,6 +255,21 @@ impl Edition {
         fits.iter().for_each(|n| could.add(&self.sampled[*n]));
         let mut studies: Vec<_> = most_first(&found.by_study);
         studies.truncate(MOST_STUDIES);
+        let by = |field: &str| {
+            let mut counts: HashMap<Option<u32>, Count> = HashMap::new();
+            for s in holding.iter().map(|n| &self.sampled[*n]) {
+                let c = counts.entry(self.field(field, s)).or_default();
+                c.samples += 1;
+                c.studies.insert(s.study);
+            }
+            largest_first(counts, |v| self.text_of(field, *v))
+        };
+        let specimens_there: HashMap<&str, i64> = by_name.iter().copied().collect();
+        let mut under: Vec<_> = under.into_iter().filter(|u| !u.0.is_empty()).map(|(names, samples)| {
+            let studies = samples.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+            (samples.len(), studies, names)
+        }).collect();
+        under.sort_by(|a, b| (b.0, b.1, &a.2).cmp(&(a.0, a.1, &b.2)));
         Ok(json!({
             "edition": self.name(), "name": species.unwrap_or(genus), "rank": if species.is_some() { "species" } else { "genus" },
             "specimens": specimens, "names": by_name.len(),
@@ -250,9 +280,54 @@ impl Edition {
             "found": {"samples": found.samples, "studies": found.studies(), "searched": {"samples": could.samples, "studies": could.studies()},
                 "places": most_first(&found.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&found.materials).into_iter().map(|(m, n)| json!([self.materials[m], n])).collect::<Vec<_>>(),
-                "by_study": studies.into_iter().map(|(s, n)| json!([self.studied[s], n])).collect::<Vec<_>>()},
-            "note": "specimens and names come from MycoMap's named specimens, and some names are temporary codes. sequences are those that only specimens of this name carry and that a public sample holds: they are not a count of species. found counts each public sample once.",
+                "by_study": studies.into_iter().map(|(s, n)| json!([self.studied[s], n])).collect::<Vec<_>>(),
+                "habitats": by("habitat"), "hosts": by("host"),
+                "name_count": under.len(),
+                "by_name": under.into_iter().take(MOST_NAMES).map(|(samples, studies, names)| {
+                    let specimens: i64 = names.iter().filter_map(|n| specimens_there.get(n.as_str())).sum();
+                    json!({"names": names, "samples": samples, "studies": studies, "specimens": specimens})
+                }).collect::<Vec<_>>()},
+            "note": "specimens and names come from MycoMap's named specimens, and some names are temporary codes. sequences are those that only specimens of this name carry and that a public sample holds: they are not a count of species. found counts each public sample once. Its by_name says whose DNA the samples hold, base for base: an entry with several names is DNA they share, a sample can be under several entries, and specimens are those of the names in the place asked about.",
         }))
+    }
+
+    /// For each genus, the public samples that hold a sequence only its specimens carry. Worked out once, because it reads every such sequence.
+    pub fn by_genus(&self) -> &[(String, Vec<u32>)] {
+        self.genera.get_or_init(|| {
+            let names = self.names.get_or_init(|| read_json(self.folder.join("pages/names.json")).unwrap_or(Value::Null));
+            names["genera"].as_object().into_iter().flatten().filter_map(|(genus, entry)| {
+                let mut held: Vec<u32> = Vec::new();
+                for listed in entry[1].as_array().into_iter().flatten() {
+                    let region = usize::from(listed[1] == "ITS2");
+                    let Ok((_, _, at)) = self.look_up(listed[0].as_str().unwrap_or(""), Some(region)) else { continue };
+                    let Some(number) = at.iter().find(|a| a.0 == SAMPLES).map(|a| a.1) else { continue };
+                    held.extend(self.samples_with(region, number).ok()?.into_iter().map(|s| s.0 as u32));
+                }
+                held.sort_unstable();
+                held.dedup();
+                (!held.is_empty()).then(|| (genus.clone(), held))
+            }).collect()
+        })
+    }
+
+    pub fn knows_genera(&self) -> bool {
+        self.genera.get().is_some()
+    }
+
+    /// The genera whose DNA is in the most of the samples that fit.
+    pub fn most_found_genera(&self, only: &[(&str, &str)], limit: usize) -> Result<Value, Refusal> {
+        self.known_place(only)?;
+        let fits: HashSet<usize> = self.fitting(only).into_iter().collect();
+        let mut list: Vec<_> = self.by_genus().iter().filter_map(|(genus, held)| {
+            let there: Vec<usize> = held.iter().map(|n| *n as usize).filter(|n| fits.contains(n)).collect();
+            let studies = there.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+            (!there.is_empty()).then_some((genus, there.len(), studies))
+        }).collect();
+        list.sort_by_key(|x| (std::cmp::Reverse((x.1, x.2)), x.0));
+        let studies = fits.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+        Ok(json!({"edition": self.name(), "searched": {"samples": fits.len(), "studies": studies}, "total": list.len(),
+            "genera": list.iter().take(limit).map(|(genus, samples, studies)| json!({"name": genus, "samples": samples, "studies": studies})).collect::<Vec<_>>(),
+            "note": "The public samples that hold, base for base, a sequence that only this genus's named specimens carry. The specimens are MycoMap's from the USA, Canada and Mexico, mostly mushrooms, so molds, yeasts and other fungi few people collect are missing or too low. It is not a list of the most common fungi."}))
     }
 
     /// The sequences in the most studies that no named specimen or type record is close to. Worked out once, because each has to be compared
@@ -324,6 +399,12 @@ mod tests {
         assert_eq!(super::tidy("Agaricus \"sp-CO01\""), "Agaricus sp. 'CO01'");
         assert_eq!(super::tidy("Amanita \"sharkriverensis\""), "Amanita sp. 'sharkriverensis'");
         assert_eq!(super::tidy("Amanita muscaria"), "Amanita muscaria");
+    }
+
+    #[test]
+    fn a_genus_alone_is_not_one_of_the_names_that_share_dna() {
+        let names = ["Russula", "Russula amerorecondita", "Russula sp. 'IN01'"].map(str::to_owned);
+        assert_eq!(super::species_among(names.clone().into()), names[1..]);
     }
 
     #[test]

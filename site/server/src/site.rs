@@ -195,9 +195,12 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
             follow(&site, &folder, &mut seen);
         });
     }
-    // Comparing the most widespread sequences with every specimen takes several seconds, so it is done before anyone asks.
+    // Comparing the most widespread sequences with every specimen takes several seconds, and so does reading every genus's: it is done before anyone asks.
     let early = site.clone();
-    std::thread::spawn(move || early.edition().without_specimen().len());
+    std::thread::spawn(move || {
+        early.edition().without_specimen();
+        early.edition().by_genus();
+    });
     if site.account.is_on() {
         let (sender, woken) = mpsc::channel();
         site.account.wake_with(sender);
@@ -231,6 +234,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition(), &q))))
         .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition(), &name, &q))))
         .route("/widespread", get(widespread))
+        .route("/genera", get(genera))
         .route("/methods", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| s.methods(&q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition(), &q))))
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
@@ -477,6 +481,17 @@ async fn widespread(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> R
     if site.edition().knows_without_specimen() {
         return answer(site, move |s| api::widespread(&s.edition(), &q)).await;
     }
+    starting()
+}
+
+async fn genera(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> Response {
+    if site.edition().knows_genera() {
+        return answer(site, move |s| api::genera(&s.edition(), &q)).await;
+    }
+    starting()
+}
+
+fn starting() -> Response {
     let mut wait = error(StatusCode::SERVICE_UNAVAILABLE, "starting", "DataMine has just started and is still working this list out. Try again in a minute.");
     wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
     wait

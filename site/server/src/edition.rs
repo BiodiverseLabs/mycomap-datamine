@@ -103,6 +103,7 @@ pub struct Base {
     names: OnceLock<Value>,
     settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
     wide: OnceLock<Vec<questions::Wide>>,
+    genera: OnceLock<Vec<(String, Vec<u32>)>>,
 }
 
 /// What a person asked for cannot be answered, and why.
@@ -238,7 +239,7 @@ impl Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
-            names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
+            names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), genera: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);

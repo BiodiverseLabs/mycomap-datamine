@@ -771,6 +771,58 @@
     }
    }
   },
+  "/genera": {
+   "get": {
+    "operationId": "genera",
+    "summary": "The genera whose DNA is in the most of the samples that fit.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/material"
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "$ref": "#/components/parameters/study"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "How many.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 25
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The genera whose DNA is in the most of the samples that fit.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/widespread": {
    "get": {
     "operationId": "widespread",
