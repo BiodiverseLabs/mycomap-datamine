@@ -24,11 +24,11 @@ json('/data/facts.json').then(f => {
   const day = new Date(`${f.date}T00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
   $('lede').textContent = `A catalog of public sequencing studies from the USA, Canada and Mexico that contain or are likely to contain fungal ITS. It covers the Sequence Read Archive's records up to ${day}. Apart from the pilot, their sequences have not been collected yet.`;
   $('big').innerHTML = ['studies', 'samples ready for processing'].map((what, i) => `<li><b>${F(ready[i + 1])}</b>${what}</li>`).join('');
-  $('cap').textContent = `Each dot is an area about 35 km across. ${100 - coordinates}% of ready sequencing files have no coordinates and are not on the map. Hawaii is moved closer. An empty area means no mapped samples in this catalog, not an absence of fungi.`;
+  $('cap').textContent = `Each dot is an area about 35 km across. ${100 - coordinates}% of the samples ready for processing have no coordinates and are not on the map. Hawaii is moved closer. An empty area means no mapped samples in this catalog, not an absence of fungi.`;
   $('check').innerHTML = '<b>We opened 400 random ready sequencing files that had only been judged by their study. Of the 398 that could be read, 96% were ITS and 92% were clearly fungal.</b> That describes the catalog as a whole and does not guarantee any single sample.';
   $('status').innerHTML = Object.entries(STATUS).filter(([k]) => by[k]).map(([k, [label, color, why]]) =>
     `<div class="row"><div><strong>${label}</strong><br><span>${F(by[k][2])} samples in ${F(by[k][1])} studies, ${by[k][3]} TB</span></div><div><div class="bar" style="width:${100 * by[k][2] / most}%;background:${color}"></div><span>${why}</span></div></div>`).join('');
-  $('defs').innerHTML = `Bars compare the number of samples. One study can have samples under several statuses, so the study counts do not add up. <b>Study:</b> one submitted project. <b>Samples:</b> counted from the sequencing files where a submitter filed many samples under one record. Repeat sequencing of one sample is counted once. <b>Reads:</b> rounded, one for each pair, with files that were deposited twice counted once. A plus sign means the archive gives no count for some files. <b>Submitter:</b> as named in the archive. <b>Region:</b> the part of ITS seen in the opened reads. <b>Released:</b> the year the first data became public, not the year of collection. <b>Sampled from, habitat and host:</b> our consistent terms for the submitters' descriptions. ${sampled}% of ready sequencing files have a term for what was sampled, ${habitat}% for habitat and ${host}% for a host, which many samples such as soil do not have. Among ready sequencing files, ${coordinates}% have coordinates, ${dates}% have a collection date and ${states}% have a state or province.`;
+  $('defs').innerHTML = `Bars compare the number of samples. One study can have samples under several statuses, so the study counts do not add up. <b>Study:</b> one submitted project. <b>Samples:</b> counted from the sequencing files where a submitter filed many samples under one record. Repeat sequencing of one sample is counted once. <b>Reads:</b> rounded, one for each pair, with files that were deposited twice counted once. A plus sign means the archive gives no count for some files. <b>Submitter:</b> as named in the archive. <b>Region:</b> the part of ITS seen in the opened reads. <b>Released:</b> the year the first data became public, not the year of collection. <b>Sampled from, habitat and host:</b> our consistent terms for the submitters' descriptions. ${sampled}% of the samples ready for processing have a term for what was sampled, ${habitat}% for habitat and ${host}% for a host, which many samples such as soil do not have. Of the same samples, ${coordinates}% have coordinates, ${dates}% have a collection date and ${states}% have a state or province.`;
 }).catch(() => { $('lede').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 
 // ---------------------------------------------------------------- the map
@@ -115,7 +115,7 @@ function chosen() {
     ...(status ? [{ name: STATUS[status][0].toLowerCase(), usual: status === 'ready', fits: s => s.status === status, drop: drop('s') }] : []),
     ...($('sq').value ? [{ name: 'searchable in DataMine', fits: s => s.searched > 0, drop: drop('sq') }] : []),
     ...($('ct').value ? [{ name: $('ct').selectedOptions[0].textContent.toLowerCase(), fits: s => s[$('ct').value] > 0, drop: drop('ct') }] : []),
-    ...FILTERS.flatMap(([id, of, name]) => $(id).value ? [{ name: $(id).value, of: name, fits: s => of(s).includes($(id).value), drop: drop(id) }] : []),
+    ...FILTERS.flatMap(([id, of, name]) => $(id).value ? [{ name: $(id).selectedOptions[0].textContent, of: name, fits: s => of(s).includes($(id).value), drop: drop(id) }] : []),
   ];
 }
 /** How many of a study's samples fit every filter at once, or null when no filter looks at samples or their groups did not load. */
@@ -173,7 +173,7 @@ Promise.all([json('/data/studies.json'), json('/api/v1/studies?searched=yes&limi
   for (const s of studies) s.words = `${s.title} ${s.id} ${s.bioproject} ${s.center || ''}`.toLowerCase();
   const from = new URLSearchParams(location.hash.slice(1));
   for (const [id, of, name] of FILTERS) {
-    $(id).insertAdjacentHTML('beforeend', [...new Set(studies.flatMap(of))].sort((a, b) => a.localeCompare(b)).map(x => `<option>${E(x)}</option>`).join(''));
+    $(id).insertAdjacentHTML('beforeend', [...new Set(studies.flatMap(of))].sort((a, b) => a.localeCompare(b)).map(x => `<option value="${E(x)}">${E(x === 'México' ? 'México (state)' : x)}</option>`).join(''));
     if (from.get(name)) $(id).value = from.get(name);
   }
   if (from.get('q')) $('q').value = from.get('q');
