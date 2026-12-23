@@ -20,7 +20,7 @@ import catalog  # noqa: E402
 from layout import place_catalog, write_manifest  # noqa: E402
 
 RELEASES = "https://api.github.com/repos/BiodiverseLabs/mycomap-datamine/releases?per_page=100"
-TABLES = ("runs.parquet", "studies.parquet", "sample_terms.parquet")
+TABLES = ("runs.parquet", "studies.parquet", "sample_units.parquet", "sample_terms.parquet")
 # A catalog that lost this much is more likely a failed update than withdrawn studies.
 SMALLEST_SHARE = 0.9
 

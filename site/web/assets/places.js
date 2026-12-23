@@ -221,7 +221,7 @@
           const [id, t] = D.studies[a];
           return `<li><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
         })
-        .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS runs are counted, even when its title names another marker.</p>`;
+        .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS samples are counted, even when its title names another marker.</p>`;
     $('card').innerHTML = h;
     for (const b of $('card').querySelectorAll('.mm'))
       b.onclick = () => {
@@ -463,7 +463,7 @@
       $('ct').textContent =
         `We added up ${F(a.n)} soil samples from ${a.studies} studies across North America. They hold about ${f(a.S)} kinds of fungal sequence. The last samples each still added about ${a.nextnew} new kinds, and ${pc(a.once)} of all kinds turned up in only one sample.`;
       $('cn').textContent =
-        `A kind is a group of sequences at least 97% alike, which is not the same as a species. Counted here: ITS2 only, up to 20,000 reads per run, runs with at least 2,000 ITS2 reads, and sequences with 5 or more reads in a sample. Chimeras and contaminants have not been removed, so the numbers run high and some of the rise is error.`;
+        `A kind is a group of sequences at least 97% alike, which is not the same as a species. Counted here: ITS2 only, up to 20,000 reads per sample, samples with at least 2,000 ITS2 reads, and sequences with 5 or more reads in a sample. Chimeras and contaminants have not been removed, so the numbers run high and some of the rise is error.`;
       const s = $('cv');
       s.setAttribute('aria-label', `Curve of kinds found against samples added, reaching ${F(a.S)} at ${a.n} samples and still rising.`);
       const cvd = () => {
