@@ -69,7 +69,8 @@ create table observations (     -- the evidence: one row per run, region, trimme
 --   sequence_key uuid);         -- which saved reads went into which consensus
 
 ------------------------------------------------------------------ 3. Shared, sorted by sequence_key, one segment per study, merged from time to time
-create table occurrences (      -- where each complete sequence was found. totals.py writes one sealed segment per study, and
+create table occurrences (      -- where each complete sequence was found. sample is the real sample from run_list.py, which may be
+                                -- finer than a BioSample. totals.py writes one sealed segment per study, and
                                 -- sequence_study and sequences are counted from it
   sequence_key uuid not null, region region not null, sample varchar not null, study varchar not null,
   control_role varchar not null, platform varchar, center varchar, copies bigint, runs integer);
@@ -147,13 +148,13 @@ create table chimera_results (  -- the verdict per sequence and release, compari
   method varchar not null, method_version varchar not null);
 
 create table effort (           -- what each sample could have shown; needed before absence means anything
-                                -- one row per sample, study, region and control_role. The role comes from each run, because
+                                -- one row per real sample (see run_list.py), study, region and control_role. The role comes from each run, because
                                 -- some BioSamples hold a whole study, its mock communities included
-  sample varchar not null, study varchar not null, region region not null, runs integer,
+  sample varchar not null, biosample varchar, study varchar not null, region region not null, runs integer,
   complete_copies bigint, partial_copies bigint, unjoined_share float, max_joined_length integer,
   primer_forward varchar, primer_reverse varchar, primer_source varchar,   -- reads, archive, paper, unknown
   platform varchar, control_role varchar,
-  -- the rest comes from sample_terms (../terms), joined on sample
+  -- the rest comes from sample_terms (../terms), joined on biosample
   lat double, lon double, location_quality varchar, collected_from varchar, collected_to varchar,
   collected_precision varchar, material varchar, habitat varchar, terms_version varchar);
 
