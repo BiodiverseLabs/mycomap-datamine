@@ -108,7 +108,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species:
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "signin", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "how-search-works", "signin", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -119,6 +119,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species:
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
+        .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition, &body))))
         .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
@@ -137,7 +138,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species:
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/signin", page("signin"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
         }))

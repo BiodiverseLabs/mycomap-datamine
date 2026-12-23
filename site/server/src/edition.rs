@@ -22,7 +22,7 @@ pub const MOST_SEQUENCES: usize = 100;
 /// Largest share of differing bases a search takes.
 pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
-const MOST_LISTED: usize = 1000;
+pub const MOST_LISTED: usize = 1000;
 /// Most kinds of material named for one match, the most common first.
 const MOST_MATERIALS: usize = 3;
 /// Most samples a sequence's own answer describes. The rest are asked for.
@@ -400,7 +400,8 @@ impl Edition {
     /// The matches of one region. A sequence held by both collections is one match.
     fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], near: Near) -> Result<Value, Refusal> {
         let mut order: Vec<[u8; 32]> = Vec::new();
-        let mut merged: HashMap<[u8; 32], ([Option<usize>; 2], Found, String)> = HashMap::new();
+        // By ID: its numbers in each collection, the match and the bases.
+        let mut merged: HashMap<[u8; 32], ([Vec<usize>; 2], Found, String)> = HashMap::new();
         let mut t = Vec::new();
         for f in near.found {
             self.read(region, f.collection, f.hit.id, &mut t);
@@ -408,18 +409,16 @@ impl Edition {
             let id = identify(&bases);
             match merged.get_mut(&id) {
                 None => {
-                    let mut at = [None; 2];
-                    at[f.collection] = Some(f.hit.id);
+                    let mut at = [Vec::new(), Vec::new()];
+                    at[f.collection].push(f.hit.id);
                     order.push(id);
                     merged.insert(id, (at, f, bases));
                 }
                 Some(was) => {
-                    // The same bases can be whole in one collection and cut short in the other. The whole one says more.
-                    let better = f.hit.open < was.1.hit.open;
-                    if was.0[f.collection].is_none() || better {
-                        was.0[f.collection] = Some(f.hit.id);
-                    }
-                    if better {
+                    // The same bases can be whole in one record and cut short in another, in either collection. All of them
+                    // count, and the whole one says more.
+                    was.0[f.collection].push(f.hit.id);
+                    if f.hit.open < was.1.hit.open {
                         was.1 = f;
                     }
                 }
@@ -428,11 +427,11 @@ impl Edition {
         // A specimen's sequence can also be one of the public matches too far down to be lined up. It still counts once.
         let mut both = 0;
         if !near.rest.is_empty() {
-            for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_none()) {
+            for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_empty()) {
                 let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1")?
                     .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
                 if let Some(n) = number.filter(|n| near.rest.contains(n)) {
-                    at[SAMPLES] = Some(n);
+                    at[SAMPLES].push(n);
                     both += 1;
                 }
             }
@@ -451,7 +450,8 @@ impl Edition {
             let a = &f.hit.alignment;
             // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
             let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
-            let samples = match at[SAMPLES] {
+            let sample = at[SAMPLES].first().copied();
+            let samples = match sample {
                 Some(n) => self.samples_with(region, n)?,
                 None => Vec::new(),
             };
@@ -466,19 +466,42 @@ impl Edition {
                 within.push(json!({"differences": a.edits, "samples": sum.samples, "studies": sum.studies(),
                     "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}));
             }
-            let vouchers = match at[VOUCHERS] {
-                Some(n) => self.with(|db| records_of(db, region, n))?.iter().map(brief).collect(),
-                None => Vec::new(),
-            };
+            let mut vouchers: Vec<Value> = Vec::new();
+            for n in &at[VOUCHERS] {
+                vouchers.extend(self.with(|db| records_of(db, region, *n))?.iter().map(brief));
+            }
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, at[SAMPLES])? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,
             "checked": {"samples": self.checked[region].0, "studies": self.checked[region].1}, "within": within, "matches": matches}))
+    }
+
+    /// The samples that hold any of some sequences, given with their regions, each counted once however many of them it holds.
+    /// Beside them, how many samples have reads of any of the regions `among`.
+    pub fn together(&self, among: &[usize], sequences: &[(usize, String)]) -> Result<Value, Refusal> {
+        let (mut sum, mut counted) = (Tally::new(self), vec![false; self.sampled.len()]);
+        for (region, id) in sequences {
+            let region = *region;
+            let whole = parse_id(id).filter(|i| i.len() == 64).ok_or_else(|| Refusal::Bad("ids are whole sequence IDs of 64 characters".into()))?;
+            // The same bases can be there whole and cut short. A search counts the whole one, and so does this.
+            let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = ? order by open_ends limit 1")?
+                .query_row(params![unhex(&whole), region + 1, SAMPLES], |r| r.get(0)).optional())?;
+            for (n, _) in number.map_or(Ok(Vec::new()), |n| self.samples_with(region, n))? {
+                if !std::mem::replace(&mut counted[n], true) {
+                    sum.add(&self.sampled[n]);
+                }
+            }
+        }
+        let mut all = Tally::new(self);
+        self.sampled.iter().filter(|s| among.iter().any(|r| s.reads[*r] > 0)).for_each(|s| all.add(s));
+        Ok(json!({"regions": among.iter().map(|r| REGIONS[*r]).collect::<Vec<_>>(), "sequences": sequences.len(), "checked": {"samples": all.samples, "studies": all.studies()}, "samples": sum.samples, "studies": sum.studies(),
+            "places": most_first(&sum.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+            "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}))
     }
 
     // ------------------------------------------------------------ one sequence

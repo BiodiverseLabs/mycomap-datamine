@@ -52,6 +52,12 @@ fn windows(q: &[u8]) -> Vec<Option<Vec<u32>>> {
 /// Add to a query's open ends when it may run past the ITS boundary there, as an uncut read with unknown flanks does.
 pub const OVERRUNS: u8 = 4;
 
+/// The query's free ends against a sequence with these open ends. A stored open end is cut short, or holds the last few bases of
+/// a gene, too few to recognize. So it may run past the query's end as well as stop before it, and neither is a difference.
+fn free_ends(q_open: u8, open: u8) -> u8 {
+    q_open | open
+}
+
 /// `q_open` holds LEFT_OPEN and RIGHT_OPEN, each also times OVERRUNS. `limit` is the largest share of differing bases, from 0 up to 0.2.
 pub fn search<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
     let found = search_closest(s, q, q_open, limit, usize::MAX);
@@ -103,7 +109,7 @@ pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open:
     for c in cut_short {
         let class = s.class_of(c.id);
         s.read(class, c.id, &mut t);
-        let alignment = align(q, q_open, &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
+        let alignment = align(q, free_ends(q_open, class.open), &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
         hits.push(Hit { id: c.id, open: class.open, length: class.length, alignment });
     }
     let mut found = Matches { hits, rest, work };
@@ -310,7 +316,7 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
         }
         let id = group[0].0;
         let class = s.class_of(id);
-        let (m, open) = (class.length as i64, class.open | overruns);
+        let (m, open, q_open) = (class.length as i64, class.open | overruns, free_ends(q_open, class.open));
         let k = edits_allowed(q.len().min(class.length), limit) as i64;
         bands.clear();
         for run in group.chunk_by(|a, b| b.1 - a.1 <= k) {
