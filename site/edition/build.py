@@ -56,7 +56,7 @@ SEARCH = next((p for p in (os.path.join(os.path.dirname(HERE), "search"), os.pat
 sys.path.insert(0, SEARCH)
 import prepare_vouchers  # noqa: E402
 
-FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-22.tsv")
+FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-23.tsv")
 REGIONS = {"ITS1": 1, "ITS2": 2}
 VOUCHERS, SAMPLES = 0, 1
 LISTED = "read_csv('{}', auto_detect = false, header = false, delim = '\t', quote = '', columns = {})"
@@ -171,7 +171,7 @@ def samples_and_studies(con, db, a, work):
     con.execute(f"create table runs as select * from '{counted}/runs.parquet'")
     con.execute(f"create table totals as select sample, region, sum(reads)::bigint as reads from '{counted}/totals.parquet' join runs using (run) where role = 'sample' group by all")
     listed = list(rows(con, f"""
-        select s.number, s.id, s.run, s.study, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
+        select s.number, s.id, s.run, s.study, nullif(s.study_group, s.study) as study_group, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
                t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
                case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
                x1.reads as its1_reads, x2.reads as its2_reads
@@ -185,22 +185,22 @@ def samples_and_studies(con, db, a, work):
         s["number"] = number
 
     con.execute(f"""create table keyed as select key, n.region, n.number from '{counted}/sequences/*.parquet' k join numbered n using (id, region) where n.collection = {SAMPLES}""")
-    con.execute(f"""create table found as select n.region, n.number, f.sample, s.study, f.reads
+    con.execute(f"""create table found as select n.region, n.number, f.sample, s.study, s.study_group, f.reads
         from '{counted}/found/*.parquet' f join samples s on s.number = f.sample join keyed n using (key)""")
     copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
-    con.execute("create table by_study as select region, number, study, count(*) as samples, sum(reads)::bigint as reads from found group by all")
+    con.execute("create table by_study as select region, number, study, any_value(study_group) as study_group, count(*) as samples, sum(reads)::bigint as reads from found group by all")
     con.execute("create table likely_error (region int, number int, copies bigint, neighbour blob, neighbour_copies bigint)")
     if a.likely_errors:
         # The same 128 bits stand for a sequence in sequences/ and at the start of its ID here.
         con.execute(f"""insert into likely_error select n.region, n.number, e.copies, unhex(replace(e.neighbour_key::varchar, '-', '')), e.neighbour_copies
-            from read_parquet('{a.likely_errors}') e join numbered n on n.region = right(e.region::varchar, 1)::int and substr(hex(n.id), 1, 32) = upper(replace(e.sequence_key::varchar, '-', ''))
+            from read_parquet('{a.likely_errors}') e join numbered n on n.region = right(e.region::varchar, 1)::int and substr(hex(n.id), 1, 32)::uuid = e.sequence_key
             where n.collection = {SAMPLES} and n.open_ends = 0""")
         db.executescript(LIKELY_ERRORS)
         copy(con, db, "likely_error", "select * from likely_error order by region, number")
     copy(con, db, "studied", """select f.first, b.reads, region, number, b.samples, (e.copies is not null)::int from by_study b left join likely_error e using (region, number)
         join (select study, min(number) as first from samples group by study) f using (study) order by f.first, b.reads desc, region, number""")
     con.execute("""create table summary as
-        select region, number, sum(samples)::bigint as samples, count(*) as studies, sum(reads)::bigint as reads from by_study group by all""")
+        select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"""create table in_controls as
         select region, number, negatives, mocks from '{counted}/controls/*.parquet' join keyed using (key)""")
     copy(con, db, "summary", """select region, number, samples, studies, reads, coalesce(negatives, 0), coalesce(mocks, 0)
@@ -299,7 +299,7 @@ def home_genera(con, place_genera, listed):
     con.execute("create table spots (sample int, spot int)")
     con.execute("insert into spots select unnest(?::int[]), unnest(?::int[])", [[s["number"] for s in listed], [s["spot"] for s in listed]])
     public = {}
-    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(distinct spot))
+    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study_group), list_sort(list(distinct spot))
             from same join found using (region, number) join spots using (sample) group by genus, region, id order by 4 desc, 3""").fetchall():
         public.setdefault(genus, []).append([sid, region, studies, found])
     return {"places": [[p[1], country[p[0]]] for p in base["places"]], "names": list(names),
@@ -331,7 +331,7 @@ def pilot_facts(con, listed, examples, counted, likely_errors=None):
     complete = {region: con.execute(f"""select count(*) from summary s semi join (from numbered where collection = {SAMPLES} and open_ends = 0) n
         on n.region = s.region and n.number = s.number where s.region = ?""", [r]).fetchone()[0] for region, r in REGIONS.items()}
     return {"runs": len(listed), "repeated": repeated, "complete": complete, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
-            "studies": len({s["study"] for s in listed}), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
+            "studies": len({s.get("study_group", s["study"]) for s in listed}), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
             "negatives": con.execute(held, ["negative"]).fetchone()[0],
             "mocks": con.execute(held, ["mock"]).fetchone()[0]}
 

@@ -321,6 +321,36 @@ def test_samples_that_share_a_biosample_are_counted_apart_and_controls_never_cou
     assert ask("select run, reads from '@totals.parquet' where region = 2 order by 1") == [("R1", 4), ("R2", 2), ("R3", 3), ("R4", 3), ("R5", 9)]
 
 
+def test_studies_of_one_group_count_as_one_study(tmp_path):
+    con = duckdb.connect()
+    con.execute(f"""copy (select *, biosample as sample from (values ('R1', 'S1', 'S1', 'sample', 'B1'), ('R2', 'S2', 'S1', 'sample', 'B2'), ('R3', 'S3', '', 'sample', 'B3'))
+        t(run, study, study_group, control_role, biosample)) to '{tmp_path}/runs.csv' (header)""")
+    con.execute(f"""copy (select run, 'ITS2' as region, sequence, 'closed' as left_edge, 'closed' as right_edge, 1 as copies, 0 as copies_mate
+        from (values ('R1', 'AAAA'), ('R2', 'AAAA'), ('R1', 'CCCC'), ('R2', 'CCCC'), ('R3', 'CCCC')) t(run, sequence)) to '{tmp_path}/observations.parquet'""")
+    for parts in (1, 7):
+        out = tmp_path / f"out{parts}"
+        public.main(f"{tmp_path}/observations.parquet", f"{tmp_path}/runs.csv", str(out), parts=parts)
+        assert json.loads((out / "bins.json").read_text())["2"] == {"1": 1, "2": 1}
+        assert con.execute(f"select study, study_group from '{out}/samples.parquet' order by number").fetchall() == [("S1", "S1"), ("S2", "S1"), ("S3", "S3")]
+
+
+def test_an_edition_keeps_the_checksums_of_files_it_shares_with_the_one_it_was_made_from(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for d in (old, new):
+        d.mkdir()
+    (old / "large").write_text("sequences")
+    (old / "small").write_text("before")
+    write_manifest(str(old), "old", {}, [])
+    said = json.loads((old / "manifest.json").read_text())
+    said["files"]["large"]["sha256"] = "as the old edition says"
+    (old / "manifest.json").write_text(json.dumps(said))
+    os.link(old / "large", new / "large")
+    (new / "small").write_text("after")
+    write_manifest(str(new), "new", {}, [], old=str(old))
+    files = json.loads((new / "manifest.json").read_text())["files"]
+    assert files["large"]["sha256"] == "as the old edition says" and files["small"]["sha256"] == checksum(new / "small")
+
+
 def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(tmp_path):
     con = duckdb.connect()
     con.execute("create table runs as select 'R1' as run, 'sample' as role")
