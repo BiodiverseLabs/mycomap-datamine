@@ -23,6 +23,7 @@ figcaption h2{font-size:19px;font-weight:600}figcaption p{margin:6px 0 0;font-si
 .totals{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin:0 0 clamp(32px,4vw,52px);border:1px solid var(--line);border-top:3px solid var(--green);border-radius:0 0 10px 10px}
 .totals>div{padding:16px clamp(12px,1.6vw,22px) 18px;border-left:1px solid var(--line)}.totals>div:first-child{border-left:0}.totals dt{font-weight:600;color:var(--head)}.totals dd{margin:4px 0 0;font-size:14px;line-height:1.4;color:var(--dim)}
 .totals b{display:block;font:600 clamp(24px,2.5vw,32px)/1.2 "Libre Franklin",sans-serif;color:var(--deep);font-variant-numeric:tabular-nums}.totals span{display:block;margin-top:4px}.totals .later b{color:#6f6257}
+.totals .two{display:flex;gap:clamp(10px,1vw,18px)}.totals .two>div{flex:1 1 0;min-width:0}.totals .two b{font-size:clamp(20px,1.9vw,26px)}.totals .two>div+div b{color:var(--ink)}.totals .two span{font-size:13px}
 section{padding-block:clamp(40px,5vw,68px)}.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:clamp(24px,5vw,72px);align-items:start}
 .two p a.btn{color:#fff}.two p,.sub{color:var(--dim);max-width:60ch;margin:14px 0 0}
 .dark{background:var(--head);color:#fff}.dark h2,.dark h3{color:#fff}.dark p{color:#efe6dc}.dark a{color:#cbe690}

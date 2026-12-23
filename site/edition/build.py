@@ -325,9 +325,12 @@ def pilot_facts(con, listed, examples, counted, likely_errors=None):
             everywhere = con.execute(f"select count(*) from read_parquet('{likely_errors}') where region::varchar = ?", [region]).fetchone()[0]
             flagged[1] = flagged.get(1, 0) + everywhere - sum(flagged.values())
             unflagged[region] = binned({k: n - flagged.get(k, 0) for k, n in counts.items()})
-    # Never add up counts of samples or reads across the regions; these are two lists of different sequences.
+    # Never add up counts of samples or reads across the regions; these are two lists of different sequences. `complete` leaves out those that were
+    # never read from end to end, as `bins` does.
     repeated = {region: con.execute("select count(*) from summary where region = ?", [r]).fetchone()[0] for region, r in REGIONS.items()}
-    return {"runs": len(listed), "repeated": repeated, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
+    complete = {region: con.execute(f"""select count(*) from summary s semi join (from numbered where collection = {SAMPLES} and open_ends = 0) n
+        on n.region = s.region and n.number = s.number where s.region = ?""", [r]).fetchone()[0] for region, r in REGIONS.items()}
+    return {"runs": len(listed), "repeated": repeated, "complete": complete, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
             "studies": len({s["study"] for s in listed}), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
             "negatives": con.execute(held, ["negative"]).fetchone()[0],
             "mocks": con.execute(held, ["mock"]).fetchone()[0]}

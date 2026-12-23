@@ -327,6 +327,8 @@ def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(t
     con.execute(f"copy (select 'R1' as run) to '{tmp_path}/totals.parquet'")
     (tmp_path / "bins.json").write_text(json.dumps({"1": {"1": 7}, "2": {"1": 100, "2": 10, "4": 3, "60": 1}}))
     con.execute("create table summary as select * from (values (2, 0, 2), (2, 1, 4), (2, 2, 1), (2, 3, 60)) t(region, number, studies)")
+    # Number 3 was never read from end to end in the samples, and number 1's namesake is a specimen's.
+    con.execute("create table numbered as select * from (values (2, 1, 0, 0), (2, 1, 1, 0), (2, 1, 2, 0), (2, 1, 3, 2), (2, 0, 3, 0)) t(region, collection, number, open_ends)")
     # Number 2 is in two samples of one study. The fourth flag is on a sequence that only one sample holds, so the edition doesn't list it.
     con.execute("create table likely_error as select * from (values (2, 0), (2, 1), (2, 2)) t(region, number)")
     con.execute(f"copy (select unnest(['ITS2', 'ITS2', 'ITS2', 'ITS2', 'ITS1']) as region) to '{tmp_path}/flags.parquet'")
@@ -334,4 +336,5 @@ def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(t
     assert said["bins"]["ITS2"] == [[1, 1, 100], [2, 2, 10], [3, 5, 3], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
     assert said["unflagged"]["ITS2"] == [[1, 1, 98], [2, 2, 9], [3, 5, 2], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
     assert said["unflagged"]["ITS1"][0] == [1, 1, 6]
+    assert (said["repeated"], said["complete"]) == ({"ITS1": 0, "ITS2": 4}, {"ITS1": 0, "ITS2": 3})
     assert "unflagged" not in build.pilot_facts(con, [], [], tmp_path), "an edition without flags shows one count"

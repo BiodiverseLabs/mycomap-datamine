@@ -189,6 +189,16 @@ function country(facts, name) {
 }
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
+/** Three figures: 17.2M, 236M, 2.15B. */
+const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) if (n >= size * .9995) return `${Number((n / size).toPrecision(3))}${letter}`; return String(n); };
+/** Complete sequences of ITS1 and ITS2: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too. */
+function asvs({ complete, repeated, bins }) {
+  const both = x => x.ITS1 + x.ITS2, all = region => bins[region].reduce((n, b) => n + b[2], 0);
+  const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
+  const which = 'complete ITS1 or ITS2 sequences';
+  $('t-asvs').innerHTML = `<div class="two">${complete ? one(both(complete), 'in two or more samples', which) + one(all('ITS1') + all('ITS2'), 'total with singletons', which)
+    : one(both(repeated), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
+}
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
 function catalog(facts) {
@@ -264,7 +274,7 @@ Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
-  if (p.repeated) total('asvs', F(p.repeated.ITS1 + p.repeated.ITS2), `exact ITS1 or ITS2 sequences in 2 or more samples, from the first ${F(p.runs)} samples counted`);
+  if (p.repeated) asvs(p);
   if (!genus && !new URLSearchParams(location.hash.slice(1)).get('genus')) await showExample(0);
 }).catch(noExample);
 json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
