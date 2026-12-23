@@ -183,6 +183,10 @@ a.lk { display: inline-flex; align-items: center; }
 .weighed th:first-child, .weighed tr:not(.inside) > td:first-child { padding-left: 12px; }
 .strong > td { background: #f6faec; }
 .strong > td:first-child { box-shadow: inset 3px 0 0 var(--close-valid); }
+.group [data-row] { font-weight: 700; }
+.group [data-row]::before { content: '▸'; display: inline-block; width: 16px; }
+.group [data-row][aria-expanded=true]::before { content: '▾'; }
+.under > td:first-child { padding-left: 32px !important; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 6px; border-radius: 20px; background: #f0efed; color: var(--soft); font-weight: 600; line-height: 24px; cursor: help; }
 .chip path { fill: #fff; stroke: #6b7f3f; stroke-width: 1.8; stroke-linejoin: round; }
 .strong .chip { background: #e4efcd; color: #34490c; }
@@ -242,6 +246,7 @@ a.lk { display: inline-flex; align-items: center; }
   .stack td { display: block; border: 0; padding: 1px 0; }
   .stack td:empty { display: none; }
   .classic .n { text-align: start; }
+  .classic > table, .classic > table > tbody, .classic .inside > td { display: block; min-width: 0; }
   .classic .n .each { display: inline; }
   .classic .n .each + .each::before { content: ' / '; }
   .strong { background: #f6faec; box-shadow: inset 3px 0 0 var(--close-valid); }
