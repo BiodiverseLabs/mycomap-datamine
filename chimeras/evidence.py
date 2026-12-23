@@ -97,11 +97,11 @@ def longest_ends(q, bases, ends, copies, need, skip):
     return left, right, a, b
 
 
-@nb.njit(parallel=True, cache=True)
+@nb.njit(cache=True)          # not parallel: flag_runs.py forks workers, and GNU OpenMP can't be used across a fork
 def _scan(bases, ends, copies, skew):
     n = len(copies)
     out = np.empty((n, 4), np.int64)
-    for i in nb.prange(n):
+    for i in range(n):
         q = bases[ends[i]:ends[i + 1]]
         out[i] = np.array(longest_ends(q, bases, ends, copies, copies[i] * skew, i))
     return out

@@ -10,7 +10,7 @@ what each column means.
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores where `read_quality` is not kept |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
 | Inferred | `consensus`, `consensus_reads`, `consensus_runs`, `consensus_support` | Nanopore only. Built from the evidence, never added to it. See Nanopore below |
-| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `consensus_chimeras`, `consensus_chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
