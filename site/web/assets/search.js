@@ -272,15 +272,16 @@ function bar(lines, length) {
 ${['ignored', 'counted'].map(k => `<path d="${d[k]}" stroke="var(--${k})" stroke-width="2" vector-effect="non-scaling-stroke"/>`).join('')}</svg>`;
 }
 
-/** One line of a list. Opening it shows `rows.get(key).panel(detail)` or the rows inside it. */
-function line(key, { kind = '', name, title, href, tag = '', note, bar, identity, squares = [], where = [], first, second, held }) {
+const EXPAND = '<span class="expand"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg><b>Map</b></span>';
+/** One line of a list. `map` puts a button for the full map beside the small one. Opening it shows `rows.get(key).panel(detail)` or the rows inside it. */
+function line(key, { kind = '', name, title, href, tag = '', note, bar, identity, squares = [], where = [], map = false, first, second, held }) {
   rows.set(key, held);
   const isOpen = open.has(key);
   const arrow = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
   const button = `<button type="button" class="open${href ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
   return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
 ${bar}<div class="id"><b>${identity[0]}</b><span class="soft">${identity[1]}</span></div>
-<div class="found">${kind.includes('kid') ? '<span></span>' : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
+<div class="found">${kind.includes('kid') ? '<span></span>' : map ? `<button type="button" class="to-map" data-finds aria-label="Open the full map of every find" title="Open the full map">${smallMap(squares, 120)}${EXPAND}</button>` : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
 ${[first, second].map(([text, unit, tone = '']) => `<div class="num ${tone}" data-unit="${unit}">${text}</div>`).join('')}</div>${isOpen ? held.inside(open.get(key), key) : ''}`;
 }
 
@@ -421,12 +422,16 @@ function merged(hits) {
   return close.length > 1 ? { group: close, rest: hits.filter(h => alike(h) < merge.at) } : { group: [], rest: hits };
 }
 
+/** The sequences of some matches that public samples hold, by region. */
+function sampledIds(group, p) {
+  const lists = Object.fromEntries((p.region === 'both' ? ['ITS1', 'ITS2'] : [p.region]).map(x => [x, new Set()]));
+  for (const row of group) for (const { h, p: of } of row.parts || [{ h: row, p }]) if (h.samples) lists[of.region].add(h.id);
+  return Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, [...v]]));
+}
 const sums = new Map(); // region and IDs → the samples that hold any of them, or why they could not be counted
 /** What some matches add up to over the public samples, each sample counted once. Undefined while the server counts. */
 function addedUp(group, p, checked = false) {
-  const lists = Object.fromEntries((p.region === 'both' ? ['ITS1', 'ITS2'] : [p.region]).map(x => [x, new Set()]));
-  for (const row of group) for (const { h, p: of } of row.parts || [{ h: row, p }]) if (h.samples) lists[of.region].add(h.id);
-  const ids = Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, [...v]])), what = JSON.stringify(ids);
+  const ids = sampledIds(group, p), what = JSON.stringify(ids);
   if (!checked && Object.values(ids).every(x => !x.length)) return { samples: 0, studies: 0, places: [], materials: [] };
   if (!sums.has(what)) {
     sums.set(what, undefined);
@@ -461,7 +466,7 @@ function mergedRow(group, p, length) {
     bar: bar([{ parts, close: !best.edits, height: 16 }], length),
     identity: [range(group.map(alike), pct), range(group.map(h => h.edits))], squares: spots.map(x => [x.square, x.n]),
     where: [...placesOf(where, 3), (sum?.materials || []).slice(0, 3).map(x => x[0]).join(', ')].filter(Boolean),
-    first: [mergedSamples(sum), 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
+    map: true, first: [mergedSamples(sum), 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
     held: { inside: () => group.slice(0, page).map(h => rowOf(h, p, length, true)).join('') + moreMerged(group, p) },
   })}`;
 }
@@ -901,6 +906,10 @@ $('out').addEventListener('click', e => {
   if (b.dataset.file) save(b.dataset.file);
   if ('more' in b.dataset) { page += PAGE; draw(); }
   if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); redraw(); }
+  if ('finds' in b.dataset) {
+    const { p, inside } = piecesOf(results[shown].result), { group } = merged(inside);
+    openFinds(`Where the ${mergedName(group, p).replace(' merged', '')} ${merge.at}% or closer to your ${named(p)} were found`, sampledIds(group, p), group.flatMap(h => h.records));
+  }
   if (b.id === 'copy') { const all = table(); copy(b, [Object.keys(all[0]), ...all.map(Object.values)].map(x => x.join('\t')).join('\n'), `Copied ${many(all.length, 'row')}`); }
   if (b.id === 'bases-out') copy(b, results[shown].bases, 'Copied');
 });
@@ -937,6 +946,8 @@ EXAMPLES.forEach(x => {
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
   $('try').append(b);
 });
+
+const openFinds = findsMap({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, ask, TYPE });
 
 // ---------------------------------------------------------------- starting
 
