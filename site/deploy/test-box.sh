@@ -4,7 +4,8 @@
 #   bash site/deploy/test-box.sh EDITION_FOLDER CATALOG_TABLES_FOLDER [BASE_IMAGE]
 #
 # Needs Docker and the committed state of this repository. EDITION_FOLDER is an edition made by site/edition/build.py;
-# CATALOG_TABLES_FOLDER holds runs.parquet, studies.parquet and sample_terms.parquet of a later date. systemd runs for real;
+# CATALOG_TABLES_FOLDER holds runs.parquet, studies.parquet, sample_units.parquet and sample_terms.parquet of a later date. NIGHT=<folder> also
+# tests the daily specimens: it holds list.json, like https://mycomap.org/api/downloads, with the addresses file:///test/night/<file>. systemd runs for real;
 # only swap and sysctl are left out, because a container shares them with the machine it runs on. BASE_IMAGE replaces
 # ubuntu:24.04, for a network that needs its own certificates or proxy.
 set -uo pipefail
@@ -36,7 +37,7 @@ run 'mkdir -p /test/tables'
 git -C "$repository" archive --prefix=checkout/ HEAD | docker cp - "$box:/test/"
 git clone -q --bare "$repository" "/tmp/$box.git" && docker cp -q "/tmp/$box.git" "$box:/test/repository.git"; rm -rf "/tmp/$box.git"
 tar -czf - -C "$(dirname "$edition")" --transform "s|^$(basename "$edition")|$name|" "$(basename "$edition")" | docker exec -i "$box" bash -c 'cat > /test/edition.tar.gz'
-for t in runs studies sample_terms; do docker cp -q "$tables/$t.parquet" "$box:/test/tables/"; done
+for t in runs studies sample_units sample_terms; do docker cp -q "$tables/$t.parquet" "$box:/test/tables/"; done
 run 'chmod -R a+rX /test; git config --system --add safe.directory "*"'
 
 echo "== setup"
@@ -59,7 +60,7 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -78,7 +79,7 @@ check "a release that does not start is taken back" "! DATAMINE_START_TRIES=5 $t
 echo "== weekly refresh"
 run "python3 - <<'PY'
 import hashlib, json
-assets = [{'name': f'{t}.parquet', 'browser_download_url': f'file:///test/tables/{t}.parquet', 'digest': 'sha256:' + hashlib.file_digest(open(f'/test/tables/{t}.parquet', 'rb'), 'sha256').hexdigest()} for t in ('runs', 'studies', 'sample_terms')]
+assets = [{'name': f'{t}.parquet', 'browser_download_url': f'file:///test/tables/{t}.parquet', 'digest': 'sha256:' + hashlib.file_digest(open(f'/test/tables/{t}.parquet', 'rb'), 'sha256').hexdigest()} for t in ('runs', 'studies', 'sample_units', 'sample_terms')]
 json.dump([{'tag_name': 'catalog-2099-01-05', 'draft': False, 'assets': assets}], open('/test/releases.json', 'w'))
 json.dump([], open('/test/none.json', 'w'))
 PY
@@ -89,6 +90,16 @@ check "a newer catalog becomes a new edition" "systemctl start datamine-refresh 
 check "the edition before it is kept, and sharing files takes little room" "[ -d /srv/datamine/editions/$name ] && [ \"\$(stat -c %h /srv/datamine/editions/$name/datamine.sqlite)\" = 2 ]"
 check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 check "a refresh that fails is in the login banner" "! systemctl start datamine-refresh; sleep 1; run-parts /etc/update-motd.d 2>/dev/null | grep 'DATAMINE: datamine-refresh failing' && curl -fsS http://127.0.0.1:5200/healthz"
+
+if [ -n "${NIGHT:-}" ]; then
+  echo "== daily specimens"
+  docker cp -q -L "$NIGHT" "$box:/test/night"
+  run "chmod -R a+rX /test/night; mkdir -p /run/systemd/system/datamine-specimens.service.d
+       printf '[Service]\nEnvironment=DATAMINE_DOWNLOADS=file:///test/night/list.json\n' > /run/systemd/system/datamine-specimens.service.d/test.conf; systemctl daemon-reload"
+  check "newer specimens become a new edition" "systemctl start datamine-specimens && curl -fsS http://127.0.0.1:5200/healthz | grep -qF -- -specimens && ! ls -A /srv/datamine/editions | grep '^[.]'"
+  check "and the same files are not used twice" "systemctl start datamine-specimens && journalctl -u datamine-specimens | grep 'is up to date'"
+  check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
+fi
 
 echo "== papers in MycoMap Library"
 run "cat > /test/library.py <<'PY'

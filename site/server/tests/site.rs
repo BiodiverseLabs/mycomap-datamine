@@ -136,6 +136,15 @@ fn edition(name: &str) -> PathBuf {
     for (at, marks) in [(0, 11), (1, 0)] {
         db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
     }
+    if name == "updated-specimens" {
+        // As site/edition/update_specimens.py leaves it: today's specimens in their own file, and older ones in the shared file.
+        db.execute("attach ? as own", [folder.join("specimens.sqlite").to_str()]).unwrap();
+        for t in ["sequence", "record", "marks", "link"] {
+            db.execute_batch(&format!("create table own.{t} as select * from main.{t}")).unwrap();
+        }
+        db.execute_batch("delete from own.sequence where collection = 1; delete from main.sequence where collection = 0; delete from main.link; delete from main.marks;
+            update main.record set facts = '{\"id\": \"old\", \"marks\": 0}'; insert into main.record values (99, 'MM99', '{}');").unwrap();
+    }
     drop(db);
 
     let studies = json!([{"id": "SRP1", "title": "Soil fungi of Indiana", "bioproject": "PRJNA1", "status": "ready", "places": ["Indiana", "Ohio"], "countries": ["USA"], "region": "ITS2", "platforms": ["Illumina"]},
@@ -149,8 +158,8 @@ fn edition(name: &str) -> PathBuf {
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
-        .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+        .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
@@ -196,6 +205,21 @@ async fn json_of(app: &Router, path: &str) -> (u16, Value) {
 
 fn short(b: &str) -> String {
     hex(&identify(b)[..6])
+}
+
+#[tokio::test]
+async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
+    let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
+    Edition::open(&after).unwrap().check().unwrap();
+    let (before, after) = (site_at(&before, "open"), site_at(&after, "open"));
+    let s = sequences();
+    let same = |v: &Value| v.to_string().replace("before-the-update", "").replace("updated-specimens", "");
+    for path in [format!("/api/v1/sequences/{}", short(&s.shared)), format!("/api/v1/sequences/{}", short(&s.partial)), "/api/v1/vouchers/MM1/matches".into(), "/api/v1/vouchers/QB1/matches".into()] {
+        let ((was, a), (is, b)) = (json_of(&before, &path).await, json_of(&after, &path).await);
+        assert_eq!((was, is), (200, 200), "{path}");
+        assert_eq!(same(&a), same(&b), "{path}");
+    }
+    assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
 }
 
 #[tokio::test]

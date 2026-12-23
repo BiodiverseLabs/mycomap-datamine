@@ -1,1 +1,2 @@
 duckdb==2.0.1
+edlib==1.3.9.post1
