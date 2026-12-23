@@ -67,11 +67,19 @@ fn list(e: &Edition, name: &str, rows: Vec<Value>, q: &Query, columns: &[&str]) 
 
 /// A page of a list whose rows take work to write: only those asked for are written.
 fn list_of<T>(e: &Edition, name: &str, rows: Vec<T>, write: impl Fn(T) -> Result<Value, Refusal>, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
-    let (total, offset, limit) = (rows.len(), number(q, "offset", 0, 1_000_000)?, number(q, "limit", 100, 5000)?);
+    let (total, (offset, limit)) = (rows.len(), page(q)?);
     let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).map(write).collect::<Result<_, _>>()?;
+    one_page(e, name, &rows, total, offset, q, columns)
+}
+
+fn page(q: &Query) -> Result<(usize, usize), Refusal> {
+    Ok((number(q, "offset", 0, 1_000_000)?, number(q, "limit", 100, 5000)?))
+}
+
+fn one_page(e: &Edition, name: &str, rows: &[Value], total: usize, offset: usize, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(json!({"edition": e.name(), "total": total, "offset": offset, name: rows}))),
-        "tsv" => Ok(table(columns, &rows)),
+        "tsv" => Ok(table(columns, rows)),
         _ => bad("format is json or tsv"),
     }
 }
@@ -95,6 +103,14 @@ pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query) -> Result<A
         "tsv" => Ok(table(&SAMPLE_COLUMNS, s["samples"].as_array().unwrap_or(&Vec::new()))),
         _ => bad("format is json, fasta or tsv"),
     }
+}
+
+/// The samples one sequence was found in, a page at a time.
+pub fn sequence_samples(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region", "limit", "offset", "format"])?;
+    let (offset, limit) = page(q)?;
+    let (total, rows) = e.samples_of(id, region(q)?, offset, limit)?;
+    one_page(e, "samples", &rows, total, offset, q, &[&SAMPLE_COLUMNS[..], &["study_title"]].concat())
 }
 
 const SAMPLE_COLUMNS: [&str; 24] = ["id", "run", "study", "reads", "region_reads", "share", "country", "state", "latitude", "longitude", "collected_from", "collected_to",

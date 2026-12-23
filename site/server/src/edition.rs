@@ -23,6 +23,8 @@ pub const MOST_SEQUENCES: usize = 100;
 pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
 const MOST_LISTED: usize = 1000;
+/// Most kinds of material named for one match, the most common first.
+const MOST_MATERIALS: usize = 3;
 
 /// Most names listed as the closest ones, and how many are enough to stop looking farther away.
 const MOST_NAMES: usize = 6;
@@ -52,11 +54,15 @@ pub struct Edition {
     vouchers: [Segment<Mmap>; 2],
     samples: [Parts<Mmap>; 2],
     sampled: Vec<Sample>, // by number
+    /// The studies, the states and countries, and what was sampled, that the samples point at.
+    studied: Vec<String>,
+    places: Vec<(Option<String>, Option<String>)>,
+    materials: Vec<String>,
     /// All marks of the records behind each voucher sequence, by region and number.
     marks: [Vec<u8>; 2],
     connections: Mutex<Vec<Connection>>,
-    /// How many samples had their reads of each region counted.
-    checked: [i64; 2],
+    /// How many samples had their reads of each region counted, and how many studies those are from.
+    checked: [(usize, usize); 2],
 }
 
 /// What a person asked for cannot be answered, and why.
@@ -180,15 +186,25 @@ impl Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), connections: Mutex::new(Vec::new()), checked: [0, 0],
+            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
         };
-        let sampled: Vec<(usize, Sample)> = edition.with(|db| db.prepare("select number, id, study, coalesce(json_extract(facts, '$.its1_reads'), 0), coalesce(json_extract(facts, '$.its2_reads'), 0) from sample order by number")?
-            .query_map([], |r| Ok((r.get(0)?, Sample { id: r.get(1)?, study: r.get(2)?, reads: [r.get(3)?, r.get(4)?] })))?.collect())?;
+        type Row = (usize, String, String, [i64; 2], (Option<String>, Option<String>), Option<String>);
+        let sampled: Vec<Row> = edition.with(|db| db.prepare("select number, id, study, coalesce(facts ->> 'its1_reads', 0), coalesce(facts ->> 'its2_reads', 0), facts ->> 'state', facts ->> 'country', facts ->> 'material' from sample order by number")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, [r.get(3)?, r.get(4)?], (r.get(5)?, r.get(6)?), r.get(7)?)))?.collect())?;
         if sampled.iter().enumerate().any(|(i, s)| i != s.0) {
             return Err("the samples are not numbered from 0 without gaps".into());
         }
-        edition.sampled = sampled.into_iter().map(|s| s.1).collect();
-        edition.checked = [0, 1].map(|r| edition.sampled.iter().filter(|s| s.reads[r] > 0).count() as i64);
+        let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
+        for (_, id, study, reads, place, material) in sampled {
+            let place = (place != (None, None)).then(|| places.number(place));
+            edition.sampled.push(Sample { id, study: studied.number(study), reads, place, material: material.map(|m| materials.number(m)) });
+        }
+        (edition.studied, edition.places, edition.materials) = (studied.list, places.list, materials.list);
+        edition.checked = [0, 1].map(|r| {
+            let mut could = Tally::new(&edition);
+            edition.sampled.iter().filter(|s| s.reads[r] > 0).for_each(|s| could.add(s));
+            (could.samples, could.studies())
+        });
         let searched: HashMap<String, i64> = edition.with(|db| db.prepare("select study, count(*) from sample group by study")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
         for s in &mut studies {
             let n = s["id"].as_str().and_then(|id| searched.get(id)).copied().unwrap_or(0);
@@ -375,16 +391,30 @@ impl Edition {
             let a = &merged[id].1.hit.alignment;
             (a.edits, a.compatible, std::cmp::Reverse(a.span()), *id)
         });
-        let mut matches = Vec::new();
-        for id in order.iter().take(MOST_LISTED) {
+        let (mut matches, mut sum) = (Vec::new(), Tally::new(self));
+        // Every sample found up to each number of differences, counted once however many of the matches it holds.
+        let (mut within, mut counted) = (Vec::new(), vec![false; self.sampled.len()]);
+        order.truncate(MOST_LISTED);
+        for (i, id) in order.iter().enumerate() {
             let (at, f, bases) = &merged[id];
             let a = &f.hit.alignment;
             // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
             let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
             let samples = match at[SAMPLES] {
-                Some(n) => self.found_in(region, n)?,
+                Some(n) => self.samples_with(region, n)?,
                 None => Vec::new(),
             };
+            let mut here = Tally::new(self);
+            for (n, _) in &samples {
+                here.add(&self.sampled[*n]);
+                if !std::mem::replace(&mut counted[*n], true) {
+                    sum.add(&self.sampled[*n]);
+                }
+            }
+            if order.get(i + 1).is_none_or(|next| merged[next].1.hit.alignment.edits != a.edits) {
+                within.push(json!({"differences": a.edits, "samples": sum.samples, "studies": sum.studies(),
+                    "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}));
+            }
             let vouchers = match at[VOUCHERS] {
                 Some(n) => self.with(|db| records_of(db, region, n))?.iter().map(brief).collect(),
                 None => Vec::new(),
@@ -392,11 +422,12 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "studies": samples.iter().map(|s| &s.sample.study).collect::<HashSet<_>>().len(),
-                "samples": samples.iter().map(|s| json!([s.sample.id, s.reads])).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
+                "samples": here.samples, "studies": here.studies(), "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
-        Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total, "matches": matches}))
+        Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,
+            "checked": {"samples": self.checked[region].0, "studies": self.checked[region].1}, "within": within, "matches": matches}))
     }
 
     // ------------------------------------------------------------ one sequence
@@ -454,25 +485,11 @@ impl Edition {
         let near = self.near(region, &bases, open, &exact)?;
         let similar = self.similar(region, &bases, open, &id, &samples)?;
         let studies = self.studies_of(&samples)?;
-        let share_name = ["its1_reads", "its2_reads"][region];
-        let texts: Vec<String> = self.with(|db| {
-            let mut one = db.prepare_cached("select facts from sample where number = ?")?;
-            samples.iter().map(|s| one.query_row([s.number], |r| r.get(0))).collect()
-        })?;
-        let sample_rows: Vec<Value> = samples.iter().zip(&texts).map(|(s, text)| {
-            let mut facts: Map<String, Value> = serde_json::from_str(text).expect("facts are JSON");
-            let of = facts.get(share_name).and_then(Value::as_i64).unwrap_or(0).max(1);
-            facts.remove("its1_reads");
-            facts.remove("its2_reads");
-            facts.insert("reads".into(), s.reads.into());
-            facts.insert("region_reads".into(), of.into());
-            facts.insert("share".into(), round(s.reads as f64 / of as f64).into());
-            Value::Object(facts)
-        }).collect();
+        let sample_rows = self.describe(region, &samples)?;
         Ok(json!({
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
-            "counts": {"samples": samples.len(), "samples_checked": self.checked[region], "studies": studies.len(), "reads": reads},
+            "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": studies.len(), "reads": reads},
             "checks": {
                 "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
                 "chimera": Value::Null, "known_contaminant": Value::Null,
@@ -612,9 +629,7 @@ impl Edition {
         for h in hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)) {
             *apart.get_mut(&h.alignment.edits).unwrap() += 1;
             if h.alignment.edits == 1 {
-                let found: Vec<(usize, i64)> = self.with(|db| db.prepare_cached("select sample, reads from found where region = ? and number = ?")?
-                    .query_map(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
-                errors.extend(found.iter().filter(|s| here.get(&s.0).is_some_and(|n| s.1 >= 10 * n)).map(|s| s.0));
+                errors.extend(self.samples_with(region, h.id)?.iter().filter(|s| here.get(&s.0).is_some_and(|n| s.1 >= 10 * n)).map(|s| s.0));
             }
             let (studies, in_samples): (usize, usize) = self.with(|db| db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?
                 .query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?))))?;
@@ -629,18 +644,53 @@ impl Edition {
         Ok((json!({"by_differences": {"1": apart[&1], "2": apart[&2], "3": apart[&3]}, "most_widespread": nearest}), errors.len()))
     }
 
+    /// The numbers of the samples a sequence was found in, and its reads in each.
+    fn samples_with(&self, region: usize, number: usize) -> Result<Vec<(usize, i64)>, Refusal> {
+        Ok(self.with(|db| db.prepare_cached("select sample, reads from found where region = ? and number = ?")?
+            .query_map(params![region + 1, number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?)
+    }
+
     /// The samples a sequence was found in, the largest share of the sample's reads first.
     fn found_in(&self, region: usize, number: usize) -> Result<Vec<InSample<'_>>, Refusal> {
-        let rows: Vec<(usize, i64)> = self.with(|db| db.prepare_cached("select sample, reads from found where region = ? and number = ?")?
-            .query_map(params![region + 1, number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
-        let mut list: Vec<InSample> = rows.into_iter().map(|(number, reads)| InSample { number, sample: &self.sampled[number], reads }).collect();
+        let mut list: Vec<InSample> = self.samples_with(region, number)?.into_iter().map(|(number, reads)| InSample { number, sample: &self.sampled[number], reads }).collect();
         let share = |s: &InSample| s.reads as f64 / s.sample.reads[region].max(1) as f64;
         list.sort_by(|a, b| share(b).total_cmp(&share(a)).then_with(|| a.sample.id.cmp(&b.sample.id)));
         Ok(list)
     }
 
+    /// What is known about samples a sequence was found in, with its reads and their share of the sample's reads of the region.
+    fn describe(&self, region: usize, samples: &[InSample]) -> Result<Vec<Value>, Refusal> {
+        let texts: Vec<String> = self.with(|db| {
+            let mut one = db.prepare_cached("select facts from sample where number = ?")?;
+            samples.iter().map(|s| one.query_row([s.number], |r| r.get(0))).collect()
+        })?;
+        Ok(samples.iter().zip(&texts).map(|(s, text)| {
+            let mut facts: Map<String, Value> = serde_json::from_str(text).expect("facts are JSON");
+            let of = s.sample.reads[region].max(1);
+            facts.remove("its1_reads");
+            facts.remove("its2_reads");
+            facts.insert("reads".into(), s.reads.into());
+            facts.insert("region_reads".into(), of.into());
+            facts.insert("share".into(), round(s.reads as f64 / of as f64).into());
+            Value::Object(facts)
+        }).collect())
+    }
+
+    /// Some of the samples a sequence was found in, the largest share of the sample's reads first, and how many there are in all.
+    pub fn samples_of(&self, id: &str, region: Option<usize>, offset: usize, limit: usize) -> Result<(usize, Vec<Value>), Refusal> {
+        let (_, region, at) = self.look_up(id, region)?;
+        let samples = at.iter().find(|a| a.0 == SAMPLES).map_or(Ok(Vec::new()), |a| self.found_in(region, a.1))?;
+        let some = &samples[offset.min(samples.len())..offset.saturating_add(limit).min(samples.len())];
+        let titles: HashMap<String, Value> = self.studies_of(some)?.into_iter().map(|s| (s["id"].as_str().unwrap_or("").to_owned(), s["title"].clone())).collect();
+        let mut rows = self.describe(region, some)?;
+        for r in &mut rows {
+            r["study_title"] = r["study"].as_str().and_then(|s| titles.get(s)).cloned().unwrap_or(Value::Null);
+        }
+        Ok((samples.len(), rows))
+    }
+
     fn studies_of(&self, samples: &[InSample]) -> Result<Vec<Value>, Refusal> {
-        let ids: std::collections::BTreeSet<&str> = samples.iter().map(|s| s.sample.study.as_str()).collect();
+        let ids: std::collections::BTreeSet<&str> = samples.iter().map(|s| self.studied[s.sample.study].as_str()).collect();
         Ok(self.with(|db| {
             let mut one = db.prepare_cached("select facts from study where id = ?")?;
             ids.iter().map(|id| Ok(one.query_row([id], |r| r.get::<_, String>(0)).optional()?.map_or_else(|| json!({"id": id}), |t| serde_json::from_str(&t).expect("facts are JSON")))).collect()
@@ -744,9 +794,63 @@ impl Edition {
 /// What a list of matches needs to know about a sample. Kept in memory, because one search can name the same samples thousands of times.
 struct Sample {
     id: String,
-    study: String,
+    /// Where its study, its place and what was sampled stand in the edition's lists of them.
+    study: usize,
+    place: Option<usize>,
+    material: Option<usize>,
     /// Reads of each region.
     reads: [i64; 2],
+}
+
+/// A list without repeats, and where each entry stands in it.
+struct Listed<T> {
+    list: Vec<T>,
+    at: HashMap<T, usize>,
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Listed<T> {
+    fn new() -> Self {
+        Listed { list: Vec::new(), at: HashMap::new() }
+    }
+
+    fn number(&mut self, x: T) -> usize {
+        *self.at.entry(x).or_insert_with_key(|x| {
+            self.list.push(x.clone());
+            self.list.len() - 1
+        })
+    }
+}
+
+/// How many samples there are of each study, place and kind of material, by their numbers in the edition's lists.
+struct Tally {
+    samples: usize,
+    by_study: Vec<usize>,
+    places: Vec<usize>,
+    materials: Vec<usize>,
+}
+
+impl Tally {
+    fn new(e: &Edition) -> Tally {
+        Tally { samples: 0, by_study: vec![0; e.studied.len()], places: vec![0; e.places.len()], materials: vec![0; e.materials.len()] }
+    }
+
+    fn add(&mut self, s: &Sample) {
+        self.samples += 1;
+        self.by_study[s.study] += 1;
+        s.place.into_iter().for_each(|p| self.places[p] += 1);
+        s.material.into_iter().for_each(|m| self.materials[m] += 1);
+    }
+
+    fn studies(&self) -> usize {
+        self.by_study.iter().filter(|n| **n > 0).count()
+    }
+}
+
+/// The entries that were counted at all, as (number, count), the most common first.
+fn most_first(counts: &[usize]) -> Vec<(usize, usize)> {
+    let mut list: Vec<_> = counts.iter().copied().enumerate().filter(|x| x.1 > 0).collect();
+    list.sort_by_key(|x| std::cmp::Reverse(x.1));
+    list
 }
 
 /// A sample that a sequence was found in, and its reads of that sequence there.
