@@ -496,24 +496,54 @@ impl Edition {
     /// The samples that hold any of some sequences, given with their regions, each counted once however many of them it holds.
     /// Beside them, how many samples have reads of any of the regions `among`.
     pub fn together(&self, among: &[usize], sequences: &[(usize, String)]) -> Result<Value, Refusal> {
-        let (mut sum, mut counted) = (Tally::new(self), vec![false; self.sampled.len()]);
-        for (region, id) in sequences {
-            let region = *region;
-            let whole = parse_id(id).filter(|i| i.len() == 64).ok_or_else(|| Refusal::Bad("ids are whole sequence IDs of 64 characters".into()))?;
-            // The same bases can be there whole and cut short. A search counts the whole one, and so does this.
-            let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = ? order by open_ends limit 1")?
-                .query_row(params![unhex(&whole), region + 1, SAMPLES], |r| r.get(0)).optional())?;
-            for (n, _) in number.map_or(Ok(Vec::new()), |n| self.samples_with(region, n))? {
-                if !std::mem::replace(&mut counted[n], true) {
-                    sum.add(&self.sampled[n]);
-                }
-            }
-        }
+        let mut sum = Tally::new(self);
+        self.holding(sequences)?.keys().for_each(|n| sum.add(&self.sampled[*n]));
         let mut all = Tally::new(self);
         self.sampled.iter().filter(|s| among.iter().any(|r| s.reads[*r] > 0)).for_each(|s| all.add(s));
         Ok(json!({"regions": among.iter().map(|r| REGIONS[*r]).collect::<Vec<_>>(), "sequences": sequences.len(), "checked": {"samples": all.samples, "studies": all.studies()}, "samples": sum.samples, "studies": sum.studies(),
             "places": most_first(&sum.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
             "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}))
+    }
+
+    /// The samples that hold any of some sequences, by number, with all their reads of them.
+    fn holding(&self, sequences: &[(usize, String)]) -> Result<BTreeMap<usize, i64>, Refusal> {
+        let mut found = BTreeMap::new();
+        for (region, id) in sequences {
+            let whole = parse_id(id).filter(|i| i.len() == 64).ok_or_else(|| Refusal::Bad("ids are whole sequence IDs of 64 characters".into()))?;
+            // The same bases can be there whole and cut short. A search counts the whole one, and so does this.
+            let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = ? order by open_ends limit 1")?
+                .query_row(params![unhex(&whole), region + 1, SAMPLES], |r| r.get(0)).optional())?;
+            for (n, reads) in number.map_or(Ok(Vec::new()), |n| self.samples_with(*region, n))? {
+                *found.entry(n).or_default() += reads;
+            }
+        }
+        Ok(found)
+    }
+
+    /// Each find of some sequences, for a map: the samples that hold any of them, by column, and the spots of the given records.
+    /// A record's spot is the one its source shows the public, rounded; `approximate` marks those whose true one is private.
+    pub fn finds(&self, sequences: &[(usize, String)], records: &[&str]) -> Result<Value, Refusal> {
+        let found = self.holding(sequences)?;
+        let samples: Vec<&Sample> = found.keys().map(|n| &self.sampled[*n]).collect();
+        let mut columns = self.columns(&samples);
+        columns.insert("id".into(), json!({"values": samples.iter().map(|s| &s.id).collect::<Vec<_>>(), "at": (0..samples.len()).collect::<Vec<_>>()}));
+        let (titles, spots) = self.with(|db| {
+            let mut title = db.prepare_cached("select json_extract(facts, '$.title') from study where id = ?")?;
+            let mut titles = Map::new();
+            for study in samples.iter().map(|s| &self.studied[s.study]).collect::<std::collections::BTreeSet<_>>() {
+                titles.insert(study.clone(), title.query_row([study], |r| r.get::<_, Option<String>>(0)).optional()?.flatten().into());
+            }
+            let mut one = db.prepare_cached("select facts from record where id = ?")?;
+            let mut spots = Map::new();
+            for id in records {
+                let Some(text) = one.query_row([id], |r| r.get::<_, String>(0)).optional()? else { continue };
+                let mut facts: Map<String, Value> = serde_json::from_str(&text).expect("facts are JSON");
+                facts.retain(|k, _| ["map", "approximate", "collected"].contains(&k.as_str()));
+                spots.insert((*id).to_owned(), facts.into());
+            }
+            Ok((titles, spots))
+        })?;
+        Ok(json!({"reads": found.values().collect::<Vec<_>>(), "columns": columns, "studies": titles, "records": spots}))
     }
 
     // ------------------------------------------------------------ one sequence
@@ -786,17 +816,23 @@ impl Edition {
         Ok((region, at.iter().find(|a| a.0 == SAMPLES).map_or(Ok(Vec::new()), |a| self.found_in(region, a.1))?))
     }
 
-    /// The same samples by column: what a page needs of all of them at once. Each column lists its values, and which of them each sample has.
-    pub fn sample_columns(&self, id: &str, region: Option<usize>) -> Result<Value, Refusal> {
-        let (region, samples) = self.all_samples_of(id, region)?;
+    /// What is known of some samples by column. Each column lists its values, and which of them each sample has.
+    fn columns(&self, samples: &[&Sample]) -> Map<String, Value> {
         let column = |of: &dyn Fn(&Sample) -> Option<usize>, value: &dyn Fn(usize) -> Value| {
             let mut used = Listed::new();
-            let at: Vec<Option<usize>> = samples.iter().map(|s| of(s.sample).map(|v| used.number(v))).collect();
+            let at: Vec<Option<usize>> = samples.iter().map(|s| of(s).map(|v| used.number(v))).collect();
             json!({"values": used.list.into_iter().map(value).collect::<Vec<_>>(), "at": at})
         };
         let mut columns: Map<String, Value> = SAMPLE_FIELDS.iter().enumerate()
             .map(|(i, f)| ((*f).to_owned(), column(&|s| s.fields[i].map(|v| v as usize), &|v| self.values[i][v].clone()))).collect();
         columns.insert("study".into(), column(&|s| Some(s.study), &|v| self.studied[v].clone().into()));
+        columns
+    }
+
+    /// The same samples by column: what a page needs of all of them at once.
+    pub fn sample_columns(&self, id: &str, region: Option<usize>) -> Result<Value, Refusal> {
+        let (region, samples) = self.all_samples_of(id, region)?;
+        let columns = self.columns(&samples.iter().map(|s| s.sample).collect::<Vec<_>>());
         let share: Vec<f64> = samples.iter().map(|s| round(s.reads as f64 / s.sample.reads[region].max(1) as f64)).collect();
         Ok(json!({"region": REGIONS[region], "total": samples.len(), "reads": samples.iter().map(|s| s.reads).collect::<Vec<_>>(), "share": share, "columns": columns}))
     }

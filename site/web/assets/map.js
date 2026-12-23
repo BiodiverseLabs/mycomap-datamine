@@ -1,6 +1,9 @@
-// Zoom and movement for the maps: buttons, double-click, dragging, and the keyboard's arrows. The mouse wheel still scrolls the page.
-/** Makes an <svg> map zoomable. `keys: false` leaves the arrow keys to the page, which then calls show() to keep a point in view. */
-function zoomMap(svg, { keys = true } = {}) {
+// Zoom and movement for the maps: buttons, double-click, dragging, and the keyboard's arrows. On a page, the mouse wheel still scrolls the page.
+/**
+ * Makes an <svg> map zoomable. `keys: false` leaves the arrow keys to the page, which then calls show() to keep a point in view.
+ * `wheel: true` zooms with the mouse wheel, for a map in a window of its own. `moved` is called whenever the map has moved.
+ */
+function zoomMap(svg, { keys = true, wheel = false, moved = () => {} } = {}) {
   const MOST = 16, whole = svg.viewBox.baseVal, [left, top, width, height] = [whole.x, whole.y, whole.width, whole.height];
   let zoom = 1, x = left + width / 2, y = top + height / 2;
   const box = document.createElement('div'), pad = document.createElement('div');
@@ -22,6 +25,7 @@ function zoomMap(svg, { keys = true } = {}) {
     box.classList.toggle('zoomed', zoom > 1);
     pad.querySelector('[data-to=in]').disabled = zoom >= MOST;
     pad.querySelector('[data-to=out]').disabled = zoom <= 1;
+    moved();
   };
   const at = e => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
   /** Zooms by `by`, keeping the point p where it is on the screen. */
@@ -45,6 +49,7 @@ function zoomMap(svg, { keys = true } = {}) {
   });
   svg.addEventListener('dblclick', e => { e.preventDefault(); change(e.shiftKey ? .5 : 2, at(e)); });
   svg.addEventListener('mousedown', e => { if (e.detail > 1) e.preventDefault(); }); // a double-click would select text
+  if (wheel) svg.addEventListener('wheel', e => { e.preventDefault(); change(Math.exp(-Math.max(-60, Math.min(60, e.deltaY * (e.deltaMode ? 30 : 1))) / 150), at(e)); }, { passive: false });
   if (keys) svg.tabIndex = 0;
   svg.addEventListener('keydown', e => {
     const step = keys && zoom > 1 && STEPS[e.key.replace('Arrow', '').toLowerCase()];

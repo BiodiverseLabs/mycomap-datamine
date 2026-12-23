@@ -348,23 +348,50 @@ pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     Ok(Answer::Json(found))
 }
 
-/// The samples that hold any of up to `MOST_LISTED` sequences of each region, each counted once: what a group of matches adds up to.
-pub fn together(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
-    let ask: Value = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not JSON: {x}")))?;
-    let Some(fields) = ask.as_object().filter(|f| !f.is_empty()) else { return bad("the request is a JSON object with a list of IDs for ITS1, ITS2 or both") };
+/// Lists of up to `MOST_LISTED` sequence IDs by region, from a request that may have nothing else: the regions, and each sequence with its own.
+fn listed(fields: &serde_json::Map<String, Value>) -> Result<(Vec<usize>, Vec<(usize, String)>), Refusal> {
     let (mut among, mut sequences) = (Vec::new(), Vec::new());
     for (name, ids) in fields {
         let region = match name.as_str() {
             "ITS1" => 0,
             "ITS2" => 1,
-            _ => return bad(format!("there is no option {name:?} here. Options: ITS1, ITS2")),
+            _ => return Err(Refusal::Bad(format!("there is no option {name:?} here. Options: ITS1, ITS2"))),
         };
         let ids: Option<Vec<_>> = ids.as_array().filter(|a| a.len() <= MOST_LISTED).and_then(|a| a.iter().map(|x| Some((region, x.as_str()?.to_owned()))).collect());
-        let Some(ids) = ids else { return bad(format!("{name} is a list of up to {MOST_LISTED} sequence IDs")) };
+        let Some(ids) = ids else { return Err(Refusal::Bad(format!("{name} is a list of up to {MOST_LISTED} sequence IDs"))) };
         among.push(region);
         sequences.extend(ids);
     }
+    if among.is_empty() {
+        return Err(Refusal::Bad("the request is a JSON object with a list of IDs for ITS1, ITS2 or both".into()));
+    }
+    Ok((among, sequences))
+}
+
+fn object(body: &[u8]) -> Result<serde_json::Map<String, Value>, Refusal> {
+    match serde_json::from_slice(body) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(Refusal::Bad("the request is a JSON object with a list of IDs for ITS1, ITS2 or both".into())),
+        Err(x) => Err(Refusal::Bad(format!("the request is not JSON: {x}"))),
+    }
+}
+
+/// The samples that hold any of some sequences, each counted once: what a group of matches adds up to.
+pub fn together(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let (among, sequences) = listed(&object(body)?)?;
     Ok(Answer::Json(e.together(&among, &sequences)?))
+}
+
+/// Most records whose spots are given at once. A search lists up to `MOST_LISTED` sequences of a region, and a common one is on hundreds.
+const MOST_RECORDS: usize = 50_000;
+
+/// Each find of some sequences, for the map of a group of matches.
+pub fn finds(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let mut fields = object(body)?;
+    let records = fields.remove("records").unwrap_or_else(|| Value::Array(Vec::new()));
+    let ids: Option<Vec<&str>> = records.as_array().filter(|a| a.len() <= MOST_RECORDS).and_then(|a| a.iter().map(Value::as_str).collect());
+    let Some(ids) = ids else { return bad(format!("records is a list of up to {MOST_RECORDS} record IDs")) };
+    Ok(Answer::Json(e.finds(&listed(&fields)?.1, &ids)?))
 }
 
 /// Where ITS1 and ITS2 lie in one sequence, for the map under the search box.

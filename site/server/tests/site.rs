@@ -119,7 +119,7 @@ fn edition(name: &str) -> PathBuf {
         let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
         db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": papers}).to_string()]).unwrap();
     }
-    let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9});
+    let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9, "map": [500, 400], "approximate": true});
     let flagged = json!({"id": "MM2", "source": "mycomap", "name": "Russula sp.", "genus": "Russula", "flags": "contaminated", "marks": 0});
     let copied_type = json!({"id": "MM3", "source": "mycomap", "name": "Psathyrella typica", "marks": 2});
     let type_record = json!({"id": "QB1", "source": "genbank", "name": "Psathyrella typica", "type_category": "isotype", "marks": 2});
@@ -407,6 +407,20 @@ async fn a_search_counts_samples_and_a_match_lists_them_when_asked() {
     assert_eq!((&none["samples"], &none["checked"]["samples"]), (&json!(0), &json!(3)));
     for wrong in [json!({}), json!([]), json!({"ITS2": first["id"]}), json!({"ITS2": ["DM12"]}), json!({"ITS2": [first["id"]], "at": 1}), json!({"ITS2": vec!["0".repeat(64); 1001]})] {
         assert_eq!(together(wrong).await.0, 400);
+    }
+
+    // For a map: each of those samples once, with its reads of all of them, and the spots of the records that are asked for.
+    let finds = |body: Value| { let app = app.clone(); async move { let (status, _, text) = ask(&app, "POST", "/api/v1/sequences/finds", &body.to_string()).await; (status, serde_json::from_str::<Value>(&text).unwrap()) } };
+    let (status, map) = finds(json!({"ITS2": [first["id"], second["id"]], "records": ["MM1", "MM2", "MM999"]})).await;
+    let column = |name: &str| { let c = &map["columns"][name]; c["at"].as_array().unwrap().iter().map(|at| at.as_u64().map_or(Value::Null, |i| c["values"][i as usize].clone())).collect::<Vec<_>>() };
+    assert_eq!((status, map["reads"].as_array().unwrap().len(), column("id").len()), (200, 3, 3));
+    assert!(map["reads"].as_array().unwrap().iter().any(|n| n.as_i64() > Some(100)), "reads of both sequences are added up");
+    assert_eq!(column("state").iter().filter(|x| **x == "Ohio").count(), 2);
+    assert_eq!(map["studies"].as_object().unwrap().len(), 2);
+    assert_eq!(map["records"], json!({"MM1": {"map": [500, 400], "approximate": true}, "MM2": {}}), "nothing else of a record is told, and an unknown one is left out");
+    assert_eq!(finds(json!({"ITS2": []})).await.1["reads"], json!([]));
+    for wrong in [json!({"records": ["MM1"]}), json!({"ITS2": [first["id"]], "records": "MM1"}), json!({"ITS2": [first["id"]], "records": [1]}), json!({"ITS3": []}), json!([])] {
+        assert_eq!(finds(wrong).await.0, 400);
     }
 
     let address = format!("/api/v1/sequences/{}/samples", short(&s.shared));
