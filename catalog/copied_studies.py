@@ -29,6 +29,11 @@ studies agrees; false where the reads differ; empty where nothing tells.
 "trimmed" (one holds the middle of the other, or one side lacks a mate). For runs not opened
 it is taken from the opened runs of the same two studies: "exact" only if all of those are.
 `read_for_read` is yes only where this run pair was opened itself and is exact.
+With --pairs and --groups it also writes the studies that share copied runs, with how much of each is
+copied, and a `study_group` for every study in the catalog. Two studies join a group when copied runs make up at least
+--group-share of both. Asking it of the larger study too keeps one big study that holds a few runs of many
+others from joining them all. Count groups, not studies, when asking whether something was found twice.
+
 `basis` is "count and bases" or, where the reads agree, "count only" for runs whose number of
 bases differs, as it does after trimming.
 """
@@ -214,6 +219,38 @@ def write(con, out):
         order by y.study, copy_of_study, y.run) to '{out}' (format parquet, compression zstd)""")
 
 
+def group_studies(links, studies):
+    """{study: group}, the group being its first study by name. links: pairs of studies to join."""
+    parent = {s: s for s in studies}
+
+    def top(s):
+        while parent[s] != s:
+            s = parent[s]
+        return s
+
+    for a, b in links:
+        a, b = sorted((top(a), top(b)))
+        parent[b] = a
+    return {s: top(s) for s in studies}
+
+
+def write_groups(con, out, pairs, groups, share):
+    con.execute(f"""create table shared as with n as (select study, count(*) runs from runs where repeat_of is null and study is not null group by 1)
+        select c.*, a.runs study_runs, b.runs copy_of_study_runs, round(least(1, copied / a.runs), 3) share_of_study,
+            round(least(1, copied / b.runs), 3) share_of_copy_of_study
+        from (select study, copy_of_study, least(count(distinct run), count(distinct copy_of)) copied, any_value(verdict) verdict,
+            any_value(original_by) original_by from '{out}' where likely_copy group by 1, 2) c
+        join n a using (study) join n b on b.study = copy_of_study""")
+    links = con.execute("select study, copy_of_study from shared where least(share_of_study, share_of_copy_of_study) >= ? order by all", [share]).fetchall()
+    found = group_studies(links, [s for s, in con.execute("select distinct study from runs where study is not null").fetchall()])
+    con.execute("create table grouped (study text, study_group text)")
+    joined = {g for s, g in found.items() if s != g}
+    con.executemany("insert into grouped values (?, ?)", [x for x in found.items() if x[1] in joined] or [(None, None)])
+    con.execute(f"""copy (select study, coalesce(study_group, study) study_group, count(*) over (partition by coalesce(study_group, study)) studies_in_group
+        from (select distinct study from runs where study is not null) left join grouped using (study) order by study) to '{groups}' (format parquet)""")
+    con.execute(f"copy (select *, least(share_of_study, share_of_copy_of_study) >= {share} joined from shared order by copied desc, study) to '{pairs}' (format parquet)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("catalogs", nargs="+")
@@ -221,6 +258,9 @@ def main():
     ap.add_argument("--reads", required=True, help="file that keeps the reads opened")
     ap.add_argument("--fastq-dump", required=True)
     ap.add_argument("--papers", help="study_status.parquet, to prefer the study with a paper as the original")
+    ap.add_argument("--pairs", help="where to write the pairs of studies that share runs")
+    ap.add_argument("--groups", help="where to write each study's group")
+    ap.add_argument("--group-share", type=float, default=.2)
     ap.add_argument("--jobs", type=int, default=48)
     ap.add_argument("--minutes", type=float, default=20, help="stop opening runs after this long")
     a = ap.parse_args()
@@ -230,6 +270,8 @@ def main():
     print(con.execute("select count(*) from pairs").fetchone()[0], "pairs of studies to open", flush=True)
     check(con, Reads(a.reads, a.fastq_dump, a.jobs, a.minutes))
     write(con, a.out)
+    if a.pairs and a.groups:
+        write_groups(con, a.out, a.pairs, a.groups, a.group_share)
     print(con.sql(f"""select verdict, count(distinct (study, copy_of_study)) study_pairs, count(distinct run) runs
         , count(distinct run) filter (likely_copy) likely_copies from '{a.out}' group by 1 order by 1"""))
 

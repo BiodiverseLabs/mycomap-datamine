@@ -35,6 +35,10 @@ def test_parse_and_verdict():
         ["reads agree", "some agree", "reads differ", "not opened"]
 
 
+def test_group_studies():
+    assert cs.group_studies([("C", "B"), ("B", "A"), ("E", "D")], "ABCDEF") == dict(A="A", B="A", C="A", D="D", E="D", F="F")
+
+
 def test_whole_check(tmp_path, monkeypatch):
     """Study B copies 12 runs of A (one trimmed), C is unrelated, D has A's counts but other reads."""
     con, rows, kept = duckdb.connect(), [], {}
@@ -62,8 +66,11 @@ def test_whole_check(tmp_path, monkeypatch):
     assert {r[4] for r in got if r[0][0] == "D" and r[0] in opened} == {False}
     assert not con.execute(f"select * from '{out}' where study = 'C' or copy_of_study = 'C'").fetchall()
     con.execute(f"copy (select * from (values ('A', 'unmatched'), ('B', 'matched')) t(study, match_status)) to '{tmp_path}/status.parquet'")
-    monkeypatch.setattr(sys, "argv", [*sys.argv, "--papers", f"{tmp_path}/status.parquet"])
+    monkeypatch.setattr(sys, "argv", [*sys.argv, "--papers", f"{tmp_path}/status.parquet",
+                                      "--pairs", f"{tmp_path}/pairs.parquet", "--groups", f"{tmp_path}/groups.parquet"])
     cs.main()
     assert con.execute(f"select count(*), any_value(original_by), any_value(match), sum(read_for_read::int) from '{out}' "
                        "where study = 'A' and copy_of_study = 'B' and likely_copy").fetchone() == (12, "has the paper", "exact", 3)
+    assert con.execute(f"select study, study_group from '{tmp_path}/groups.parquet'").fetchall() == [("A", "A"), ("B", "A"), ("C", "C"), ("D", "D")]
+    assert con.execute(f"select copied, share_of_study, joined from '{tmp_path}/pairs.parquet'").fetchall() == [(12, 1, True)]
     assert len(cs.Reads(tmp_path / "r.tsv", "none", 1, 1).spots) > 0
