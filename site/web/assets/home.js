@@ -34,10 +34,10 @@ async function showExample(i, asked) {
   s.samples = samplesOf(columns);
   if (genus || example !== i) return;
   const reads = s.region === 'ITS1' ? 4 : 5, checked = pilot.samples.filter(p => p[reads] > 0);
-  $('map').innerHTML = land + checked.filter(p => p[0] !== null).map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
+  $('map').innerHTML = land + [...new Map(checked.filter(p => p[0] !== null).map(p => [`${p[0]} ${p[1]}`, p])).values()].map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
-  $('scope').textContent = `Pilot: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
+  $('scope').textContent = `So far: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
@@ -57,6 +57,8 @@ async function showExample(i, asked) {
 function showGenus() {
   const [byName, found] = names.genera[genus], place = $('pl').value === '' ? null : Number($('pl').value), at = place === null ? 'North America' : names.places[place][0];
   const list = [], here = i => place === null || names.samples[i][2] === place;
+  // Samples from the same spot are listed once, with how many there are.
+  const searched = names.samples.reduce((n, s) => n + (s[2] === place ? s[3] ?? 1 : 0), 0);
   let specimens = 0;
   for (const n in byName) {
     let count = 0;
@@ -70,16 +72,16 @@ function showGenus() {
   $('map').innerHTML = land + dots.map(i => `<circle class="yes${here(i) ? '' : ' far'}" cx="${names.samples[i][0]}" cy="${names.samples[i][1]}" r="8"/>`).join('');
   view.reset();
   press($('ex'), b => b.dataset.g === genus && at === 'Indiana');
-  $('scope').textContent = `Map: ${genus} in the pilot's public samples`;
+  $('scope').textContent = `Map: ${genus} in the public samples searched so far`;
   $('ct').innerHTML = `<i>${E(genus)}</i> in ${E(at)}`; $('res').className = 'res g';
   $('res').innerHTML = `<div><b${list.length ? '' : ' class="soft"'}>${list.length ? many(list.length, 'species name') : 'No species names'}</b><span>${specimens ? `from ${many(specimens, 'specimen')}` : 'on specimens from here'}</span></div>
-<div><b${sequences.length ? '' : ' class="soft"'}>${sequences.length ? many(sequences.length, 'sequence') : 'No sequences'}</b><span>${sequences.length ? 'in public samples, identical to a specimen of this genus' : 'in the pilot’s samples from here so far'}</span></div>`;
+<div><b${sequences.length ? '' : ' class="soft"'}>${sequences.length ? many(sequences.length, 'sequence') : 'No sequences'}</b><span>${sequences.length ? 'in public samples, identical to a specimen of this genus' : 'in the samples searched here so far'}</span></div>`;
   const shown = all ? list : list.slice(0, 10);
   $('sp').innerHTML = (shown.length ? `<ul class="names">${shown.map(x => `<li${x[0] === species ? ' class="on"' : ''}><span>${styled(x[0])}</span><span>${F(x[1])}</span></li>`).join('')}</ul>` : '')
     + (list.length > 10 ? `<button type="button" class="link" id="ma">${all ? 'Show fewer' : `Show all ${F(list.length)} names`}</button>` : '')
     + (sequences.length ? `<p>Sequences: ${sequences.slice(0, 6).map(q => `<a href="/sequences/${q.id}">${short(q.id)}</a> (${q.region}, ${many(q.studies, 'study', 'studies')})`).join(', ')}${sequences.length > 6 ? ` and ${F(sequences.length - 6)} more` : ''}.</p>` : '');
   if ($('ma')) $('ma').onclick = () => { all = !all; showGenus(); };
-  $('cap').textContent = `${place === null ? '' : `The pilot has ${many(names.samples.filter(s => s[2] === place).length, 'sample')} from ${at}. Pale dots are other places with this genus. `}Names are the ones on MycoMap specimens, temporary codes included. Specimens named only to genus are left out. One species can carry several sequences, so the sequence count is not a species count.`;
+  $('cap').textContent = `${place === null ? '' : `${many(searched, 'sample')} from ${at} ${searched === 1 ? 'has' : 'have'} been searched. Pale dots are other places with this genus. `}Names are the ones on MycoMap specimens, temporary codes included. Specimens named only to genus are left out. One species can carry several sequences, so the sequence count is not a species count.`;
   $('msg').innerHTML = `${species ? `<b>${asked ? many(asked, 'specimen') : 'No specimens'}</b> named ${styled(species)} in ${E(at)}. DataMine shows the whole genus: ` : ''}<b>${list.length ? many(list.length, 'species name') : 'no species names'}</b>${species ? '' : ` of <i>${E(genus)}</i> in ${E(at)}`}${sequences.length ? ` and ${many(sequences.length, 'sequence')}` : ''}. ${SEE}`;
   remember();
 }
@@ -162,7 +164,7 @@ $('q').addEventListener('input', hint);
 $('q').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && (e.ctrlKey || e.metaKey || ($('q').value.trim() && read().bases === undefined))) { e.preventDefault(); $('f').requestSubmit(); } });
 $('f').addEventListener('submit', e => { e.preventDefault(); search(); });
 
-// ---------------------------------------------------------------- the pilot
+// ---------------------------------------------------------------- the samples searched so far
 
 function histogram(region) {
   const bins = pilot.bins[region], total = bins.reduce((n, b) => n + b[2], 0), repeated = total - bins[0][2];
@@ -170,7 +172,7 @@ function histogram(region) {
   press($('rg'), b => b.dataset.r === region);
   $('hist').innerHTML = '<span class="h">Studies</span><span class="h">Share of sequences</span><span class="h">Sequences</span>' + bins.map(([from, to, n], i) =>
     `<span>${from === to ? from : to === null ? `${from} or more` : `${from} to ${to}`}</span><i${i ? '' : ' class="one"'} style="width:${62 * n / total}%${n / total < .01 ? ';visibility:hidden' : ''}" data-s="${percent(n)}%"></i><span>${F(n)}</span>`).join('');
-  $('hn').textContent = `${F(repeated)} of ${F(total)} ${region} sequences, about 1 in ${Math.round(total / repeated)}, were seen in more than one study. From the pilot's ${F(pilot.runs)} ordinary samples, counted by exact match, with control samples left out.`;
+  $('hn').textContent = `${F(repeated)} of ${F(total)} ${region} sequences, about 1 in ${Math.round(total / repeated)}, were seen in more than one study. From the ${F(pilot.runs)} ordinary samples searched so far, counted by exact match, with control samples left out. Some are errors that repeat, so seen again does not mean real.`;
 }
 
 // ---------------------------------------------------------------- the catalog

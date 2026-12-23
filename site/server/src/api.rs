@@ -205,7 +205,7 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
 pub fn releases(e: &Edition) -> Answer {
     let m = &e.manifest;
     Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"],
-        "note": "A preview from the first pilot. Not for citation: addresses and columns may still change."}))
+        "note": "A preview from the samples searched so far. Not for citation: addresses and columns may still change."}))
 }
 
 /// The sequences of a search: FASTA text, or a list of texts and {name, bases}.

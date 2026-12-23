@@ -1,14 +1,16 @@
 """Build an edition: every file the website reads, in one folder that never changes once it is made.
 
     python build.py --out OUT --name 2026-12-22 --catalog DIR --terms DIR --papers DIR --vouchers DIR --leave-out FILE
-                    --observations observations.parquet --pilot-runs pilot_runs.csv --places DIR [--controls DIR]
+                    --observations 'OBS/*.parquet' --runs runs.csv --places DIR [--controls DIR]
 
 --catalog    runs.parquet, studies.parquet and sample_units.parquet (catalog/, or a weekly release)
 --terms      sample_terms.parquet (terms/)
 --papers     papers.parquet and study_papers.parquet (papers/)
 --vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads
 --leave-out  voucher records to leave out, one ID a line: suspected chimeras and reads on the wrong specimen
+--observations, --runs   the runs whose sequences have been counted (sequences/, and its run_list.py). List only runs that were read
 --places     places.json, genera.json and accumulation.json, the data behind the Places page
+--counted    instead of --observations and --runs: a folder that public.py made from them
 --controls   control_samples.parquet and control_sequences.parquet (controls/). Then --terms needs run_roles.parquet too
 --memory     how much memory DuckDB may use, such as 8GB (else most of the machine's). What does not fit waits in OUT.work, which is deleted at the end
 --segment-size   the most sequences in one search file. Building one takes about 600 bytes of memory for each, 10 GB for the usual 16.8 million
@@ -37,6 +39,7 @@ import sys
 
 import catalog
 import controls
+import public
 from geo import BOTTOM, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
@@ -44,7 +47,6 @@ from names import center
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, "search"))
-import prepare_studies  # noqa: E402
 import prepare_vouchers  # noqa: E402
 
 FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-22.tsv")
@@ -125,8 +127,10 @@ def copy(con, db, table, query, *args):
 def sequences(con, db, a, work):
     """The two collections: voucher and type records, and the sequences found in two or more public samples."""
     prepare_vouchers.main(a.vouchers, FLANKS, f"{work}/v", a.leave_out)
-    prepare_studies.main(a.observations, a.pilot_runs, f"{a.catalog}/runs.parquet", f"{a.terms}/sample_terms.parquet", f"{a.catalog}/studies.parquet", f"{work}/s", a.memory)
+    if not a.counted:
+        public.main(a.observations, a.runs, f"{work}/s", a.memory)
     con.execute(f"create table links as select * from '{work}/v/links.parquet'")
+    counted = a.counted or f"{work}/s"
     con.execute("create table numbered (id blob, region int, collection int, number bigint, open_ends int)")
     listed = "read_csv('{}', header = false, delim = '\t', quote = '', columns = {})"
     for region, r in REGIONS.items():
@@ -134,25 +138,27 @@ def sequences(con, db, a, work):
         pieces = listed.format(f"{work}/v/work/{region}.pieces.tsv", "{'record': 'varchar', 'open_ends': 'int', 'bases': 'varchar'}")
         con.execute(f"""insert into numbered select distinct unhex(sha256(bases)), {r}, {VOUCHERS}, l.number, p.open_ends
             from {pieces} p join links l on l.record = p.record and l.region = '{region}'""")
+        con.execute(f"""copy (select lower(hex(id)), open_ends, sequence from '{counted}/sequences/*.parquet' where region = {r} order by 1)
+            to '{work}/s/{region}.pieces.tsv' (header false, delimiter '\t', quote '')""")
         segments(f"{work}/s/{region}.pieces.tsv", f"{a.out}/samples.{region}.seg", f"{work}/s/{region}.numbers.tsv", a.segment_size)
         numbers = listed.format(f"{work}/s/{region}.numbers.tsv", "{'id': 'varchar', 'open_ends': 'int', 'number': 'bigint'}")
         con.execute(f"insert into numbered select unhex(id), {r}, {SAMPLES}, number, open_ends from {numbers}")
+        os.remove(f"{work}/s/{region}.pieces.tsv")
     copy(con, db, "sequence", "select id, region, collection, number, open_ends from numbered order by all")
 
 
 def samples_and_studies(con, db, a, work):
-    con.execute(f"create table runs as select * from read_csv('{a.pilot_runs}')")
-    con.execute(f"create view observed as select run, region, sequence, left_edge = 'closed' and right_edge = 'closed' as whole, copies from '{a.observations}' where region in ('ITS1', 'ITS2')")
-    con.execute(f"""create table samples as
-        select row_number() over (order by sample) - 1 as number, s.sample as id, any_value(r.run) as run, any_value(r.study) as study from '{work}/s/samples.parquet' s
-          join '{a.catalog}/runs.parquet' k on coalesce(nullif(k.biosample, ''), k.run) = s.sample join runs r on r.run = k.run and r.role = 'sample' group by s.sample""")
-    con.execute("create table totals as select run, region, sum(copies)::int as reads from observed group by all")
+    counted = a.counted or f"{work}/s"
+    con.execute(f"create table samples as select * from '{counted}/samples.parquet'")
+    con.execute(f"create table runs as select * from '{counted}/runs.parquet'")
+    con.execute(f"create table totals as select sample, region, sum(reads)::bigint as reads from '{counted}/totals.parquet' join runs using (run) where role = 'sample' group by all")
     listed = list(rows(con, f"""
         select s.number, s.id, s.run, s.study, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
                t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
                case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
-               (select reads from totals x where x.run = s.run and x.region = 'ITS1') as its1_reads, (select reads from totals x where x.run = s.run and x.region = 'ITS2') as its2_reads
-          from samples s join '{a.catalog}/runs.parquet' k using (run) left join '{a.terms}/sample_terms.parquet' t on t.sample = s.id order by s.number"""))
+               x1.reads as its1_reads, x2.reads as its2_reads
+          from samples s join '{a.catalog}/runs.parquet' k using (run) left join '{a.terms}/sample_terms.parquet' t on t.sample = s.biosample
+          left join totals x1 on x1.sample = s.number and x1.region = 1 left join totals x2 on x2.sample = s.number and x2.region = 2 order by s.number"""))
     for s in listed:
         if "latitude" in s:
             s["map"] = xy(s["longitude"], s["latitude"])
@@ -160,9 +166,9 @@ def samples_and_studies(con, db, a, work):
         db.execute("insert into sample values (?, ?, ?, ?, ?)", (number, sid, s["run"], s["study"], text(s)))
         s["number"] = number
 
-    con.execute(f"""create table found as select n.region, n.number, s.number as sample, s.study, f.copies as reads
-        from '{work}/s/found.parquet' f join samples s on s.id = f.sample
-        join numbered n on n.id = unhex(sha256(f.sequence)) and n.region = right(f.region, 1)::int and n.collection = {SAMPLES}""")
+    con.execute(f"""create table keyed as select key, n.region, n.number from '{counted}/sequences/*.parquet' k join numbered n using (id, region) where n.collection = {SAMPLES}""")
+    con.execute(f"""create table found as select n.region, n.number, f.sample, s.study, f.reads
+        from '{counted}/found/*.parquet' f join samples s on s.number = f.sample join keyed n using (key)""")
     copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
     con.execute("create table by_study as select region, number, study, count(*) as samples, sum(reads)::bigint as reads from found group by all")
     copy(con, db, "studied", """select f.first, reads, region, number, samples from by_study
@@ -170,10 +176,7 @@ def samples_and_studies(con, db, a, work):
     con.execute("""create table summary as
         select region, number, sum(samples)::bigint as samples, count(*) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"""create table in_controls as
-        with c as (select region, sequence, count(distinct run) filter (role = 'negative') as negatives, count(distinct run) filter (role = 'mock') as mocks
-                     from observed join runs using (run) where role in ('negative', 'mock') group by all)
-        select n.region, n.number, negatives, mocks from c
-          join numbered n on n.id = unhex(sha256(c.sequence)) and n.region = right(c.region, 1)::int and n.collection = {SAMPLES}""")
+        select region, number, negatives, mocks from '{counted}/controls/*.parquet' join keyed using (key)""")
     copy(con, db, "summary", """select region, number, samples, studies, reads, coalesce(negatives, 0), coalesce(mocks, 0)
         from summary left join in_controls using (region, number) order by region, number""")
 
@@ -252,29 +255,38 @@ def home_genera(con, a, listed):
         from numbered p join numbered v on v.id = p.id and v.region = p.region and v.collection = {VOUCHERS} and v.open_ends = 0
         join links l on l.region = 'ITS' || v.region and l.number = v.number join records r on r.id = l.record
        where p.collection = {SAMPLES} and r.marks & {NAMED} > 0 group by all having count(distinct r.genus) = 1""")
+    # Samples from the same spot are one entry, with how many there are: thousands of samples share a few hundred spots.
+    spots, held = {}, {}
+    for s in listed:
+        spot = (*s.get("map", (None, None)), places.get(s.get("state"), -1))
+        held[spot] = held.get(spot, 0) + 1
+        s["spot"] = spots.setdefault(spot, len(spots))
+    con.execute("create table spots (sample int, spot int)")
+    con.execute("insert into spots select unnest(?::int[]), unnest(?::int[])", [[s["number"] for s in listed], [s["spot"] for s in listed]])
     public = {}
-    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(sample))
-            from same join found using (region, number) group by genus, region, id order by 4 desc, 3""").fetchall():
+    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(distinct spot))
+            from same join found using (region, number) join spots using (sample) group by genus, region, id order by 4 desc, 3""").fetchall():
         public.setdefault(genus, []).append([sid, region, studies, found])
-    state = {s["number"]: places.get(s.get("state"), -1) for s in listed}
     return {"places": [[p[1], country[p[0]]] for p in base["places"]], "names": list(names),
-            "samples": [[*s.get("map", [None, None]), state[s["number"]]] for s in listed],
+            "samples": [[*spot, held[spot]] for spot in spots],
             "genera": {g: [voucher.get(g, {}), public.get(g, [])] for g in sorted(set(voucher) | set(public))}}
 
 
-def pilot_facts(con, listed, examples):
+def pilot_facts(con, listed, examples, counted):
     """The samples whose sequences have been counted, for the maps and for "found in n of N"."""
     bins = {}
+    with open(f"{counted}/bins.json") as f:
+        found = json.load(f)
+    held = f"select count(*) from runs where role = ? and run in (select run from '{counted}/totals.parquet')"
     for region in REGIONS:
-        counts = dict(con.execute("""select studies, count(*) from (select sequence, count(distinct r.study) as studies from observed o join runs r using (run)
-            where r.role = 'sample' and o.region = ? group by sequence having bool_or(whole)) group by 1""", [region]).fetchall())
+        counts = {int(k): n for k, n in found[str(REGIONS[region])].items()}
         bins[region] = [[lo, hi, sum(n for k, n in counts.items() if lo <= k and (hi is None or k <= hi))] for lo, hi in BINS]
     # Never add up counts of samples or reads across the regions; these are two lists of different sequences.
     repeated = {region: con.execute("select count(*) from summary where region = ?", [r]).fetchone()[0] for region, r in REGIONS.items()}
     return {"runs": len(listed), "repeated": repeated, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
             "studies": len({s["study"] for s in listed}), "bins": bins, "examples": examples,
-            "negatives": con.execute("select count(*) from runs where role = 'negative' and run in (select run from totals)").fetchone()[0],
-            "mocks": con.execute("select count(*) from runs where role = 'mock' and run in (select run from totals)").fetchone()[0]}
+            "negatives": con.execute(held, ["negative"]).fetchone()[0],
+            "mocks": con.execute(held, ["mock"]).fetchone()[0]}
 
 
 def of_example(db, x):
@@ -293,7 +305,7 @@ def main(a):
     for d in ("pages", "downloads"):
         os.makedirs(f"{a.out}/{d}")
     shutil.copy(FLANKS, f"{a.out}/flanks.tsv")
-    con, db = prepare_studies.connect(f"{work}/build.duckdb", a.memory), sqlite3.connect(f"{a.out}/datamine.sqlite")
+    con, db = public.connect(f"{work}/build.duckdb", a.memory), sqlite3.connect(f"{a.out}/datamine.sqlite")
     db.executescript("pragma journal_mode = off; pragma synchronous = off;" + SCHEMA)
     sequences(con, db, a, work)
     listed = samples_and_studies(con, db, a, work)
@@ -303,7 +315,7 @@ def main(a):
         if not of_example(db, x):
             sys.exit(f"example {x['id']} is not in this edition: choose another in examples.json")
     pages = f"{a.out}/pages"
-    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples))
+    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples, a.counted or f"{work}/s"))
     catalog.dump(f"{pages}/names.json", home_genera(con, a, listed))
     shutil.copy(f"{HERE}/land.json", pages)
     for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):
@@ -328,9 +340,15 @@ def main(a):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    for x in ("out", "name", "catalog", "terms", "papers", "vouchers", "leave-out", "observations", "pilot-runs", "places"):
+    for x in ("out", "name", "catalog", "terms", "papers", "vouchers", "leave-out", "places"):
         p.add_argument(f"--{x}", required=True)
+    p.add_argument("--observations")
+    p.add_argument("--runs")
+    p.add_argument("--counted")
     p.add_argument("--controls")
     p.add_argument("--memory")
     p.add_argument("--segment-size", type=int, default=SEGMENT)
-    main(p.parse_args())
+    a = p.parse_args()
+    if not a.counted and not (a.observations and a.runs):
+        p.error("give --observations and --runs, or --counted")
+    main(a)

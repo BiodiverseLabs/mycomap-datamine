@@ -27,7 +27,7 @@ js: map.js samples.js genus.js home.js
 <div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open the Places map</a></p></div>
 <div class="lists"><div><h3>Most samples</h3><div id="hi"></div></div><div><h3>Fewest samples</h3><div id="lo"></div></div></div></div></section>
 
-<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog is much larger than the pilot above. It covers the USA, Canada and Mexico. These studies have been found and screened. Collecting their sequences comes next.</p>
+<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog is much larger than the samples searched so far. It covers the USA, Canada and Mexico. These studies have been found and screened, and their sequences are being collected.</p>
 <div class="seg" id="ir" role="group" aria-label="ITS region"></div><ul class="big" id="big" aria-live="polite"></ul>
 <div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Samples</th><th class="r">Share</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
 <p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can a few samples.</p></div>
@@ -39,14 +39,14 @@ js: map.js samples.js genus.js home.js
 <section id="downloads"><div class="in two"><div><h2>Downloads and API</h2><p>DataMine is open. Its data is free to download under CC BY 4.0, and an API answers the same questions the pages do. The code is open source.</p><p>Raw reads stay in the public archives, and every record links back to its original run.</p><p><a class="btn" href="/downloads">Downloads and API</a></p></div>
 <ul class="dl"><li><h3>Study catalog</h3><span class="st y">Ready</span><p>Every screened study and its samples, with place, date, ITS region and platform.</p></li>
 <li><h3>API</h3><span class="st y">Preview</span><p>Look up a sequence, a sample or a study from a script, or search with your own sequences.</p></li>
-<li><h3>Sequences and counts</h3><span class="st y">Preview</span><p>Each repeated sequence in the pilot, the samples it was found in and its number of reads in each.</p></li>
+<li><h3>Sequences and counts</h3><span class="st y">Preview</span><p>Each repeated sequence in the first pilot, the samples it was found in and its number of reads in each.</p></li>
 <li><h3>Yearly release</h3><span class="st">Planned</span><p>A frozen copy to cite, so an analysis can be repeated later.</p></li></ul></div></section>
 
 <section class="cream" id="methods"><div class="in"><h2>Methods</h2><p class="sub">You choose how to group sequences. DataMine keeps two that differ by a single base as two. <a href="/methods">Read the draft methods</a></p>
 <ol class="steps"><li><h3>Find the studies</h3><p>Search the public archives for fungal ITS, including studies that don't label it.</p><span class="st y">North America cataloged</span></li>
 <li><h3>Check the reads</h3><p>Open sample reads from each study. Of 398 random sequencing files we had judged only by their study, 96% were ITS and 92% were clearly fungal.</p><span class="st">Mixed studies under review</span></li>
-<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Pilot complete</span></li>
-<li><h3>Compare with specimens</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Pilot complete</span></li></ol></div></section>
+<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Under way</span></li>
+<li><h3>Compare with specimens</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Under way</span></li></ol></div></section>
 
 <section id="planned"><div class="in"><h2>Planned data</h2><p class="sub">DataMine starts with ITS. None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>
 <ul class="plan"><li><strong>Other marker genes</strong>LSU, SSU and protein genes, to separate close species and place deep branches.</li><li><strong>Shotgun metagenomes</strong>All the DNA in a sample, for finding fungi without ITS primers.</li><li><strong>Whole genomes</strong>Including the different ITS copies one fungus can carry.</li><li><strong>Vision embeddings</strong>How specimens look, as measured by MycoMap Vision.</li><li><strong>Human observations</strong>Fungi that people have seen and identified in the field.</li><li><strong>Fungal specimens</strong>Full specimen records. For now, only their ITS sequences are compared.</li></ul></div></section>

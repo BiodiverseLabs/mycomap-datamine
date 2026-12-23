@@ -434,7 +434,7 @@ ${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
 ${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${moreOf(inside.length)}
-<div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies in the first DataMine pilot. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.</span>
+<div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies searched so far. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
     : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${p.region} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${p.region} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
@@ -453,7 +453,7 @@ function summary(one, r) {
       fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference where both can be compared.`,
       more && `${F(more)} ${more === 1 ? 'differs' : 'differ'} by ${upTo === 1 ? '1 base' : `${upTo} bases or fewer`}.`].filter(Boolean).join(' '),
     facts: [
-      found.samples ? [`Found in ${F(found.samples)} of ${F(p.checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the pilot’s public samples', `None of ${F(p.checked.samples)} samples has a match counted here`],
+      found.samples ? [`Found in ${F(found.samples)} of ${F(p.checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(p.checked.samples)} samples has a match counted here`],
       ...(found.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
       n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : ['No specimen this close', 'Most fungi have no specimen here yet'],
     ],
