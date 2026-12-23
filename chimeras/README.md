@@ -22,7 +22,7 @@ A flag to show beside the raw counts. `flag_runs.py` runs it over finished runs 
 | `seen without parents` | The same, but two or more do |
 | `too close to call` | Fusion only 1 or 2 differences from a parent: could be a copying error or a real variant |
 | `no evidence` | No fusion found. Not proof that it is real |
-| `not testable` | Seen only in Nanopore runs, where nearly every raw read is unique and there are no copies to compare. Not the same as clean. `nanopore.py` can test these reads, but `flag_runs.py` does not call it yet |
+| `not testable` | Seen only in Nanopore runs, where nearly every raw read is unique and there are no copies to compare. Not the same as clean. Their consensus sequences are tested by `flag_consensus.py`, in tables of their own |
 
 Keep the numbers behind the label: studies holding it, studies explained, studies without parents, margins. Show them beside
 the raw study count and let each user choose.
@@ -49,6 +49,11 @@ the raw study count and let each user choose.
 `nanopore.py` tests reads that nearly all differ through their own errors. It builds consensus sequences inside one run, splitting a
 group wherever its reads consistently differ, then asks whether a read fits two consensus sequences at least 10 edits better than
 one. A consensus is inferred: keep it apart from exact sequences and never add its reads to exact counts.
+
+`flag_consensus.py` applies it to the consensus sequences that `../sequences/consensus.py` stores. A consensus is suspected in a run when
+two others with twice its reads or more explain it. The labels are those above, except that `too close to call` never comes up:
+under 10 edits nothing is recorded. Only runs with status `built` (typical error up to 2%) count towards a label. It judges
+consensus sequences, not single reads, so a chimera with fewer than 5 reads is not listed.
 
 Tested on MycoMap Run 122, a mushroom run whose typical ITS read has 0.7% errors:
 
@@ -88,6 +93,7 @@ Python 3.11+. `pip install -r requirements.txt`, then `python -m pytest tests`.
 
 ```
 python flag_runs.py --observations observations.parquet --runs runs.csv --vouchers vouchers.parquet --out DIR
+python flag_consensus.py --consensus 'DIR/*.consensus.parquet' --runs runs.csv --vouchers vouchers.parquet --out DIR   # Nanopore
 ```
 
 ```python

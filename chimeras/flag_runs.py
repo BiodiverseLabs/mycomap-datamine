@@ -39,9 +39,15 @@ def without_fusion(task):
     return run, [(s, e.parents_present(s, packed) or bool(c and e.parents_present(c, packed))) for s, c in wanted]
 
 
-def region_tables(con, region, roles, vouchers, pool_size):
-    rows = con.execute("""select run, list(sequence order by copies desc, sequence), list(copies order by copies desc, sequence)
-        from observations where region = ? and left_edge = 'closed' and right_edge = 'closed' group by run""", [region]).fetchall()
+def fetch(sql, values=()):
+    """Rows from a connection that is closed again: forking while DuckDB's threads run can leave a worker waiting forever."""
+    with duckdb.connect() as con:
+        return con.execute(sql, values).fetchall()
+
+
+def region_tables(observations, region, roles, vouchers, pool_size):
+    rows = fetch(f"""select run, list(sequence order by copies desc, sequence), list(copies order by copies desc, sequence)
+        from '{observations}' where region = ? and left_edge = 'closed' and right_edge = 'closed' group by run""", [region])
     RUNS.clear()
     RUNS.update({r: (s, c) for r, s, c in rows if roles[r][2] not in SKIPPED})
     skipped = {x for r, s, _ in rows if roles[r][2] in SKIPPED for x in s}
@@ -121,18 +127,16 @@ def main():
     a = a.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect()
-    con.execute(f"create view observations as select * from '{a.observations}'")
-    roles = {r: (s, c, p) for r, s, c, p in con.execute(
-        "select run, study, control_role, platform from read_csv(?)", [a.runs]).fetchall()}
-    vouchers = {(r, s): n for r, s, n in con.execute(
-        "select region, sequence, specimens from read_parquet(?)", [a.vouchers]).fetchall()} if a.vouchers else {}
+    roles = {r: (s, c, p) for r, s, c, p in fetch("select run, study, control_role, platform from read_csv(?)", [a.runs])}
+    vouchers = {(r, s): n for r, s, n in fetch(
+        "select region, sequence, specimens from read_parquet(?)", [a.vouchers])} if a.vouchers else {}
     candidates, results = [], []
     for region in ("ITS1", "ITS2", "ITS"):
-        c, r = region_tables(con, region, roles, vouchers, a.workers)
+        c, r = region_tables(a.observations, region, roles, vouchers, a.workers)
         candidates += c
         results += [(a.release, *x[:5], a.voucher_release, METHOD, VERSION) for x in r]
         print(region, len(c), collections.Counter(x[2] for x in r), flush=True)
+    con = duckdb.connect()
     write(con, candidates, ["run", "region", "sequence_key", "left_parent", "right_parent", "join_from", "join_to", "margin",
           "copies", "left_copies", "right_copies", "copy_of", "method", "method_version"], out / "chimera_candidates.parquet")
     write(con, results, ["release", "region", "sequence_key", "result", "studies", "studies_without_parents",

@@ -164,6 +164,19 @@ create table chimera_results (  -- the verdict per sequence and release, compari
   studies integer, studies_without_parents integer, voucher_release varchar,
   method varchar not null, method_version varchar not null);
 
+-- The same question for Nanopore consensus sequences, from ../chimeras/flag_consensus.py. Kept apart from the two tables above: a sequence
+-- can stand in both, with different results, because they rest on different evidence.
+create table consensus_chimeras (   -- in one run, a consensus that two others with twice its reads fit much better together than either alone
+  run varchar not null, region region not null, sequence_key uuid not null,
+  left_parent uuid not null, right_parent uuid not null, join_at integer,      -- approximate: the join can sit anywhere the parents agree
+  edits_one integer, edits_two integer,                         -- edits to the nearest single consensus, and to the two together
+  reads_used integer, left_reads integer, right_reads integer,
+  method varchar not null, method_version varchar not null);
+create table consensus_chimera_results (  -- per sequence, comparing studies that hold it by consensus. Labels as in chimera_results
+  release varchar not null, region region not null, sequence_key uuid not null, result varchar not null,
+  studies integer, studies_without_parents integer, voucher_release varchar,
+  method varchar not null, method_version varchar not null);
+
 create table effort (           -- what each sample could have shown; needed before absence means anything
                                 -- one row per real sample (see run_list.py), study, region and control_role. The role comes from each run, because
                                 -- some BioSamples hold a whole study, its mock communities included
