@@ -177,6 +177,12 @@ pub fn widespread(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     Ok(Answer::Json(e.widespread(region(q)?, &filters(q, &["country", "state"]), number(q, "limit", 10, 25)?)?))
 }
 
+/// The genera whose DNA is in the most samples that fit the filters of `samples`.
+pub fn genera(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["study", "country", "state", "material", "habitat", "host", "limit"])?;
+    Ok(Answer::Json(e.most_found_genera(&filters(q, &["study", "country", "state", "material", "habitat", "host"]), number(q, "limit", 25, 100)?)?))
+}
+
 /// The words of one of the site's own pages about its methods.
 pub fn words_of(page: &str) -> String {
     let main = page.split_once("<main").and_then(|(_, rest)| rest.split_once('>')).map_or(page, |(_, rest)| rest.split("</main>").next().unwrap_or(rest));

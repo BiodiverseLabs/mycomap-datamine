@@ -102,7 +102,7 @@ up a whole server in a container and uses it.
   shows it. MycoMap.org counts the questions of both sites against one limit. Asking needs a sign-in. Nothing is kept here: a conversation stays in the browser
   tab until it is cleared or the person signs out. When they leave, MycoMap.org is told within 15 seconds, so that it stops writing. Without the key the page shows no box.
 - **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
-  `/api/v1/samples/totals`, `/api/v1/names/{name}` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
+  `/api/v1/samples/totals`, `/api/v1/names/{name}`, `/api/v1/genera` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
 - **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
   A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
   minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
