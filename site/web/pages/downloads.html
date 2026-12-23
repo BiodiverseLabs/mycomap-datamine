@@ -1,7 +1,7 @@
 title: Downloads and API
 section: downloads
-css: plain.css
-js:
+css: plain.css downloads.css
+js: downloads.js
 ---
 <main class="text"><h1>Downloads and API</h1>
 <p class="lead">DataMine's data is free to use under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Please also credit the studies that made the reads. The raw reads stay in the public archives.</p>
@@ -17,12 +17,48 @@ js:
 <tr><td><a href="/files/preview-README.md" download>Notes on the pilot files</a></td><td>What each column means, the limits of the data, and an example query.</td></tr></tbody></table>
 <p class="note">The pilot's samples were picked for variety and are not a random sample of the archive. Repeated does not mean real: about half of the variants one base away from a true member of a mock community also turned up in two or more studies.</p>
 
+<p class="note">Sizes and SHA-256 checksums of these files are in <a href="/api/v1/releases"><code>/api/v1/releases</code></a>. A script with a key gets the files from <code>/api/v1/files/</code>, with the same names.</p>
+
 <h2 id="api">API</h2>
-<p>The API answers the questions the pages ask, at <code>/api/v1</code>. Answers are JSON. Lists also come as a table with <code>format=tsv</code>. During the preview it works in a browser where you are signed in, and for servers that MycoMap has given a key. They send it as <code>Authorization: Bearer …</code>, up to 120 requests a minute. Keys for everyone's scripts come with the public launch.</p>
+<p>The API answers the questions the pages ask, at <code>https://datamine.mycomap.org/api/v1</code>. Answers are JSON. Lists, searches and credits also come as a table with <code>format=tsv</code>. There is a <a href="/api/v1/openapi.json">machine-readable description</a> (OpenAPI) for programs that write the requests for you.</p>
+<h3 id="keys">Keys</h3>
+<p>A script needs a key, which is free with a MycoMap account. It sends the key with each request, as <code>Authorization: Bearer dm_…</code>. All your keys together can send 120 requests a minute. A key only reads DataMine; it can't sign in as you or change anything on MycoMap. Keep it out of code that you share.</p>
+<div id="my-keys" class="own" hidden><form id="new-key"><label for="key-name">What is the key for?</label><div class="row"><input id="key-name" maxlength="60" required autocomplete="off" placeholder="My R script"><button class="btn" type="submit">Make a key</button></div></form>
+<p id="key-says" role="status"></p><ul id="key-list"></ul></div>
+<h3>Examples</h3>
+<p>Which studies have a sequence like yours in Michigan soil? This gives a table, with <code>my.fasta</code> holding up to 100 sequences.</p>
+<pre>jq -Rs '{sequences: ., state: "Michigan", material: "soil", format: "tsv"}' my.fasta |
+  curl -s https://datamine.mycomap.org/api/v1/search \
+    -H "Authorization: Bearer $DATAMINE_KEY" -H "Content-Type: application/json" -d @- &gt; matches.tsv</pre>
+<p>The same in Python:</p>
+<pre>import os, requests
+
+site = "https://datamine.mycomap.org/api/v1"
+key = {"Authorization": "Bearer " + os.environ["DATAMINE_KEY"]}
+ask = {"sequences": open("my.fasta").read(), "state": "Michigan", "material": "soil"}
+answer = requests.post(site + "/search", json=ask, headers=key)
+answer.raise_for_status()
+for one in answer.json()["results"]:
+    for piece in one.get("pieces", []):
+        print(one["name"], piece["region"], piece["total"], "matches; samples that could have shown one:", piece["checked"]["samples"])</pre>
+<p>And in R, every ITS2 sequence found in at least 5 samples from Michigan, as a background job:</p>
+<pre>library(httr2)
+
+datamine &lt;- request("https://datamine.mycomap.org/api/v1") |&gt; req_auth_bearer_token(Sys.getenv("DATAMINE_KEY"))
+job &lt;- datamine |&gt; req_url_path_append("jobs") |&gt;
+  req_body_json(list(kind = "sequences", region = "ITS2", state = "Michigan", min_samples = 5)) |&gt;
+  req_perform() |&gt; resp_body_json()
+while (job$state %in% c("waiting", "running")) {
+  Sys.sleep(20)
+  job &lt;- datamine |&gt; req_url_path_append("jobs", job$id) |&gt; req_perform() |&gt; resp_body_json()
+}
+datamine |&gt; req_url_path_append("jobs", job$id, "results") |&gt; req_perform(path = "michigan.tsv.gz")
+found &lt;- read.delim("michigan.tsv.gz")</pre>
+<h3 id="addresses">Addresses</h3>
 <table class="stack"><thead><tr><th>Address</th><th>What it answers</th></tr></thead><tbody>
 <tr><td><a href="/api/v1/sequences/a11a9e76e9fd"><code>GET /api/v1/sequences/{id}</code></a></td><td>One sequence: its first 100 samples, and its studies, checks, matching specimens and nearest relatives. An ID is <code>DM</code> and 12 characters, or the first 12 to 64 characters of the SHA-256 of its bases. <code>format=tsv</code> gives the table of all its samples and <code>format=fasta</code> its bases.</td></tr>
 <tr><td><a href="/api/v1/sequences/a11a9e76e9fd/samples"><code>GET /api/v1/sequences/{id}/samples</code></a></td><td>The samples one sequence was found in, as a list, those where it makes up the largest share of the reads first. <code>region</code> is needed only if the same bases stand for both regions.</td></tr>
-<tr><td><code>POST /api/v1/search</code></td><td>Close matches to up to 100 sequences. Send <code>{"sequences": "&gt;name\nACGT…", "difference": 0.03}</code>. The difference goes up to 0.05, by <a href="/methods/search">adjusted identity</a>. Each match has <code>differences</code> that count over <code>compared</code> places, and <code>all_differences</code>, every base that differs. In its <code>alignment</code>, <code>=</code> is the same base, <code>~</code> an unclear one that fits, <code>X</code> a changed one, <code>+</code> one only in yours and <code>-</code> one only in the match; <code>x</code>, <code>&gt;</code> and <code>&lt;</code> are the last three where they are not counted. It also has counts of its samples and studies, and of samples by place. <code>likely_error</code> is true when a sequence one base away has at least 200 times its reads over all samples, and null when that was not checked. <code>within</code> counts the samples of all listed matches up to each number of differences, each sample once.</td></tr>
+<tr><td><code>POST /api/v1/search</code></td><td>Close matches to up to 100 sequences. Send <code>{"sequences": "&gt;name\nACGT…", "difference": 0.03}</code>, with any of the <a href="#filters">filters</a>. <code>format</code> is <code>json</code>, <code>tsv</code> or <code>fasta</code>; a table has a row for a sequence without a match too. The difference goes up to 0.05, by <a href="/methods/search">adjusted identity</a>. Each match has <code>differences</code> that count over <code>compared</code> places, and <code>all_differences</code>, every base that differs. In its <code>alignment</code>, <code>=</code> is the same base, <code>~</code> an unclear one that fits, <code>X</code> a changed one, <code>+</code> one only in yours and <code>-</code> one only in the match; <code>x</code>, <code>&gt;</code> and <code>&lt;</code> are the last three where they are not counted. It also has counts of its samples and studies, and of samples by place. <code>likely_error</code> is true when a sequence one base away has at least 200 times its reads over all samples, and null when that was not checked. <code>within</code> counts the samples of all listed matches up to each number of differences, each sample once.</td></tr>
 <tr><td><code>POST /api/v1/sequences/together</code></td><td>The samples that hold any of some sequences, each sample counted once, with their studies, places and materials. Send <code>{"ITS1": ["…"], "ITS2": ["…"]}</code>, or one of the two, with up to 1,000 whole IDs of 64 characters each. <code>checked</code> counts the samples with reads of those regions.</td></tr>
 <tr><td><code>POST /api/v1/sequences/finds</code></td><td>The same samples one by one, for a map, as columns: each column lists its <code>values</code>, and <code>at</code> says which one each sample has. <code>reads</code> are a sample’s reads of all the sequences asked for. Add <code>"records": ["MM…"]</code> for the spots of up to 50,000 specimen records. Spots are on DataMine’s own flat map, rounded to about 10 km, and approximate where the true place is private.</td></tr>
 <tr><td><code>POST /api/v1/tree-sequences</code></td><td>The sequences to build a tree from with one of yours, chosen from specimens, types and public samples, each with a label, its bases and what is known about it. <a href="#tree">Its options</a> are below.</td></tr>
@@ -37,7 +73,25 @@ js:
 <tr><td><a href="/api/v1/studies/SRP459830"><code>GET /api/v1/studies/{accession}</code></a></td><td>One study, by its study or BioProject accession, with its papers, its control samples and the samples searched so far.</td></tr>
 <tr><td><a href="/api/v1/studies/SRP459830/sequences"><code>GET /api/v1/studies/{accession}/sequences</code></a></td><td>The repeated sequences found in one study, those with the most reads first, with the reads its own controls held in the first 10,000 of each. Empty means no such control was read. Filters: <code>region</code>, and <code>likely_errors=hide</code> to leave out likely one-base machine errors.</td></tr>
 <tr><td><a href="/api/v1/vouchers/MM104234/matches"><code>GET /api/v1/vouchers/{record}/matches</code></a></td><td>The ITS1 and ITS2 of a MycoMap or GenBank type record, and how many public samples and studies hold exactly these bases.</td></tr>
-<tr><td><a href="/api/v1/releases"><code>GET /api/v1/releases</code></a></td><td>Which data edition is live, and what it holds.</td></tr></tbody></table>
+<tr><td><a href="/api/v1/credits?sequence=a11a9e76e9fd"><code>GET /api/v1/credits</code></a></td><td>The studies and papers to credit for one <code>sequence</code>, or for all samples by <code>country</code>, <code>state</code>, <code>material</code>, <code>habitat</code>, <code>host</code> or <code>study</code>. <code>format</code> is <code>json</code>, <code>tsv</code> or <code>bibtex</code>.</td></tr>
+<tr><td><code>POST /api/v1/credits</code></td><td>The same for up to 1,000 sequences of each region, such as the matches of a search: <code>{"ITS1": ["…"], "ITS2": ["…"]}</code>, with whole IDs of 64 characters.</td></tr>
+<tr><td><code>POST /api/v1/jobs</code></td><td>Starts a <a href="#jobs">background job</a>. <code>GET</code> lists yours.</td></tr>
+<tr><td><code>GET /api/v1/jobs/{id}</code></td><td>How far a job is. <code>/results</code> and <code>/credits</code> after it give its files, and <code>DELETE</code> removes it.</td></tr>
+<tr><td><a href="/api/v1/releases"><code>GET /api/v1/releases</code></a></td><td>Which data edition is live, what it holds, and its files with their sizes and checksums.</td></tr></tbody></table>
+<p class="note">Addresses that are not listed here are for this site’s own pages and can change at any time.</p>
+<h3 id="filters">Filters for searches and jobs</h3><table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>region</code></td><td><code>ITS1</code>, <code>ITS2</code> or <code>both</code>, the usual.</td></tr>
+<tr><td><code>country</code>, <code>state</code>, <code>material</code>, <code>habitat</code>, <code>host</code>, <code>study</code></td><td>Only public samples like that are counted. Country and state also apply to specimens. The names in use are at <a href="/api/v1/samples/totals"><code>/api/v1/samples/totals</code></a>, and one that is not in use is refused.</td></tr>
+<tr><td><code>min_samples</code>, <code>min_studies</code></td><td>Only sequences found in at least this many samples or studies, among those that fit. A search keeps a sequence that a specimen also has.</td></tr>
+<tr><td><code>likely_errors</code></td><td><code>hide</code> leaves out sequences that are probably one-base machine errors. They are shown and marked otherwise.</td></tr></tbody></table>
+<p>No match does not mean that a fungus is absent. <code>checked</code>, or <code>samples_checked</code> in a table, says how many samples that fit have reads of that region, and so could have shown it.</p>
+<h3 id="jobs">Background jobs</h3>
+<p>A job makes a compressed file to download, with a list of the studies to credit. There are two kinds:</p>
+<ul><li><code>{"kind": "sequences", …}</code> lists every public sequence that fits the filters, up to 1,000,000, with its counts and bases.</li>
+<li><code>{"kind": "search", "sequences": "…", …}</code> searches up to 2,000 sequences, in a request of up to 1 MB.</li></ul>
+<p>The format is <code>tsv</code> or <code>fasta</code>. You can start 5 jobs a day. They run one at a time, and results are kept for 30 days. A list for one place reads everything the site holds, so it can take several minutes.</p>
+<p>The site holds sequences found in two or more samples, and those of specimens. Sequences seen in only one sample can’t be searched here yet.</p>
+<div id="my-jobs" class="own" hidden><b>Your jobs</b><ul id="job-list"></ul></div>
 <h3 id="tree">Sequences for a tree</h3><p>Send <code>{"sequence": "ACGT…"}</code> to <code>/api/v1/tree-sequences</code>, with any of these options:</p>
 <table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>include</code></td><td>A list of <code>specimens</code>, <code>types</code> and <code>samples</code> (sequences from public environmental samples). All three unless you say.</td></tr>
@@ -52,6 +106,10 @@ js:
 <tr><td><code>format</code></td><td><code>json</code> or <code>fasta</code>.</td></tr></tbody></table>
 <p>The first word of a label is the sequence's ID, or two IDs with a hyphen between them when it joins two regions. Yours is named <code>QUERY</code>. <code>left_out</code> says how many sequences were left out, and why.</p>
 <h3>Lists</h3><p>Lists take <code>limit</code> (100 unless you ask, up to 5,000) and <code>offset</code>. An option that doesn't exist is refused, so a typing mistake never returns the whole list by accident.</p>
-<h3>Limits</h3><p>A search takes sequences of 50 to 5,000 bases and lists up to 1,000 matches for each region. When too many searches run at once, the answer is <code>503</code> with a time to wait.</p>
+<h3>Limits</h3><p>A search takes sequences of 50 to 5,000 bases and lists up to 1,000 matches for each region. With too many requests in a minute the answer is <code>429</code>, and when too many searches run at once it is <code>503</code>. Both say in <code>Retry-After</code> how many seconds to wait.</p>
+
+<h2 id="credit">Credit and versions</h2>
+<p>Every answer names its data edition and its license in the headers <code>DataMine-Edition</code> and <code>Link</code>. When you publish, name DataMine and the edition, and credit the studies that made the reads: <a href="/api/v1/credits?sequence=a11a9e76e9fd&amp;format=bibtex"><code>/api/v1/credits</code></a> lists them for a reference manager. Papers are matched to studies by us, and <code>confirmed</code> says which matches were checked.</p>
+<p>The numbered yearly release will be a frozen copy with a DOI. Until then an edition changes as samples are added, so keep the files you worked with.</p>
 
 <h2 id="code">Code</h2><p>The code that builds the data and runs this site is open source under the BSD 3-Clause license, <a href="https://github.com/BiodiverseLabs/mycomap-datamine">on GitHub</a>. The catalog there is updated weekly.</p></main>
