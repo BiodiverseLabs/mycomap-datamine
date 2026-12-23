@@ -57,10 +57,39 @@ fn three_ways_to_count_edits_agree() {
         assert_eq!(distance(&q, &t, k), expected);
         assert_eq!(Pattern::new(&q).distance(&t, k), expected);
         let plain: Vec<u8> = t.iter().map(|m| m & m.wrapping_neg()).collect();
-        let packed: Vec<u8> = plain.chunks(4).map(|c| c.iter().enumerate().fold(0, |b, (i, m)| b | (m.trailing_zeros() as u8) << (6 - 2 * i))).collect();
-        assert_eq!(Pattern::new(&q).distance_packed(&packed, t.len(), k), Some(plain_distance(&q, &plain)).filter(|d| *d <= k));
+        assert_eq!(Pattern::new(&q).distance_packed(&packed(&plain), t.len(), k), Some(plain_distance(&q, &plain)).filter(|d| *d <= k));
         assert_eq!(align(&q, 0, &t, 0, 0, k).map(|a| a.edits).filter(|d| *d <= k), expected);
     }
+}
+
+fn packed(plain: &[u8]) -> Vec<u8> {
+    plain.chunks(4).map(|c| c.iter().enumerate().fold(0, |b, (i, m)| b | (m.trailing_zeros() as u8) << (6 - 2 * i))).collect()
+}
+
+#[test]
+fn a_quick_overlap_ends_where_the_alignment_does() {
+    let mut r = Random(8);
+    let mut found = 0;
+    for _ in 0..30000 {
+        let n = 1 + r.below(220);
+        let q = r.bases(n);
+        // A piece of the query or something that runs past it, with edits, or something else altogether.
+        let (from, to) = (r.below(n), r.below(n + 1));
+        let mut t = if r.below(3) == 0 { q.clone() } else { q[from.min(to)..from.max(to)].to_vec() };
+        let more = r.below(12);
+        if r.below(4) == 0 { t.extend(r.bases(more)); }
+        if r.below(4) == 0 { t = [r.bases(more), t].concat(); }
+        if r.below(20) == 0 || t.len() < 10 { t = r.bases(10 + more); }
+        let edits = r.below(7);
+        let t = r.edited(&t, edits, false);
+        let k = r.below(32);
+        let center = [0, from.min(to) as i64 * -1, t.len() as i64 - n as i64][r.below(3)] + r.below(9) as i64 - 4;
+        let (q_open, t_open) = (r.below(4) as u8, r.below(4) as u8);
+        let slow = align(&q, q_open, &t, t_open, center, k).map(|a| (a.edits, a.q_end, a.t_end));
+        assert_eq!(Pattern::new(&q).overlap(q_open, &packed(&t), t.len(), t_open, center, k), slow, "{n} {} {q_open} {t_open} {center} {k}", t.len());
+        found += usize::from(slow.is_some_and(|a| a.0 < 8));
+    }
+    assert!(found > 5000, "{found}");
 }
 
 #[test]

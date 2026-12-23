@@ -84,19 +84,27 @@ pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open:
     let (q_open, overruns) = (q_open % OVERRUNS, q_open / OVERRUNS);
     let mut work = Work::default();
     let words = windows(q);
-    let (mut hits, mut plain) = (Vec::new(), Vec::new());
+    let (mut hits, mut plain, mut cut_short) = (Vec::new(), Vec::new(), Vec::new());
     if q_open | overruns == 0 {
         complete(s, q, &words, limit, &mut hits, &mut plain, &mut work);
     }
-    partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut work);
+    partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut cut_short, &mut work);
     plain.sort_unstable();
-    let rest = plain.split_off(most.min(plain.len()));
+    let mut rest = plain.split_off(most.min(plain.len()));
     let mut t = Vec::new();
     for (edits, id) in plain {
         let class = s.class_of(id);
         s.read(class, id, &mut t);
         let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
         hits.push(Hit { id, open: 0, length: class.length, alignment });
+    }
+    cut_short.sort_unstable_by_key(|c| (c.edits, s.class_of(c.id).open != 0, c.id));
+    rest.extend(cut_short.drain(most.min(cut_short.len())..).map(|c| (c.edits, c.id)));
+    for c in cut_short {
+        let class = s.class_of(c.id);
+        s.read(class, c.id, &mut t);
+        let alignment = align(q, q_open, &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
+        hits.push(Hit { id: c.id, open: class.open, length: class.length, alignment });
     }
     let mut found = Matches { hits, rest, work };
     found.keep(most);
@@ -242,7 +250,31 @@ impl Filter {
     }
 }
 
-fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, work: &mut Work) {
+/// A match with an open end, or of a query with one, that is not lined up yet, and the band that holds its alignment.
+struct CutShort {
+    edits: usize,
+    id: usize,
+    center: i64,
+    k: usize,
+}
+
+/// Whether an overlap with these edits that ends here is `within` the limit and long enough. None if that depends on where it starts.
+fn reaches((edits, q_end, t_end): (usize, usize, usize), limit: f64) -> Option<bool> {
+    // Without edits it would start on the diagonal where it ends, and each edit moves the start by one at most.
+    let (diagonal, edits) = (t_end as i64 - q_end as i64, edits as i64);
+    let span = |d: i64| (q_end as i64 - (-d).max(0)).max(t_end as i64 - d.max(0));
+    let (low, high) = (diagonal - edits, diagonal + edits);
+    let enough = |span: i64| span >= MIN_OVERLAP as i64 && edits as f64 <= limit * span as f64 + 1e-9;
+    match (enough(span(low).min(span(high))), enough(span(0i64.clamp(low, high)))) {
+        (true, _) => Some(true),
+        (_, false) => Some(false),
+        _ => None,
+    }
+}
+
+/// Matches that only need lining up if they are among the closest go to `cut_short`.
+#[allow(clippy::too_many_arguments)]
+fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, cut_short: &mut Vec<CutShort>, work: &mut Work) {
     let first = if q_open | overruns == 0 { s.complete } else { 0 };
     if first == s.len || !s.has_index() {
         return;
@@ -268,6 +300,9 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
     }
     shared.sort_unstable();
     let (n, mut t) = (q.len() as i64, Vec::new());
+    let pattern = Pattern::new(q);
+    let plain_query = q.iter().all(|&m| dna::is_plain(m));
+    let mut bands = Vec::new();
     let groups: Vec<_> = shared.chunk_by(|a, b| a.0 == b.0).collect();
     for (at, group) in groups.iter().enumerate() {
         if at % AHEAD == 0 {
@@ -277,7 +312,7 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
         let class = s.class_of(id);
         let (m, open) = (class.length as i64, class.open | overruns);
         let k = edits_allowed(q.len().min(class.length), limit) as i64;
-        let mut best: Option<Alignment> = None;
+        bands.clear();
         for run in group.chunk_by(|a, b| b.1 - a.1 <= k) {
             let (low, high) = (run[0].1, run[run.len() - 1].1);
             let center = (low + high) / 2;
@@ -294,9 +329,32 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
             if (run.len() as i64) < whole - k - 1 {
                 continue;
             }
+            bands.push((center, (k + (high - low + 1) / 2) as usize));
+        }
+        work.compared += bands.len();
+        if plain_query && bands.iter().all(|b| b.1 <= 31) && !s.is_ambiguous(id) {
+            // Counting the edits is many times faster than lining up, and settles nearly every sequence.
+            let packed = s.packed(class, id);
+            let (mut near, mut unsure) = (Vec::new(), false);
+            for &(center, k) in &bands {
+                let Some(end) = pattern.overlap(q_open, packed, class.length, open, center, k) else { continue };
+                match reaches(end, limit) {
+                    Some(true) => near.push(CutShort { edits: end.0, id, center, k }),
+                    Some(false) => {}
+                    None => unsure = true,
+                }
+            }
+            if !unsure && near.len() < 2 {
+                cut_short.append(&mut near);
+                continue;
+            }
+        }
+        let mut best: Option<Alignment> = None;
+        if !bands.is_empty() {
             s.read(class, id, &mut t);
-            work.compared += 1;
-            let Some(a) = align(q, q_open, &t, open, center, (k + (high - low + 1) / 2) as usize) else { continue };
+        }
+        for &(center, k) in &bands {
+            let Some(a) = align(q, q_open, &t, open, center, k) else { continue };
             if a.span() >= MIN_OVERLAP && within(&a, limit) && best.as_ref().is_none_or(|b| (a.edits, b.span()) < (b.edits, a.span())) {
                 best = Some(a);
             }
