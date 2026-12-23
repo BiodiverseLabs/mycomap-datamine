@@ -195,7 +195,7 @@ def records(con, db, a):
           from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
         union all by name
         select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
-               collection_date as collected, type_status, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
+               collection_date as collected, type_status, type_category, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
           from '{a.vouchers}/type_sequences.parquet' where accession in (select record from links))""")
     for r in rows(con, "select * from records order by number"):
         db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(on_map(r))))

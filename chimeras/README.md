@@ -37,7 +37,7 @@ the raw study count and let each user choose.
 - Tag jumping can carry a chimera into a run without its parents. Studies are compared, not runs, for that reason.
 - The margin of 3 was chosen on 60 studies, then tested unchanged on 70 others: it wrongly suspected 1 of 1,423 exact specimen
   matches and 4 of 1,975 exact GenBank type matches.
-- Against two mock communities with published member sequences (Bakker 2018, ITS1; Palmer et al. 2018, ITS2) it suspected 1,752 of
+- [`benchmark/`](benchmark/README.md) repeats this one: against two mock communities with published member sequences (Bakker 2018, ITS1; Palmer et al. 2018, ITS2) it suspected 1,752 of
   2,025 two-parent chimeras (86.5%), called 8% too close, and suspected none of 1,151 exact members. It found 78 of 170 three-piece
   chimeras. Adding `copies_of_suspects` raises 86.5% to 92.9%, flags 33 more of 56,191 near copies of members, and flagged none of
   the specimen or type matches in the 70 studies. Soil is likely to be harder.
@@ -50,7 +50,7 @@ one. A consensus is inferred: keep it apart from exact sequences and never add i
 
 Tested on MycoMap Run 122, a mushroom run whose typical ITS read has 0.7% errors:
 
-- **Chimeras:** with parents built only from 30,464 of the run's raw reads, all 23 testable chimeras from a list made by hand were
+- **Chimeras:** with parents built only from 30,464 of the run's raw reads, all 23 testable chimeras from a separately made list were
   suspected, and so were 7 of 675 other specimen sequences (unchecked). Of random reads under 5% error, 0.45% were suspected.
 - **Exact rebuilds:** of specimen sequences with 10 or more reads, 79% in the specimens used for tuning and 71% in the others came
   back exactly. Without splitting it was 61% and 55%.

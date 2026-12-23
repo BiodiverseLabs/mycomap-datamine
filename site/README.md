@@ -40,7 +40,7 @@ up a whole server in a container and uses it.
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
   search". Their account must be linked to MycoMap.com; if it isn't, the tab says how to link it. A person can start 15 in 10 minutes.
   Someone who is not signed in can't run one, also once the site is open to everyone.
-- **No coordinates of vouchers.** An edition holds their state or country only.
+- **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
 
