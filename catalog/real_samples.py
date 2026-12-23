@@ -16,6 +16,11 @@ sample count is the number of different units.
    title. If they all carry one name, each run is a unit when the study has
    fewer than 10 BioSamples. 10 or fewer runs are one unit.
 
+4. Some submitters did the opposite and registered a sample again for each time
+   it was sequenced. BioSamples of one study whose library names differ only in
+   a sequencing run, lane or technical repeat (lj34_run1, lj34_run2) are one
+   unit, if that happens for 3 or more names in the study.
+
 Also marks `repeat_of`: runs of one BioSample with the same number of reads and
 bases as an earlier one, which are the same data deposited again.
 
@@ -43,6 +48,19 @@ LAB = re.compile(
     r"|(?<![a-z0-9])(fungi|fungal|fun|oom|bits|16s|18s|454|miseq|pacbio|m13f|[fp]its(and[fp]?)?|c?dna)(?![a-z0-9])"
     r"|(pcr|tech)[ _.-]?(rep(licate)?)[ _.-]?\d+|(?<![a-z])(lib|run)[ _.-]?\d+(?![a-z0-9])")
 REP = re.compile(r"(?<!bio)(?<!bio[ _.-])rep(licate)?[ _.-]?\d+")
+
+
+SEQUENCING = re.compile(
+    r"(?<![a-z0-9])((run|lane)[ _.-]?\d+(?![0-9])|(se|pe)\d{3}(?![0-9])([_-]\d(?![0-9]))?([_-]l0\d)?"
+    r"|(pcr|tech)[ _.-]?(rep(licate)?)[ _.-]?\d+)")
+
+
+def sequenced_again(name):
+    """The library name without its sequencing run, or None if it names no run."""
+    s = (name or "").lower()
+    if not SEQUENCING.search(s) or re.search(r"(run|lane)[ _.-]?\d+[ _.-]\d+$", s):
+        return None  # run1_180 and run2_180 may be sample 180 of two different plates
+    return re.sub(r"[^a-z0-9]+", " ", SEQUENCING.sub(" ", s)).strip() or None
 
 
 def norm(name, few=False):
@@ -85,7 +103,17 @@ def units(rows):
                 keys, how = [bs] * k, "record"
             for (run, _, _), key in zip(runs, keys):
                 out[run] = (key, how)
-    return out
+    again = {}
+    for run, study, bs, lib, _ in rows:
+        name = bs and sequenced_again(lib)
+        if name:
+            again.setdefault(study, {}).setdefault(name, {})[out[run][0]] = run
+    merged = {}
+    for study, names in again.items():
+        same = {n: u for n, u in names.items() if len(u) > 1}
+        if len(same) >= 3:
+            merged.update((u, f"{study}|{n}") for n, us in same.items() for u in us)
+    return {run: (merged[u], "registered again") if u in merged else (u, how) for run, (u, how) in out.items()}
 
 
 def repeats(rows):

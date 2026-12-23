@@ -55,3 +55,11 @@ def test_read_counts():
     assert read_counts([("SRR1", "S", "PAIRED", 1000)] * 6, {})["SRR1"] == 1000
     rows = [("SRR1", "S", "PAIRED", None), ("SRR2", "S", "PAIRED", 0), ("SRR3", "S", "PAIRED", 7)]
     assert read_counts(rows, {"SRR1": 10, "SRR3": 99}) == {"SRR1": 10, "SRR2": None, "SRR3": 7}
+
+
+def test_a_sample_registered_again_for_each_sequencing_run():
+    names = [(f"SE400_3_L0{r}_lj{i}" if r > 2 else f"lj{i}_run{r}") for i in range(20) for r in (1, 2, 3, 4)]
+    assert count([(f"R{n}", "S", f"B{n}", n, "") for n in names]) == 20
+    names = [f"myc_run{r}_{i}" for i in range(20) for r in (1, 2)]  # may be two plates, so left alone
+    assert count([(f"R{n}", "S", f"B{n}", n, "") for n in names]) == 40
+    assert count([(f"R{i}", "S", f"B{i}", f"PE150-{i}_ITS", "") for i in range(9)]) == 9
