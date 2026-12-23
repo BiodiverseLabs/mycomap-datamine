@@ -524,7 +524,7 @@
           $('find').value = '';
           states();
         };
-      const lab = { voucher: 'Matches vouchers', none: 'Widespread, no voucher', once: 'Seen once' };
+      const lab = { voucher: 'Matches specimens', none: 'Widespread, no specimen', once: 'Seen once' };
       $('ex').innerHTML = d.ex.map((e, i) => `<button type="button" class="pill" data-i="${i}">${lab[e.why]}</button>`).join('');
       for (const b of $('ex').children)
         b.onclick = () => {

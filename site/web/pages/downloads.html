@@ -20,7 +20,7 @@ js:
 <h2 id="api">API</h2>
 <p>The API answers the questions the pages ask, at <code>/api/v1</code>. Answers are JSON. Lists also come as a table with <code>format=tsv</code>. During the preview it works in a browser where you are signed in. Keys for scripts come with the public launch.</p>
 <table class="stack"><thead><tr><th>Address</th><th>What it answers</th></tr></thead><tbody>
-<tr><td><a href="/api/v1/sequences/a11a9e76e9fd"><code>GET /api/v1/sequences/{id}</code></a></td><td>One sequence: its samples, studies, checks, matching vouchers and nearest relatives. An ID is <code>DM</code> and 12 characters, or the first 12 to 64 characters of the SHA-256 of its bases. <code>format=tsv</code> gives its sample table and <code>format=fasta</code> its bases.</td></tr>
+<tr><td><a href="/api/v1/sequences/a11a9e76e9fd"><code>GET /api/v1/sequences/{id}</code></a></td><td>One sequence: its samples, studies, checks, matching specimens and nearest relatives. An ID is <code>DM</code> and 12 characters, or the first 12 to 64 characters of the SHA-256 of its bases. <code>format=tsv</code> gives its sample table and <code>format=fasta</code> its bases.</td></tr>
 <tr><td><code>POST /api/v1/search</code></td><td>Close matches to up to 100 sequences. Send <code>{"sequences": "&gt;name\nACGT…", "difference": 0.03}</code>. The difference goes up to 0.05.</td></tr>
 <tr><td><code>POST /api/v1/place</code></td><td>Where ITS1 and ITS2 lie in one sequence, sent as plain text.</td></tr>
 <tr><td><a href="/api/v1/samples?state=Indiana"><code>GET /api/v1/samples</code></a></td><td>The pilot's samples. Filters: <code>study</code>, <code>country</code>, <code>state</code>, <code>material</code>, <code>habitat</code>, <code>host</code>.</td></tr>

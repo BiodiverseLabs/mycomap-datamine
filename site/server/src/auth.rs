@@ -42,6 +42,8 @@ pub enum Access {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person {
+    /// The number of their account on mycomap.org.
+    pub id: String,
     pub name: Option<String>,
 }
 
@@ -113,7 +115,7 @@ impl Access {
 
     pub fn person(&self, cookies: &str, now: i64) -> Option<Person> {
         let session = self.bridge()?.unseal(cookie(cookies, SESSION_COOKIE)?, "session", now)?;
-        Some(Person { name: session["name"].as_str().map(str::to_owned) })
+        Some(Person { id: session["sub"].as_str()?.to_owned(), name: session["name"].as_str().map(str::to_owned) })
     }
 
     pub fn lets_in(&self, cookies: &str, now: i64) -> bool {
@@ -287,7 +289,7 @@ mod tests {
         let reply = a.callback(&cookie, &token(claims(&nonce), &signer()), 1010);
         assert_eq!((reply.status, reply.location.as_deref()), (302, Some("/places?x=1")));
         let session = kept(&reply, SESSION_COOKIE);
-        assert_eq!(a.person(&session, 1010), Some(Person { name: Some("Ada Field".into()) }));
+        assert_eq!(a.person(&session, 1010), Some(Person { id: "42".into(), name: Some("Ada Field".into()) }));
         assert!(a.lets_in(&session, 1010));
         assert!(!a.lets_in(&session, 1010 + SESSION_SECONDS), "a session ends");
         assert!(!a.lets_in("", 1010));

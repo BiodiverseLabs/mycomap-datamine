@@ -27,7 +27,7 @@ GF_MATERIAL = {"soil": "soil", "topsoil": "soil", "root": "root", "air": "air", 
 GF_HABITAT = {"forest": "forest", "cropland": "farmland", "grassland": "grassland", "desert": "desert", "shrubland": "shrubland", "tundra": "tundra or alpine", "woodland": "woodland or savanna",
               "wetland": "wetland", "mangrove": "wetland"}                # 'aquatic' and 'anthropogenic' cover several of our terms
 GF_CREDIT = "GlobalFungi Release 6"
-TERMS_VERSION = "2026-12-22.4"                                             # change whenever a rule or term changes
+TERMS_VERSION = "2026-12-23.1"                                             # change whenever a rule or term changes
 
 
 def load(con, catalog, raw):
@@ -133,6 +133,8 @@ def pick_habitat(texts, label, study):
         if found == "urban or garden" and col == "env_broad" and re.search(r"urban|city", text, re.I):
             later = [classify.habitat(texts[c])[0] for c in HABITAT_ORDER[2:] if texts.get(c)]
             found = next((x for x in later if x), found)
+        if found == "woodland or savanna" and col == "env_local" and not re.search("savann?a", text, re.I) and classify.habitat(texts.get("env_broad", ""))[0] == "forest":
+            found, col = "forest", "env_broad"                               # local "woodland" in a "forest biome" is a wood, not open savanna
         if found:
             return found, col, "sample record", note
         note = note or (f"{col}: {why}" if why else None)
@@ -209,6 +211,8 @@ def main():
                 texts.pop(name)
 
         role, role_from, role_text = roles.get(r.sample, (None, None, None))
+        if not role and (r.organism or "").lower() == "blank sample":
+            role, role_from, role_text = "negative", "organism", r.organism
         if not role:
             for col in ("isolation_source", "env_medium", "host_text", "sample_title", "description", "tissue_type"):
                 role = classify.role(texts.get(col))
@@ -244,13 +248,15 @@ def main():
                 host, basis, host_from = candidate, "study", "study title"
         if host and host["host_group"] == "fungus" and material in ANIMAL:      # the pathogen being studied, not the animal swabbed
             host = basis = host_from = None
-        if not material and host and host["host_kingdom"] in ("plant", "animal", "human") and r.organism in organism_host:
+        if not material and host and host["host_kingdom"] in ("plant", "animal", "human") and (r.organism in organism_host or r.organism == "whole organism metagenome"):
             material, material_from, material_basis = ("plant, part unstated" if host["host_kingdom"] == "plant" else "animal, part unstated"), "organism", "sample type label"
         if material in ANIMAL and host and (host["host_group"] == "human" or not habitat) and habitat_basis != "sample record" \
                 or material in ANIMAL and host and host["host_group"] == "human" and habitat not in ("indoor",):
             habitat, habitat_from, habitat_basis = "human or animal body", None, "from material and host"
         elif material in ANIMAL and not habitat and material not in ("nest or hive", "coral or sponge"):
             habitat, habitat_from, habitat_basis = "human or animal body", None, "from material and host"
+        if habitat == "desert" and r.region_group == "Antarctica":
+            habitat = "tundra or alpine"                                   # as for "polar desert"
         relation = None
         if host:
             living = material in PLANT_ORGANS or material in ANIMAL or material in ("plant, part unstated", "wood", "moss or lichen", "algae", "fungus")
@@ -347,14 +353,18 @@ def write_vocabulary(out):
 
 
 def summary(con, out):
-    where = "region_group = 'USA, Canada, Mexico' and runs_ready > 0"
     q = lambda s: con.execute(s).fetchall()
+    where, scope = "region_group = 'USA, Canada, Mexico' and runs_ready > 0", "samples with a ready run in USA, Canada or Mexico"
+    if not q(f"select count(*) from res where {where}")[0][0]:
+        where, scope = "runs_ready > 0", "samples with a ready run"            # the world catalog holds no samples from there
     n = q(f"select count(*) from res where {where}")[0][0]
-    s = {"scope": "samples with a ready run in USA, Canada or Mexico", "samples": n}
+    s = {"scope": scope, "samples": n}
     for col in ("material", "habitat", "host", "country", "state", "lat", "ecoregion", "setting", "collected_from"):
         s[f"with_{col}"] = q(f"select count({col}) from res where {where}")[0][0]
     for col in ("sample_role", "material", "material_basis", "habitat", "habitat_basis", "host_group", "biome", "setting", "location_quality", "collected_precision"):
         s[col] = {str(k): v for k, v in q(f"select {col}, count(*) from res where {where} group by 1 order by 2 desc")}
+    s["by_region"] = {r: dict(zip(("samples", "with_material", "with_habitat", "with_host", "with_lat"), v)) for r, *v in
+                      q(f"select region_group, count(*), count(material), count(habitat), count(host), count(lat) from res where {where} group by 1 order by 2 desc")}
     (out / "summary.json").write_text(json.dumps(s, indent=1))
     print(json.dumps(s, indent=1))
 

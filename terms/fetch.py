@@ -33,7 +33,8 @@ def samples(raw, con, runs):
     done = set()
     for f in have.glob("*.asked"):
         done.update(f.read_text().split(","))
-    ids = [r[0] for r in con.execute(f"select distinct biosample from '{runs}' where biosample is not null order by 1").fetchall() if r[0] not in done]
+    # A few runs carry an ERS number here; ENA refuses a whole request that holds one.
+    ids = [r[0] for r in con.execute(f"select distinct biosample from '{runs}' where biosample like 'SAM%' order by 1").fetchall() if r[0] not in done]
     stamp = time.strftime("%Y%m%d%H%M%S")
 
     def one(i):

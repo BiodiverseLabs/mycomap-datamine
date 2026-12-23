@@ -32,7 +32,7 @@ import sys
 import duckdb
 
 import catalog
-from geo import xy
+from geo import BOTTOM, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
 
@@ -172,18 +172,33 @@ def paper(p):
             "read": bool(p.get("read")), "library_id": p.get("library_id")}
 
 
+def on_map(record):
+    """A specimen's record with its spot on the map in place of its coordinates, which are the ones its source shows the public.
+
+    `approximate` marks a spot whose source keeps the true one private. Specimens from outside the map's three countries,
+    and those whose coordinates fall off the map, have no spot."""
+    lon, lat, approximate = record.pop("longitude", None), record.pop("latitude", None), record.pop("approximate", False)
+    if lon is not None and lat is not None and record.get("country") in ("US", "CA", "MX"):
+        x, y = xy(lon, lat)
+        if LEFT <= x <= RIGHT and TOP <= y <= BOTTOM:
+            record["map"] = [x, y]
+            if approximate:
+                record["approximate"] = True
+    return record
+
+
 def records(con, db, a):
     con.execute(f"""create table records as
         select row_number() over (order by id) - 1 as number, * from (
         select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, {RECORD_URL} as url, record_number, observed_on as collected,
-               genbank_accession as genbank, flags, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
+               genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
           from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
         union all by name
         select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
-               collection_date as collected, type_status, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
+               collection_date as collected, type_status, type_category, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
           from '{a.vouchers}/type_sequences.parquet' where accession in (select record from links))""")
     for r in rows(con, "select * from records order by number"):
-        db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(r)))
+        db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(on_map(r))))
     db.executemany("insert into link values (?, ?, ?)", ((REGIONS[g], n, r) for g, n, r in con.execute(
         "select distinct region, l.number, r.number from links l join records r on r.id = l.record").fetchall()))
     # Which voucher sequences have a named or a type record at all, so that a search for the nearest need not open every record.

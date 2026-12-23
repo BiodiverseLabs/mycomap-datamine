@@ -471,7 +471,7 @@ impl Edition {
     fn names_among(&self, region: usize, length: usize, mut near: Vec<Neighbour>, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
         near.sort_by(|a, b| (a.edits * b.compared).cmp(&(b.edits * a.compared)).then(a.id.cmp(&b.id)));
         let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
-        let (mut names, mut kind): (Vec<Name>, _) = (Vec::new(), Value::Null);
+        let (mut names, mut kind, mut kind_at): (Vec<Name>, _, _) = (Vec::new(), Value::Null, usize::MAX);
         for n in &near {
             // The last name found may still gain specimens at the same distance.
             let full = names.len() >= MOST_NAMES && names.last().is_some_and(|l| l.edits != n.edits);
@@ -487,8 +487,9 @@ impl Edition {
                     r["positions"] = n.at.iter().map(|p| (*p).min(length - 1)).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().into();
                     r
                 };
-                if kind.is_null() && marks(&r) & TYPE != 0 {
-                    kind = with(&r);
+                // MycoMap holds copies of some GenBank types. GenBank's own record says more about the specimen.
+                if marks(&r) & TYPE != 0 && (kind.is_null() || kind_at == n.id && kind["source"] != "genbank" && r["source"] == "genbank") {
+                    (kind, kind_at) = (with(&r), n.id);
                 }
                 let Some(name) = r["name"].as_str().filter(|name| marks(&r) & NAMED != 0 && !exact.contains(*name)) else { continue };
                 let specimen = r["observation"].as_str().or(r["id"].as_str()).unwrap_or("").to_owned();
@@ -513,6 +514,7 @@ impl Edition {
             let mut places: Vec<_> = places.into_iter().collect();
             places.sort_by_key(|p| std::cmp::Reverse(p.1));
             n.record["specimens"] = n.specimens.len().into();
+            n.record["place_count"] = places.len().into();
             n.record["places"] = places.into_iter().take(4).map(|p| p.0).collect::<Vec<_>>().into();
             n.record
         }).collect();
@@ -600,7 +602,7 @@ impl Edition {
         let found = self.with(|db| {
             db.prepare_cached("select number, facts from record where id = ?")?.query_row([id.trim().to_ascii_uppercase()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()
         })?;
-        let (number, facts) = found.ok_or_else(|| Refusal::Missing("no voucher record in this edition has that ID".into()))?;
+        let (number, facts) = found.ok_or_else(|| Refusal::Missing("no specimen record in this edition has that ID".into()))?;
         let mut out = plain(&serde_json::from_str(&facts).expect("facts are JSON"));
         let rows: Vec<(Vec<u8>, usize, u8, Option<usize>)> = self.with(|db| db.prepare_cached(
             "select s.id, s.region, s.open_ends, (select p.number from sequence p where p.id = s.id and p.region = s.region and p.collection = 1)

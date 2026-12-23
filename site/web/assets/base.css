@@ -34,4 +34,4 @@ a{color:var(--deep)}:focus-visible{outline:3px solid var(--green);outline-offset
 .zoom button:hover{background:var(--pale)}.zoom button:focus-visible{outline:3px solid var(--green);outline-offset:1px}.zoom button:disabled{opacity:.45;cursor:default}
 .zoom [data-to=in]{grid-area:1/2}.zoom [data-to=out]{grid-area:1/3}.zoom [data-to=up]{grid-area:2/2}.zoom [data-to=left]{grid-area:3/1}.zoom [data-to=all]{grid-area:3/2}.zoom [data-to=right]{grid-area:3/3}.zoom [data-to=down]{grid-area:4/2}
 .mapbox:not(.zoomed) .zoom :nth-child(n+3){display:none}
-.zoomed circle{transform-box:fill-box;transform-origin:center;transform:scale(var(--dot))}.zoomed .land{stroke-width:calc(1.4px*var(--line))}
+.zoomed circle,.zoomed .sp{transform-box:fill-box;transform-origin:center;transform:scale(var(--dot))}.zoomed .land{stroke-width:calc(1.4px*var(--line))}

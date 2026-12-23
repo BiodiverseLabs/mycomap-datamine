@@ -40,7 +40,7 @@ async function showExample(i, asked) {
     [E(group), c.samples > 1 ? `${held} of its ${c.samples} samples` : 'its only sample'],
     [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : 'have this sequence', one],
     first ? [many(specimens.length, 'voucher'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
-      : ['No voucher', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
+      : ['No specimen', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');
   $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Chimeras and known contaminants have not been checked yet. Hawaii is moved closer.`;
   if (asked) $('msg').innerHTML = `<b>Example loaded.</b> <a href="/sequences/${s.id}">Open its page</a>`;
@@ -63,8 +63,8 @@ function showGenus() {
   press($('ex'), b => b.dataset.g === genus && at === 'Indiana');
   $('scope').textContent = `Map: ${genus} in the pilot's public samples`;
   $('ct').innerHTML = `<i>${E(genus)}</i> in ${E(at)}`; $('res').className = 'res g';
-  $('res').innerHTML = `<div><b${list.length ? '' : ' class="soft"'}>${list.length ? many(list.length, 'species name') : 'No species names'}</b><span>${specimens ? `from ${many(specimens, 'voucher specimen')}` : 'on voucher specimens from here'}</span></div>
-<div><b${sequences.length ? '' : ' class="soft"'}>${sequences.length ? many(sequences.length, 'sequence') : 'No sequences'}</b><span>${sequences.length ? 'in public samples, identical to a voucher of this genus' : 'in the pilot’s samples from here so far'}</span></div>`;
+  $('res').innerHTML = `<div><b${list.length ? '' : ' class="soft"'}>${list.length ? many(list.length, 'species name') : 'No species names'}</b><span>${specimens ? `from ${many(specimens, 'specimen')}` : 'on specimens from here'}</span></div>
+<div><b${sequences.length ? '' : ' class="soft"'}>${sequences.length ? many(sequences.length, 'sequence') : 'No sequences'}</b><span>${sequences.length ? 'in public samples, identical to a specimen of this genus' : 'in the pilot’s samples from here so far'}</span></div>`;
   const shown = all ? list : list.slice(0, 10);
   $('sp').innerHTML = (shown.length ? `<ul class="names">${shown.map(x => `<li><span>${styled(x[0])}</span><span>${F(x[1])}</span></li>`).join('')}</ul>` : '')
     + (list.length > 10 ? `<button type="button" class="link" id="ma">${all ? 'Show fewer' : `Show all ${F(list.length)} names`}</button>` : '')
