@@ -207,6 +207,9 @@ pre { font: 13px/1.6 ui-monospace, Consolas, Menlo, monospace; white-space: pre-
 .idle .go { margin: 0; }
 a.lk { display: inline-flex; align-items: center; }
 .left { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-bottom: 10px; font-size: 14px; }
+.lost { padding-bottom: 18px; font-size: 14px; }
+.lost table { margin-top: 0; }
+.lost .tag { white-space: nowrap; }
 .classic { overflow-x: auto; }
 .classic table { margin-top: 0; font-size: 14px; }
 .classic .n { text-align: end; }

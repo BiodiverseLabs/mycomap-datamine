@@ -170,6 +170,12 @@ def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
         assert "'=1+1" in [r["collection_date"] for r in csv.DictReader(f)]
 
 
+@pytest.mark.parametrize("standing, on_record, validated", [("verified", "yes", True), ("verified", "no", True), ("not_assessed", "yes", True),
+                                                             ("not_assessed", "no", False), ("rejected", "no", False), ("rejected", "yes", False)])
+def test_a_sequences_own_standing_decides_if_it_is_validated_and_then_its_record(standing, on_record, validated):
+    assert duckdb.connect().execute(f"select {build.IS_VALIDATED} from (select ? as validation, ? as on_validated_record)", [standing, on_record]).fetchone() == (validated,)
+
+
 def test_the_map_puts_places_where_they_are():
     (indiana, oregon, florida) = (xy(-86, 40), xy(-121, 44), xy(-81, 27))
     assert oregon[0] < indiana[0] < florida[0] and florida[1] > indiana[1]

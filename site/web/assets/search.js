@@ -261,7 +261,7 @@ function readSaved({ id, made, edition, current_edition: now, sequences, setting
   };
 }
 
-function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); }
+function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); showLost = false; }
 
 // ---------------------------------------------------------------- pieces shared by every tab
 
@@ -274,9 +274,9 @@ const whyNot = (flags, validated) => /(^|,)\s*(contaminant|non[-_ ]?target)\s*(,
 const total = out => Object.values(out).reduce((a, b) => a + b, 0);
 const VIEWS = () => `<div class="sw" role="group" aria-label="View">${[['modern', 'Modern'], ['classic', 'Classic']].map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
 /** What the modern view left out, so that nobody takes a short list for everything. */
-const leftOut = (one, more, out) => {
+const leftOut = (one, more, out, also = '') => {
   const n = total(out);
-  return n ? `<div class="wrap left"><span>${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.</span> <button type="button" class="lk" data-view="classic">Show everything in classic view</button></div>` : '';
+  return n || also ? `<div class="wrap left"><span>${n ? `${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.` : ''}${also}</span> <button type="button" class="lk" data-view="classic">Show everything in classic view</button></div>` : '';
 };
 
 const styled = n => { const m = /^(\S+)( sp\. .*| sp\.)$/.exec(n); return m ? `<i>${E(m[1])}</i>${E(m[2])}` : n ? `<i>${E(n)}</i>` : 'No name'; };
@@ -288,6 +288,7 @@ const tally = values => addUp(values.map(v => [v, 1]));
 const trusted = records => records.filter(r => !r.flags);
 /** How many specimens carry each value of a field. */
 const bySpecimen = (records, field) => tally([...new Set(trusted(records).map(r => `${r.observation || r.record}\t${r[field]}`))].map(x => x.slice(x.indexOf('\t') + 1)));
+const specimenOf = r => r.observation || r.record;
 const specimens = records => new Set(trusted(records).map(r => r.observation || r.record)).size;
 const some = (list, most, one) => `${list.slice(0, most).join(', ')}${list.length > most ? ` and ${many(list.length - most, `other ${one}`)}` : ''}`;
 
@@ -384,6 +385,31 @@ const source = x => {
 };
 const recordLink = x => /^MM\d+$/.test(x.record) ? `https://mycomap.org/sequences/${x.record.slice(2)}` : `https://www.ncbi.nlm.nih.gov/nuccore/${encodeURIComponent(x.record)}`;
 const FEW = 50;
+
+/**
+ * Specimens whose records the modern view left out. `unseen` is record → [record, why], and `hits` what is still shown. A specimen can have
+ * several reads: it is left out only if none of them is shown, and `again` counts the left out reads of the others.
+ */
+function specimensLeftOut(unseen, hits) {
+  const shows = new Set(hits.flatMap(h => h.records).map(specimenOf)), out = Object.fromEntries(Object.keys(REASONS).map(k => [k, 0])), lost = new Map();
+  for (const [x, why] of unseen.values()) {
+    const key = specimenOf(x);
+    if (!lost.has(key)) lost.set(key, { reads: [], listed: shows.has(key) });
+    lost.get(key).reads.push([x, why]);
+  }
+  for (const s of lost.values()) if (!s.listed) out[Object.keys(REASONS).find(k => s.reads.some(r => r[1] === k))]++;
+  const list = [...lost.values()].sort((a, b) => a.listed - b.listed || b.reads.length - a.reads.length);
+  return { unseen, out, lost: list, again: list.filter(s => s.listed).reduce((n, s) => n + s.reads.length, 0) };
+}
+let showLost = false;
+/** The line that says what was left out of a region's matches, and the list of it. */
+function leftOutPart(p) {
+  if (!p.lost?.length) return '';
+  const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of specimens that are listed.` : '';
+  const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
+  return `${leftOut('MycoMap specimen', 'MycoMap specimens', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Specimen</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
+    `<tr><td>${source(reads[0][0]) || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
+}
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
 function samplesTable(h, p, key) {
@@ -531,13 +557,13 @@ function mergeTools(inside) {
 function seen(p) {
   if (view === 'classic') return p;
   if (p.modern) return p.modern;
-  const out = { unvalidated: new Set(), nontarget: new Set(), wrong: new Set() };
+  const unseen = new Map();
   const hits = p.hits.map(h => ({ ...h, records: h.records.filter(x => {
     const why = /^MM\d+$/.test(x.record) ? whyNot(x.flags, x.marks & VALIDATED) : '';
-    if (why) out[why].add(x.record);
+    if (why) unseen.set(x.record, [x, why]);
     return !why;
   }) })).filter(h => h.samples || h.records.length);
-  return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, unseen: out, out: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.size])) };
+  return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, ...specimensLeftOut(unseen, hits) };
 }
 
 const errorTag = h => h.likelyError ? '<span class="tag">Likely error</span>' : '';
@@ -569,8 +595,8 @@ function join(pieces) {
   const sum = (list, of) => list.reduce((n, x) => n + of(x), 0);
   const hits = [...lines.values()].map(x => ({ ...x, edits: sum(x.parts, y => y.h.edits), span: sum(x.parts, y => y.h.span), same: x.parts.length === pieces.length && x.parts.every(y => y.h.same), likelyError: x.parts.some(y => y.h.likelyError) }))
     .sort((a, b) => a.edits - b.edits || b.same - a.same || b.span - a.span || b.records.length - a.records.length);
-  const left = pieces[0].unseen && Object.keys(REASONS).map(k => [k, new Set(pieces.flatMap(p => [...p.unseen[k]])).size]);
-  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), out: left && Object.fromEntries(left), hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
+  const left = pieces[0].unseen && specimensLeftOut(new Map(pieces.flatMap(p => [...p.unseen])), hits);
+  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
 }
 
 function piecesOf(r) {
@@ -705,7 +731,7 @@ function datamine(one, r) {
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => rowOf(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
-  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: total(p.out || {}) }) : '';
+  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
 <div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
@@ -713,7 +739,7 @@ ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
 ${!p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
-${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
+${classic ? '' : leftOutPart(p)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
 ${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
 <div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'base')} apart` : `None listed below ${merge.at}%`}</span></div>
@@ -723,7 +749,7 @@ ${section(`Identical to your ${r.placed ? named(p) : 'sequence'}`, '', exact)}
 ${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} with unclear bases, of one region only, or longer or shorter than yours` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${foot}`
-    : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
+    : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
 }
 
@@ -941,7 +967,7 @@ ${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key])
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
 function inShort(p) {
   const found = foundWithin(p, Infinity), named = p.hits.find(h => bySpecimen(h.records.filter(x => x.name), 'name').length);
-  return { region: p.region, total: p.total, hidden: !p.total && !!p.out && total(p.out) > 0, closest: p.hits[0], samples: found.samples, studies: found.studies, named, name: named && bySpecimen(named.records.filter(x => x.name), 'name')[0][0] };
+  return { region: p.region, total: p.total, hidden: !p.total && !!p.lost?.length, closest: p.hits[0], samples: found.samples, studies: found.studies, named, name: named && bySpecimen(named.records.filter(x => x.name), 'name')[0][0] };
 }
 const likeness = h => pct(100 * (1 - h.edits / h.span));
 /** A pasted sequence's regions in short, as the chosen view shows them. */
@@ -1020,6 +1046,7 @@ $('out').addEventListener('click', e => {
     try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
     redraw(`[data-view="${view}"]`);
   }
+  if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
   if ('share' in b.dataset) makeLink(b);
   if ('copyLink' in b.dataset) { $('link').select(); copy(b, addressOf(link.id), 'Copied'); }
   if (b.dataset.sort) { sortBy(b.dataset.whichTable, b.dataset.sort); redraw(`[data-sort="${b.dataset.sort}"]`); }

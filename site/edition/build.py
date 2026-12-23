@@ -58,6 +58,9 @@ PART = 1 << 26  # the most sequences one segment can hold (MAX_SEQUENCES in sear
 SEGMENT = 1 << 24  # the most this script puts in one
 # NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).
 VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
+# A sequence is validated as mycomap.org's own search results have it: its own standing decides, and only without one its record's does.
+# A validated record names two sequences at most, so many verified ones are not on it.
+IS_VALIDATED = "(validation = 'verified' or on_validated_record = 'yes' and validation <> 'rejected')"
 BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
 MAPPED = "('submitter''s coordinates', 'recovered coordinates')"
 
@@ -243,7 +246,7 @@ def records(con, db, a):
     con.execute(f"""create table records as
         select row_number() over (order by id) - 1 as number, * from (
         select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, {RECORD_URL} as url, record_number, observed_on as collected,
-               genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
+               genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * {IS_VALIDATED}::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
           from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
         union all by name
         select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
