@@ -30,6 +30,7 @@ A substitution between two runs, such as AAAGG against AAGGG, costs nothing eith
 
 Because such a match can be far away by plain count, `search_adjusted` looks at least 10% away. No distance is certain. For three sequences, looking to 20%
 instead found 3 more matches within 3% adjusted, of about 9,600. For 160 others, looking to 10% instead of 7% added about 1 in 150.
+For 260 sequences of specimens (130 ITS1, 130 ITS2; edition 2026-12-23g), looking to 20% found 70 more of 13,237, about 1 in 190.
 
 ## How it works
 
