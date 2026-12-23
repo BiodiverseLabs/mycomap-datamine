@@ -91,7 +91,7 @@ let listed = [], shown = 100, sortBy = 'reads', direction = -1;
 let groups = null; // how many samples of each study share the same values; see groups() in site/edition/catalog.py
 /** Each filter: the control, the field it looks at, and its name in the address. */
 const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host'], ['rg', s => s.region ? s.region.split(', ') : [], 'region']];
-const CONTROLS = ['q', 's', 'sq', ...FILTERS.map(f => f[0])], REGION = 5; // the place of the region in groups.values: a run can hold two
+const CONTROLS = ['q', 's', 'sq', 'ct', ...FILTERS.map(f => f[0])], REGION = 5; // the place of the region in groups.values: a run can hold two
 const row = s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a>${s.searched ? ` <span class="in-search">${s.searched === s.samples ? '' : `${F(s.searched)} of ${F(s.samples)} `}searchable</span>` : ''}${s.center ? `<br><small class="by">${E(s.center)}</small>` : ''}<br><small><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}" title="Opens the NCBI record">${E(s.id)} <span aria-hidden="true">↗</span></a>${s.bioproject ? ` · ${E(s.bioproject)}` : ''}</small>${
   s.sampled.length || s.habitats.length ? `<br><small>${E([s.sampled, s.habitats].map(x => x.slice(0, 3).join(', ') + (x.length > 3 ? ` and ${x.length - 3} more` : '')).filter(Boolean).join(' · '))}</small>` : ''}</td><td>${
   s.places.length > 3 ? `${E(s.places.slice(0, 3).join(', '))}<details class="more"><summary>and ${s.places.length - 3} more</summary>${E(s.places.slice(3).join(', '))}</details>` : E(s.places.join(', '))}</td>
@@ -114,6 +114,7 @@ function chosen() {
     ...(words.length ? [{ name: `“${$('q').value.trim()}”`, fits: s => words.every(w => s.words.includes(w)), drop: drop('q') }] : []),
     ...(status ? [{ name: STATUS[status][0].toLowerCase(), usual: status === 'ready', fits: s => s.status === status, drop: drop('s') }] : []),
     ...($('sq').value ? [{ name: 'searchable in DataMine', fits: s => s.searched > 0, drop: drop('sq') }] : []),
+    ...($('ct').value ? [{ name: $('ct').selectedOptions[0].textContent.toLowerCase(), fits: s => s[$('ct').value] > 0, drop: drop('ct') }] : []),
     ...FILTERS.flatMap(([id, of, name]) => $(id).value ? [{ name: $(id).value, of: name, fits: s => of(s).includes($(id).value), drop: drop(id) }] : []),
   ];
 }
@@ -160,7 +161,7 @@ function filter() {
     if (th.firstChild.dataset.k === sortBy) th.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending'); else th.removeAttribute('aria-sort');
   }
   const order = `${direction < 0 ? '-' : ''}${sortBy}`;
-  const address = new URLSearchParams([['q', $('q').value], ['status', status === 'ready' ? '' : status || 'any'], ['searchable', $('sq').value], ['sort', order === '-reads' ? '' : order], ...FILTERS.map(([id, , name]) => [name, $(id).value])].filter(x => x[1]));
+  const address = new URLSearchParams([['q', $('q').value], ['status', status === 'ready' ? '' : status || 'any'], ['searchable', $('sq').value], ['controls', $('ct').value], ['sort', order === '-reads' ? '' : order], ...FILTERS.map(([id, , name]) => [name, $(id).value])].filter(x => x[1]));
   history.replaceState(null, '', address.size ? `#${address}` : location.pathname);
 }
 // The catalog's page works without the other two: no mark, or no count of matching samples.
@@ -178,6 +179,8 @@ Promise.all([json('/data/studies.json'), json('/api/v1/studies?searched=yes&limi
   if (from.get('q')) $('q').value = from.get('q');
   if (from.get('status')) $('s').value = from.get('status') === 'any' ? '' : from.get('status');
   if (from.get('searchable') === 'yes') $('sq').value = 'yes';
+  $('ct').hidden = studies[0]?.negative_controls === undefined; // an edition made before they were counted
+  if (!$('ct').hidden && [...$('ct').options].some(o => o.value === from.get('controls'))) $('ct').value = from.get('controls');
   const order = /^(-?)(title|places|region|platforms|samples|reads|released)$/.exec(from.get('sort') || '');
   if (order) [direction, sortBy] = [order[1] ? -1 : 1, order[2]];
   filter();
@@ -198,7 +201,7 @@ $('t').tHead.addEventListener('click', e => {
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 $('d1').onclick = () => {
-  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, 'Samples that match the filters': s => s.matching ?? s.samples, 'Samples searchable in DataMine': s => s.searched, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
+  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, 'Samples that match the filters': s => s.matching ?? s.samples, 'Samples searchable in DataMine': s => s.searched, 'Negative controls': s => s.negative_controls, 'Mock communities': s => s.mock_communities, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
   const text = [Object.keys(columns), ...listed.map(s => Object.values(columns).map(of => of(s)))].map(r => r.map(cell).join()).join('\n');
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'datamine-studies-selected.csv' });
   a.click();

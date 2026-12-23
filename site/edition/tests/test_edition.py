@@ -73,6 +73,7 @@ def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_
     assert {s["id"]: s["status"] for s in (first, second)} == {"SRP1": "ready", "SRP2": "check"}
     ready = first if first["id"] == "SRP1" else second
     assert (ready["samples"], ready["places"], ready["habitats"]) == (1, ["Indiana"], ["Forest"])
+    assert (ready["negative_controls"], ready["mock_communities"]) == (0, 0)
     facts = json.loads((tmp_path / "out/facts.json").read_text())
     assert facts["date"] == "2022-01-01" and facts["reads"] == 7 and facts["states"] == [["USA", "Indiana", 1]]
 
@@ -118,6 +119,14 @@ def test_samples_that_share_their_values_are_counted_together_for_the_filters(tm
         (2, ["Indiana", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS2"]),
         (1, ["Ohio", "USA"], ["Illumina"], ["Soil"], ["Forest"], [], ["ITS1", "ITS2"])], "a sample read in two runs counts once, with both regions"
     assert [sum(g[0] for g in of) for of in groups["studies"]] == [s["samples"] for s in studies]
+
+
+def test_control_samples_are_counted_by_themselves(tmp_path):
+    con, folder = duckdb.connect(), tables(tmp_path / "t")
+    con.execute(f"copy ({TERMS} union all select 'SAMN3', null, null, null, null, null, 'negative') to '{folder}/sample_terms.parquet' (format parquet)")
+    catalog.main(folder, tmp_path / "out")
+    listed = {s["id"]: s for s in json.loads((tmp_path / "out/studies.json").read_text())}
+    assert [(listed[i]["samples"], listed[i]["negative_controls"], listed[i]["mock_communities"]) for i in ("SRP1", "SRP2")] == [(1, 0, 0), (1, 1, 0)]
 
 
 def test_a_release_that_cannot_tell_samples_apart_is_not_used(live, tmp_path):
