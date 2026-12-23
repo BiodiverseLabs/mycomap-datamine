@@ -1,12 +1,16 @@
 //! The whole site over a small made-up edition: who gets in, and what each address answers.
 
 use axum::{body::Body, http::Request, Router};
-use datamine_server::{auth::Access, edition::{identify, Edition}, library::Library, site};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, library::Library, mycoblast::MycoBlast, site};
+use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tower::ServiceExt;
 
 const WEB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../web");
@@ -110,9 +114,13 @@ fn edition(name: &str) -> PathBuf {
     folder
 }
 
+fn no_mycoblast() -> MycoBlast {
+    MycoBlast::from_env(|_| None)
+}
+
 fn site(name: &str, access: &str) -> Router {
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
-    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), access, Path::new(WEB)).unwrap()
+    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), access, Path::new(WEB)).unwrap()
 }
 
 async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
@@ -192,7 +200,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         }
     }
     std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
-    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
     let before = start("assets-before");
@@ -254,7 +262,7 @@ async fn papers_that_library_holds_link_there_and_a_missing_or_damaged_file_brea
     let folder = edition("library");
     let file = folder.join("works.json");
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
-    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), access, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), no_mycoblast(), access, Path::new(WEB)).unwrap();
     let address = format!("/api/v1/sequences/{}", short(&sequences().shared));
     let numbers = || async {
         let (status, page) = json_of(&app, &address).await;
@@ -336,4 +344,181 @@ fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
     assert!(with(&|m| m["format"] = 2.into()).unwrap_err().contains("format 1"));
     std::fs::write(folder.join("pages/studies.json"), "[]").unwrap();
     assert!(with(&|_| ()).unwrap_err().contains("checksum"));
+}
+
+/// A site that asks for a sign-in, and the cookies of three people who have signed in to it.
+fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let pem = signer.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
+    let (access, alerts) = Access::from_env(|k| Some(match k {
+        "DATAMINE_PUBLIC_ORIGIN" => "https://datamine.mycomap.org".into(),
+        "DATAMINE_SESSION_SECRET" => "s".repeat(40),
+        "DATAMINE_BRIDGE_PUBLIC_KEY" => pem.clone(),
+        _ => return None,
+    }));
+    assert!(alerts.is_empty(), "{alerts:?}");
+    let cookies = ["1", "2", "3"].map(|person| {
+        let now = now();
+        let start = access.start("/search", now);
+        let nonce = start.location.as_ref().unwrap().split(['=', '&']).nth(1).unwrap();
+        let body = URL_SAFE_NO_PAD.encode(json!({"v": 1, "sub": person, "aud": "https://datamine.mycomap.org", "nonce": nonce, "iat": now, "exp": now + 60}).to_string());
+        let token = format!("{body}.{}", URL_SAFE_NO_PAD.encode(signer.sign(body.as_bytes()).to_bytes()));
+        let done = access.callback(start.cookies[0].split(';').next().unwrap(), &token, now);
+        done.cookies.last().unwrap().split(';').next().unwrap().to_owned()
+    });
+    (site::router(Edition::open(&edition(name)).unwrap(), Library::default(), mycoblast, access, Path::new(WEB)).unwrap(), cookies)
+}
+
+/// What the pretend mycomap.org was asked: "<path> for:<the person, if the key came with it> <body>".
+type Heard = Arc<Mutex<Vec<String>>>;
+
+/// A small mycomap.org, where Cyd's account (3) is not linked: every job has one MycoMap match and one Types match. Types answers "wait" once, GenBank is down.
+async fn pretend_mycomap() -> (String, Heard) {
+    let heard = Heard::default();
+    let log = heard.clone();
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = request.uri().to_string();
+            let (key, person) = {
+                let header = |name: &str| request.headers().get(name).map(|v| v.to_str().unwrap().to_owned());
+                (header("x-datamine-key"), header("x-datamine-user"))
+            };
+            let body = String::from_utf8(request.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let asked_before = {
+                let mut log = log.lock().unwrap();
+                log.push(format!("{path} for:{} {body}", if key.is_some() { person.as_deref().unwrap_or("?") } else { "nobody" }));
+                log.iter().filter(|l| l.starts_with(&format!("{path} "))).count() - 1
+            };
+            let bases = "ACGT".repeat(20);
+            let report = |id: &str, def: &str| (200, format!("<BlastOutput><Hit><Hit_id>{id}</Hit_id><Hit_def>{def}</Hit_def><Hit_accession>{id}</Hit_accession><Hsp><Hsp_query-from>1</Hsp_query-from><Hsp_query-to>80</Hsp_query-to><Hsp_hit-from>1</Hsp_hit-from><Hsp_hit-to>80</Hsp_hit-to><Hsp_identity>79</Hsp_identity><Hsp_qseq>{bases}</Hsp_qseq><Hsp_hseq>{bases}</Hsp_hseq></Hsp></Hit></BlastOutput>"));
+            let (status, answer) = match path.as_str() {
+                "/api/mycoblast/submit" if key.as_deref() != Some("good") => (401, json!({"error": "Invalid DataMine key", "code": "unauthorized"}).to_string()),
+                "/api/mycoblast/submit" if person.as_deref() == Some("3") => (400, json!({"error": "Your account is not linked", "code": "not_linked"}).to_string()),
+                "/api/mycoblast/submit" => (200, json!({"job_id": if body.contains("\"localOnly\":true") { 5 } else { 6 }}).to_string()),
+                "/api/mycoblast/5" => (200, json!({"local": {"status": "complete", "has_results": asked_before > 0}, "ncbi": {"status": null, "has_results": false}}).to_string()),
+                "/api/mycoblast/6" => (200, json!({"local": {"has_results": true}, "ncbi": {"status": "pending", "has_results": false}, "ncbi_service": {"state": "unavailable"}}).to_string()),
+                "/api/mycoblast/5/local" => report("11", "A1-iNat5"),
+                "/api/mycoblast/5/types" if key.is_none() => (404, "{}".into()),
+                "/api/mycoblast/5/types" if asked_before == 0 => (202, json!({"status": "queued"}).to_string()),
+                "/api/mycoblast/5/types" => report("N_AB123456", "A type |sp=Russula typica |type=holotype"),
+                "/api/mycoblast/adjusted-identity/batch" => (200, json!({"results": {"0": {"identity": 98.75, "score_aligned": "|".repeat(79) + " "}}}).to_string()),
+                "/api/mycomap/sequences/batch?ids=11" => (200, json!({"sequences": [{"id": "11", "scientificName": "Russula mariae", "inatObservationId": 5, "validationStatus": "verified", "flags": []}]}).to_string()),
+                "/api/mycoblast/hit-observations" => (200, json!({"observations": {"inat:5": {"state": "Indiana", "country": "US", "observedOn": "2024-08-01", "by": "Ada Field"}}}).to_string()),
+                _ => (500, "{}".into()),
+            };
+            (axum::http::StatusCode::from_u16(status).unwrap(), answer)
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, heard)
+}
+
+async fn blast(app: &Router, cookie: &str, bases: &str, database: &str) -> (u16, Value) {
+    let request = Request::builder().method("POST").uri("/api/v1/mycoblast").header("cookie", cookie).body(Body::from(json!({"bases": bases, "database": database}).to_string())).unwrap();
+    let r = app.clone().oneshot(request).await.unwrap();
+    let status = r.status().as_u16();
+    (status, serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap())
+}
+
+/// Asks until the search has ended, as the page does.
+async fn finished(app: &Router, cookie: &str, bases: &str, database: &str) -> Value {
+    for _ in 0..500 {
+        let (status, answer) = blast(app, cookie, bases, database).await;
+        assert_eq!(status, 200, "{answer}");
+        if answer["status"] != "running" {
+            return answer;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the search never ended");
+}
+
+fn mycoblast(address: &str, key: &str) -> MycoBlast {
+    MycoBlast::new(address, Some(key.into()), Duration::from_millis(5))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mycoblast_search_runs_only_when_asked_for_and_once() {
+    let (address, heard) = pretend_mycomap().await;
+    let (app, [ada, ben, _]) = signed_in("blast", mycoblast(&address, "good"));
+    let bases = bases(9, 200);
+    let request = Request::builder().method("POST").uri("/api/v1/search").header("cookie", &ada).body(Body::from(json!({"sequences": [bases]}).to_string())).unwrap();
+    assert_eq!(app.clone().oneshot(request).await.unwrap().status(), 200);
+    assert!(heard.lock().unwrap().is_empty(), "a DataMine search sends nothing to MycoBLAST");
+
+    let found = finished(&app, &ada, &bases, "mycomap").await;
+    let m = &found["result"]["matches"][0];
+    assert_eq!((&m["name"], &m["place"], &m["by"], &m["validation"], &m["adjusted"], &m["identity"]),
+        (&json!("Russula mariae"), &json!("Indiana, US"), &json!("Ada Field"), &json!("validated"), &json!(98.75), &json!(98.75)), "{found}");
+    assert_eq!(found["result"]["complete"], true);
+
+    let types = finished(&app, &ada, &bases, "types").await;
+    assert_eq!((&types["result"]["matches"][0]["name"], &types["result"]["matches"][0]["label"]), (&json!("Russula typica"), &json!("AB123456")));
+    assert_eq!(types["result"]["complete"], false, "places could not be read, and the matches still show");
+
+    let before = heard.lock().unwrap().len();
+    assert_eq!(finished(&app, &ada, &bases, "mycomap").await, found, "the same search again is answered from memory");
+    assert_eq!(heard.lock().unwrap().len(), before);
+    finished(&app, &ben, &bases, "mycomap").await;
+
+    let heard = heard.lock().unwrap();
+    let submits: Vec<_> = heard.iter().filter(|h| h.contains("/submit")).collect();
+    assert_eq!(submits.len(), 2, "a person's sequence is sent once for both databases");
+    assert!(submits[0].contains(" for:1 ") && submits[1].contains(" for:2 "), "each search runs under the account of the person who asked: {submits:?}");
+    assert!(heard.iter().all(|h| h.contains(" for:nobody ") != (h.contains("/submit") || h.contains("/types"))), "the key and the person go only where they are needed: {heard:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_whose_account_is_not_linked_is_told_how_to_link_it() {
+    let (address, _) = pretend_mycomap().await;
+    let (app, [_, _, cyd]) = signed_in("blast-unlinked", mycoblast(&address, "good"));
+    let answer = finished(&app, &cyd, &bases(9, 200), "mycomap").await;
+    assert_eq!((&answer["status"], &answer["code"]), (&json!("failed"), &json!("not_linked")));
+    assert!(answer["message"].as_str().unwrap().contains("Confirm email"), "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mycoblast_search_that_cannot_run_says_why_and_can_be_tried_again() {
+    let (address, heard) = pretend_mycomap().await;
+    let bases = bases(9, 200);
+    let (app, [ada, _, _]) = signed_in("blast-down", mycoblast(&address, "good"));
+    let answer = finished(&app, &ada, &bases, "genbank").await;
+    assert!(answer["status"] == "failed" && answer["message"].as_str().unwrap().contains("GenBank"), "{answer}");
+    assert_eq!(blast(&app, &ada, &bases, "genbank").await.1["status"], "running", "asking again tries again");
+
+    let (app, [ada, _, _]) = signed_in("blast-key", mycoblast(&address, "bad"));
+    let answer = finished(&app, &ada, &bases, "mycomap").await;
+    assert!(answer["message"].as_str().unwrap().contains("key"), "{answer}");
+
+    let (app, [ada, _, _]) = signed_in("blast-gone", mycoblast("http://127.0.0.1:1", "good"));
+    assert_eq!(finished(&app, &ada, &bases, "unite").await["status"], "failed");
+    assert!(heard.lock().unwrap().iter().all(|h| !h.contains("/unite")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mycoblast_needs_a_key_a_person_and_a_fair_request() {
+    let (address, heard) = pretend_mycomap().await;
+    let good = bases(9, 200);
+    let (app, [ada, ben, _]) = signed_in("blast-rules", mycoblast(&address, "bad"));
+    assert_eq!(blast(&app, "", &good, "mycomap").await.0, 401);
+    for (b, database) in [("ACGT", "mycomap"), (&"ACGT!".repeat(20), "mycomap"), (&good, "nothing"), (&"A".repeat(6000), "types")] {
+        assert_eq!(blast(&app, &ada, b, database).await.0, 400);
+    }
+    assert!(heard.lock().unwrap().is_empty());
+    for n in 0..15 {
+        assert_eq!(blast(&app, &ada, &bases(100 + n, 60), "mycomap").await.0, 200);
+    }
+    let (status, answer) = blast(&app, &ada, &bases(200, 60), "mycomap").await;
+    assert_eq!((status, &answer["error"]["code"]), (429, &json!("too_many")));
+    assert_eq!(blast(&app, &ben, &bases(200, 60), "mycomap").await.0, 200, "each person has their own allowance");
+
+    let (app, [ada, _, _]) = signed_in("blast-off", no_mycoblast());
+    let (status, answer) = blast(&app, &ada, &good, "mycomap").await;
+    assert_eq!((status, &answer["error"]["code"]), (503, &json!("not_set_up")));
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into()));
+    let app = site::router(Edition::open(&edition("blast-open")).unwrap(), Library::default(), mycoblast(&address, "good"), open, Path::new(WEB)).unwrap();
+    assert_eq!(blast(&app, "", &good, "mycomap").await.0, 403, "a site open to everyone does not lend its key to everyone");
 }

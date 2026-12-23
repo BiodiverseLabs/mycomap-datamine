@@ -4,6 +4,7 @@ use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::edition::{Edition, Failure, Refusal};
 use crate::library::Library;
+use crate::mycoblast::{MycoBlast, Refused};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -24,6 +25,7 @@ use tower_http::services::ServeDir;
 pub struct Site {
     edition: Edition,
     library: Library,
+    mycoblast: Arc<MycoBlast>,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -100,7 +102,7 @@ fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result
     Ok(pages)
 }
 
-pub fn router(edition: Edition, library: Library, access: Access, web: &Path) -> Result<Router, Failure> {
+pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, access: Access, web: &Path) -> Result<Router, Failure> {
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
@@ -111,10 +113,11 @@ pub fn router(edition: Edition, library: Library, access: Access, web: &Path) ->
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
+        .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
@@ -213,6 +216,15 @@ async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal
         Ok(Err(Refusal::Missing(message))) => error(StatusCode::NOT_FOUND, "not_found", &message),
         Ok(Err(Refusal::Several(ids))) => (StatusCode::CONFLICT, axum::Json(json!({"error": {"code": "several", "message": "Several sequences start with that ID. Use more of it.", "ids": ids}}))).into_response(),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
+/// Starts a MycoBLAST search, or says how far it is. It never waits for the search, so it needs no turn.
+async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
     }
 }
 
