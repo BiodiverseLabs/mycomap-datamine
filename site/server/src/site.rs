@@ -106,7 +106,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, access: 
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
-    for name in ["home", "search", "sequence", "places", "studies", "downloads", "methods", "signin", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "downloads", "methods", "chimeras", "signin", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -128,7 +128,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, access: 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/signin", page("signin"))
+        .route("/studies", page("studies")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/signin", page("signin"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
         }))
