@@ -223,6 +223,14 @@ struct Name {
     places: Vec<String>,
 }
 
+/// Whether ecology.sqlite can be opened and has its tables.
+fn readable(file: &Path) -> rusqlite::Result<()> {
+    let db = Connection::open_with_flags(format!("file:{}?immutable=1", file.display()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
+    db.prepare("select region, id, facts from ecology limit 1")?.exists([])?;
+    db.prepare("select region, kind, position, class, studies from ecology_sampled limit 1")?.exists([])?;
+    Ok(())
+}
+
 impl Edition {
     pub fn open(folder: &Path) -> Result<Edition, Failure> {
         // The real folder, so that switching the "current" link never mixes two editions in one process.
@@ -244,10 +252,18 @@ impl Edition {
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
+        // An extra: a file that is missing or can't be read only leaves its section out of the sequence page.
+        let has_ecology = folder.join("ecology.sqlite").exists() && match readable(&folder.join("ecology.sqlite")) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("ecology.sqlite is left out: {e}");
+                false
+            }
+        };
         let mut edition = Edition { marks: [0, 1].map(|r: usize| vec![vec![0; vouchers[r].0[0].len]]), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology: false, checked: [(0, 0); 2],
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, checked: [(0, 0); 2],
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -289,8 +305,8 @@ impl Edition {
         (base(&mut edition).studied, base(&mut edition).places, base(&mut edition).materials) = (studied.list, places.list, materials.list);
         base(&mut edition).values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
         let has = |table: &str| edition.with(|db| db.prepare("select 1 from sqlite_master where name = ?")?.exists([table]));
-        let (by_study, flags_errors, has_ecology) = (has("studied")?, has("likely_error")?, has("ecology")?);
-        (base(&mut edition).by_study, base(&mut edition).flags_errors, base(&mut edition).has_ecology) = (by_study, flags_errors, has_ecology);
+        let (by_study, flags_errors) = (has("studied")?, has("likely_error")?);
+        (base(&mut edition).by_study, base(&mut edition).flags_errors) = (by_study, flags_errors);
         let pilot = if edition.folder.join("pages/pilot.json").exists() { read_json(edition.folder.join("pages/pilot.json"))? } else { Value::Null };
         let out_of = [0, 1].map(|r| edition.count_checked(r, &pilot));
         let checked = [0, 1].map(|r| {
@@ -382,6 +398,9 @@ impl Edition {
                 let own = self.folder.join("specimens.sqlite");
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
+                }
+                if self.has_ecology {
+                    db.execute("attach ? as eco", [format!("file:{}?immutable=1", self.folder.join("ecology.sqlite").display())])?;
                 }
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
@@ -769,7 +788,7 @@ impl Edition {
                 "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
                 "chimera": Value::Null, "known_contaminant": Value::Null,
             },
-            "ecology": if open == 0 { self.ecology(region, in_samples)? } else { Value::Null },
+            "ecology": if open == 0 && in_samples.is_some() { self.ecology(region, &id) } else { Value::Null },
             "samples": first, "studies": studies,
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
@@ -786,23 +805,34 @@ impl Edition {
     }
 
     /// Where a public sequence stands out, and apart from that the lifestyle predicted from its closest relatives (site/edition/ecology.py).
-    /// Null when the edition can't say, as for a sequence that fewer than five studies found.
-    fn ecology(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
-        let Some(number) = number.filter(|_| self.has_ecology) else { return Ok(Value::Null) };
-        let (facts, sampled) = self.with(|db| {
-            let facts: Option<String> = db.prepare_cached("select facts from ecology where region = ? and number = ?")?.query_row(params![region + 1, number], |r| r.get(0)).optional()?;
-            let sampled: Vec<(String, String, i64)> = db.prepare_cached("select kind, class, studies from ecology_sampled where region = ? order by kind, position")?
+    /// Null when the edition can't say, as for a sequence that fewer than five studies found. The page works without it, so a failure is only noted.
+    fn ecology(&self, region: usize, id: &[u8; 32]) -> Value {
+        if !self.has_ecology {
+            return Value::Null;
+        }
+        let found = self.with(|db| {
+            let facts: Option<String> = db.prepare_cached("select facts from eco.ecology where region = ? and id = ?")?.query_row(params![region + 1, &id[..16]], |r| r.get(0)).optional()?;
+            let sampled: Vec<(String, String, i64)> = db.prepare_cached("select kind, class, studies from eco.ecology_sampled where region = ? order by kind, position")?
                 .query_map([region + 1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
             Ok((facts, sampled))
-        })?;
-        let Some(facts) = facts else { return Ok(Value::Null) };
-        let facts: Value = serde_json::from_str(&facts).expect("facts are JSON");
+        });
+        let (facts, sampled) = match found {
+            Ok((Some(facts), sampled)) => (serde_json::from_str::<Value>(&facts).unwrap_or(Value::Null), sampled),
+            Ok((None, _)) => return Value::Null,
+            Err(e) => {
+                eprintln!("ecology.sqlite: {e}");
+                return Value::Null;
+            }
+        };
+        if facts.is_null() {
+            return Value::Null;
+        }
         let of = |kind: &str| -> Value {
             let Some(counts) = facts[kind].as_array() else { return Value::Null };
             sampled.iter().filter(|s| s.0 == kind).zip(counts)
                 .map(|((_, class, studies), n)| json!({"name": class, "studies": n[0], "studies_sampled": studies, "usual": n[1], "stands_out": facts["stands_out"][class]})).collect()
         };
-        Ok(json!({"studies": facts["studies"], "material": of("material"), "habitat": of("habitat"), "may_not_be_a_fungus": facts["may_not_be_a_fungus"], "predicted": facts["predicted"]}))
+        json!({"studies": facts["studies"], "material": of("material"), "habitat": of("habitat"), "may_not_be_a_fungus": facts["may_not_be_a_fungus"], "predicted": facts["predicted"]})
     }
 
     /// The same for a list, as yes, no or null.

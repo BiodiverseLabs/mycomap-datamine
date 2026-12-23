@@ -644,18 +644,21 @@ async fn an_edition_without_flags_does_not_say_that_a_sequence_is_fine() {
 async fn a_sequence_says_where_it_stands_out_and_its_predicted_lifestyle_only_when_the_edition_knows() {
     let (folder, s) = (edition("ecology"), sequences());
     let build = include_str!("../../edition/ecology.py");
-    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(folder.join("ecology.sqlite")).unwrap();
     db.execute_batch(build.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
     db.execute_batch("insert into ecology_sampled values (2, 'material', 0, 'leaf', 90), (2, 'material', 1, 'soil', 600), (2, 'habitat', 0, 'forest', 200), (1, 'material', 0, 'leaf', 5)").unwrap();
     let predicted = json!({"identity": 98.5, "through_group": false, "genus": "Fusarium", "lifestyle": "plant pathogen", "fungaltraits": ["plant_pathogen"], "funguild": []});
     let facts = json!({"studies": 8, "material": [[7, 1.0], [0, 3.0]], "habitat": null, "stands_out": {"leaf": "within"}, "predicted": predicted}).to_string();
-    db.execute("insert into ecology select 2, number, ? from sequence where id = ? and collection = 1", rusqlite::params![facts, identify(&s.shared).to_vec()]).unwrap();
+    db.execute("insert into ecology values (2, ?, ?)", rusqlite::params![identify(&s.shared)[..16].to_vec(), facts]).unwrap();
     let app = site_at(&folder, "open");
     let page = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.shared))).await.1;
     assert_eq!(page["ecology"], json!({"studies": 8, "habitat": null, "may_not_be_a_fungus": null, "predicted": predicted, "material": [
         {"name": "leaf", "studies": 7, "studies_sampled": 90, "usual": 1.0, "stands_out": "within"}, {"name": "soil", "studies": 0, "studies_sampled": 600, "usual": 3.0, "stands_out": null}]}));
     assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&s.neighbour))).await.1["ecology"], Value::Null, "too few studies found it");
     assert_eq!(json_of(&site("no-ecology", "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await.1["ecology"], Value::Null, "an older edition still works");
+    std::fs::write(folder.join("ecology.sqlite"), "not a database, as after a copy that stopped half way").unwrap();
+    let (status, page) = json_of(&site_at(&folder, "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await;
+    assert_eq!((status, &page["ecology"], &page["counts"]["samples"]), (200, &Value::Null, &json!(3)), "a broken file takes away only its own section");
 }
 
 #[tokio::test]
