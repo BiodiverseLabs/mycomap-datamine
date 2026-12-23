@@ -17,6 +17,7 @@ import catalog  # noqa: E402
 import controls  # noqa: E402
 import refresh  # noqa: E402
 import names  # noqa: E402
+import public  # noqa: E402
 from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
@@ -273,3 +274,27 @@ def test_rows_are_copied_in_parts_and_none_is_lost(tmp_path):
     db.execute("create table t (a int, b text)")
     build.copy(duckdb.connect(), db, "t", "select i, i::varchar from range(250001) x(i)")
     assert db.execute("select count(*), sum(a), max(length(b)) from t").fetchone() == (250001, 250000 * 250001 // 2, 6)
+
+
+def test_samples_that_share_a_biosample_are_counted_apart_and_controls_never_count_as_samples(tmp_path):
+    con = duckdb.connect()
+    con.execute(f"""copy (select * from (values
+        ('R1', 'S1', 'sample', 'B1|a', 'B1'), ('R2', 'S1', 'sample', 'B1|b', 'B1'), ('R3', 'S2', 'sample', 'B3', 'B3'), ('R4', 'S2', 'sample', 'B3', 'B3'), ('R5', 'S2', 'negative', 'B5', 'B5'), ('R6', 'S2', 'sample', 'R6', null))
+        t(run, study, control_role, sample, biosample)) to '{tmp_path}/runs.csv' (header)""")
+    con.execute(f"""copy (select * from (values
+        ('R1', 'ITS2', 'AAAA', 'closed', 'closed', 5, 1), ('R2', 'ITS2', 'AAAA', 'closed', 'open', 2, 0),
+        ('R3', 'ITS2', 'CCCC', 'closed', 'closed', 3, 0), ('R4', 'ITS2', 'CCCC', 'closed', 'closed', 3, 0),
+        ('R3', 'ITS1', 'GGGG', 'closed', 'open', 1, 0), ('R6', 'ITS1', 'GGGG', 'closed', 'open', 1, 0),
+        ('R3', 'ITS1', 'TTTT', 'closed', 'closed', 1, 0), ('R6', 'ITS1', 'TTTT', 'closed', 'closed', 2, 2),
+        ('R5', 'ITS2', 'AAAA', 'closed', 'closed', 9, 0), ('R9', 'ITS2', 'CCCC', 'closed', 'closed', 9, 0))
+        t(run, region, sequence, left_edge, right_edge, copies, copies_mate)) to '{tmp_path}/observations.parquet'""")
+    out = tmp_path / "out"
+    public.main(f"{tmp_path}/*.parquet", f"{tmp_path}/runs.csv", str(out))
+    ask = lambda q: duckdb.connect().execute(q.replace("@", f"{out}/")).fetchall()
+    assert ask("select id, run, study, biosample from '@samples.parquet' order by number") == [("B3", "R3", "S2", "B3"), ("R1", "R1", "S1", "B1"), ("R2", "R2", "S1", "B1"), ("R6", "R6", "S2", "R6")]
+    assert ask("select region, sequence, open_ends, id = unhex(sha256(sequence)) from '@sequences/*.parquet' order by 1, 2") == [(1, "GGGG", 2, True), (2, "AAAA", 0, True)], "one sample's two runs are one sample, and a run not on the list is not counted"
+    assert ask("select sequence, s.id, reads from '@found/*.parquet' f join '@sequences/*.parquet' using (key) join '@samples.parquet' s on s.number = f.sample order by 1, 2") == [
+        ("AAAA", "R1", 4), ("AAAA", "R2", 2), ("GGGG", "B3", 1), ("GGGG", "R6", 1)]
+    assert ask("select negatives, mocks from '@controls/*.parquet'") == [(1, 0)]
+    assert json.loads((out / "bins.json").read_text()) == {"1": {"1": 1}, "2": {"1": 2}}
+    assert ask("select run, reads from '@totals.parquet' where region = 2 order by 1") == [("R1", 4), ("R2", 2), ("R3", 3), ("R4", 3), ("R5", 9)]
