@@ -2,6 +2,7 @@
 
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
+use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
@@ -31,6 +32,7 @@ pub struct Site {
     library: Library,
     mycoblast: Arc<MycoBlast>,
     species: Species,
+    current: Current,
     trees: Arc<Trees>,
     keys: Keys,
     searches: Searches,
@@ -116,13 +118,14 @@ pub struct Services {
     pub library: Library,
     pub mycoblast: MycoBlast,
     pub species: Species,
+    pub current: Current,
     pub trees: Trees,
     pub keys: Keys,
     pub searches: Searches,
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, trees, keys, searches } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
@@ -133,7 +136,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, searches, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
@@ -153,6 +156,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/checked", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::checked(&s.edition, &q))))
         .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition, &id, &q))))
         .route("/species/{name}", get(about_species))
+        .route("/current", post(|State(s): State<Shared>, body: Bytes| saved(s, move |s| s.current.about(&body))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))

@@ -376,8 +376,8 @@ function draw() {
   $('spot').onclick = e => { const b = e.target.closest('[data-to]'); if (b) toSample(Number(b.dataset.to)); };
   $('fasta').onclick = e => say(e.target, `>${short(s.id).replaceAll(' ', '')} ${s.region}\n${s.bases}\n`);
   $('near').onclick = () => { sessionStorage.setItem('datamine-search', `>${short(s.id)} ${s.region}\n${s.bases}`); location.assign('/search'); };
-  if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
+const toHash = () => { if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView(); };
 function listen() {
   const change = (key, value) => { filter[key] = value; samplesShown = 12; redraw(); remember(); };
   $('where').onclick = e => {
@@ -451,9 +451,28 @@ function sorry(e) {
 <p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'The preview holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
 ${(e.ids || []).map(id => `<p><a href="/sequences/${E(id)}">${E(typeof id === 'string' ? short(id) : '')}</a></p>`).join('')}<p><a href="/search">Search with your own sequence</a></p></div>`;
 }
+/** Corrects the specimens' names, validation, flags and places to what MycoMap.org has now, and draws the page again if anything differs. */
+const live = liveRecords({ ask: (path, body) => json(`/api/v1/${path}`, { method: 'POST', body: JSON.stringify(body) }), validated: 1 });
+async function bringUpToDate() {
+  const own = new Set(s.vouchers), copies = [...s.vouchers, ...s.nearest_vouchers].map(v => [v, { record: v.id, observation: v.observation || '', specimen: v.specimen || '', name: v.name || '', flags: v.flags || '', place: '', marks: v.validated ? 1 : 0 }]);
+  const was = JSON.stringify([s.vouchers, s.nearest_vouchers]);
+  await live(copies.map(c => c[1]));
+  for (const [v, now] of copies) {
+    if (!now.live) continue;
+    const at = now.place.lastIndexOf(', '), genus = now.name.split(' ')[0];
+    if (at > 0) { v.state = now.place.slice(0, at); v.country = now.place.slice(at + 2); }
+    if (genus !== v.genus) { delete v.family; delete v.order; } // the copy's are of another genus
+    // A name counts here if its specimen is validated, nothing is flagged, and it names a genus: one the copy knows, or one with more after it.
+    if (own.has(v)) v.name_counted = !!(now.marks & 1) && !now.flags && (genus === v.genus ? v.name_counted || !v.validated || !!v.flags : now.name.includes(' '));
+    Object.assign(v, { name: now.name, genus, flags: now.flags, validated: !!(now.marks & 1) });
+    for (const k of ['flags', 'name']) if (!v[k]) delete v[k];
+  }
+  s.vouchers = s.vouchers.filter(v => !copies.find(c => c[0] === v)[1].gone);
+  if (JSON.stringify([s.vouchers, s.nearest_vouchers]) !== was) draw();
+}
 const id = decodeURIComponent(location.pathname.split('/').pop()), region = new URLSearchParams(location.search).get('region');
 const asked = region ? `?region=${encodeURIComponent(region)}` : '', at = `/api/v1/sequences/${encodeURIComponent(id)}`;
 const sequence = json(at + asked), out = sequence.then(x => json(`/api/v1/checked?region=${x.region}`));
 Promise.all([sequence, json(`${at}/samples/columns${asked}`), out, json('/data/land.json'), json('/data/facts.json').catch(() => null)])
-  .then(([one, columns, c, l, f]) => { s = { ...one, first: one.samples, samples: samplesOf(columns) }; checked = c; land = l; total = f?.status.find(x => x[0] === 'ready')?.[2]; draw(); }).catch(sorry);
+  .then(([one, columns, c, l, f]) => { s = { ...one, first: one.samples, samples: samplesOf(columns) }; checked = c; land = l; total = f?.status.find(x => x[0] === 'ready')?.[2]; draw(); toHash(); bringUpToDate(); }).catch(sorry);
 }

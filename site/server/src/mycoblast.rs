@@ -446,12 +446,12 @@ fn text(v: &Value) -> Value {
 }
 
 /// Some fields hold JSON written as text.
-fn embedded(v: &Value) -> Value {
+pub(crate) fn embedded(v: &Value) -> Value {
     v.as_str().map_or_else(|| v.clone(), |s| serde_json::from_str(s).unwrap_or(Value::Null))
 }
 
 /// "Indiana, US" or "Italy": never anything finer than a state.
-fn place(state: &Value, country: &Value) -> Option<String> {
+pub(crate) fn place(state: &Value, country: &Value) -> Option<String> {
     let part = |v: &Value| v.as_str().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let country = part(country).map(|c| match c.as_str() {
         "USA" | "United States" => "US".to_owned(),
