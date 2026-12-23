@@ -16,6 +16,9 @@ pub enum Answer {
 pub const TSV: &str = "text/tab-separated-values; charset=utf-8";
 pub const PLAIN: &str = "text/plain; charset=utf-8";
 
+/// Most rows in one answer.
+const MOST_ROWS: usize = 5000;
+
 fn bad<T>(message: impl Into<String>) -> Result<T, Refusal> {
     Err(Refusal::Bad(message.into()))
 }
@@ -62,18 +65,13 @@ fn table(columns: &[&str], rows: &[Value]) -> Answer {
 }
 
 fn list(e: &Edition, name: &str, rows: Vec<Value>, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
-    list_of(e, name, rows, Ok, q, columns)
-}
-
-/// A page of a list whose rows take work to write: only those asked for are written.
-fn list_of<T>(e: &Edition, name: &str, rows: Vec<T>, write: impl Fn(T) -> Result<Value, Refusal>, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
     let (total, (offset, limit)) = (rows.len(), page(q)?);
-    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).map(write).collect::<Result<_, _>>()?;
+    let rows: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
     one_page(e, name, &rows, total, offset, q, columns)
 }
 
 fn page(q: &Query) -> Result<(usize, usize), Refusal> {
-    Ok((number(q, "offset", 0, 1_000_000)?, number(q, "limit", 100, 5000)?))
+    Ok((number(q, "offset", 0, 1_000_000)?, number(q, "limit", 100, MOST_ROWS)?))
 }
 
 fn one_page(e: &Edition, name: &str, rows: &[Value], total: usize, offset: usize, q: &Query, columns: &[&str]) -> Result<Answer, Refusal> {
@@ -95,12 +93,14 @@ fn is(v: &Value, wanted: &str) -> bool {
 
 pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["region", "format"])?;
+    if q.get("format").is_some_and(|f| f == "tsv") {
+        return Ok(table(&SAMPLE_COLUMNS, &e.samples_of(id, region(q)?, 0, usize::MAX)?.1));
+    }
     let mut s = e.sequence(id, region(q)?)?;
     library.link(&mut s["studies"]);
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(s)),
         "fasta" => Ok(Answer::Text(PLAIN, format!(">DM{} {}\n{}\n", cell(&s["id"]), cell(&s["region"]), cell(&s["bases"])))),
-        "tsv" => Ok(table(&SAMPLE_COLUMNS, s["samples"].as_array().unwrap_or(&Vec::new()))),
         _ => bad("format is json, fasta or tsv"),
     }
 }
@@ -111,6 +111,41 @@ pub fn sequence_samples(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refu
     let (offset, limit) = page(q)?;
     let (total, rows) = e.samples_of(id, region(q)?, offset, limit)?;
     one_page(e, "samples", &rows, total, offset, q, &[&SAMPLE_COLUMNS[..], &["study_title"]].concat())
+}
+
+/// What a sequence's page needs of all its samples at once, by column.
+pub fn sample_columns(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region"])?;
+    Ok(Answer::Json(e.sample_columns(id, region(q)?)?))
+}
+
+/// The samples of a sequence with these places in its list, in full. The places come as a JSON list.
+pub fn sample_rows(e: &Edition, id: &str, q: &Query, body: &[u8]) -> Result<Answer, Refusal> {
+    known(q, &["region"])?;
+    let wanted: Vec<usize> = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not a JSON list of numbers: {x}")))?;
+    if wanted.len() > MOST_ROWS {
+        return bad(format!("ask for up to {MOST_ROWS} samples at a time"));
+    }
+    Ok(Answer::Json(json!({"samples": e.sample_rows(id, region(q)?, &wanted)?})))
+}
+
+/// For each word, the places in a sequence's list of the samples whose accessions, ecoregion or submitted words contain it.
+pub fn samples_saying(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region", "words"])?;
+    let words: Vec<&str> = q.get("words").map(|w| w.split_whitespace().collect()).unwrap_or_default();
+    if words.is_empty() || words.len() > 20 {
+        return bad("words is 1 to 20 words");
+    }
+    Ok(Answer::Json(e.samples_saying(id, region(q)?, &words)?))
+}
+
+/// What the counts of one region are out of.
+pub fn checked(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region"])?;
+    match region(q)? {
+        Some(r) => Ok(Answer::Json(e.checked(r).clone())),
+        None => bad("region is ITS1 or ITS2"),
+    }
 }
 
 const SAMPLE_COLUMNS: [&str; 24] = ["id", "run", "study", "reads", "region_reads", "share", "country", "state", "latitude", "longitude", "collected_from", "collected_to",
@@ -156,12 +191,14 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
     known(q, &["region", "limit", "offset", "format"])?;
     let (study, region) = (e.study(id)?, region(q)?);
     let id = study["id"].as_str().unwrap_or("");
-    let rows = e.found_in_study(id)?.into_iter().filter(|r| region.is_none_or(|x| x == r.0)).collect();
-    list_of(e, "sequences", rows, |r| {
+    let (offset, limit) = page(q)?;
+    let (total, rows) = e.found_in_study(id, region, offset, limit)?;
+    let rows = rows.into_iter().map(|r| {
         let mut row = e.found_row(r)?;
         e.in_own_controls(id, &mut row);
         Ok(row)
-    }, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities",
+    }).collect::<Result<Vec<_>, Refusal>>()?;
+    one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities",
         "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens"])
 }
 
