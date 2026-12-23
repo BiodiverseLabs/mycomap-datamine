@@ -56,7 +56,7 @@ create table observations (     -- the evidence: one row per run, region, trimme
   copies_mate  integer not null,      -- of those, already counted through the other read of the same pair
   ee_mean float, ee_min float);       -- over the region only. ee_min is a lower bound when a read has many copies
 
--- Planned, not built. Most Nanopore reads carry errors, so nearly every one is unique and exact matching finds no replication.
+-- Planned, not built. Whole Nanopore reads are nearly all unique. Cut pieces repeat exactly in runs under about 2% read error only.
 -- A consensus is an inference from many similar reads of one run, so it never enters observations, occurrences or any count
 -- of exact copies. Recomputed from the saved reads; several methods can stand side by side. Columns are provisional.
 -- create table consensus (     -- one row per consensus sequence built inside one run

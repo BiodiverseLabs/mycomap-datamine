@@ -102,7 +102,9 @@ Three things are missing from the shared tables, to be added with the first new 
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
-- Nearly every raw Nanopore read is unique, so exact matching says little about them. Consensus sequences built inside a run
+- Nearly every whole Nanopore read is unique. Cut ITS1 and ITS2 pieces do repeat exactly in runs under about 2% read error, and
+  seldom at 4% or more. Repeats can still be a machine error made again: of 470 sequences found in two or more of six Nanopore
+  studies, 159 were one base from a sequence at least 3 times commoner in every one of them. `neighbours` shows this. Consensus sequences built inside a run
   are planned as their own table, in `schema.sql`. They are never added to exact counts.
 - Some archive runs hold many samples pooled together but are listed as one. `find_pooled.py` finds them from the barcodes left
   in the saved reads. It found 6 of the 318 pilot runs, all from studies with one to three runs. Until a barcode list names the
