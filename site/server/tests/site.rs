@@ -346,6 +346,7 @@ async fn a_study_page_lists_its_papers_samples_and_sequences() {
     let first = &found["sequences"][0];
     assert_eq!((&first["id"], &first["reads_here"], &first["samples_here"], &first["samples"], &first["studies"]), (&json!(hex(&identify(&s.shared))), &json!(200), &json!(2), &json!(3), &json!(2)));
     assert_eq!((&first["specimen_name"], &first["specimens"]), (&json!("Psathyrella candolleana"), &json!(1)), "only confirmed names count");
+    assert_eq!((&first["negative_controls"], &first["mock_communities"]), (&json!(1), &json!(0)));
     assert_eq!(found["sequences"][1]["specimen_name"], Value::Null, "one base apart is another sequence");
     assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?region=ITS1").await.1["total"], 0);
     assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?limit=1&offset=1").await.1["sequences"].as_array().unwrap().len(), 1);

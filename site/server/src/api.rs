@@ -126,7 +126,7 @@ pub fn studies(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
             && searched.is_none_or(|w| w == (s["samples_searched"].as_i64() > Some(0)))
             && q.get("region").is_none_or(|w| cell(&s["region"]).split(", ").any(|r| r.eq_ignore_ascii_case(w)))
     }).cloned().collect();
-    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "samples_searched", "reads", "reads_partial", "coordinates", "dated", "released"])
+    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "samples_searched", "negative_controls", "mock_communities", "reads", "reads_partial", "coordinates", "dated", "released"])
 }
 
 pub fn study(e: &Edition, library: &Library, id: &str) -> Result<Answer, Refusal> {
@@ -140,7 +140,7 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
     known(q, &["region", "limit", "offset", "format"])?;
     let (study, region) = (e.study(id)?, region(q)?);
     let rows = e.found_in_study(study["id"].as_str().unwrap_or(""))?.into_iter().filter(|r| region.is_none_or(|x| x == r.0)).collect();
-    list_of(e, "sequences", rows, |r| e.found_row(r), q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "specimen_name", "specimens"])
+    list_of(e, "sequences", rows, |r| e.found_row(r), q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities", "specimen_name", "specimens"])
 }
 
 pub fn releases(e: &Edition) -> Answer {

@@ -6,6 +6,7 @@ TABLES_DIR holds runs.parquet, studies.parquet, sample_units.parquet and sample_
 (https://github.com/BiodiverseLabs/mycomap-datamine/releases). The website's server runs this every week, so it needs only duckdb.
 
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
+Control samples count as samples, and are also counted by themselves, by the role that terms/ read from the submitters' labels.
 Reads leave out runs that repeat_of marks as the same data deposited again.
 
 Writes studies.json, groups.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
@@ -79,7 +80,8 @@ def main(tables, out):
                coalesce(list_sort(list(distinct material_group) filter (material_group is not null)), []) as sampled,
                coalesce(list_sort(list(distinct habitat_term) filter (habitat_term is not null)), []) as habitats,
                coalesce(list_sort(list(distinct host_group) filter (host_group is not null)), []) as hosts,
-               count(distinct a.sample)::int as samples, sum(a.reads)::bigint as reads,
+               count(distinct a.sample)::int as samples, count(distinct a.sample) filter (sample_role = 'negative')::int as negative_controls,
+               count(distinct a.sample) filter (sample_role = 'mock')::int as mock_communities, sum(a.reads)::bigint as reads,
                count(a.read_count) < .95 * count(*) as reads_partial, round(100 * avg((lat is not null)::int))::int as coordinates,
                round(100 * avg(has_date::int))::int as dated, year(min(a.released))::int as released
           from a join '{tables}/studies.parquet' s on s.study = a.study where a.k = best group by a.study""")
@@ -136,7 +138,7 @@ def main(tables, out):
     con.executemany("update s set submitter = ? where id = ?", [(s["center"], s["id"]) for s in studies])
     con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, array_to_string(places, '; ') as places, region as its_region,
         array_to_string(platforms, '; ') as platforms, array_to_string(sampled, '; ') as sampled_from, array_to_string(habitats, '; ') as habitats,
-        array_to_string(hosts, '; ') as hosts, samples, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
+        array_to_string(hosts, '; ') as hosts, samples, negative_controls, mock_communities, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
         {LABELS}[k + 1] as status, released as first_released from s order by samples desc, id) to '{out}/datamine-studies.csv' (header)""")
     con.execute(f"""copy (select run, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region, platform, country, state,
         round(lat, 4) as latitude, round(lon, 4) as longitude, {SAFE.format("collection_date")} as collection_date, released, sra_mb, material_group as sampled_from,

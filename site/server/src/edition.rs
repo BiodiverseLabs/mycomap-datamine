@@ -626,8 +626,8 @@ impl Edition {
         let mut bases = Vec::new();
         segment.read(segment.class_of(number), number, &mut bases);
         let id = identify(&dna::to_string(&bases));
-        let [all_samples, all_studies]: [i64; 2] = self.with(|db| db.prepare_cached("select samples, studies from summary where region = ? and number = ?")?
-            .query_row(params![region + 1, number], |r| Ok([r.get(0)?, r.get(1)?])))?;
+        let [all_samples, all_studies, negatives, mocks]: [i64; 4] = self.with(|db| db.prepare_cached("select samples, studies, negatives, mocks from summary where region = ? and number = ?")?
+            .query_row(params![region + 1, number], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])))?;
         let vouchers: Vec<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 0 and open_ends = 0")?
             .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
         let mut names: BTreeMap<String, HashSet<String>> = BTreeMap::new();
@@ -640,6 +640,7 @@ impl Edition {
         }
         let most = names.iter().max_by_key(|n| (n.1.len(), std::cmp::Reverse(n.0)));
         Ok(json!({"id": hex(&id), "region": REGIONS[region], "length": bases.len(), "samples_here": samples, "reads_here": reads, "samples": all_samples, "studies": all_studies,
+            "negative_controls": negatives, "mock_communities": mocks,
             "specimen_name": most.map(|n| n.0), "specimens": names.values().flatten().collect::<HashSet<_>>().len()}))
     }
 
