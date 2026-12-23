@@ -83,10 +83,14 @@ fn edition(name: &str) -> PathBuf {
     }
     let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9});
     let flagged = json!({"id": "MM2", "source": "mycomap", "name": "Russula sp.", "genus": "Russula", "flags": "contaminated", "marks": 0});
-    for (n, r) in [(0, &named), (1, &flagged)] {
+    let copied_type = json!({"id": "MM3", "source": "mycomap", "name": "Psathyrella typica", "marks": 2});
+    let type_record = json!({"id": "QB1", "source": "genbank", "name": "Psathyrella typica", "type_category": "isotype", "marks": 2});
+    for (n, at, r) in [(0, 0, &named), (1, 1, &flagged), (2, 0, &copied_type), (3, 0, &type_record)] {
         db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, r["id"].as_str(), r.to_string()]).unwrap();
-        db.execute("insert into link values (2, ?, ?)", [vouchers[n as usize], n]).unwrap();
-        db.execute("insert into marks values (2, ?, ?)", rusqlite::params![vouchers[n as usize], r["marks"].as_i64()]).unwrap();
+        db.execute("insert into link values (2, ?, ?)", [vouchers[at], n]).unwrap();
+    }
+    for (at, marks) in [(0, 11), (1, 0)] {
+        db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
     }
     drop(db);
 
@@ -100,7 +104,7 @@ fn edition(name: &str) -> PathBuf {
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
-    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": 4, "found": 4, "record": 2}, "files": files,
+    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": 4, "found": 4, "record": 4}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
     folder
@@ -230,6 +234,8 @@ async fn a_sequence_page_counts_samples_studies_and_specimens() {
     assert_eq!(page["vouchers"], json!([]), "one base apart is another sequence");
     let near = &page["nearest_vouchers"][0];
     assert_eq!((&near["name"], &near["differences"], &near["positions"], &near["specimens"]), (&json!("Psathyrella candolleana"), &json!(1), &json!([100]), &json!(1)));
+    assert_eq!(near["place_count"], 0);
+    assert_eq!(page["nearest_type"]["id"], "QB1", "GenBank's own record of a type comes before MycoMap's copy of it");
     assert_eq!(page["checks"]["possible_copying_error"], 1, "its one-base neighbour is fifty times commoner in the same sample");
 
     let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.partial))).await;
