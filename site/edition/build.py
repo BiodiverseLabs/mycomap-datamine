@@ -58,6 +58,10 @@ PART = 1 << 26  # the most sequences one segment can hold (MAX_SEQUENCES in sear
 SEGMENT = 1 << 24  # the most this script puts in one
 # NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).
 VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
+# Observations are validated, not sequences: one validated sequence of an observation makes all of its sequences validated.
+# A sequence without an observation stands alone. This looks over all rows it is given, so give it every sequence.
+IS_VALIDATED = """bool_or(validation = 'verified' or on_validated_record = 'yes' and validation <> 'rejected')
+    over (partition by coalesce(nullif(observation, ''), mm_id))"""
 BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
 MAPPED = "('submitter''s coordinates', 'recovered coordinates')"
 
@@ -243,8 +247,8 @@ def records(con, db, a):
     con.execute(f"""create table records as
         select row_number() over (order by id) - 1 as number, * from (
         select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, {RECORD_URL} as url, record_number, observed_on as collected,
-               genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * (on_validated_record = 'yes')::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
-          from '{a.vouchers}/voucher_sequences.parquet' where mm_id in (select record from links)
+               genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * validated::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
+          from (select *, {IS_VALIDATED} as validated from '{a.vouchers}/voucher_sequences.parquet') where mm_id in (select record from links)
         union all by name
         select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
                collection_date as collected, type_status, type_category, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks

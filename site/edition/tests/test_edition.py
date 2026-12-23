@@ -170,6 +170,18 @@ def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
         assert "'=1+1" in [r["collection_date"] for r in csv.DictReader(f)]
 
 
+def test_one_validated_sequence_validates_its_whole_observation():
+    rows = [("MM1", "inat:1", "verified", "no"), ("MM2", "inat:1", "not_assessed", "no"), ("MM3", "inat:1", "rejected", "no"),
+            ("MM4", "inat:2", "not_assessed", "yes"), ("MM5", "inat:2", "not_assessed", "no"),
+            ("MM6", "inat:3", "rejected", "yes"), ("MM7", "inat:4", "not_assessed", "no"),
+            ("MM8", None, "verified", "no"), ("MM9", None, "not_assessed", "no"), ("MM10", "", "not_assessed", "no")]
+    con = duckdb.connect()
+    con.execute("create table t (mm_id text, observation text, validation text, on_validated_record text)")
+    con.executemany("insert into t values (?, ?, ?, ?)", rows)
+    validated = {r for r, ok in con.execute(f"select mm_id, {build.IS_VALIDATED} from t").fetchall() if ok}
+    assert validated == {"MM1", "MM2", "MM3", "MM4", "MM5", "MM8"}
+
+
 def test_the_map_puts_places_where_they_are():
     (indiana, oregon, florida) = (xy(-86, 40), xy(-121, 44), xy(-81, 27))
     assert oregon[0] < indiana[0] < florida[0] and florida[1] > indiana[1]

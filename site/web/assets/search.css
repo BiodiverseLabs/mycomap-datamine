@@ -96,6 +96,11 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .db .a { margin-top: 4px; font-weight: 600; }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 22px; padding-top: 18px; padding-bottom: 12px; font-size: 13px; color: var(--soft); }
 .slimmer { padding-top: 0; }
+.share { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 18px; font-size: 14px; }
+.share label { font-weight: 600; }
+.share input { flex: 0 1 440px; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
+.share .soft { font-size: 13px; }
+.top .from { padding: 9px 13px; border-left: 3px solid var(--chosen); background: var(--lead); font-size: 14px; }
 .merge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 14px; color: var(--ink); }
 .merge label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }
 .merge input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--chosen); }
@@ -114,9 +119,16 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .bins > button, .bins > div { position: relative; flex: 1 1 0; max-width: 56px; min-width: 0; height: 100%; border: 0; background: none; padding: 0; display: flex; flex-direction: column; justify-content: end; align-items: stretch; text-align: center; font-size: 12.5px; color: var(--soft); }
 .bins b { font-weight: inherit; white-space: nowrap; }
 .bins i { display: block; background: var(--close-valid); border-radius: 3px 3px 0 0; margin-top: 2px; }
-.bins .off i, .bins .far i { background: var(--edge); }
-.bins .next i { background: #c07a2c; }
-.bins .next.off i { background: #e6cba9; }
+.bins u { display: block; background: var(--close-valid); }
+.bins i:has(u) { display: flex; flex-direction: column; justify-content: end; overflow: hidden; }
+.bins.split i { background: #d3e3b0; }
+.halves { display: flex; gap: 18px; margin: 0 0 12px; font-size: 13px; color: var(--soft); }
+.halves span { display: inline-flex; align-items: center; gap: 7px; }
+.halves i { width: 12px; height: 12px; border-radius: 3px; background: var(--close-valid); }
+.halves .not { background: #d3e3b0; }
+.bins.split .off i, .bins.split .far i, .bins .off i, .bins .far i { background: var(--edge); }
+.bins.split .next i, .bins .next i { background: #c07a2c; }
+.bins.split .next.off i, .bins .next.off i { background: #e6cba9; }
 .bins .last { font-weight: 700; color: var(--ink); }
 .bins .edge::after, .bins .step::after { content: ""; position: absolute; top: -40px; bottom: 0; right: -2px; border-right: 2px dashed var(--ink); }
 .bins .step::after { top: -18px; right: -2px; border-right: 1px solid #cfcfc8; }
@@ -195,9 +207,22 @@ pre { font: 13px/1.6 ui-monospace, Consolas, Menlo, monospace; white-space: pre-
 .idle .go { margin: 0; }
 a.lk { display: inline-flex; align-items: center; }
 .left { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; padding-bottom: 10px; font-size: 14px; }
+.lost { padding-bottom: 18px; font-size: 14px; }
+.lost table { margin-top: 0; }
+.lost .tag { white-space: nowrap; }
 .classic { overflow-x: auto; }
 .classic table { margin-top: 0; font-size: 14px; }
 .classic .n { text-align: end; }
+.classic thead th { white-space: nowrap; vertical-align: bottom; }
+.classic th > button, .classic th > span { font: inherit; color: inherit; cursor: help; }
+.classic th > span { display: inline-block; line-height: 28px; }
+.classic th > button { display: inline-flex; align-items: center; min-height: 28px; padding: 0; border: 0; background: none; cursor: pointer; }
+.classic th > button:hover, .classic th[aria-sort] > button { color: var(--ink); }
+.classic th > button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.classic th i { width: 15px; font-style: normal; font-size: 9px; text-align: end; }
+.classic th.n { padding-right: 14px; }
+.classic th.n i { order: -1; text-align: start; }
+.sorting { display: none; }
 .classic .lk { min-height: 24px; white-space: nowrap; }
 .classic .inside > td { padding: 0; }
 .weighed th:first-child, .weighed tr:not(.inside) > td:first-child { padding-left: 12px; }
@@ -340,6 +365,11 @@ a.lk { display: inline-flex; align-items: center; }
   .stack tr { display: block; border-bottom: 1px solid var(--line); padding: 7px 0; }
   .stack td { display: block; border: 0; padding: 1px 0; }
   .stack td:empty { display: none; }
+  .sorting { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding-bottom: 10px; font-size: 14px; }
+  .sorting details { flex-basis: 100%; }
+  .sorting summary { min-height: 32px; line-height: 32px; cursor: pointer; font-weight: 600; color: var(--name); }
+  .sorting dt { font-weight: 600; }
+  .sorting dd { margin: 0 0 10px; color: var(--soft); }
   .classic .n { text-align: start; }
   .classic > table, .classic > table > tbody, .classic .inside > td { display: block; min-width: 0; }
   .classic .n .each { display: inline; }
