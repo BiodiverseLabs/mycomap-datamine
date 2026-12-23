@@ -40,7 +40,7 @@ up a whole server in a container and uses it.
   show in the MycoBLAST history of the account that owns the key, titled "DataMine search", without who asked. A person can start 15 in
   10 minutes, and MycoMap.org takes 30 new sequences in 10 minutes from one key. It needs a signed-in person, so a site open to everyone
   does not lend out its key.
-- **No coordinates of vouchers.** An edition holds their state or country only.
+- **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
 
