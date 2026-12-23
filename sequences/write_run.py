@@ -36,7 +36,8 @@ class Reads:
     """Distinct reads of one run, with copies and quality."""
 
     def __init__(self):
-        self.rows = {}              # (kind, sequence) -> [copies, reversed, ee_sum, ee_min, error_sum]
+        self.rows = {}              # (kind, sequence) -> [copies, reversed, ee_sum, ee_min, errors]
+        # errors is the summed error per base, or for a single copy just its qualities: an eighth of the memory
         self.counts = Counter()
         self.lengths = {"joined": [], "unjoined": []}
         self.levels, self.first, self.flowcells = set(), Counter(), Counter()
@@ -59,22 +60,26 @@ class Reads:
         flipped = other < sequence
         if flipped:
             sequence, q = other, q[::-1]
-        errors = np.power(10.0, -q / 10.0)
+        errors = error_rates(q)
         ee = float(errors.sum())
         row = self.rows.get((kind, sequence))
         if row is None:
-            self.rows[kind, sequence] = [1, int(flipped), ee, ee, errors]
+            self.rows[kind, sequence] = [1, int(flipped), ee, ee, q.astype(np.int8)]
         else:
             row[0] += 1
             row[1] += flipped
             row[2] += ee
             row[3] = min(row[3], ee)
-            row[4] = row[4] + errors
+            row[4] = (error_rates(row[4]) if row[0] == 2 else row[4]) + errors
         return kind, sequence
 
     def quality_kind(self):
         n = len(self.levels)
         return "none" if n == 0 else "constant" if n == 1 else "binned" if n <= 8 else "full"
+
+
+def error_rates(q):
+    return np.power(10.0, -q.astype(np.int16) / 10.0)
 
 
 def quality7(mean_error):
@@ -115,7 +120,7 @@ def write_run(run, outdir, joined=None, single=None, r1=None, r2=None, study=Non
         rows.append((run, number[k], k[0], k[1], copies, flipped,
                      ee_sum / copies if has_quality else "", ee_min if has_quality else ""))
         if has_quality:
-            quality.append((run, number[k], quality7(errors / copies)))
+            quality.append((run, number[k], quality7((error_rates(errors) if copies == 1 else errors) / copies)))
     load(con, "reads", "run, read_no, kind, sequence, copies, copies_reversed, ee_mean, ee_min", rows)
     load(con, "read_quality", "run, read_no, quality7", quality)
     load(con, "pairs", "run, r1_no, r2_no, copies",

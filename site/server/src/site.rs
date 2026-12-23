@@ -121,6 +121,7 @@ pub fn router(edition: Edition, library: Library, mycoblast: MycoBlast, species:
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
         .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
+        .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition, &id, &q))))
         .route("/species/{name}", get(about_species))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))

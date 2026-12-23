@@ -19,9 +19,19 @@ import duckdb
 LEAST_SAMPLES = 2
 
 
-def main(observations, runs, catalog, terms, studies, out):
+def connect(path, memory=None):
+    """A new DuckDB database in a file, so that tables larger than memory wait on the disk."""
+    con = duckdb.connect(path)
+    con.execute(f"set temp_directory = '{path}.tmp'; set preserve_insertion_order = false")
+    if memory:
+        con.execute(f"set memory_limit = '{memory}'")
+    return con
+
+
+def main(observations, runs, catalog, terms, studies, out, memory=None):
     os.makedirs(out, exist_ok=True)
-    con = duckdb.connect()
+    kept = os.path.join(out, "studies.duckdb")
+    con = connect(kept, memory)
     con.execute(f"""create table used as
         select r.run, r.study, coalesce(nullif(k.biosample, ''), r.run) as sample
           from read_csv('{runs}') r left join '{catalog}' k using (run) where r.role = 'sample'""")
@@ -44,6 +54,8 @@ def main(observations, runs, catalog, terms, studies, out):
                         to '{out}/{region}.pieces.tsv' (header false, delimiter '\t', quote '')""")
     print(con.sql("select region, open_ends, count(*) as sequences from sequences group by all order by all"))
     print(con.sql("select count(*) as samples, count(distinct study) as studies from (select distinct sample, study from used)"))
+    con.close()
+    os.remove(kept)
 
 
 if __name__ == "__main__":

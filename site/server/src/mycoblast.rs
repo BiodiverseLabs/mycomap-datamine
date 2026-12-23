@@ -540,7 +540,7 @@ fn read_report(report: &str, database: Database) -> Result<Vec<Value>, String> {
             "from": number("Hsp_query-from")?, "to": number("Hsp_query-to")?, "match_from": number("Hsp_hit-from")?, "match_to": number("Hsp_hit-to")?,
             "identity": (same * 10000.0).round() / 100.0, "adjusted": null, "score": null, "query": query, "match": matched,
             "name": null, "label": null, "url": null, "sequence_id": null, "accession": null, "observation": null,
-            "place": null, "by": null, "when": null, "validation": null, "flags": null, "type": false,
+            "place": null, "by": null, "when": null, "validation": null, "flags": null, "type": false, "group": null,
         });
         name_hit(&mut m, &of(hit, "Hit_id"), &of(hit, "Hit_accession"), &of(hit, "Hit_def"), database);
         Some(m)
@@ -599,8 +599,9 @@ fn name_hit(m: &mut Value, id: &str, accession: &str, def: &str, database: Datab
             let name = ranks.split(';').filter_map(|r| r.split_once("__")).map(|(_, n)| n.replace('_', " ")).rfind(|n| !n.is_empty() && !n.eq_ignore_ascii_case("unidentified") && !n.to_lowercase().contains("incertae sedis"));
             m["name"] = name.map_or(Value::Null, |n| if n.ends_with(" sp") { format!("{n}.") } else { n }.into());
             m["title"] = accession.into();
-            m["label"] = if plain(group) { group } else { accession }.into();
+            m["label"] = accession.into();
             if plain(group) {
+                m["group"] = group.into(); // the species hypothesis, which many records share
                 m["url"] = format!("https://unite.ut.ee/sh/{group}").into();
             }
             if plain(accession) && !accession.starts_with("UDB") {
@@ -636,7 +637,7 @@ mod tests {
         let m = only(Database::Types, "M_4411", "M_4411", "A type |sp=Russula x");
         assert_eq!((&m["sequence_id"], &m["accession"]), (&json!("4411"), &Value::Null));
         let m = only(Database::Unite, "UDB016651", "UDB016651", "UDB016651|k__Fungi;p__Basidiomycota;g__Odontia;s__Odontia_sp|SH1146664.10FU");
-        assert_eq!((&m["name"], &m["label"], &m["accession"]), (&json!("Odontia sp."), &json!("SH1146664.10FU"), &Value::Null));
+        assert_eq!((&m["name"], &m["label"], &m["group"], &m["accession"]), (&json!("Odontia sp."), &json!("UDB016651"), &json!("SH1146664.10FU"), &Value::Null));
         let m = only(Database::Trash, "lcl|77", "77", "Read 9 |sp=Mucor |flags=non-target,wrong-specimen");
         assert_eq!((&m["label"], &m["name"], &m["flags"], &m["url"]), (&json!("MM77"), &json!("Mucor"), &json!("non-target,wrong-specimen"), &Value::Null));
     }

@@ -1,3 +1,4 @@
+import math
 import random
 import sys
 from pathlib import Path
@@ -144,3 +145,22 @@ def test_recutting_without_base_quality_keeps_scores_that_still_apply(tmp_path):
     after = get()
     assert [r[:2] for r in after] != [r[:2] for r in before]
     assert all((r in before) or r[5] is None for r in after)
+
+
+def test_quality_of_repeated_and_single_reads(tmp_path):
+    single, repeated = rand(40), rand(50)
+    copies = [(single, [2, 40, 93, 0] * 10), (repeated, [10] * 50), (reverse_complement(repeated), [20] * 25 + [30] * 25),
+              (repeated, [40] * 50)]
+    path = tmp_path / "s"
+    path.write_text("".join(f"@r.{i} x\n{s}\n+\n{''.join(chr(33 + q) for q in quals)}\n" for i, (s, quals) in enumerate(copies)))
+    write_run.write_run("Q", tmp_path, single=str(path))
+    got = {s: rest for s, *rest in duckdb.sql(f"""select sequence, copies, ee_mean, ee_min, quality7
+        from '{tmp_path}/Q.reads.parquet' join '{tmp_path}/Q.read_quality.parquet' using (run, read_no)""").fetchall()}
+    for original in (single, repeated):
+        stored = min(original, reverse_complement(original))
+        each = [[10 ** (-q / 10) for q in (quals if s == stored else quals[::-1])] for s, quals in copies
+                if s in (original, reverse_complement(original))]
+        mean = [sum(x) / len(each) for x in zip(*each)]
+        n, ee_mean, ee_min, quality7 = got[stored]
+        assert n == len(each) and ee_mean == pytest.approx(sum(mean)) and ee_min == pytest.approx(min(map(sum, each)))
+        assert quality7 == "".join(str(min(int(min(-10 * math.log10(e) + 1e-6, 41)) // 6, 6)) for e in mean)

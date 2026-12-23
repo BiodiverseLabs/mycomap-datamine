@@ -46,13 +46,13 @@ def controls(edition, tables, roles, made):
         out.setdefault(sample.pop("study"), {"samples": [], "sequences": {}})["samples"].append(sample)
 
     db = sqlite3.connect(f"file:{edition}/datamine.sqlite?mode=ro", uri=True)
-    found = {(study, i.hex()) for study, i in db.execute("""select distinct s.study, q.id from found f join sample s on s.number = f.sample
-        join sequence q on q.region = f.region and q.number = f.number and q.collection = 1""")}
-    db.close()
+    found = """select 1 from sequence q join found f on f.region = q.region and f.number = q.number join sample s on s.number = f.sample
+        where q.id = ? and q.collection = 1 and s.study = ? limit 1"""
     for study, sequence, *counts in con.execute(f"""select study, lower(sequence_id), negative_reads, negative_runs, positive_reads, positive_runs
             from '{made}/control_sequences.parquet' order by all""").fetchall():
-        if study in out and (study, sequence) in found:
+        if study in out and db.execute(found, (bytes.fromhex(sequence), study)).fetchone():
             out[study]["sequences"][sequence] = [n or 0 for n in counts]
+    db.close()
     path = f"{edition}/pages/controls.json"
     if os.path.exists(path):
         os.remove(path)  # it may be a hard link to an older edition's file
