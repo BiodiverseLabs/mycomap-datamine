@@ -19,8 +19,8 @@ create table reads (            -- one row per distinct untrimmed read in a run
   ee_min       float,                 -- and the best copy. Both null if the archive holds no real qualities
   primary key (run, read_no));
 
-create table read_quality (     -- same order as reads. North America only: kept in archive storage until the error, chimera and
-                                -- Nanopore methods settle, then deleted. For the rest of the world, used while a run is processed and not kept
+create table read_quality (     -- same order as reads. Nanopore runs: kept for good, everywhere. Other platforms: North America's go to archive
+                                -- storage until the error and chimera methods settle, then are deleted; elsewhere they are not kept
   run varchar not null, read_no integer not null,
   quality7 varchar not null);         -- per base '0'..'6' = mean quality 0-5, 6-11, 12-17, 18-23, 24-29, 30-35, 36+
 
@@ -56,17 +56,27 @@ create table observations (     -- the evidence: one row per run, region, trimme
   copies_mate  integer not null,      -- of those, already counted through the other read of the same pair
   ee_mean float, ee_min float);       -- over the region only. ee_min is a lower bound when a read has many copies
 
--- Planned, not built. Whole Nanopore reads are nearly all unique. Cut pieces repeat exactly in runs under about 2% read error only.
--- A consensus is an inference from many similar reads of one run, so it never enters observations, occurrences or any count
--- of exact copies. Recomputed from the saved reads; several methods can stand side by side. Columns are provisional.
--- create table consensus (     -- one row per consensus sequence built inside one run
---   run varchar not null, region region not null, sequence_key uuid not null, sequence varchar not null,
---   reads_used integer not null,        -- reads behind it, never shown as copies
---   read_error float,                   -- estimated error rate of those reads
---   separates float,                    -- sequences closer than this share of bases may have been merged
---   method varchar not null, method_version varchar not null, rules varchar not null);
--- create table consensus_reads (run varchar, method varchar, method_version varchar, region region, read_no integer,
---   sequence_key uuid);         -- which saved reads went into which consensus
+-- Nanopore only, from consensus.py. A consensus is an inference from many similar reads of one run, so it never enters observations,
+-- occurrences or any count of exact copies. Recomputed from the saved reads; several methods can stand side by side.
+create table consensus (        -- one row per consensus sequence built inside one run
+  run varchar not null, region region not null, sequence_key uuid not null, sequence varchar not null,
+  reads_used   integer not null,      -- reads nearest to it, never shown as copies. A chimeric read can be among them
+  exact_copies integer not null,      -- reads of the run that carry it base for base, already counted in observations
+  strength     varchar not null,      -- strong: exact_copies > 0, or a whole ITS from 10+ reads. weak: the rest
+  read_error   float not null,        -- median expected errors per base of the reads used
+  differs_median float not null, differs_90 float not null,     -- edits per base between those reads and the consensus
+  absorbed uuid[] not null,           -- exact sequences with 3+ copies within two edits that have no consensus: perhaps real versions
+  method varchar not null, method_version varchar not null, rules varchar not null);
+create table consensus_reads (  -- which saved reads went into which consensus
+  run varchar not null, region region not null, read_no integer not null, sequence_key uuid not null,
+  method varchar not null, method_version varchar not null);
+create table consensus_runs (   -- one row per run and region, also when nothing was attempted
+  run varchar not null, region region not null,
+  status varchar not null,            -- built, experimental (typical error 2-4%), too many errors, too few reads, no quality scores
+  read_error float,                   -- median expected errors per base of all complete pieces
+  pieces integer not null, good_pieces integer not null,        -- complete pieces, and those under 3% error
+  pieces_used integer not null,       -- a random draw when there are more good ones than the limit
+  method varchar not null, method_version varchar not null, rules varchar not null);
 
 ------------------------------------------------------------------ 3. Shared, sorted by sequence_key, one segment per study, merged from time to time
 create table occurrences (      -- where each complete sequence was found. sample is the real sample from run_list.py, which may be
@@ -75,9 +85,16 @@ create table occurrences (      -- where each complete sequence was found. sampl
   sequence_key uuid not null, region region not null, sample varchar not null, study varchar not null,
   control_role varchar not null, platform varchar, center varchar, copies bigint, runs integer);
 
-create table neighbours (       -- the commonest sequence one base away (changed, missing or extra) in the same run, when it is commoner. Computed from observations
+create table neighbours (       -- the commonest sequence one base away (changed, missing or extra) in the same run, when it is commoner. From neighbours.py
   run varchar not null, region region not null, sequence_key uuid not null, copies integer,
   neighbour_key uuid not null, neighbour_copies integer);       -- lets a reader leave out runs where error could explain the sequence
+
+create table consensus_support ( -- from consensus.py: where a sequence was found by consensus. Never add it to the exact counts:
+                                -- most of these studies also hold the sequence exactly
+  sequence_key uuid not null, region varchar not null, sequence varchar not null, samples integer, studies integer,
+  strong_samples integer, strong_studies integer,
+  studies_without_exact integer,      -- studies that hold it by consensus only
+  method varchar, method_version varchar);
 
 create table sequence_study (   -- one row per sequence, region, completeness and study; adding a study adds a segment
   sequence_key uuid not null,         -- first 128 bits of sequence_id. Never store it as HUGEINT: DuckDB writes that to Parquet as DOUBLE
