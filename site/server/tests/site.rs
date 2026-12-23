@@ -208,7 +208,6 @@ fn short(b: &str) -> String {
 }
 
 #[tokio::test]
-<<<<<<< HEAD
 async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
     let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
     Edition::open(&after).unwrap().check().unwrap();
@@ -221,7 +220,9 @@ async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
         assert_eq!(same(&a), same(&b), "{path}");
     }
     assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
-=======
+}
+
+#[tokio::test]
 async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
     let app = site("embed", "signin");
     let (status, headers, page) = ask(&app, "GET", "/embed/search", "").await;
@@ -234,7 +235,6 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
     assert_eq!(ask(&app, "POST", "/api/v1/search", r#"{"sequences": "ACGT"}"#).await.0, 401, "its searches still need a sign-in");
->>>>>>> origin/main
 }
 
 #[tokio::test]
