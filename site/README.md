@@ -60,7 +60,8 @@ up a whole server in a container and uses it.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
-  validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. The server sends everything either
+  validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. Every new search opens in
+  the modern view; a link, a reload or going back keeps the one that was chosen. The server sends everything either
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
 - **In the classic view, a finished MycoBLAST search shows MycoMap.org's own table** in a frame, `/embed/mycoblast/<job>?db=…` there
   (`web/assets/theirs.js`). If it doesn't say it is shown within 8 seconds, the page shows DataMine's table of the same matches, and doesn't
