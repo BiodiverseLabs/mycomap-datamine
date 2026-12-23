@@ -43,7 +43,7 @@ WANTED = {
 
 
 def curl(*args):
-    return subprocess.run(["curl", "-sSf", "--retry", "3", "-m", "170", *args], capture_output=True, text=True, errors="replace", check=True).stdout
+    return subprocess.run(["curl", "-sSf", "--http1.1", "--retry", "5", "--retry-all-errors", "-m", "170", *args], capture_output=True, text=True, errors="replace", check=True).stdout
 
 
 def fetch(item):

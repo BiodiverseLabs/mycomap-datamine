@@ -149,6 +149,7 @@ def decide(groups, calls):
         todo += [r for r, _, _ in sorted(runs, key=lambda x: hash_run(x[0])) if r not in calls][:max(0, want - tried)]
         share = Votes((x, k) for s in seen.values() for x, k in s.items())
         for run, named, fungal in runs:
+            start = len(rows)
             if run in seen:
                 rows += [(run, x, k, "reads", named) for x, k in seen[run].items()]
             elif seen and run not in opened:
@@ -157,9 +158,9 @@ def decide(groups, calls):
                 # a gene in a sample's description is as often a strain's genotype as a marker, and SSU beside 16S is often 16S
                 rows += [(run, x, "fungi", "labels", named) for x in named if not key[1].endswith("@3") and (x not in rules.RIBOSOMAL or not key[1].endswith("*"))]
             # Runs that pool many genes are often sorted by gene, so the first reads show only one of them.
-            pooled = [x for x in named if x not in rules.RIBOSOMAL] if fungal and seen and len(named) >= 3 else []
-            shown = {x for s in seen.values() for x in s}
-            rows += [(run, x, "fungi", "labels", named) for x in pooled if x not in shown]
+            if fungal and seen and len(named) >= 3:
+                have = {r[1] for r in rows[start:]}
+                rows += [(run, x, "fungi", "labels", named) for x in named if x not in rules.RIBOSOMAL and x not in have]
     return [r[:4] for r in rows if r[1] not in ("16S", "ITS") and (r[1] in TESTED or r[1] in r[4])], todo
 
 

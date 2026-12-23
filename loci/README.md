@@ -25,7 +25,7 @@ python open_reads.py out/to_open.csv calls.csv --references loci.fa
 python find.py --raw raw --out out --its-catalog CATALOG WORLD_CATALOG --calls calls.csv --from-step decide
 ```
 
-Repeat the last two until `to_open.csv` is empty. `CATALOG` and `WORLD_CATALOG` are folders written by `catalog/build.py`. Runs
+The first build's opened reads are in `../seed/loci_calls.csv.gz`; unpack it as `calls.csv` to start from them. Repeat the last two until `to_open.csv` is empty. `CATALOG` and `WORLD_CATALOG` are folders written by `catalog/build.py`. Runs
 opened once are never opened again. On 4 processors and 16 GB the first `find.py` takes about 10 minutes.
 
 ## Output
@@ -50,10 +50,13 @@ North America is the USA, Canada and Mexico, as in the ITS catalog.
 
 ## Limits
 
-- Up to 24 reads are looked at in an opened run, and 1 to 40 runs in a group, so rare fungi in an 18S study of all eukaryotes are missed.
+- 16 reads are looked at in an opened run (24 in the first ones), and 1 to 40 runs in a group, so rare fungi in an 18S study of all eukaryotes are missed.
 - Reads are the run's total. A run that holds several loci, or fungi among other eukaryotes, counts whole under each.
 - Studies whose labels name neither a marker nor fungi are included only where the ITS catalog had opened a run and could not place it. Those
-  whose reads looked like 16S to the ITS catalog's quick test are not opened again, and a few of them are 18S.
+  whose reads looked like 16S to the ITS catalog's quick test are not
+  opened again. In a random 1,487 of those 48,913 studies, 4 held mostly fungal 18S, so roughly 130 more may exist.
+- Of 400 random SSU and LSU runs counted through their group (2026-12-23) and then opened, 67% showed mostly fungi at that locus, 9% some fungi, 7% only
+  other eukaryotes, 11% nothing recognisable and 6% another locus. Study counts are firmer than sample counts.
 - Fungal nirK and P450nor have no references here, so they rest on labels. IGS, mitochondrial SSU and LSU, ATP6 and most genes have
   references from fungi only, so they count only where the labels name them too.
 - Runs of baker's yeast are left out for every locus: nearly all are laboratory genetics.
