@@ -5,7 +5,7 @@
   python totals.py add  DIR OUT.parquet --observations ... --runs ... --study S     # add or replace a study
   python totals.py drop DIR OUT.parquet --study S                                   # withdraw a study
 
-runs.csv has columns run, sample, study, control_role, and optionally platform and center. Only complete sequences are counted here;
+runs.csv comes from run_list.py. It has columns run, sample, study, control_role, and optionally platform and center. Only complete sequences are counted here;
 match_partials.py handles the rest. A study's segment is DIR/occurrences/study=S and DIR/sequence_study/study=S.
 add and drop sum again only the sequences of that study, and must give the same table as build.
 """
