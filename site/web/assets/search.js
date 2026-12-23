@@ -22,17 +22,29 @@ let link = null; // the address that opens these results, while they are set the
 let from = null; // the saved search these results were opened from
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
-try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
+const limitBox = $('limit');
+/** On /embed/search, the address of the site that shows this page inside its own, mycomap.org. See "inside another site" below. */
+const shownBy = document.body.dataset.shownBy || '';
+if (!shownBy) try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
 
 /**
- * On /embed/search, the address of the site that shows this page inside its own, mycomap.org. It sends the sequence and is told how the
- * search went: { type: 'ready' }, 'signed-out', 'shown' with { matches, answer, note }, or 'failed' with { message }.
+ * Inside another site. That site sends { type: 'search', name, bases, view } and is told how the search went: { type: 'ready' }, 'signed-out',
+ * 'shown' with { matches, answer, note }, or 'failed' with { message }. Then { type: 'size', height } is the height of all that is drawn, now and
+ * whenever it changes, so that only that site's page scrolls. { type: 'full', on } says when the full map opens and closes, for the whole window.
  */
-const shownBy = document.body.dataset.shownBy || '';
 const tell = what => { if (shownBy && parent !== window) parent.postMessage(what, shownBy); };
+let height = 0, mapOpen = false;
+/** Only for results: while a search runs the page keeps its height. The full map takes the whole window, which would give a false one. */
+function tellSize(again) {
+  const r = results[shown]?.result, now = Math.ceil(document.body.getBoundingClientRect().height);
+  if (!shownBy || !r || r.error || mapOpen || (now === height && !again)) return;
+  height = now;
+  tell({ type: 'size', height });
+}
+if (shownBy) new ResizeObserver(() => tellSize()).observe(document.body);
 const say = text => { $('state').textContent = text; };
 /** Asks the API. Its refusals are written for people, so they are shown as they are. */
 async function ask(path, body, format = JSON.stringify) {
@@ -196,11 +208,11 @@ async function search(before) {
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
     : short ? `“${short.name}” has ${many(short.bases.length, 'base')}. The shortest search is ${SHORTEST}.` : '';
   if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
-  const mine = ++job, limit = Number($('limit').value);
+  const mine = ++job, limit = Number(limitBox.value);
   results = list; searched = limit; submitted = $('bases').value; choose(0); link = from = null;
   if (before) lookAgain(before);
   $('out').innerHTML = ''; draw();
-  say(list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
+  say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
   for (const [i, one] of list.entries()) {
     try {
@@ -208,10 +220,10 @@ async function search(before) {
       one.result = prepare(answer, one.bases);
     } catch (e) { one.result = { error: e.message, code: e.code }; }
     if (mine !== job) return;
-    say(i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
+    say(shownBy ? '' : i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
     if (one.result.pieces) bringUpToDate(one);
-    if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if ($('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
+    if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
 }
 
@@ -220,7 +232,7 @@ const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
   if (shownBy) return;
-  const last = { text: submitted, limit: $('limit').value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, open: [...open], scroll: scrollY };
+  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -276,7 +288,7 @@ async function makeLink(button) {
 /** A saved search as the page may use it. Someone else made it, so nothing in it is taken unless it is one of the page's own choices. */
 function readSaved({ id, made, edition, current_edition: now, sequences, settings: s }) {
   const one = (x, list) => (list.includes(x) ? x : list[0]), number = (x, least, most) => typeof x === 'number' && x >= least && x <= most;
-  const limits = [...$('limit').options].map(o => Number(o.value));
+  const limits = [...limitBox.options].map(o => Number(o.value));
   const sort = which => { const x = s.sorts?.[which]; return COLUMNS[which].some(c => c.by && c.title === x?.by) ? { by: x.by, down: !!x.down } : FIRST_SORTS[which]; };
   return {
     view: one(s.view, ['modern', 'classic']), text: String(sequences), limit: String(limits.includes(s.limit) ? s.limit : .03), shown: number(s.shown, 0, read(String(sequences)).length - 1) ? Math.floor(s.shown) : 0, tab: one(s.tab, ['datamine', 'tree', ...DATABASES.map(d => d[0])]),
@@ -297,11 +309,14 @@ function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new
 const REASONS = { unvalidated: 'not validated', nontarget: 'non-target', wrong: 'from the wrong specimen' };
 const whyNot = (flags, validated) => /(^|,)\s*(contaminant|non[-_ ]?target)\s*(,|$)/i.test(flags || '') ? 'nontarget' : /(^|,)\s*wrong([-_ ]specimen)?\s*(,|$)/i.test(flags || '') ? 'wrong' : validated ? '' : 'unvalidated';
 const total = out => Object.values(out).reduce((a, b) => a + b, 0);
-const VIEWS = () => `<div class="sw" role="group" aria-label="View">${[['modern', 'Modern'], ['classic', 'Classic']].map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
+/** The two views by name. Inside MycoBLAST, which has a Modern and a Classic of its own, they are named for what they show. */
+const VIEW_NAMES = shownBy ? [['modern', 'Charts and map'], ['classic', 'Full table']] : [['modern', 'Modern'], ['classic', 'Classic']];
+const CLASSIC = shownBy ? 'the full table' : 'classic view';
+const VIEWS = () => `<div class="sw" role="group" aria-label="View">${VIEW_NAMES.map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
 /** What the modern view left out, so that nobody takes a short list for everything. */
 const leftOut = (one, more, out, also = '') => {
   const n = total(out);
-  return n || also ? `<div class="wrap left"><span>${n ? `${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.` : ''}${also}</span> <button type="button" class="lk" data-view="classic">Show everything in classic view</button></div>` : '';
+  return n || also ? `<div class="wrap left"><span>${n ? `${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.` : ''}${also}</span> <button type="button" class="lk" data-view="classic">Show everything in ${CLASSIC}</button></div>` : '';
 };
 
 const styled = n => { const m = /^(\S+)( sp\. .*| sp\.)$/.exec(n); return m ? `<i>${E(m[1])}</i>${E(m[2])}` : n ? `<i>${E(n)}</i>` : 'No name'; };
@@ -440,7 +455,7 @@ function leftOutPart(p) {
   const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
   return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
-    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
+    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
 }
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
@@ -560,7 +575,8 @@ function addedUp(group, p, checked = false) {
 
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
-const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE });
+const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE,
+  showing: on => { mapOpen = on; tell({ type: 'full', on }); if (!on) tellSize(true); } });
 const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redraw() });
 /** For the classic view: what is merged and how it is counted, or that the samples could not be. */
 function mergedNote(group, p, sum) {
@@ -785,8 +801,9 @@ function datamine(one, r) {
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
-${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
-${!p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
+${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
+${shownBy && link ? `<div class="wrap">${linkTools()}</div>` : ''}
+${!p.total && !shownBy ? '' : `<div class="wrap tools slimmer">${p.total ? mergeTools(inside) : ''}</div>`}
 ${classic ? '' : leftOutPart(p)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
 ${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
@@ -1002,7 +1019,13 @@ function draw() {
   theirs.show(...(framed || []));
   tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
+  if (!shownBy) return;
+  // How far to look stands beside the merging here. It is the same box all along, and keeps the keyboard.
+  $('out').querySelector('.slimmer')?.prepend(limitBox.parentElement);
+  if (limitUsed && limitBox.isConnected) { limitBox.focus({ preventScroll: true }); limitUsed = false; }
+  tellSize(true);
 }
+let limitUsed = false;
 /** What the DataMine box says of a result, as plain text for the site that shows this page. */
 function tellShown({ count, box }) {
   const [answer, note] = box.map(html => new DOMParser().parseFromString(html || '', 'text/html').body.textContent.trim());
@@ -1019,8 +1042,8 @@ function write(one, r) {
   const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
   tellShown(s);
-  const linkRow = `<div class="wrap">${linkTools()}</div>`;
-  $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
+  const linkRow = shownBy ? '' : `<div class="wrap">${linkTools()}</div>`;
+  $('out').innerHTML = `${top(shownBy ? '' : `<p>${s.text}</p>`)}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
 ${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>Adjusted identity</span><span>Built by Dikarya</span><span>MycoBLAST</span>
@@ -1109,7 +1132,7 @@ $('out').addEventListener('click', e => {
   }
   if (look) {
     view = look; cut = null; page = PAGE; open = new Map();
-    try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
+    if (!shownBy) try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
     redraw(`[data-view="${view}"]`);
   }
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
@@ -1162,7 +1185,7 @@ $('out').addEventListener('change', e => {
   }
 });
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
-$('limit').addEventListener('change', () => { if (results.length) search(); });
+limitBox.addEventListener('change', () => { limitUsed = true; if (results.length) search(); });
 EXAMPLES.forEach(x => {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'lk', textContent: x.label });
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
@@ -1179,15 +1202,16 @@ if (!shownBy) try { before = handed ? null : JSON.parse(sessionStorage.getItem(K
 /** Starts with what was kept or saved, if there is any. */
 function begin(before) {
   if (handed || before) $('bases').value = handed || before.text;
-  if (before) { if (before.scroll !== undefined) history.scrollRestoration = 'manual'; $('limit').value = before.limit; }
+  if (before) { if (before.scroll !== undefined) history.scrollRestoration = 'manual'; limitBox.value = before.limit; }
   lookAtBox();
   if (handed || before) search(before);
 }
 if (shownBy) {
   addEventListener('message', e => {
     if (e.origin !== shownBy || e.source !== parent || e.data?.type !== 'search') return;
-    const { name, bases } = e.data;
+    const { name, bases, view: wished } = e.data;
     if (typeof bases !== 'string') return;
+    if (['modern', 'classic'].includes(wished)) view = wished;
     $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
     job++; results = []; $('out').innerHTML = ''; // what the last sequence found must not be told as this one's
     search();

@@ -390,5 +390,9 @@ a.lk { display: inline-flex; align-items: center; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
 /* The results alone, inside MycoBLAST on mycomap.org (/embed/search). */
-.embed-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; max-width: 1200px; margin: 0 auto; padding: 14px 20px 4px; }
-.embed-tools div[hidden] { display: none; }
+.embed-tools:has(#state:empty) { display: none; }
+/* That page has side margins of its own, so what is here starts at the edge. */
+[data-shown-by] :is(.wrap, .row, .embed-tools) { max-width: none; padding-left: 0; padding-right: 0; }
+[data-shown-by] .sum { margin-left: 0; margin-right: 0; }
+[data-shown-by] main { padding-top: 12px; }
+[data-shown-by] .evidence { margin-top: 0; padding-top: 0; border-top: 0; }

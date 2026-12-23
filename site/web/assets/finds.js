@@ -1,7 +1,7 @@
 // What a merged result adds up to over its samples and specimens: a summary on the search page, and a full map in a window over it.
 // On the full map, one mark stands for everything of its kind at one spot, so that a common species stays quick to draw and nothing hides another.
-/** Returns what draws the summary and what opens the map. The search page hands over the small tools of its own that both use too. */
-function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE }) {
+/** Returns what draws the summary and what opens the map. `showing` is told when the map opens and closes. The search page hands over the small tools of its own that both use too. */
+function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE, showing }) {
   const MOST = 100; // entries written out for one spot
   const box = Object.assign(document.createElement('dialog'), { className: 'finds' });
   box.setAttribute('aria-labelledby', 'finds-title');
@@ -109,7 +109,7 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     pinned = null; spots = [];
     const wait = text => { box.innerHTML = `<div class="bar"><h2 id="finds-title">${E(title)}</h2><button type="button" class="b" data-close>Close</button></div><p class="none" role="status">${text}</p>`; };
     wait('Loading the map…');
-    if (!box.open) box.showModal();
+    if (!box.open) { showing(true); box.showModal(); }
     const x = await load(ids, records);
     if (mine !== asking || !box.open) return;
     if (x.error) {
@@ -210,6 +210,6 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
   });
   // Escape closes a card that is kept open first, and then the window.
   box.addEventListener('cancel', e => { if (pinned) { e.preventDefault(); const mark = pinned; hide(); mark.focus(); } });
-  box.addEventListener('close', () => { asking++; box.innerHTML = ''; });
+  box.addEventListener('close', () => { asking++; box.innerHTML = ''; showing(false); });
   return { summary, openMap, retry };
 }

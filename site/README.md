@@ -94,6 +94,8 @@ up a whole server in a container and uses it.
 - **MycoMap.org can show the results inside MycoBLAST,** from `/embed/search`: the results alone, in `web/bare.html`. It is the only page
   another site can frame, and only MycoMap.org can. It opens without a sign-in and holds no data; its searches need one like all others.
   The two pages talk by `postMessage`, as `web/assets/search.js` describes at `shownBy`.
+  It tells MycoMap.org how high its results are, so that only that page scrolls, and when the full map opens, which takes the whole window. It opens in the view it is
+  sent (`view`), never the one kept in the browser. There the views are named "Charts and map" and "Full table", because MycoBLAST has a Modern and a Classic of its own.
 - **FungAI on the home page is MycoMap.org's FungAI.** There is one assistant, and it runs there. When someone asks, `server/src/fungai.rs` sends the
   question to MycoMap.org with `DATAMINE_FUNGAI_KEY` and the person's account number, and passes the answer on as it is written; `web/assets/fungai.js`
   shows it. MycoMap.org counts the questions of both sites against one limit. Asking needs a sign-in. Nothing is kept here: a conversation stays in the browser
