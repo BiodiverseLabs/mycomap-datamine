@@ -3,3 +3,5 @@ numba
 pytest
 duckdb
 pandas
+edlib
+scipy

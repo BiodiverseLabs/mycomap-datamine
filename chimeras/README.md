@@ -20,7 +20,7 @@ A flag to show beside the raw counts. `flag_runs.py` runs it over finished runs 
 | `seen without parents` | The same, but two or more do |
 | `too close to call` | Fusion only 1 or 2 differences from a parent: could be a copying error or a real variant |
 | `no evidence` | No fusion found. Not proof that it is real |
-| `not testable` | Seen only in Nanopore runs, where nearly every raw read is unique and there are no copies to compare. Not the same as clean |
+| `not testable` | Seen only in Nanopore runs, where nearly every raw read is unique and there are no copies to compare. Not the same as clean. `nanopore.py` can test these reads, but `flag_runs.py` does not call it yet |
 
 Keep the numbers behind the label: studies holding it, studies explained, studies without parents, margins. Show them beside
 the raw study count and let each user choose.
@@ -42,6 +42,24 @@ the raw study count and let each user choose.
   chimeras. Adding `copies_of_suspects` raises 86.5% to 92.9%, flags 33 more of 56,191 near copies of members, and flagged none of
   the specimen or type matches in the 70 studies. Soil is likely to be harder.
 
+## Nanopore reads
+
+`nanopore.py` tests reads that nearly all differ through their own errors. It builds consensus sequences inside one run, splitting a
+group wherever its reads consistently differ, then asks whether a read fits two consensus sequences at least 10 edits better than
+one. A consensus is inferred: keep it apart from exact sequences and never add its reads to exact counts.
+
+Tested on MycoMap Run 122, a mushroom run whose typical ITS read has 0.7% errors:
+
+- **Chimeras:** with parents built only from 30,464 of the run's raw reads, all 23 testable chimeras from a list made by hand were
+  suspected, and so were 7 of 675 other specimen sequences (unchecked). Of random reads under 5% error, 0.45% were suspected.
+- **Exact rebuilds:** of specimen sequences with 10 or more reads, 79% in the specimens used for tuning and 71% in the others came
+  back exactly. Without splitting it was 61% and 55%.
+- **Quality scores:** weighting votes by per-base quality rebuilt no more sequences, even on reads averaging 6% errors.
+
+Limits: a version one base apart is kept only if about 20% of its group carries it (8% if two or more differences go together), and
+differences in the length of single-base runs of 4 or more are ignored. Joins between close relatives, under 10 edits, are not
+called. Soil and runs with more errors have not been tested with known chimeras.
+
 ## Run it
 
 Python 3.11+. `pip install -r requirements.txt`, then `python -m pytest tests`.
@@ -54,4 +72,8 @@ python flag_runs.py --observations observations.parquet --runs runs.csv --vouche
 from evidence import fusions, verdict
 found = fusions(sequences, copies)          # one run, one region, most copies first
 verdict([f.margin for f in same_sequence_in_each_study if f])
+
+from nanopore import Parents, consensus, suspected, without_fused
+parents, fused = without_fused(consensus(reads))     # one run, one region, same strand, best reads first
+suspected(Parents(parents).test(read), len(read))
 ```
