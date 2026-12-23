@@ -114,7 +114,12 @@ on 2026-12-23. Nothing is removed or hidden by default, because some flagged seq
   hold only the common sequence count too.
 - **Make it again whenever the totals change.** A new study can flag or clear a sequence anywhere.
 - **What it misses:** errors of two or more bases, sequences jumping between samples, chimeras, and sequences with an `N`.
-- **First tenth of North America:** timing to be filled in.
+- **Checked on the first tenth of North America** (2026-12-23, with the pilot's runs, 310,522 common sequences): 33,011,157 sequences flagged.
+  Of 4,604,184 ITS1 and 2,580,994 ITS2 sequences in two or more studies, 1,029,056 and 701,837 are not flagged. For 170,682 sequences,
+  the flags and totals were compared with a separate calculation: all agreed except 15, and the eight opened all had an `N`.
+- **What the rule costs:** of sequences in two or more studies, 1.6% of known one-base errors and 90.7% of specimen matches stay unflagged.
+- **Time and size:** 17 minutes on 16 cores and 32 GB of memory (AWS c7g.4xlarge), 6.6 GB of memory at most, 3 GB of working files and a
+  1.1 GB result, for 22 GB of observations. All of North America should take about ten times as long and as much disk.
 ## Run it
 
 Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_mergepairs`, keeping both unjoined files.

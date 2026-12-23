@@ -7,7 +7,7 @@ copies. Both totals are summed over all ordinary samples of all studies, so runs
 without them a single stray copy passes in every shallow run. Raw counts never change and nothing is removed.
 
 The result depends on every study, so run it again whenever the totals change. runs.csv comes from run_list.py, with confirmed
-copies left out. --observations may be an s3:// address. Pack small files first (see README).
+copies left out. Pack small files first (see README).
 
 How it stays small: totals are kept as a 64-bit hash and a number, in parts that fit in memory. Only sequences with 200 or more
 copies can cause a flag, so only their one-base variants are made and looked up. With billions of sequences a chance hash match is
@@ -32,13 +32,11 @@ HASH = "md5_number_lower(region::varchar || {})"
 VARIANT = """s[1:spot - 1] || case when op = 4 then '' else 'ACGT'[op % 5 + 1] end || case when op < 5 then s[spot + 1:] else s[spot:] end"""
 
 
-def connect(memory, work, remote):
+def connect(memory, work):
     con = duckdb.connect()
     con.execute(f"set temp_directory = '{work}/spill'; set preserve_insertion_order = false")
     if memory:
         con.execute(f"set memory_limit = '{memory}'")
-    if remote:
-        con.execute("install httpfs; load httpfs; install aws; load aws; create secret (type s3, provider credential_chain)")
     return con
 
 
@@ -126,7 +124,7 @@ def main():
     p.add_argument("--parts", type=int, default=64)
     a = p.parse_args()
     with tempfile.TemporaryDirectory(dir=a.work) as work:
-        con = connect(a.memory, work, a.observations.startswith("s3://"))
+        con = connect(a.memory, work)
         print("%d sequences are common enough to cause a flag, %d sequences flagged" %
               flag(con, a.out, a.observations, a.runs, a.release, work, a.parts))
         con.close()
