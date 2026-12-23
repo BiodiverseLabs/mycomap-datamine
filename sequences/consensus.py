@@ -94,6 +94,9 @@ def make(run, directory, flanks_path, workers=1, most=MOST_READS):
     rules = f"{Path(flanks_path).stem}+{boundaries.RULES}"
     con = duckdb.connect()
     con.execute(SCHEMA)
+    cut_with = {r[0] for r in con.execute(f"select distinct rules from '{d / run}.observations.parquet'").fetchall()}
+    if cut_with - {rules}:
+        raise ValueError(f"{run} was cut with {', '.join(sorted(cut_with))}, not {rules}: run derive.py with this flank list first")
     reads = con.execute(f"""select read_no, sequence, copies, ee_mean from '{d / run}.reads.parquet'
         where kind::varchar in ('joined', 'single')""").fetchall()
     path = d / f"{run}.read_quality.parquet"

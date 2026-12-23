@@ -92,3 +92,11 @@ def test_support_counts_built_runs_of_samples_only(make):
     (d / "runs.csv").write_text("run,sample,study,control_role\na,s1,A,sample\nb,s2,A,sample\nc,s3,B,sample\nm,s4,C,mock\ne,s5,D,sample\n")
     consensus.support(duckdb.connect(), d / "s.parquet", f"{d}/*.consensus.parquet", f"{d}/*.observations.parquet", d / "runs.csv")
     assert ask(d, "s", "samples, studies, strong_studies, studies_without_exact", "where region = 'ITS1'") == [(3, 2, 2, 0)]
+
+
+def test_observations_must_come_from_the_same_flank_list(make):
+    d, run = make
+    run("N", [FULL] * 6, 25)
+    (d / "newer.tsv").write_text((d / "f.tsv").read_text())
+    with pytest.raises(ValueError, match="run derive.py"):
+        consensus.make("N", d, d / "newer.tsv")
