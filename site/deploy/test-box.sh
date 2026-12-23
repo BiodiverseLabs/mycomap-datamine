@@ -94,8 +94,10 @@ check "a refresh that fails is in the login banner" "! systemctl start datamine-
 if [ -n "${NIGHT:-}" ]; then
   echo "== daily specimens"
   docker cp -q -L "$NIGHT" "$box:/test/night"
+  # It also asks MycoMap.org which observations are linked, through this network's proxy if BASE_IMAGE names one.
   run "chmod -R a+rX /test/night; mkdir -p /run/systemd/system/datamine-specimens.service.d
-       printf '[Service]\nEnvironment=DATAMINE_DOWNLOADS=file:///test/night/list.json\n' > /run/systemd/system/datamine-specimens.service.d/test.conf; systemctl daemon-reload"
+       printf '[Service]\nEnvironment=DATAMINE_DOWNLOADS=file:///test/night/list.json\n' > /run/systemd/system/datamine-specimens.service.d/test.conf
+       env | grep -iE '^(https_proxy|ssl_cert_file)=' | sed 's/^/Environment=/' >> /run/systemd/system/datamine-specimens.service.d/test.conf; systemctl daemon-reload"
   check "newer specimens become a new edition" "systemctl start datamine-specimens && curl -fsS http://127.0.0.1:5200/healthz | grep -qF -- -specimens && ! ls -A /srv/datamine/editions | grep '^[.]'"
   check "and the same files are not used twice" "systemctl start datamine-specimens && journalctl -u datamine-specimens | grep 'is up to date'"
   check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"

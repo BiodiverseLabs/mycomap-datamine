@@ -2,7 +2,8 @@
 
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
-use its_search::search::{search, search_parts, Hit, OVERRUNS};
+use its_search::adjusted::Adjusted;
+use its_search::search::{search, search_adjusted, search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
 use its_search::segment::{self, Parts, Segment};
 use its_search::dna;
 use memmap2::Mmap;
@@ -22,7 +23,7 @@ pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 pub const SHORTEST: usize = 50;
 pub const LONGEST: usize = 5000;
 pub const MOST_SEQUENCES: usize = 100;
-/// Largest share of differing bases a search takes.
+/// Largest share of scored places that may differ in a search.
 pub const WIDEST: f64 = 0.05;
 /// Most matches listed for one region. The total is always given.
 pub const MOST_LISTED: usize = 1000;
@@ -148,10 +149,11 @@ fn round(value: f64) -> f64 {
 struct Found {
     collection: usize,
     hit: Hit,
+    score: Adjusted,
 }
 
 /// The matches of one search: every one in the voucher collection, the closest public ones, and the numbers of the other public ones
-/// with how many bases they differ by.
+/// with their differences. Differences are those that count for adjusted identity.
 struct Near {
     found: Vec<Found>,
     rest: HashMap<usize, usize>,
@@ -388,19 +390,17 @@ impl Edition {
     }
 
     fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Near {
-        self.near_in(region, q, ends, limit, MOST_LISTED)
+        let (vouchers, mut samples) = std::thread::scope(|scope| {
+            let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limit));
+            (search_adjusted(&self.vouchers[region], q, ends, limit), samples.join().expect("a search does not fail"))
+        });
+        samples.sort_by_cached_key(|c| (c.score.edits, c.hit.alignment.edits, c.hit.alignment.compatible, c.hit.open != 0, c.hit.id));
+        let rest = samples.split_off(MOST_LISTED.min(samples.len())).into_iter().map(|c| (c.hit.id, c.score.edits)).collect();
+        let found = |collection: usize| move |c: Close| Found { collection, hit: c.hit, score: c.score };
+        Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest }
     }
 
-    fn near_in(&self, region: usize, q: &[u8], ends: u8, limit: f64, most: usize) -> Near {
-        let vouchers = search(&self.vouchers[region], q, ends, limit).0.into_iter().map(|hit| Found { collection: VOUCHERS, hit });
-        let samples = search_parts(&self.samples[region], q, ends, limit, most);
-        Near {
-            found: vouchers.chain(samples.hits.into_iter().map(|hit| Found { collection: SAMPLES, hit })).collect(),
-            rest: samples.rest.into_iter().map(|(edits, id)| (id, edits)).collect(),
-        }
-    }
-
-    /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit`, a share of the bases, of each.
+    /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit` of each, by adjusted identity.
     pub fn find(&self, bases: &str, limit: f64) -> Result<Value, Refusal> {
         let s = Self::parse(bases)?;
         let placed = self.flanks.place(&s);
@@ -466,8 +466,8 @@ impl Edition {
         }
         let total = order.len() + near.rest.len() - both;
         order.sort_by_key(|id| {
-            let a = &merged[id].1.hit.alignment;
-            (a.edits, a.compatible, std::cmp::Reverse(a.span()), *id)
+            let (a, score) = (&merged[id].1.hit.alignment, &merged[id].1.score);
+            (score.edits, a.edits, a.compatible, std::cmp::Reverse(score.scored), *id)
         });
         let (mut matches, mut sum) = (Vec::new(), Tally::new(self));
         // Every sample found up to each number of differences, counted once however many of the matches it holds.
@@ -475,9 +475,14 @@ impl Edition {
         order.truncate(MOST_LISTED);
         for (i, id) in order.iter().enumerate() {
             let (at, f, bases) = &merged[id];
-            let a = &f.hit.alignment;
-            // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
-            let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
+            let (a, score) = (&f.hit.alignment, &f.score);
+            // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match. x, > and < are the last
+            // three where they don't count: repeats, and the rest of a gap that is counted once.
+            let ops: String = a.ops.iter().zip(&score.counts).map(|(o, counts)| match (o, counts) {
+                (Op::Same, _) => '=', (Op::Compatible, _) => '~',
+                (Op::Changed, true) => 'X', (Op::OnlyQuery, true) => '+', (Op::OnlyTarget, true) => '-',
+                (Op::Changed, false) => 'x', (Op::OnlyQuery, false) => '>', (Op::OnlyTarget, false) => '<',
+            }).collect();
             let sample = at[SAMPLES].first().copied();
             let samples = match sample {
                 Some(n) => self.samples_with(region, n)?,
@@ -490,8 +495,8 @@ impl Edition {
                     sum.add(&self.sampled[*n]);
                 }
             }
-            if order.get(i + 1).is_none_or(|next| merged[next].1.hit.alignment.edits != a.edits) {
-                within.push(json!({"differences": a.edits, "samples": sum.samples, "studies": sum.studies(),
+            if order.get(i + 1).is_none_or(|next| merged[next].1.score.edits != score.edits) {
+                within.push(json!({"differences": score.edits, "samples": sum.samples, "studies": sum.studies(),
                     "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}));
             }
             let mut vouchers: Vec<Value> = Vec::new();
@@ -499,7 +504,7 @@ impl Edition {
                 vouchers.extend(self.with(|db| records_of(db, region, *n))?.iter().map(brief));
             }
             matches.push(json!({
-                "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
+                "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
                 "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),

@@ -3,7 +3,7 @@
 use its_search::align::Op;
 use its_search::cut::{Edge, Flanks};
 use its_search::segment;
-use its_search::{dna, search};
+use its_search::{adjusted, align, dna, search};
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
 
@@ -13,7 +13,9 @@ its-search cut FLANKS < sequences.tsv > pieces.tsv
 its-search build SEGMENT [--no-index] < pieces.tsv > numbers.tsv
     Input: key, open ends (0 none, 1 left, 2 right, 3 both), bases. Output: key, number of the sequence in the segment.
 its-search find SEGMENT PERCENT [OPEN] < sequences.tsv
-    Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.";
+    Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.
+its-search adjusted < pairs.tsv
+    Input: key, two sequences. Output: key, differences and scored places by adjusted identity, and both sequences lined up.";
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -68,6 +70,22 @@ fn main() -> Result<(), Failure> {
                     let compatible = a.ops.iter().filter(|o| **o == Op::Compatible).count();
                     writeln!(out, "{key}\t{}\t{}\t{compatible}\t{}\t{}\t{}", h.id, a.edits, a.span(), h.open, dna::to_string(&t))?;
                 }
+            }
+        }
+        Some("adjusted") => {
+            for row in rows {
+                let row = row?;
+                let v: Vec<&str> = row.split('\t').collect();
+                let [key, q, t] = v[..] else { return Err("expected key, two sequences".into()) };
+                let (q, t) = (parse(key, q)?, parse(key, t)?);
+                let mut a = align::align(&q, 0, &t, 0, 0, q.len().max(t.len())).ok_or("nothing to line up")?;
+                let score = adjusted::adjust(&q, &t, &mut a);
+                let (mut i, mut j, mut lines) = (a.q_start, a.t_start, [String::new(), String::new()]);
+                for o in &a.ops {
+                    lines[0].push(if *o == Op::OnlyTarget { '-' } else { i += 1; dna::letter(q[i - 1]) as char });
+                    lines[1].push(if *o == Op::OnlyQuery { '-' } else { j += 1; dna::letter(t[j - 1]) as char });
+                }
+                writeln!(out, "{key}\t{}\t{}\t{}\t{}", score.edits, score.scored, lines[0], lines[1])?;
             }
         }
         _ => return Err(HELP.into()),

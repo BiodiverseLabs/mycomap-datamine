@@ -208,6 +208,7 @@ fn short(b: &str) -> String {
 }
 
 #[tokio::test]
+<<<<<<< HEAD
 async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
     let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
     Edition::open(&after).unwrap().check().unwrap();
@@ -220,6 +221,20 @@ async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
         assert_eq!(same(&a), same(&b), "{path}");
     }
     assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
+=======
+async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
+    let app = site("embed", "signin");
+    let (status, headers, page) = ask(&app, "GET", "/embed/search", "").await;
+    let policy = |h: &axum::http::HeaderMap| h["content-security-policy"].to_str().unwrap().split("; ").find(|x| x.starts_with("frame-ancestors")).unwrap().to_owned();
+    assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
+    assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
+    let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
+    assert_eq!(script("embed.html"), script("search.html"), "both pages run search.js, which needs the same files");
+    for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
+        assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
+    }
+    assert_eq!(ask(&app, "POST", "/api/v1/search", r#"{"sequences": "ACGT"}"#).await.0, 401, "its searches still need a sign-in");
+>>>>>>> origin/main
 }
 
 #[tokio::test]
@@ -281,7 +296,9 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
             std::fs::copy(f.path(), web.join(d).join(f.file_name())).unwrap();
         }
     }
-    std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
+    for f in ["layout.html", "bare.html"] {
+        std::fs::copy(Path::new(WEB).join(f), web.join(f)).unwrap();
+    }
     let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), alone(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
@@ -1155,7 +1172,7 @@ async fn distances_count_every_match_by_how_far_it_is_and_only_records_the_moder
     assert_eq!((status, &all["region"], &all["length"]), (200, &json!("ITS2"), &json!(200)));
     let counts: Vec<u64> = all["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
     assert_eq!(counts.len(), 21, "0 to 10% of 200 bases");
-    assert_eq!((counts[0], counts[4]), (1, 1), "a sequence on a specimen and in samples counts once");
+    assert_eq!((counts[0], counts[4]), (33, 1), "itself, once though on a specimen and in samples, and 32 where only the lengths of runs differ");
     let near = crowd(&s.shared).into_iter().chain([s.neighbour.clone(), s.shared.clone(), s.far.clone()]).collect::<std::collections::BTreeSet<_>>().len() as u64;
     assert_eq!(counts.iter().sum::<u64>(), near, "all of them, though a search lists 1,000");
     assert_eq!(all["next_cluster"], Value::Null, "one stray is no cluster");

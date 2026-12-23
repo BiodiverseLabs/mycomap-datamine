@@ -40,7 +40,7 @@ up a whole server in a container and uses it.
   paper it doesn't hold opens at its publisher.
 - **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
   67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
-  same time. A search lines up only the 1,000 matches it lists, and counts the others.
+  same time. A search lines up every match, to work out its adjusted identity, and lists 1,000.
   Fewer files are faster: 2 million sequences in 8 files instead of 1 took 11 to 14 instead of 3 to 4 ms for a typical search, so raise
   `--segment-size` on a machine with the memory for it.
 - **A search answer counts samples and doesn't name them.** The page asks for a match's samples when someone opens it. With the pilot's 252
@@ -65,9 +65,12 @@ up a whole server in a container and uses it.
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
   In the modern view the merged result opens as a summary (studies, samples, reads, specimens, ecology, places) with a full map of
   every find, both drawn by `web/assets/finds.js` from `/api/v1/sequences/finds`.
+- **Identity in the DataMine tab is MycoBLAST's adjusted identity** (Stephen, 2026-12-23), worked out by `../search/src/adjusted.rs`: runs of one base
+  and repeated pairs are free, and a gap counts once. `differences` and `compared` in a search answer are by it; `all_differences` has the plain count.
+  "Identical" is still only for the same bases. The tree and a sequence's own page still count every base.
 - **The distance chart looks past the list, out to the next cluster.** `/api/v1/distances` only counts, so it can go to 10% and count every match.
   `next_cluster()` in `server/src/edition/distances.rs` has the rule, and `web/assets/distances.js` draws it. For ITS1 and ITS2 together, past the list only
-  what specimens have counts. Comparing is much slower past 31 differences, so both regions are first compared to 31 and go on only if no cluster shows.
+  what specimens have counts. Comparing is much slower past 31 bases, so both regions first look as far as that allows and go on only if no cluster shows.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
@@ -80,6 +83,9 @@ up a whole server in a container and uses it.
 - **ITS1 and ITS2 have a tree each.** Nothing lines up an ITS1 read with an ITS2 read. In tests on 2026-12-23 with MAFFT, trimAl and IQ-TREE, trees with
   both put some sequences more than 100% change away that differ by a few bases, and trimAl's gappyout cut away most of the region that fewer sequences
   had. The same sequences in a tree of one region were all in place.
+- **MycoMap.org can show the results inside MycoBLAST,** from `/embed/search`: the results alone, in `web/bare.html`. It is the only page
+  another site can frame, and only MycoMap.org can. It opens without a sign-in and holds no data; its searches need one like all others.
+  The two pages talk by `postMessage`, as `web/assets/search.js` describes at `shownBy`.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.

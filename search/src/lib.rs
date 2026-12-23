@@ -1,5 +1,6 @@
 //! Near-match search over exact fungal ITS sequences. See README.md for how it works and what was measured.
 
+pub mod adjusted;
 pub mod align;
 pub mod cut;
 pub mod dna;

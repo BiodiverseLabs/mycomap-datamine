@@ -8,6 +8,7 @@
 //! A sequence with an open end has no fixed position, so it is found through shared blocks anywhere in the overlap.
 //! That can miss a match whose overlap has nearly as many edits as whole blocks.
 
+use crate::adjusted::{adjust, Adjusted};
 use crate::align::{align, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
@@ -136,6 +137,51 @@ pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], 
             all.work = Work { lookups: all.work.lookups + found.work.lookups, compared: all.work.compared + found.work.compared, scanned: all.work.scanned + found.work.scanned };
         }
         all.keep(most);
+        all
+    })
+}
+
+/// A match by adjusted identity.
+pub struct Close {
+    pub hit: Hit,
+    pub score: Adjusted,
+}
+
+/// Adjusted identity leaves out repeats and counts a long gap once, so a close match can differ in many more bases than it is scored for.
+/// A search by it looks this much farther by plain count, and at least as far as `LOOK`.
+const FARTHER: f64 = 0.05;
+const LOOK: f64 = 0.1;
+/// Most edits that `Pattern` counts quickly.
+const QUICK: usize = 31;
+
+/// How far to look by plain count for what lies within `limit` by adjusted identity. No bound is certain, because a gap of any length is
+/// one difference. See README.md for how many are missed.
+fn look(length: usize, limit: f64) -> f64 {
+    if limit == 0.0 { 0.0 } else { limit.max(LOOK).max((limit + FARTHER).min(QUICK as f64 / (length + QUICK) as f64)) }
+}
+
+/// Every match within `limit` by adjusted identity, a share of the scored places. A limit of 0 finds only what has no difference at all.
+pub fn search_adjusted<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    let mut t = Vec::new();
+    search(s, q, q_open, look(q.len(), limit)).0.into_iter().filter_map(|mut hit| {
+        s.read(s.class_of(hit.id), hit.id, &mut t);
+        let score = adjust(q, &t, &mut hit.alignment);
+        (score.within(limit)).then_some(Close { hit, score })
+    }).collect()
+}
+
+/// The same over several segments, as `search_parts`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_adjusted_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    let one = &|i: usize| {
+        let mut found = search_adjusted(&parts.0[i], q, q_open, limit);
+        found.iter_mut().for_each(|c| c.hit.id = number(i, c.hit.id));
+        found
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..parts.0.len()).map(|i| scope.spawn(move || one(i))).collect();
+        let mut all = one(0);
+        others.into_iter().for_each(|o| all.extend(o.join().expect("a search does not fail")));
         all
     })
 }
