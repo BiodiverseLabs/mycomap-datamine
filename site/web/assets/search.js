@@ -442,6 +442,7 @@ function addedUp(group, p, checked = false) {
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
 const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE });
+const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redraw() });
 /** For the classic view: what is merged and how it is counted, or that the samples could not be. */
 function mergedNote(group, p, sum) {
   const far = Math.max(...group.map(h => h.edits));
@@ -583,15 +584,12 @@ function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
   p.hits.forEach(h => bins[h.edits]++);
-  const { group, rest } = merged(inside), tallest = Math.max(1, ...bins), listed = rest.slice(0, page);
+  const { group, rest } = merged(inside), listed = rest.slice(0, page);
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => rowOf(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
-  // The dashed line stands right of the last bar with a merged match in it.
-  const edge = group.length ? Math.max(...group.map(h => h.edits)) : -1, mixed = rest.some(h => h.edits <= edge);
-  const line = `<em aria-hidden="true"${edge > widest / 2 ? ' class="left"' : ''}>Merged: ${merge.at}% or closer</em>`;
-  const bars = widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins${edge < 0 ? '' : ' lined'}" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
-    `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}${i === edge ? ' edge' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span>${i === edge ? line : ''}</button>`).join('')}</div>
-<span class="sub">${p.region === 'both' ? 'Matches' : 'Sequences'} by bases apart from yours. Choose a number to set your own cutoff.${mixed ? ` Some matches left of the line are below ${merge.at}%, because less of them could be compared.` : ''}</span></div>` : '';
+  const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
+  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, upTo, length: p.bases.length, line, isMerged: !!group.length, at: merge.at,
+    mixed: group.length && rest.some(h => h.edits <= line) }) : '';
   const foot = `${moreOf(rest.length)}
 <div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
@@ -911,7 +909,7 @@ $('out').addEventListener('click', e => {
   tree.act(results[shown], b);
   if (b.dataset.file) save(b.dataset.file);
   if ('more' in b.dataset) { page += PAGE; draw(); }
-  if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); finds.retry(); redraw(); }
+  if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); finds.retry(); chart.retry(); redraw(); }
   if ('finds' in b.dataset) {
     const { p, inside } = piecesOf(results[shown].result), { group } = merged(inside);
     finds.openMap(`Where the ${mergedName(group, p).replace(' merged', '')} ${merge.at}% or closer to your ${named(p)} were found`, sampledIds(group, p), group.flatMap(h => h.records));

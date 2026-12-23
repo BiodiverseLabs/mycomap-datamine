@@ -250,6 +250,14 @@ fn read(sequences: &Value) -> Result<Vec<(String, String)>, Refusal> {
     Ok(out)
 }
 
+/// A share of the bases that may differ, or what it is when nobody says.
+fn share(v: &Value, default: f64) -> Result<f64, Refusal> {
+    if v.is_null() {
+        return Ok(default);
+    }
+    v.as_f64().filter(|d| (0.0..=WIDEST).contains(d)).ok_or_else(|| Refusal::Bad(format!("difference is a share of the bases from 0 to {WIDEST}, such as 0.03")))
+}
+
 /// Searches each sequence. One that cannot be searched gets an error of its own and does not stop the others.
 pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let ask: Value = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not JSON: {x}")))?;
@@ -257,10 +265,7 @@ pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     if let Some(k) = fields.keys().find(|k| !["sequences", "difference"].contains(&k.as_str())) {
         return bad(format!("there is no option {k:?} here. Options: sequences, difference"));
     }
-    let difference = match &ask["difference"] {
-        Value::Null => 0.03,
-        v => v.as_f64().filter(|d| (0.0..=WIDEST).contains(d)).ok_or_else(|| Refusal::Bad(format!("difference is a share of the bases from 0 to {WIDEST}, such as 0.03")))?,
-    };
+    let difference = share(&ask["difference"], 0.03)?;
     let results: Vec<Value> = read(&ask["sequences"])?.into_iter().map(|(name, bases)| match e.find(&bases, difference) {
         Ok(mut found) => {
             found["name"] = name.into();
@@ -297,10 +302,7 @@ pub fn wish(ask: &Value) -> Result<(String, Wish), Refusal> {
         Value::Null => Ok(default),
         v => v.as_u64().map(|n| n as usize).filter(|n| (from..=most).contains(n)).ok_or_else(|| Refusal::Bad(format!("{name} is a whole number from {from} to {most}"))),
     };
-    let difference = match &ask["difference"] {
-        Value::Null => WIDEST,
-        v => v.as_f64().filter(|d| (0.0..=WIDEST).contains(d)).ok_or_else(|| Refusal::Bad(format!("difference is a share of the bases from 0 to {WIDEST}, such as 0.03")))?,
-    };
+    let difference = share(&ask["difference"], WIDEST)?;
     let regions = match text("region")?.map(str::to_ascii_uppercase).as_deref() {
         None => vec![],
         Some("BOTH") => vec![0, 1],
@@ -348,6 +350,31 @@ pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     Ok(Answer::Json(found))
 }
 
+/// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.
+pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let fields = Value::Object(object(body)?);
+    if let Some(k) = fields.as_object().expect("an object").keys().find(|k| !["sequence", "region", "difference", "likely_errors"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, region, difference, likely_errors"));
+    }
+    let region = match fields["region"].as_str() {
+        Some("ITS1") => Some(0),
+        Some("ITS2") => Some(1),
+        Some("both") => None,
+        _ => return bad("region is ITS1, ITS2 or both"),
+    };
+    let hide = match &fields["likely_errors"] {
+        Value::Null => false,
+        v if v == "show" => false,
+        v if v == "hide" => true,
+        _ => return bad("likely_errors is show or hide"),
+    };
+    let mut sequences = read(&fields["sequence"])?;
+    if sequences.len() > 1 {
+        return bad("distances are counted for one sequence at a time");
+    }
+    Ok(Answer::Json(e.distances(&sequences.remove(0).1, region, share(&fields["difference"], 0.03)?, hide)?))
+}
+
 /// Lists of up to `MOST_LISTED` sequence IDs by region, from a request that may have nothing else: the regions, and each sequence with its own.
 fn listed(fields: &serde_json::Map<String, Value>) -> Result<(Vec<usize>, Vec<(usize, String)>), Refusal> {
     let (mut among, mut sequences) = (Vec::new(), Vec::new());
@@ -371,7 +398,7 @@ fn listed(fields: &serde_json::Map<String, Value>) -> Result<(Vec<usize>, Vec<(u
 fn object(body: &[u8]) -> Result<serde_json::Map<String, Value>, Refusal> {
     match serde_json::from_slice(body) {
         Ok(Value::Object(fields)) => Ok(fields),
-        Ok(_) => Err(Refusal::Bad("the request is a JSON object with a list of IDs for ITS1, ITS2 or both".into())),
+        Ok(_) => Err(Refusal::Bad("the request is a JSON object".into())),
         Err(x) => Err(Refusal::Bad(format!("the request is not JSON: {x}"))),
     }
 }

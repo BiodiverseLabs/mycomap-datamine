@@ -132,6 +132,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
+        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
         .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition, &body))))
         .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition, &body))))
