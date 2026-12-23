@@ -365,12 +365,18 @@ async fn a_search_counts_samples_and_a_match_lists_them_when_asked() {
 
     // Merged, the two hold three samples and not four. A sequence that is only on a specimen adds none.
     let together = |body: Value| { let app = app.clone(); async move { let (status, _, text) = ask(&app, "POST", "/api/v1/sequences/together", &body.to_string()).await; (status, serde_json::from_str::<Value>(&text).unwrap()) } };
-    let (status, sum) = together(json!({"region": "ITS2", "ids": [first["id"], second["id"]]})).await;
+    let (status, sum) = together(json!({"ITS2": [first["id"], second["id"]]})).await;
     assert_eq!((status, &sum["samples"], &sum["studies"], &sum["places"], &sum["materials"]), (200, &json!(3), &json!(2), &json!([["Ohio", "USA", 2], ["Indiana", "USA", 1]]), &json!([["soil", 2]])));
-    let (_, one) = together(json!({"region": "ITS2", "ids": [second["id"]]})).await;
+    assert_eq!(sum["checked"], piece["checked"]);
+    let (_, one) = together(json!({"ITS2": [second["id"]]})).await;
     assert_eq!((&one["samples"], &one["places"]), (&second["samples"], &second["places"]));
-    assert_eq!(together(json!({"region": "ITS2", "ids": ["0".repeat(64)]})).await.1["samples"], 0);
-    for wrong in [json!({"ids": [first["id"]]}), json!({"region": "ITS2", "ids": []}), json!({"region": "ITS2", "ids": ["DM12"]}), json!({"region": "ITS2", "ids": [first["id"]], "at": 1}), json!({"region": "ITS2", "ids": vec!["0".repeat(64); 1001]})] {
+    // The same ID asked for in the other region is another sequence, or none, and it never counts a sample twice.
+    let (_, both) = together(json!({"ITS1": [first["id"]], "ITS2": [first["id"], second["id"]]})).await;
+    assert_eq!((&both["samples"], &both["regions"]), (&json!(3), &json!(["ITS1", "ITS2"])));
+    assert_eq!(together(json!({"ITS2": ["0".repeat(64)]})).await.1["samples"], 0);
+    let (_, none) = together(json!({"ITS1": [], "ITS2": []})).await;
+    assert_eq!((&none["samples"], &none["checked"]["samples"]), (&json!(0), &json!(3)));
+    for wrong in [json!({}), json!([]), json!({"ITS2": first["id"]}), json!({"ITS2": ["DM12"]}), json!({"ITS2": [first["id"]], "at": 1}), json!({"ITS2": vec!["0".repeat(64); 1001]})] {
         assert_eq!(together(wrong).await.0, 400);
     }
 
