@@ -18,6 +18,8 @@ const MOST_RUNNING: usize = 24;
 /// Searches one person can start in `WINDOW`. mycomap.org has limits of its own for each person.
 const MOST_EACH: usize = 15;
 const WINDOW: Duration = Duration::from_secs(600);
+/// Between two looks at a long search. Everyone here reaches mycomap.org from one address, which has 1,500 requests in 15 minutes.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 const MOST_MATCHES: usize = 100;
 /// Names asked for in one request.
 const BATCH: usize = 100;
@@ -274,20 +276,22 @@ impl MycoBlast {
     }
 
     fn run(&self, database: Database, query: &Query) -> Result<Value, String> {
-        let until = Instant::now() + database.patience();
+        let began = Instant::now();
         let job = self.job(query, database == Database::GenBank)?;
         let report = match database {
-            Database::MycoMap | Database::GenBank => self.own_report(job, database, until)?,
-            _ => self.extra_report(job, database, &query.person, until)?,
+            Database::MycoMap | Database::GenBank => self.own_report(job, database, began)?,
+            _ => self.extra_report(job, database, &query.person, began)?,
         };
         let mut matches = read_report(&report, database)?;
         let complete = self.describe(&mut matches, database);
         Ok(json!({"job": job, "address": format!("{}/mycoblast/{job}", self.site), "complete": complete, "matches": matches}))
     }
 
-    fn rest(&self, until: Instant, wait: Option<u64>) -> Result<(), String> {
-        let pause = wait.map_or(self.pause, |s| self.pause.max(Duration::from_secs(s.min(60))));
-        if Instant::now() + pause > until {
+    /// Between two looks at a search that began at `began`, or an error if it has taken too long.
+    fn rest(&self, began: Instant, database: Database, wait: Option<u64>) -> Result<(), String> {
+        let gone = began.elapsed();
+        let pause = pause(self.pause, gone, wait);
+        if gone + pause > database.patience() {
             return Err("This search is taking much longer than usual. Try again later.".into());
         }
         std::thread::sleep(pause);
@@ -295,7 +299,7 @@ impl MycoBlast {
     }
 
     /// MycoMap and GenBank are searched when the sequence is sent. This waits for one of them.
-    fn own_report(&self, job: u64, database: Database, until: Instant) -> Result<String, String> {
+    fn own_report(&self, job: u64, database: Database, began: Instant) -> Result<String, String> {
         let mut misses = 0;
         loop {
             let reply = self.call(&format!("mycoblast/{job}"), None, None);
@@ -318,12 +322,12 @@ impl MycoBlast {
             if misses > 5 {
                 return Err(DOWN.into());
             }
-            self.rest(until, None)?;
+            self.rest(began, database, None)?;
         }
     }
 
     /// Types, UNITE and Trash are searched when they are first asked for, one search at a time for everyone.
-    fn extra_report(&self, job: u64, database: Database, person: &str, until: Instant) -> Result<String, String> {
+    fn extra_report(&self, job: u64, database: Database, person: &str, began: Instant) -> Result<String, String> {
         let path = format!("mycoblast/{job}/{}", database.path());
         loop {
             let reply = self.call(&path, None, Some(person))?;
@@ -333,7 +337,7 @@ impl MycoBlast {
                 503 if reply.json()["busy"] == true => {}
                 _ => return Err(self.refusal(&path, &reply)),
             }
-            self.rest(until, reply.wait)?;
+            self.rest(began, database, reply.wait)?;
         }
     }
 
@@ -412,6 +416,12 @@ impl MycoBlast {
         }
         complete
     }
+}
+
+/// How long to wait before the next look: longer the longer a search has run, up to `LONGEST_PAUSE`, and never less than
+/// mycomap.org asks for.
+fn pause(shortest: Duration, gone: Duration, wait: Option<u64>) -> Duration {
+    (gone / 10).min(LONGEST_PAUSE).max(shortest).max(Duration::from_secs(wait.unwrap_or(0).min(60)))
 }
 
 /// The bases of one pasted sequence, or why they can't be searched.
@@ -642,5 +652,21 @@ mod tests {
         for bad in ["ACGT".to_owned(), "ACGT".repeat(1300), "ACGT".repeat(20) + "<b>"] {
             assert_eq!(read_bases(&bad).unwrap_err().0, 400);
         }
+    }
+
+    #[test]
+    fn a_long_search_is_looked_at_less_and_less_often() {
+        let shortest = Duration::from_secs(5);
+        let after = |gone: u64, wait| pause(shortest, Duration::from_secs(gone), wait).as_secs();
+        assert_eq!([after(0, None), after(50, None), after(120, None), after(2000, None)], [5, 5, 12, 30]);
+        assert_eq!([after(0, Some(60)), after(0, Some(900)), after(2000, Some(5))], [60, 60, 30], "never sooner than asked for");
+
+        // As many searches as can run at once, all new and all slow, with mycomap.org's limit of 1,500 requests in 15 minutes.
+        let (mut gone, mut looks) = (Duration::ZERO, 0);
+        while gone < Duration::from_secs(900) {
+            looks += 1;
+            gone += pause(shortest, gone, None);
+        }
+        assert!(looks * MOST_RUNNING < 1500, "{looks} looks each");
     }
 }
