@@ -33,6 +33,11 @@ up a whole server in a container and uses it.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
+- **Public sequences can span several search files.** One holds up to 67 million; the rest go on in `samples.ITS2.1.seg` and so on, and are
+  searched at the same time. A search lines up only the 1,000 matches it lists, and counts the others.
+- **Not ready for all of North America yet.** A search answer names every sample of every match it lists. Measured on the pilot's 252 samples and
+  on copies of them up to 10,080: for the commonest species that took 0.05 to 0.1 and 0.2 to 0.7 seconds, and the answers grew from 0.8 to 7 MB. With 300,000 samples the page must get counts,
+  and ask for the samples when someone opens a match. `edition/build.py` also keeps every repeated sequence in memory.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and

@@ -15,6 +15,7 @@ Needs `cargo build --release` in search/ first. OUT gets:
 
     manifest.json                    what the edition holds, checksums, and the questions it must answer before it is switched on
     flanks.tsv, vouchers.ITS1.seg, vouchers.ITS2.seg, samples.ITS1.seg, samples.ITS2.seg      the search
+                                     (and samples.ITS2.1.seg and so on, when one file cannot hold them all)
     datamine.sqlite                  what is known about each sequence, sample, study and voucher
     pages/*.json, downloads/*        what the pages load, and the files people download
 
@@ -22,6 +23,7 @@ No voucher coordinates are copied: the pages need only the state or country.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -47,6 +49,7 @@ import prepare_vouchers  # noqa: E402
 FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-22.tsv")
 REGIONS = {"ITS1": 1, "ITS2": 2}
 VOUCHERS, SAMPLES = 0, 1
+PART = 1 << 26  # the most sequences one segment holds (MAX_SEQUENCES in search/src/segment.rs)
 # NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).
 VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
 BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
@@ -91,6 +94,19 @@ def segment(pieces, path):
     return [(k, int(n)) for k, n in (line.split("\t") for line in listed.splitlines())]
 
 
+def segments(pieces, path, most=PART):
+    """The same in as many segments as it takes: x.seg, x.1.seg, x.2.seg. A number counts on by PART from one to the next."""
+    numbers, stem = {}, path.removesuffix(".seg")
+    with open(pieces) as i:
+        for part in itertools.count():
+            lines = list(itertools.islice(i, most))
+            if part and not lines:
+                return numbers
+            with open(f"{pieces}.part", "w") as o:
+                o.writelines(lines)
+            numbers |= {k: part * PART + n for k, n in segment(f"{pieces}.part", f"{stem}.{part}.seg" if part else path)}
+
+
 def bases_of(pieces):
     with open(pieces) as f:
         for line in f:
@@ -110,7 +126,7 @@ def sequences(con, db, a, work):
         ids = {(hashlib.sha256(b.encode()).digest(), r, VOUCHERS, of_record[k], o) for k, o, b in bases_of(f"{work}/v/work/{region}.pieces.tsv")}
         db.executemany("insert into sequence values (?, ?, ?, ?, ?)", ids)
         pieces = f"{work}/s/{region}.pieces.tsv"
-        numbers[region] = dict(segment(pieces, f"{a.out}/samples.{region}.seg"))
+        numbers[region] = segments(pieces, f"{a.out}/samples.{region}.seg")
         db.executemany("insert into sequence values (?, ?, ?, ?, ?)", ((bytes.fromhex(k), r, SAMPLES, numbers[region][k], o) for k, o, _ in bases_of(pieces)))
     return numbers
 

@@ -54,10 +54,10 @@ fn main() -> Result<(), Failure> {
         let next = AtomicUsize::new(0);
         let sums = Mutex::new((0, 0));
         let work = || while let Some(s) = segments.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (_, total, w) = search_closest(s, q, *open, limit, most);
+            let found = search_closest(s, q, *open, limit, most);
             let mut sums = sums.lock().unwrap();
-            sums.0 += total;
-            sums.1 += w.compared;
+            sums.0 += found.total();
+            sums.1 += found.work.compared;
         };
         if threads == 1 {
             work();

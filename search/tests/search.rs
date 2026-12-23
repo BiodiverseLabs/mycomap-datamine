@@ -1,6 +1,6 @@
 use its_search::align::{align, distance, Pattern, LEFT_OPEN, RIGHT_OPEN};
-use its_search::search::{edits_allowed, search, search_closest, within, OVERRUNS};
-use its_search::segment::{build, Segment};
+use its_search::search::{edits_allowed, search, search_closest, search_parts, within, OVERRUNS};
+use its_search::segment::{build, Parts, Segment};
 use its_search::{cut, dna};
 
 struct Random(u64);
@@ -114,10 +114,44 @@ fn search_finds_everything_within_the_limit() {
                 assert_eq!(found, expected);
             }
             let all: Vec<_> = search(&with, &q, 0, limit).0.iter().map(|h| (h.alignment.edits, h.id)).collect();
-            let (closest, total, _) = search_closest(&with, &q, 0, limit, 5);
-            assert_eq!(total, all.len());
-            assert_eq!(closest.iter().map(|h| (h.alignment.edits, h.id)).collect::<Vec<_>>(), all[..total.min(5)]);
+            let closest = search_closest(&with, &q, 0, limit, 5);
+            assert_eq!(closest.hits.iter().map(|h| (h.alignment.edits, h.id)).collect::<Vec<_>>(), all[..all.len().min(5)]);
+            let mut every: Vec<_> = closest.hits.iter().map(|h| (h.alignment.edits, h.id)).chain(closest.rest).collect();
+            every.sort_unstable();
+            let mut all_sorted = all.clone();
+            all_sorted.sort_unstable();
+            assert_eq!(every, all_sorted);
         }
+    }
+}
+
+#[test]
+fn several_segments_answer_as_one() {
+    let mut r = Random(5);
+    let first = r.bases(180);
+    let mut all: Vec<Vec<u8>> = (0..300).map(|i| r.edited(&first, i % 9, false)).collect();
+    all.sort();
+    all.dedup();
+    let input: Vec<_> = all.iter().map(|s| (s.clone(), 0)).collect();
+    let whole = build(&input, true).unwrap().0;
+    let whole = Parts(vec![Segment::open(&whole[..]).unwrap()]);
+    let made: Vec<_> = input.chunks(input.len() / 3 + 1).map(|c| build(c, true).unwrap().0).collect();
+    let parts = Parts(made.iter().map(|b| Segment::open(&b[..]).unwrap()).collect());
+    let list = |p: &Parts<&[u8]>, open, most| {
+        let found = search_parts(p, &first, open, 0.03, most);
+        assert_eq!(found.hits.len(), found.total().min(most));
+        let mut t = Vec::new();
+        let mut list: Vec<_> = found.hits.iter().map(|h| (h.alignment.edits, h.id)).chain(found.rest).map(|(edits, n)| {
+            p.read(n, &mut t);
+            (edits, t.clone())
+        }).collect();
+        list.sort();
+        list
+    };
+    for open in [0, RIGHT_OPEN] {
+        assert!(list(&whole, open, 7).len() > 50);
+        assert_eq!(list(&whole, open, 7), list(&parts, open, 7));
+        assert_eq!(list(&whole, open, 7), list(&parts, open, usize::MAX));
     }
 }
 

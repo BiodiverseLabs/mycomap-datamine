@@ -11,6 +11,8 @@
 use crate::align::{align, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::segment::{number, Parts};
 use std::ops::{Deref, Range};
 
 /// Shortest overlap reported when an end is open.
@@ -52,13 +54,32 @@ pub const OVERRUNS: u8 = 4;
 
 /// `q_open` holds LEFT_OPEN and RIGHT_OPEN, each also times OVERRUNS. `limit` is the largest share of differing bases, from 0 up to 0.2.
 pub fn search<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
-    let (hits, _, work) = search_closest(s, q, q_open, limit, usize::MAX);
-    (hits, work)
+    let found = search_closest(s, q, q_open, limit, usize::MAX);
+    (found.hits, found.work)
 }
 
-/// The `most` closest matches, and how many there are in all. A common species can have tens of thousands, and lining each
-/// one up takes most of the time.
-pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> (Vec<Hit>, usize, Work) {
+/// The closest matches, lined up, and the rest by edits and number.
+#[derive(Default)]
+pub struct Matches {
+    pub hits: Vec<Hit>,
+    pub rest: Vec<(usize, usize)>,
+    pub work: Work,
+}
+
+impl Matches {
+    pub fn total(&self) -> usize {
+        self.hits.len() + self.rest.len()
+    }
+
+    fn keep(&mut self, most: usize) {
+        self.hits.sort_by_key(|h| (h.alignment.edits, h.alignment.compatible, h.open != 0, h.id));
+        self.rest.extend(self.hits.drain(most.min(self.hits.len())..).map(|h| (h.alignment.edits, h.id)));
+    }
+}
+
+/// Lines up only the `most` closest matches. A common species can have tens of thousands, and lining each one up takes
+/// most of the time.
+pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
     let limit = limit.clamp(0.0, 0.2);
     let (q_open, overruns) = (q_open % OVERRUNS, q_open / OVERRUNS);
     let mut work = Work::default();
@@ -68,18 +89,41 @@ pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open:
         complete(s, q, &words, limit, &mut hits, &mut plain, &mut work);
     }
     partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut work);
-    let total = hits.len() + plain.len();
     plain.sort_unstable();
+    let rest = plain.split_off(most.min(plain.len()));
     let mut t = Vec::new();
-    for &(edits, id) in plain.iter().take(most) {
+    for (edits, id) in plain {
         let class = s.class_of(id);
         s.read(class, id, &mut t);
         let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
         hits.push(Hit { id, open: 0, length: class.length, alignment });
     }
-    hits.sort_by_key(|h| (h.alignment.edits, h.alignment.compatible, h.open != 0, h.id));
-    hits.truncate(most);
-    (hits, total, work)
+    let mut found = Matches { hits, rest, work };
+    found.keep(most);
+    found
+}
+
+/// The same over several segments that hold different sequences, all at once. The IDs are numbers over all of them (`Parts`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+    let one = &|i: usize| {
+        let mut found = search_closest(&parts.0[i], q, q_open, limit, most);
+        found.hits.iter_mut().for_each(|h| h.id = number(i, h.id));
+        found.rest.iter_mut().for_each(|r| r.1 = number(i, r.1));
+        found
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..parts.0.len()).map(|i| scope.spawn(move || one(i))).collect();
+        let mut all = one(0);
+        for other in others {
+            let found = other.join().expect("a search does not fail");
+            all.hits.extend(found.hits);
+            all.rest.extend(found.rest);
+            all.work = Work { lookups: all.work.lookups + found.work.lookups, compared: all.work.compared + found.work.compared, scanned: all.work.scanned + found.work.scanned };
+        }
+        all.keep(most);
+        all
+    })
 }
 
 /// Matches without ambiguity codes go to `plain`, as edits and number, because nothing more is needed to rank them.

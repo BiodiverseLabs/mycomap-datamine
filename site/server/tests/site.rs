@@ -40,11 +40,18 @@ struct Sequences {
     neighbour: String,
     /// Only on a flagged specimen, cut short at its end.
     partial: String,
+    /// Four bases from `shared`, in public samples and on a specimen. Only in the edition named "crowded".
+    far: String,
+}
+
+/// 1,100 sequences one or two bases from `s`.
+fn crowd(s: &str) -> Vec<String> {
+    (0..1100).map(|i| match i / 199 { 0 => change(s, if i < 100 { i } else { i + 1 }), n => change(&change(s, i % 199), i % 199 + 1 + (n - 1) % (199 - i % 199)) }).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
 }
 
 fn sequences() -> Sequences {
     let shared = bases(1, 200);
-    Sequences { neighbour: change(&shared, 100), shared, partial: bases(2, 180) }
+    Sequences { neighbour: change(&shared, 100), far: [20, 60, 140, 180].iter().fold(shared.clone(), |s, at| change(&s, *at)), shared, partial: bases(2, 180) }
 }
 
 /// Writes the edition the way site/edition/build.py does, with its own table definitions.
@@ -61,8 +68,18 @@ fn edition(name: &str) -> PathBuf {
         std::fs::write(folder.join(file), made).unwrap();
         numbers
     };
-    let samples = save("samples.ITS2.seg", &[(&s.shared, 0), (&s.neighbour, 0)]);
-    let vouchers = save("vouchers.ITS2.seg", &[(&s.shared, 0), (&s.partial, 2)]);
+    // Two segments, as when one cannot hold every sequence.
+    save("samples.ITS2.seg", &[(&s.shared, 0)]);
+    let mut second = vec![s.neighbour.clone()];
+    let mut whole = vec![(s.shared.clone(), 0), (s.partial.clone(), 2)];
+    if name == "crowded" {
+        second.extend(crowd(&s.shared));
+        whole.push((s.far.clone(), 0));
+        second.push(s.far.clone());
+    }
+    let numbers = save("samples.ITS2.1.seg", &second.iter().map(|b| (b.as_str(), 0)).collect::<Vec<_>>());
+    let samples = [0, segment::number(1, numbers[0] as usize) as u32];
+    let vouchers = save("vouchers.ITS2.seg", &whole.iter().map(|(b, open)| (b.as_str(), *open)).collect::<Vec<_>>());
     save("samples.ITS1.seg", &[]);
     save("vouchers.ITS1.seg", &[]);
 
@@ -72,6 +89,11 @@ fn edition(name: &str) -> PathBuf {
     db.execute_batch(schema).unwrap();
     for (b, collection, number, open) in [(&s.shared, 1, samples[0], 0), (&s.neighbour, 1, samples[1], 0), (&s.shared, 0, vouchers[0], 0), (&s.partial, 0, vouchers[1], 2)] {
         db.execute("insert into sequence values (?, 2, ?, ?, ?)", rusqlite::params![identify(b).to_vec(), collection, number, open]).unwrap();
+    }
+    if name == "crowded" {
+        for (collection, number) in [(1, segment::number(1, numbers[second.len() - 1] as usize) as u32), (0, vouchers[2])] {
+            db.execute("insert into sequence values (?, 2, ?, ?, 0)", rusqlite::params![identify(&s.far).to_vec(), collection, number]).unwrap();
+        }
     }
     for (n, study, state) in [(0, "SRP1", "Indiana"), (1, "SRP1", "Ohio"), (2, "SRP2", "Ohio")] {
         let id = format!("SAMN{n}");
@@ -109,9 +131,9 @@ fn edition(name: &str) -> PathBuf {
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
-    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": 4, "found": 4, "record": 4}, "files": files,
+    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": if name == "crowded" { 6 } else { 4 }, "found": 4, "record": 4}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
     folder
@@ -598,4 +620,19 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
     let (status, found) = json_of(&app, "/api/v1/species/Russula%20nova").await;
     assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null})), "no records and a failed part are left out");
     assert_eq!(json_of(&app, "/api/v1/species/..%2Fadmin").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_sequence_too_far_down_to_be_listed_is_still_counted_once() {
+    let s = sequences();
+    let app = site("crowded", "open");
+    let (status, _, body) = ask(&app, "POST", "/api/v1/search", &json!({"sequences": [s.shared]}).to_string()).await;
+    assert_eq!(status, 200);
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    let piece = answer["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").unwrap();
+    let nearby: std::collections::HashSet<String> = crowd(&s.shared).into_iter().chain([s.shared.clone(), s.neighbour.clone(), s.far.clone()]).collect();
+    assert!(nearby.len() > 1001);
+    assert_eq!(piece["total"], nearby.len());
+    assert_eq!(piece["matches"].as_array().unwrap().len(), 1000);
+    assert!(piece["matches"].as_array().unwrap().iter().all(|m| m["bases"] != s.far));
 }
