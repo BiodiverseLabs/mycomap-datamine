@@ -2,7 +2,7 @@
 
   python match_partials.py OUT.parquet --observations 'DIR/*.observations.parquet' --runs runs.csv --release NAME
 
-runs.csv has columns run, sample, study, control_role. A partial has one boundary, so it fits a complete sequence that
+runs.csv comes from run_list.py. It has columns run, sample, study, control_role. A partial has one boundary, so it fits a complete sequence that
 starts (or ends) with exactly the same bases. Candidates are judged on complete observations only, without control runs:
 a partial never helps to make its own candidate. Support is credited at 2 or more samples, and only to a single fit.
 Each partial is matched once per open side. Writes partial_links and prints a summary, also by partial length.

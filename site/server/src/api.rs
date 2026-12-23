@@ -109,12 +109,12 @@ pub fn studies(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     let words: Vec<String> = q.get("q").map(|t| t.to_lowercase().split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
     let fields = [("status", "status"), ("country", "countries"), ("state", "places"), ("platform", "platforms"), ("sampled", "sampled"), ("habitat", "habitats"), ("host", "hosts")];
     let rows = e.studies.iter().filter(|s| {
-        let text = [&s["title"], &s["id"], &s["bioproject"]].map(cell).join(" ").to_lowercase();
+        let text = [&s["title"], &s["center"], &s["id"], &s["bioproject"]].map(cell).join(" ").to_lowercase();
         words.iter().all(|w| text.contains(w))
             && fields.iter().all(|(option, field)| q.get(*option).is_none_or(|w| is(&s[*field], w)))
             && q.get("region").is_none_or(|w| cell(&s["region"]).split(", ").any(|r| r.eq_ignore_ascii_case(w)))
     }).cloned().collect();
-    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "runs", "coordinates", "dated", "released"])
+    list(e, "studies", rows, q, &["id", "title", "bioproject", "center", "status", "places", "region", "platforms", "sampled", "habitats", "hosts", "samples", "reads", "reads_partial", "coordinates", "dated", "released"])
 }
 
 pub fn study(e: &Edition, id: &str) -> Result<Answer, Refusal> {

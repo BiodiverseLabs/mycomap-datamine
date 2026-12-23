@@ -94,6 +94,11 @@ Three things are missing from the shared tables, to be added with the first new 
 - Leave known faulty specimen sequences out of voucher matching. A first list of 1,558, mostly joined or chimeric, is kept
   outside this repository with the voucher export; 150 of them are in its `pilot_core` set.
 - A catalog date on the first of a month may mean only that month, or that year. Take dates and their precision from `sample_terms`.
+- Count real samples, not BioSamples. In 161 of 2,286 ready studies all samples were filed under one or a few BioSamples. `run_list.py`
+  makes the `runs.csv` that the counting code reads, using the catalog's `sample_units`. It also leaves out runs that repeat
+  another run's data. A real sample found from library names is a best estimate; for a strict choice keep `sample_from`
+  'record' and 'registered again', where one sample can span several BioSamples.
+  Place and habitat are still looked up by BioSample, so in those studies they may be wrong for some samples.
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.

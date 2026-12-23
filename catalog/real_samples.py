@@ -16,13 +16,27 @@ sample count is the number of different units.
    title. If they all carry one name, each run is a unit when the study has
    fewer than 10 BioSamples. 10 or fewer runs are one unit.
 
+4. Some submitters did the opposite and registered a sample again for each time
+   it was sequenced. BioSamples of one study whose library names differ only in
+   a sequencing run, lane or technical repeat (lj34_run1, lj34_run2) are one
+   unit, if that happens for 3 or more names in the study.
+
 Also marks `repeat_of`: runs of one BioSample with the same number of reads and
 bases as an earlier one, which are the same data deposited again.
 
-Usage: real_samples.py runs.parquet out.parquet
+`read_count` is the archive's number of reads, one for each pair. Counts missing
+from runs.parquet are asked for at ENA, study by study (--no-fetch skips that);
+what ENA lacks too stays empty. Recent European records count both mates of a
+pair, so they are halved.
+
+Usage: real_samples.py runs.parquet sample_units.parquet [--no-fetch]
 """
+import argparse
+import csv
 import re
-import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import duckdb
 
@@ -34,6 +48,19 @@ LAB = re.compile(
     r"|(?<![a-z0-9])(fungi|fungal|fun|oom|bits|16s|18s|454|miseq|pacbio|m13f|[fp]its(and[fp]?)?|c?dna)(?![a-z0-9])"
     r"|(pcr|tech)[ _.-]?(rep(licate)?)[ _.-]?\d+|(?<![a-z])(lib|run)[ _.-]?\d+(?![a-z0-9])")
 REP = re.compile(r"(?<!bio)(?<!bio[ _.-])rep(licate)?[ _.-]?\d+")
+
+
+SEQUENCING = re.compile(
+    r"(?<![a-z0-9])((run|lane)[ _.-]?\d+(?![0-9])|(se|pe)\d{3}(?![0-9])([_-]\d(?![0-9]))?([_-]l0\d)?"
+    r"|(pcr|tech)[ _.-]?(rep(licate)?)[ _.-]?\d+)")
+
+
+def sequenced_again(name):
+    """The library name without its sequencing run, or None if it names no run."""
+    s = (name or "").lower()
+    if not SEQUENCING.search(s) or re.search(r"(run|lane)[ _.-]?\d+[ _.-]\d+$", s):
+        return None  # run1_180 and run2_180 may be sample 180 of two different plates
+    return re.sub(r"[^a-z0-9]+", " ", SEQUENCING.sub(" ", s)).strip() or None
 
 
 def norm(name, few=False):
@@ -76,7 +103,17 @@ def units(rows):
                 keys, how = [bs] * k, "record"
             for (run, _, _), key in zip(runs, keys):
                 out[run] = (key, how)
-    return out
+    again = {}
+    for run, study, bs, lib, _ in rows:
+        name = bs and sequenced_again(lib)
+        if name:
+            again.setdefault(study, {}).setdefault(name, {})[out[run][0]] = run
+    merged = {}
+    for study, names in again.items():
+        same = {n: u for n, u in names.items() if len(u) > 1}
+        if len(same) >= 3:
+            merged.update((u, f"{study}|{n}") for n, us in same.items() for u in us)
+    return {run: (merged[u], "registered again") if u in merged else (u, how) for run, (u, how) in out.items()}
 
 
 def repeats(rows):
@@ -93,17 +130,66 @@ def repeats(rows):
     return out
 
 
-def main(src, dst):
+def ask_ena(study):
+    """{run: reads} of one study, or None if ENA does not answer."""
+    url = ("https://www.ebi.ac.uk/ena/portal/api/filereport?result=read_run&format=tsv&limit=0"
+           f"&fields=run_accession,read_count&accession={study}")
+    for wait in (2, 10, 30, None):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                rows = csv.DictReader(r.read().decode().splitlines(), delimiter="\t")
+                return {x["run_accession"]: int(x["read_count"]) for x in rows if (x["read_count"] or "").isdigit()}
+        except (OSError, ValueError, KeyError):
+            if wait is None:
+                return None
+            time.sleep(wait)
+
+
+def read_counts(rows, found):
+    """rows: (run, study, layout, reads); found: ENA's {run: reads}. Returns {run: reads or None}."""
+    out = {run: reads or found.get(run) or None for run, _, _, reads in rows}
+    pairs = {}
+    for run, study, layout, _ in rows:
+        if run.startswith("ERR") and layout == "PAIRED" and out[run]:
+            pairs.setdefault(study, []).append(run)
+    for runs in pairs.values():
+        if len(runs) >= 5 and not any(out[r] % 2 for r in runs):  # all even: both mates were counted
+            for r in runs:
+                out[r] //= 2
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("runs")
+    p.add_argument("out")
+    p.add_argument("--no-fetch", action="store_true", help="do not ask ENA for missing read counts")
+    a = p.parse_args()
     c = duckdb.connect()
-    q = lambda cols: c.execute(f"select {cols} from read_parquet(?)", [src]).fetchall()
+
+    def q(cols):
+        return c.execute(f"select {cols} from read_parquet(?)", [a.runs]).fetchall()
     u = units(q("run,study,biosample,library_name,experiment_title"))
     d = repeats(q("run,biosample,reads,mbases"))
+    rows, found = q("run,study,layout,reads"), {}
+    if not a.no_fetch:
+        ask = sorted({study for _, study, _, reads in rows if study and not reads})
+        with ThreadPoolExecutor(4) as pool:
+            answers = list(pool.map(ask_ena, ask))
+        for x in answers:
+            found.update(x or {})
+        print(f"asked ENA about {len(ask):,} studies, {answers.count(None):,} did not answer")
+    n = read_counts(rows, found)
+    c.execute("create table t (run varchar, sample_unit varchar, unit_from varchar, repeat_of varchar, read_count bigint)")
     import pandas as pd
-    df = pd.DataFrame([(r, k, h, d.get(r)) for r, (k, h) in u.items()],
-                      columns=["run", "sample_unit", "unit_from", "repeat_of"])
-    c.execute("copy (select * from df order by run) to '%s' (format parquet)" % dst)
-    print(f"{len(df):,} runs, {df.sample_unit.nunique():,} samples, {df.repeat_of.notna().sum():,} deposited again")
+    df = pd.DataFrame([(r, k, h, d.get(r), n[r]) for r, (k, h) in u.items()],
+                      columns=["run", "sample_unit", "unit_from", "repeat_of", "read_count"])
+    df["read_count"] = df["read_count"].astype("Int64")
+    c.execute("insert into t select * from df")
+    c.execute(f"copy (select * from t order by run) to '{a.out}' (format parquet, compression zstd)")
+    print(f"{len(df):,} runs, {df.sample_unit.nunique():,} samples, {df.repeat_of.notna().sum():,} deposited again, "
+          f"{df.read_count.isna().sum():,} without a read count")
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main()

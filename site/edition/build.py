@@ -3,7 +3,7 @@
     python build.py --out OUT --name 2026-12-22 --catalog DIR --terms DIR --papers DIR --vouchers DIR --leave-out FILE
                     --observations observations.parquet --pilot-runs pilot_runs.csv --places DIR
 
---catalog    runs.parquet and studies.parquet (catalog/, or a weekly release)
+--catalog    runs.parquet, studies.parquet and sample_units.parquet (catalog/, or a weekly release)
 --terms      sample_terms.parquet (terms/)
 --papers     papers.parquet and study_papers.parquet (papers/)
 --vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads
@@ -34,6 +34,7 @@ import duckdb
 import catalog
 from geo import xy
 from layout import place_catalog, write_manifest
+from names import center
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -159,27 +160,6 @@ def samples_and_studies(con, db, a, work, numbers):
     return listed
 
 
-SMALL = {"of", "and", "the", "for", "in", "at", "de", "del", "la", "du", "des", "et", "y"}
-ACRONYMS = set("""USDA ARS ETH USGS USFWS UC US USA UNH DOE JGI LLC UNAM NOAA NIH CSIC INRS SUNY CUNY UBC UCLA UMN IRD CNRS INRAE NCSU NRC UCSD MIT II AAFC CIIDIR
-    IPN UFZ US-EPA EPA INECOL CICY KAUST UTEP LSU MSU UGA OSU UW NASA MPG AREC""".split())
-
-
-def center(name):
-    """An institution's name in ordinary capitals. The archive writes most of them in capitals only."""
-    if not name or name.upper() != name:
-        return name
-    words = name.split()
-
-    def one(i, word):
-        bare = word.strip(",.()")
-        if bare in ACRONYMS or len(words) == 1 and len(bare) <= 6:
-            return word
-        if i and bare.lower() in SMALL:
-            return word.lower()
-        return re.sub(r"[^\W\d_]+('[^\W\d_]+)?", lambda m: m[0] if m[0] in ACRONYMS else m[0].capitalize(), word)
-    return " ".join(one(i, w) for i, w in enumerate(words)).replace("Mcmaster", "McMaster").replace("Mcgill", "McGill")
-
-
 def paper(p):
     authors = [x.strip().rstrip(".") for x in p.get("authors", "").split(",") if x.strip()]
     journal = re.sub(r"\s*\(.*\)$", "", p.get("journal", "")).rstrip(".")
@@ -280,7 +260,7 @@ def main(a):
     shutil.copy(f"{HERE}/land.json", pages)
     for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):
         shutil.copy(f"{a.places}/{source}", f"{pages}/{target}")
-    for name, folder in (("runs", a.catalog), ("studies", a.catalog), ("sample_terms", a.terms)):
+    for name, folder in (("runs", a.catalog), ("studies", a.catalog), ("sample_units", a.catalog), ("sample_terms", a.terms)):
         os.symlink(os.path.abspath(f"{folder}/{name}.parquet"), f"{work}/t/{name}.parquet")
     catalog.main(f"{work}/t", f"{work}/c")
     place_catalog(f"{work}/c", a.out)

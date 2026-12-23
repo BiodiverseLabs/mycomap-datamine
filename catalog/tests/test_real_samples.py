@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
-from real_samples import norm, repeats, units  # noqa: E402
+from real_samples import norm, read_counts, repeats, units  # noqa: E402
 
 
 def count(rows):
@@ -45,3 +45,21 @@ def test_same_data_deposited_again():
     rows = [("ERR9", "B", 147572, 36), ("ERR10", "B", 147572, 36), ("ERR11", "B", 5000, 1), ("ERR12", "C", 147572, 36)]
     assert repeats(rows) == {"ERR10": "ERR9"}
     assert repeats([("R1", "B", 105, 1), ("R2", "B", 105, 1)]) == {}
+
+
+def test_read_counts():
+    pairs = [(f"ERR{i}", "E", "PAIRED", 1000 + 2 * i) for i in range(6)]
+    assert read_counts(pairs, {})["ERR1"] == 501              # both mates were counted
+    odd = pairs[:-1] + [("ERR5", "E", "PAIRED", 1011)]
+    assert read_counts(odd, {})["ERR1"] == 1002
+    assert read_counts([("SRR1", "S", "PAIRED", 1000)] * 6, {})["SRR1"] == 1000
+    rows = [("SRR1", "S", "PAIRED", None), ("SRR2", "S", "PAIRED", 0), ("SRR3", "S", "PAIRED", 7)]
+    assert read_counts(rows, {"SRR1": 10, "SRR3": 99}) == {"SRR1": 10, "SRR2": None, "SRR3": 7}
+
+
+def test_a_sample_registered_again_for_each_sequencing_run():
+    names = [(f"SE400_3_L0{r}_lj{i}" if r > 2 else f"lj{i}_run{r}") for i in range(20) for r in (1, 2, 3, 4)]
+    assert count([(f"R{n}", "S", f"B{n}", n, "") for n in names]) == 20
+    names = [f"myc_run{r}_{i}" for i in range(20) for r in (1, 2)]  # may be two plates, so left alone
+    assert count([(f"R{n}", "S", f"B{n}", n, "") for n in names]) == 40
+    assert count([(f"R{i}", "S", f"B{i}", f"PE150-{i}_ITS", "") for i in range(9)]) == 9

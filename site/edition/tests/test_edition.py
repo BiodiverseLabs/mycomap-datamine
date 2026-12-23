@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import build  # noqa: E402
 import catalog  # noqa: E402
 import refresh  # noqa: E402
+import names  # noqa: E402
 from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
@@ -23,13 +24,16 @@ RUNS = """select * from (values
     ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0, 1000),
     ('SRR4', 'SRP3', 'PRJNA3', 'SAMN4', 'ready', 'Europe', 'ITS1', 'ILLUMINA', 'Spain', null, null, null, null, false, null, date '2022-01-01', 10.0, 5000)
   ) t(run, study, bioproject, biosample, status, region_group, read_region, platform, country, state, lat, lon, location_flag, has_date, collection_date, released, sra_mb, reads)"""
-STUDIES = "select * from (values ('SRP1', 'PRJNA1', 'Soil of Indiana', 'Purdue'), ('SRP2', 'PRJNA2', '=cmd', 'OSU'), ('SRP3', 'PRJNA3', 'Spain', 'X')) t(study, bioproject, title, center_name)"
+STUDIES = "select *, 1 as reads from (values ('SRP1', 'PRJNA1', 'Soil of Indiana', 'Purdue'), ('SRP2', 'PRJNA2', '=cmd', 'OSU'), ('SRP3', 'PRJNA3', 'Spain', 'X')) t(study, bioproject, title, center_name)"
+# SRR2 to SRR4 are one sample each. A run that is missing here counts as a sample of its own.
+UNITS = """select * from (values ('SRR1', 'SAMN1', null, 7), ('SRR2', 'SAMN2', null, 100), ('SRR3', 'SAMN3', null, 1000), ('SRR4', 'SAMN4', null, 5000)
+  ) t(run, sample_unit, repeat_of, read_count)"""
 TERMS = "select 'SAMN1' as sample, 'Soil' as material_group, 'Soil' as material, 'Forest' as habitat, null::varchar as host_group, null::varchar as host, 'sample' as sample_role"
 
 
-def tables(folder, runs=RUNS):
+def tables(folder, runs=RUNS, units=UNITS):
     folder.mkdir()
-    for name, query in (("runs", runs), ("studies", STUDIES), ("sample_terms", TERMS)):
+    for name, query in (("runs", runs), ("studies", STUDIES), ("sample_units", units), ("sample_terms", TERMS)):
         duckdb.connect().execute(f"copy ({query}) to '{folder}/{name}.parquet' (format parquet)")
     return folder
 
@@ -73,18 +77,41 @@ def test_a_study_is_shown_by_its_most_useful_runs_and_only_in_north_america(tmp_
     assert facts["date"] == "2022-01-01" and facts["reads"] == 7 and facts["states"] == [["USA", "Indiana", 1]]
 
 
-def test_every_ready_run_is_counted_under_one_region(tmp_path):
+def test_ready_samples_are_counted_by_region_and_year(tmp_path):
     more = RUNS.replace("  ) t(", """, ('SRR5', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS1', 'ILLUMINA', 'USA', 'Indiana', null, null, null, false, null, date '2023-01-01', 10.0, 2),
     ('SRR6', 'SRP2', 'PRJNA2', 'SAMN6', 'ready', 'USA east', 'ITS1-5.8S-ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2023-01-01', 10.0, null),
     ('SRR7', 'SRP2', 'PRJNA2', 'SAMN7', 'ready', 'USA east', '', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2023-01-01', 10.0, null)
   ) t(""")
-    catalog.main(tables(tmp_path / "t", more), tmp_path / "out")
+    units = UNITS.replace("  ) t(", ", ('SRR5', 'SAMN1', null, 2), ('SRR6', 'SAMN6', null, null), ('SRR7', 'SAMN7', null, null)\n  ) t(")
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
     regions = json.loads((tmp_path / "out/facts.json").read_text())["regions"]
-    assert {g: (r["studies"], r["samples"], r["runs"], r["reads"]) for g, r in regions.items()} == {
-        "all": (2, 3, 4, 9), "ITS1": (1, 1, 1, 2), "ITS2": (1, 1, 1, 7), "full": (1, 1, 1, 0), "unknown": (1, 1, 1, 0)}
-    assert regions["all"]["years"] == [[2021, 1], [2023, 3]] and regions["ITS1"]["years"] == [[2023, 1]]
+    assert {g: (r["studies"], r["samples"], r["reads"]) for g, r in regions.items()} == {
+        "all": (2, 3, 9), "ITS1": (1, 1, 2), "ITS2": (1, 1, 7), "full": (1, 1, 0), "unknown": (1, 1, 0)}
+    assert regions["all"]["years"] == [[2021, 1], [2023, 2]] and regions["ITS1"]["years"] == [[2021, 1]], "a sample counts once, in its first year"
     assert [(s["id"], s["samples"]) for s in regions["all"]["largest"]] == [("SRP2", 2), ("SRP1", 1)]
     assert [(s["id"], s["samples"], s["region"]) for s in regions["full"]["largest"]] == [("SRP2", 1, "ITS1-5.8S-ITS2")]
+
+
+def test_samples_filed_under_one_biosample_are_counted_apart_and_repeated_files_add_no_reads(tmp_path):
+    row = "('SRR{0}', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(n) for n in (11, 12, 13)) + "\n  ) t(")
+    units = UNITS.replace("  ) t(", ", ('SRR11', 'SAMN1|b', null, 20), ('SRR12', 'SAMN1|c', null, null), ('SRR13', 'SAMN1|b', 'SRR11', 20)\n  ) t(")
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
+    listed = json.loads((tmp_path / "out/studies.json").read_text())
+    study = next(s for s in listed if s["id"] == "SRP1")
+    assert (study["samples"], study["reads"], study["reads_partial"], study["center"]) == (3, 27, True, "Purdue")
+    [[_, _, samples, place, found]] = json.loads((tmp_path / "out/map.json").read_text())
+    assert (samples, place) == (3, "Indiana") and [(listed[i]["id"], n) for i, n in found] == [("SRP1", 3)], "a dot names its studies by their place in studies.json"
+    facts = json.loads((tmp_path / "out/facts.json").read_text())
+    assert facts["states"] == [["USA", "Indiana", 3]] and facts["reads"] == 27
+
+
+def test_a_release_that_cannot_tell_samples_apart_is_not_used(live, tmp_path):
+    url = releases(tmp_path, ("2026-12-28", tmp_path / "first"))
+    listed = json.loads((tmp_path / "releases.json").read_text())
+    listed[1]["assets"] = [a for a in listed[1]["assets"] if a["name"] != "sample_units.parquet"]
+    (tmp_path / "releases.json").write_text(json.dumps(listed))
+    assert refresh.refresh(str(live), str(live.parent), url) is None
 
 
 def test_a_cell_that_looks_like_a_formula_is_made_harmless(tmp_path):
@@ -149,7 +176,7 @@ def test_every_voucher_record_links_to_its_own_page(record, page):
     assert found == (page,)
 
 
-@pytest.mark.parametrize("archive, shown", [("UNIVERSITY OF KANSAS", "University of Kansas"), ("USDA ARS, MADISON", "USDA ARS, Madison"), ("JGI", "JGI"), ("USDA-ARS CENTER", "USDA-ARS Center"), ("UNIVERSITÉ DE MONTRÉAL", "Université de Montréal"),
+@pytest.mark.parametrize("archive, shown", [("UNIVERSITY OF KANSAS", "University of Kansas"), ("USDA ARS, MADISON", "USDA ARS, Madison"), ("JGI", "Joint Genome Institute (JGI)"), ("SUB123", None), ("USDA-ARS CENTER", "USDA-ARS Center"), ("UNIVERSITÉ DE MONTRÉAL", "Université de Montréal"),
                                             ("ST. JOHN'S-NORTH", "St. John's-North"), ("Purdue University", "Purdue University"), (None, None)])
 def test_an_institution_in_capitals_is_written_normally(archive, shown):
-    assert build.center(archive) == shown
+    assert names.center(archive) == shown
