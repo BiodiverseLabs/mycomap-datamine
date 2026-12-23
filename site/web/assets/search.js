@@ -294,12 +294,12 @@ function dataminePanel(h, p, detail, key) {
     alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${h.unsure ? '<span><i class="u"></i>Unclear base that fits, not counted</span>' : ''}${whole ? '' : `<span>Compared over ${h.span} bases, because one of the two stops there</span>`}</div>`,
     samples: () => `<table class="stack"><thead><tr><th>Sampled</th><th>Place</th><th>Collected</th><th>Copies</th><th>Study</th></tr></thead><tbody>${h.found.slice(0, FEW).map(({ sample: s, copies }) =>
       `<tr><td>${E([s.material, s.habitat, s.host].filter(Boolean).join(', ') || 'Not stated')}</td><td>${E(s.place)}</td><td>${E(s.when)}</td><td>${many(copies, 'copy', 'copies')}</td><td>${E(s.title)} <a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.study)}">${E(s.study)}</a></td></tr>`).join('')}</tbody></table>${h.found.length > FEW ? `<p class="soft">And ${F(h.found.length - FEW)} more samples.</p>` : ''}`,
-    vouchers: () => `<table class="stack"><thead><tr><th>Sequence</th><th>Voucher’s own name</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
+    vouchers: () => `<table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
   return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a></h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
-${detailSwitch(key, [['alignment', 'Alignment'], h.found.length && ['samples', `Samples ${F(h.found.length)}`], h.records.length && ['vouchers', `Vouchers ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
+${detailSwitch(key, [['alignment', 'Alignment'], h.found.length && ['samples', `Samples ${F(h.found.length)}`], h.records.length && ['vouchers', `Specimens ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
 
@@ -310,7 +310,7 @@ function datamineRow(h, p, length) {
   const material = tally(h.found.map(f => f.sample.material).filter(Boolean)).map(x => x[0]);
   return line(`${p.region}:${h.id}`, {
     kind: h.same ? 'lead' : '', name: short(h.id) + (type ? '<span class="tag">Type</span>' : ''),
-    note: labels.length ? `Voucher name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Voucher without a name' : h.records.length ? 'Only flagged voucher records' : 'No voucher',
+    note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => x.square),
     where: [...where.slice(0, h.same ? 3 : 1).map(([x, c]) => `${/^(US|CA)$/.test(x) ? `${x}, no state` : x.replace(/, (US|CA)$/, '')} ${F(c)}`), where.length > (h.same ? 3 : 1) ? `and ${many(where.length - (h.same ? 3 : 1), 'more place')}` : '', material.slice(0, 3).join(', ')].filter(Boolean),
@@ -338,12 +338,12 @@ ${p.total ? `<span class="key"><i></i>Differs, counted</span><span class="key"><
 ${p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
-${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Vouchers'])}
+${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
 ${section(`Identical to your ${p.region}`, '', exact)}
 ${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${inside.length > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, inside.length - page)} more of ${F(inside.length)}</button></div>` : ''}
-<div class="wrap fine"><span>Samples are the ${F(checked[p.region].samples)} public samples with ${p.region} reads, from ${F(checked[p.region].studies)} studies in the first DataMine pilot. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Vouchers counts MycoMap specimens and GenBank types.</span>
+<div class="wrap fine"><span>Samples are the ${F(checked[p.region].samples)} public samples with ${p.region} reads, from ${F(checked[p.region].studies)} studies in the first DataMine pilot. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
     : `<div class="wrap idle"><p><b>No ${p.region} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
 }
@@ -360,9 +360,9 @@ function summary(one, r) {
     facts: [
       found.length ? [`Found in ${F(found.length)} of ${F(checked[p.region].samples)} public samples`, `${within}, from ${many(new Set(found.map(s => s.study)).size, 'study', 'studies')}`] : ['Not found in the pilot’s public samples', `None of ${F(checked[p.region].samples)} samples has a match counted here`],
       ...(kinds.length ? [['Sampled from', some(kinds.map(([k, c]) => `${E(k)} (${c})`), 4, 'kind')]] : []),
-      n ? [`${many(n, 'voucher specimen')}`, `Voucher names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : ['No voucher this close', 'Most fungi have no voucher here yet'],
+      n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : ['No specimen this close', 'Most fungi have no specimen here yet'],
     ],
-    box: [inside.length ? found.length ? `In ${many(found.length, 'public sample')}` : `${many(n, 'voucher specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
+    box: [inside.length ? found.length ? `In ${many(found.length, 'public sample')}` : `${many(n, 'specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
     count: inside.length,
   };
 }

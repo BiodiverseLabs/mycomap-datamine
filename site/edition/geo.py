@@ -2,6 +2,7 @@
 import math
 
 SCALE, X, Y = 640, 530, 430
+LEFT, TOP, RIGHT, BOTTOM = 110, 10, 880, 780  # what the pages show of it
 P1, P2, P0, L0 = (math.radians(v) for v in (20, 60, 45, -98))
 N = (math.sin(P1) + math.sin(P2)) / 2
 C = math.cos(P1) ** 2 + 2 * N * math.sin(P1)

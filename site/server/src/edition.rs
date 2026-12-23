@@ -600,7 +600,7 @@ impl Edition {
         let found = self.with(|db| {
             db.prepare_cached("select number, facts from record where id = ?")?.query_row([id.trim().to_ascii_uppercase()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).optional()
         })?;
-        let (number, facts) = found.ok_or_else(|| Refusal::Missing("no voucher record in this edition has that ID".into()))?;
+        let (number, facts) = found.ok_or_else(|| Refusal::Missing("no specimen record in this edition has that ID".into()))?;
         let mut out = plain(&serde_json::from_str(&facts).expect("facts are JSON"));
         let rows: Vec<(Vec<u8>, usize, u8, Option<usize>)> = self.with(|db| db.prepare_cached(
             "select s.id, s.region, s.open_ends, (select p.number from sequence p where p.id = s.id and p.region = s.region and p.collection = 1)

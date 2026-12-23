@@ -70,6 +70,7 @@ def con(tmp_path):
         ("SRR9", "SRP9", "P9", "S9", "ready", "2026-12-24", "USA", "a")], COLS)
     parquet(tmp_path / "seen/a.parquet", [("SRR1", "public"), ("SRR3", "controlled"), ("SRR4", "public"), ("SRR5", "public")], "acc, consent")
     parquet(tmp_path / "studies.parquet", [("SRP9", "Soil | fungi\nof Ohio")], "study, title")
+    parquet(tmp_path / "sample_units.parquet", [("SRR1", "S1"), ("SRR4", "S1"), ("SRR9", "S9")], "run, sample_unit")
     con = duckdb.connect()
     update.compare(con, tmp_path / "old.parquet", tmp_path / "new.parquet", tmp_path / "seen", DAY)
     return con
@@ -86,6 +87,8 @@ def test_compare(con):
 def test_report(con, tmp_path):
     r, text = update.report(con, tmp_path, DAY, dt.date(2026, 12, 22), {"opened": 1, "waiting": 0})
     assert (r["added_ready_runs"], r["new_ready_studies"], r["newly_ready_runs"], r["changed_runs"]) == (1, 1, 1, 1)
+    assert (r["ready_samples"], r["added_ready_samples"]) == (2, 1)  # two runs share a sample
+    assert "3 runs of 2 samples" in text
     assert "| Soil fungi of Ohio | 1 | 1 | USA |" in text
     json.dumps(r)
 
@@ -114,3 +117,10 @@ def test_newest_first(tmp_path):
     assert update.newest_first(tmp_path / "todo.csv", tmp_path / "r.parquet", tmp_path / "calls.csv", 1, tmp_path / "next.csv") == (1, 1)
     assert (tmp_path / "next.csv").read_text().split() == ["run", "SRR2"]
     assert len((tmp_path / "todo.csv").read_text().split()) == 4  # the full list stays, to count what is left
+
+
+def test_calls_get_one_kind_of_line_ending(tmp_path):
+    calls = tmp_path / "calls.csv"
+    calls.write_bytes(b"run,status\nSRR1,ok\nSRR2,ok\r\n")
+    update.drop_retries(calls, tmp_path / "none.parquet", DAY)  # the first update has no earlier catalog
+    assert calls.read_bytes() == b"run,status\nSRR1,ok\nSRR2,ok\n"
