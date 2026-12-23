@@ -94,8 +94,8 @@ need clean reads.
 Checked 2026-12-23. Not being in the other platform's reads is no proof of an error, since different molecules were read.
 
 - Two soils and a mock community also read by PacBio (ERP189832, typical error 1.3-1.9%): strong consensus sequences were in the PacBio
-  reads base for base in 1,060 of 1,138 (ITS1), 796 of 846 (ITS2) and 890 of 974 (whole ITS). Weak ones: 161 of 245, 100 of 170 and
-  409 of 625.
+  reads base for base in 1,066 of 1,147 (ITS1), 927 of 1,007 (ITS2) and 884 of 965 (whole ITS). Weak ones: 164 of 255, 110 of 227 and
+  415 of 621. Cut with `flanks-2026-12-23.tsv`. The two points below used the list before it.
 - Runs over 4% error, forced through against Illumina ITS2 of the same samples. Soil from another lab (SRP711601, two runs): 209 of 354
   strong ones matched, and 77 of 90 when only reads under 1% error were used. A run at 5% (ERP164252): 17 of 55. So the limit
   stays, and a stricter read limit may rescue some of these runs later.
