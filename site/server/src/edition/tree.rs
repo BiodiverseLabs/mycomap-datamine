@@ -142,7 +142,7 @@ impl Edition {
                 list.len() - 1
             });
             list[i].edits = list[i].edits.min(edits);
-            if collection == VOUCHERS { list[i].vouchers.push(number) } else { list[i].sample = Some(number) }
+            if collection == VOUCHERS { list[i].vouchers.push(number) } else { list[i].sample.get_or_insert(number); }
         }
         list
     }

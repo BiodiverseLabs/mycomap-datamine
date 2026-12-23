@@ -412,7 +412,8 @@ impl Edition {
     /// The matches of one region. A sequence held by both collections is one match.
     fn piece(&self, region: usize, q: &[u8], start: usize, edges: [&str; 2], near: Near) -> Result<Value, Refusal> {
         let mut order: Vec<[u8; 32]> = Vec::new();
-        let mut merged: HashMap<[u8; 32], ([Option<usize>; 2], Found, String)> = HashMap::new();
+        // By ID: its numbers in each collection, the match and the bases.
+        let mut merged: HashMap<[u8; 32], ([Vec<usize>; 2], Found, String)> = HashMap::new();
         let mut t = Vec::new();
         for f in near.found {
             self.read(region, f.collection, f.hit.id, &mut t);
@@ -420,18 +421,16 @@ impl Edition {
             let id = identify(&bases);
             match merged.get_mut(&id) {
                 None => {
-                    let mut at = [None; 2];
-                    at[f.collection] = Some(f.hit.id);
+                    let mut at = [Vec::new(), Vec::new()];
+                    at[f.collection].push(f.hit.id);
                     order.push(id);
                     merged.insert(id, (at, f, bases));
                 }
                 Some(was) => {
-                    // The same bases can be whole in one collection and cut short in the other. The whole one says more.
-                    let better = f.hit.open < was.1.hit.open;
-                    if was.0[f.collection].is_none() || better {
-                        was.0[f.collection] = Some(f.hit.id);
-                    }
-                    if better {
+                    // The same bases can be whole in one record and cut short in another, in either collection. All of them
+                    // count, and the whole one says more.
+                    was.0[f.collection].push(f.hit.id);
+                    if f.hit.open < was.1.hit.open {
                         was.1 = f;
                     }
                 }
@@ -440,11 +439,11 @@ impl Edition {
         // A specimen's sequence can also be one of the public matches too far down to be lined up. It still counts once.
         let mut both = 0;
         if !near.rest.is_empty() {
-            for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_none()) {
+            for (id, (at, ..)) in merged.iter_mut().filter(|m| m.1.0[SAMPLES].is_empty()) {
                 let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1")?
                     .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
                 if let Some(n) = number.filter(|n| near.rest.contains_key(n)) {
-                    at[SAMPLES] = Some(n);
+                    at[SAMPLES].push(n);
                     both += 1;
                 }
             }
@@ -463,7 +462,8 @@ impl Edition {
             let a = &f.hit.alignment;
             // = same, ~ fits an ambiguity code, X changed, + only in the pasted sequence, - only in the match
             let ops: String = a.ops.iter().map(|o| match o { Op::Same => '=', Op::Compatible => '~', Op::Changed => 'X', Op::OnlyQuery => '+', Op::OnlyTarget => '-' }).collect();
-            let samples = match at[SAMPLES] {
+            let sample = at[SAMPLES].first().copied();
+            let samples = match sample {
                 Some(n) => self.samples_with(region, n)?,
                 None => Vec::new(),
             };
@@ -478,14 +478,14 @@ impl Edition {
                 within.push(json!({"differences": a.edits, "samples": sum.samples, "studies": sum.studies(),
                     "materials": most_first(&sum.materials).iter().map(|(m, n)| json!([self.materials[*m], n])).collect::<Vec<_>>()}));
             }
-            let vouchers = match at[VOUCHERS] {
-                Some(n) => self.with(|db| records_of(db, region, n))?.iter().map(brief).collect(),
-                None => Vec::new(),
-            };
+            let mut vouchers: Vec<Value> = Vec::new();
+            for n in &at[VOUCHERS] {
+                vouchers.extend(self.with(|db| records_of(db, region, *n))?.iter().map(brief));
+            }
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, at[SAMPLES])? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }

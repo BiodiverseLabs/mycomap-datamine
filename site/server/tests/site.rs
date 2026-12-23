@@ -77,6 +77,9 @@ fn edition(name: &str) -> PathBuf {
         whole.push((s.far.clone(), 0));
         second.push(s.far.clone());
     }
+    if name == "stops-at-the-boundary" {
+        whole.push((s.shared.clone(), 1));
+    }
     let numbers = save("samples.ITS2.1.seg", &second.iter().map(|b| (b.as_str(), 0)).collect::<Vec<_>>());
     let samples = [0, segment::number(1, numbers[0] as usize) as u32];
     let vouchers = save("vouchers.ITS2.seg", &whole.iter().map(|(b, open)| (b.as_str(), *open)).collect::<Vec<_>>());
@@ -94,6 +97,11 @@ fn edition(name: &str) -> PathBuf {
         for (collection, number) in [(1, segment::number(1, numbers[second.len() - 1] as usize) as u32), (0, vouchers[2])] {
             db.execute("insert into sequence values (?, 2, ?, ?, 0)", rusqlite::params![identify(&s.far).to_vec(), collection, number]).unwrap();
         }
+    }
+    if name == "stops-at-the-boundary" {
+        db.execute("insert into sequence values (?, 2, 0, ?, 1)", rusqlite::params![identify(&s.shared).to_vec(), vouchers[2]]).unwrap();
+        db.execute("insert into record values (4, 'MM4', ?)", [json!({"id": "MM4", "source": "mycomap", "name": "Psathyrella candolleana", "marks": 9}).to_string()]).unwrap();
+        db.execute("insert into link values (2, ?, 4)", [vouchers[2]]).unwrap();
     }
     for (n, study, state) in [(0, "SRP1", "Indiana"), (1, "SRP1", "Ohio"), (2, "SRP2", "Ohio")] {
         let id = format!("SAMN{n}");
@@ -137,7 +145,8 @@ fn edition(name: &str) -> PathBuf {
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
-    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": if name.starts_with("crowded") { 6 } else { 4 }, "found": 4, "record": 4}, "files": files,
+    let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
+    let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
     folder
@@ -187,7 +196,7 @@ fn short(b: &str) -> String {
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/methods/chimeras", "/no-such-page", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!((302..=303).contains(&status), "{page} answered {status}");
         assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
@@ -215,7 +224,7 @@ async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() 
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/downloads", "/methods", "/methods/chimeras", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
@@ -355,6 +364,18 @@ async fn a_search_lists_what_is_within_the_cutoff_and_says_what_it_refuses() {
     }
     let (status, body) = search(json!({"sequences": ["ACGT", s.shared]})).await;
     assert!(status == 200 && body.to_string().contains("at least 50") && differences(&body) == [0, 1], "a sequence that is too short does not stop the others");
+}
+
+#[tokio::test]
+async fn a_match_names_the_specimens_whose_reads_stop_at_the_boundary_too() {
+    let app = site("stops-at-the-boundary", "open");
+    let (_, _, body) = ask(&app, "POST", "/api/v1/search", &json!({"sequences": [sequences().shared], "difference": 0}).to_string()).await;
+    let found: Value = serde_json::from_str(&body).unwrap();
+    let matches = found["results"][0]["pieces"].as_array().unwrap().iter().flat_map(|p| p["matches"].as_array().unwrap()).collect::<Vec<_>>();
+    assert_eq!((matches.len(), &matches[0]["complete"], &matches[0]["samples"]), (1, &json!(true), &json!(3)), "{found}");
+    let mut named: Vec<_> = matches[0]["vouchers"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+    named.sort_unstable();
+    assert_eq!(named, ["MM1", "MM3", "MM4", "QB1"]);
 }
 
 #[tokio::test]
