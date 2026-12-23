@@ -60,6 +60,20 @@ button.region:focus-visible { outline-offset: -3px; }
 .lk { border: 0; background: none; padding: 0; min-height: 36px; color: var(--name); font-weight: 600; text-align: start; text-decoration: underline; text-underline-offset: 2px; }
 .try { display: flex; flex-wrap: wrap; align-items: center; gap: 0 18px; margin-top: 10px; color: var(--soft); }
 
+/* Several sequences at once. */
+.batch { margin-bottom: 26px; }
+.batch h2 { font-size: 22px; }
+.batch .all { max-height: 390px; overflow: auto; border: 1px solid var(--rule); border-radius: 10px; margin: 12px 0; }
+.batch table { margin: 0; }
+.batch th { position: sticky; top: 0; background: var(--panel); z-index: 1; padding-left: 14px; }
+.batch td { padding-left: 14px; }
+.batch tbody tr { cursor: pointer; }
+.batch tbody tr:hover { background: var(--hover); }
+.batch tr.on { background: var(--lead); }
+.batch td .lk { min-height: 24px; overflow-wrap: anywhere; }
+.batch .n { text-align: end; }
+@media (max-width: 620px) { .batch .stack tr { padding: 10px 14px; } .batch .stack td { padding-left: 0; } .batch .n { text-align: start; } .batch .stack td[data-l]::before { content: attr(data-l) ': '; color: var(--soft); } }
+
 /* Results. */
 main { padding: 28px 0 56px; min-height: 160px; }
 .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px 24px; }

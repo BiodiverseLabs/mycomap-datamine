@@ -283,7 +283,7 @@
       h += `<h3>Largest ${w} studies here</h3><ul class="std">${L.slice(0, 3)
         .map(([a, q]) => {
           const [id, t] = D.studies[a];
-          return `<li><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
+          return `<li><a href="/studies/${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
         })
         .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS samples are counted, even when its title names another marker.</p>`;
     $('card').innerHTML = h;
@@ -308,7 +308,7 @@
     $('tb').innerHTML =
       V.map(
         (s) =>
-          `<tr><td>${E(s[1])}</td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies">${F(s[3])}</td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
+          `<tr><td><a href="#${E(new URLSearchParams({ state: s[1] }))}" data-state="${E(s[1])}">${E(s[1])}</a></td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies"><a href="/studies#${E(new URLSearchParams({ place: s[1] }))}" aria-label="${pl(s[3], 'study', 'studies')} in ${E(s[1])}">${F(s[3])}</a></td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
       ).join('') || '<tr><td colspan="5">No sampled state or province has that name.</td></tr>';
     $('more').hidden = q || L.length <= 10;
     $('more').textContent = all ? 'Show the top 10' : `Show all ${L.length}`;
@@ -316,7 +316,9 @@
   function example() {
     const e = D.ex[ex];
     for (const b of $('ex').children) b.setAttribute('aria-pressed', +b.dataset.i === ex);
-    $('es').textContent = `Sequence ${e.sid}, ITS2, matched exactly.`;
+    const id = `DM ${E(e.sid.replace(/(.{4})(?=.)/g, '$1 '))}`;
+    $('es').innerHTML =
+      e.why === 'once' ? `Sequence ${id}, ITS2, matched exactly. It was seen in one sample only, so it has no page yet.` : `Sequence <a href="/sequences/${E(e.sid)}">${id}</a>, ITS2, matched exactly.`;
     $('ab').innerHTML = Object.entries(D.checked)
       .sort((a, b) => b[1][0] - a[1][0])
       .map(([b, [si, sm]]) => {
@@ -679,6 +681,16 @@
       });
       for (const i of ['mat', 'reg']) $(i).addEventListener('change', draw);
       $('find').addEventListener('input', states);
+      $('tb').addEventListener('click', (e) => {
+        const a = e.target.closest('[data-state]');
+        if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        e.preventDefault();
+        toState(a.dataset.state);
+        view.show(...xy(...at));
+        card();
+        $('map').closest('figure').scrollIntoView();
+        $('map').focus({ preventScroll: true });
+      });
       $('more').onclick = () => {
         all = !all;
         states();
