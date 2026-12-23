@@ -1,4 +1,5 @@
-// The search page, laid out like MycoBLAST: the box and its map, the DataMine matches, and a way on to MycoBLAST beside them.
+// The search page, laid out like MycoBLAST: the box and its map, the DataMine matches, and MycoBLAST's databases beside them,
+// each searched only when its tab is chosen.
 {
 const $ = id => document.getElementById(id), F = n => Number(n).toLocaleString('en-US');
 const E = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -25,7 +26,7 @@ async function ask(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
   if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname)}`); throw new Error('Sign in again to go on.'); }
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(answer.error?.message || 'The search failed. Try again in a moment.');
+  if (!response.ok) throw Object.assign(new Error(answer.error?.message || 'The search failed. Try again in a moment.'), { code: answer.error?.code });
   return answer;
 }
 
@@ -368,10 +369,119 @@ function summary(one, r) {
 
 // ---------------------------------------------------------------- the MycoBLAST tabs
 
-function mycoblast(db) {
-  const name = DATABASES.find(x => x[0] === db)[1];
-  return `<div class="wrap idle"><p><b>${E(name)} is searched with MycoBLAST.</b> ${ABOUT_DATABASE[db]} MycoBLAST runs on mycomap.org under your own account, and this preview can’t start a search there yet. Copy your sequence and paste it in.</p>
-<div class="links"><button type="button" class="b" id="bases-out">Copy the sequence</button><a class="b" href="https://mycomap.org/mycoblast" target="_blank" rel="noopener">Open MycoBLAST</a></div></div>`;
+const HIGH = 99.5; // percent, adjusted: MycoBLAST's own guide for a high-fidelity match
+const nameOf = db => DATABASES.find(x => x[0] === db)[1];
+const OTHER = { A: 'T', C: 'G', G: 'C', T: 'A', U: 'A', R: 'Y', Y: 'R', K: 'M', M: 'K', B: 'V', V: 'B', D: 'H', H: 'D' };
+/** The sequence as the map shows it, so that matches line up with its regions: turned around if it was pasted backwards. */
+const forward = one => one.result.reversed ? [...one.bases.toUpperCase()].reverse().map(c => OTHER[c] || c).join('') : one.bases;
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+/** Searches one database for one sequence, and draws again when there is something new to show. */
+async function blast(one, db) {
+  const set = state => {
+    (one.blast ||= {})[db] = state;
+    if (results[shown] === one) redraw();
+  };
+  set({ status: 'running', since: Date.now() });
+  try {
+    for (let wait = 1500; ; wait = Math.min(wait * 1.3, 8000)) {
+      const answer = await ask('mycoblast', { database: db, bases: forward(one) });
+      if (answer.status === 'done') { set({ status: 'done', ...groupsOf(answer.result) }); return; }
+      if (answer.status === 'failed') { set({ status: 'failed', message: answer.message }); return; }
+      await pause(wait);
+      if (!results.includes(one)) return; // another search has taken its place
+    }
+  } catch (e) { set({ status: e.code === 'not_set_up' ? 'off' : 'failed', message: e.message }); }
+}
+
+const identityOf = m => m.adjusted ?? m.identity;
+/** Whether a name says which species it is: not "Cortinarius sp.", a family or "uncultured fungus". */
+const specific = name => /\s/.test(name) && !/\ssp\.?$/.test(name) && !/^uncultured/i.test(name);
+/** One entry for each name, closest first; among equals, the ones with more validated matches, a species name, then more matches. */
+function groupsOf({ matches, address, complete }) {
+  const names = new Map();
+  for (const m of matches) {
+    let at = m.from;
+    m.marks = []; m.ops = '';
+    [...m.query].forEach((a, i) => {
+      const b = m.match[i], counted = m.score ? m.score[i] === ' ' : /[ACGTU-]/.test(a) && /[ACGTU-]/.test(b);
+      m.ops += a === b ? '=' : !counted ? '~' : a === '-' ? '-' : b === '-' ? '+' : 'X';
+      if (a !== b) m.marks.push([a === '-' ? at - 1 : at, counted ? 0 : 1]);
+      if (a !== '-') at++;
+    });
+    const key = (m.name || '').toLowerCase();
+    names.set(key, [...(names.get(key) || []), m]);
+  }
+  const groups = [...names.values()].map(rows => {
+    rows.sort((a, b) => identityOf(b) - identityOf(a) || b.query.length - a.query.length);
+    return { name: rows[0].name || '', rows, best: identityOf(rows[0]), validated: rows.filter(m => m.validation === 'validated').length };
+  }).sort((a, b) => b.best - a.best || b.validated - a.validated || specific(b.name) - specific(a.name) || !a.name - !b.name || b.rows.length - a.rows.length);
+  return { groups, address, complete, count: matches.length, close: matches.filter(m => identityOf(m) >= HIGH).length };
+}
+
+const barOf = (m, height) => ({ from: m.from, to: m.to, marks: m.marks, close: identityOf(m) >= HIGH, height });
+const observed = key => {
+  const [site, id] = (key || '').split(':');
+  return site === 'inat' ? [`iNaturalist ${id}`, `https://www.inaturalist.org/observations/${id}`] : site === 'mo' ? [`Mushroom Observer ${id}`, `https://mushroomobserver.org/observations/${id}`] : null;
+};
+const VALIDATION = { validated: ['Yes', 'validated', 'v'], rejected: ['Rejected', '', ''], 'not assessed': ['–', 'validated'] };
+
+function blastPanel(m, length) {
+  const from = observed(m.observation), covered = m.to - m.from + 1;
+  return `<div class="panel"><div class="wrap"><h3>${E(m.label)}</h3><p class="ref">${[m.title !== m.label && E(m.title), m.flags && `Flagged on MycoMap: ${E(m.flags)}`].filter(Boolean).join('<br>')}</p>
+<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.label)}</a>` : ''}${from ? `<a class="b" href="${E(from[1])}" target="_blank" rel="noopener">${E(from[0])}</a>` : ''}</div>
+${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span>${covered < length ? `<span>Lined up over ${F(covered)} of your ${F(length)} bases</span>` : ''}</div></div></div>`;
+}
+
+function blastRow(m, key, length, kid) {
+  const when = (m.when || '').slice(0, 7);
+  return line(key, {
+    kind: kid ? 'kid' : '', name: kid ? E(m.label) : styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''),
+    note: [!kid && E(m.label), kid && m.type && 'Type', m.flags && 'Flagged', m.by && E(m.by)].filter(Boolean).join(' · ') || '&nbsp;',
+    bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [squareOf(...placeParts(m.place))], where: [m.place || 'No place recorded'],
+    first: [E(when) || '–', 'collected'], second: VALIDATION[m.validation] || ['–', 'validated'], held: { inside: () => blastPanel(m, length) },
+  });
+}
+
+function blastGroup(g, key, length) {
+  if (g.rows.length === 1) return blastRow(g.rows[0], key, length, false);
+  const [best] = g.rows, where = tally(g.rows.map(m => m.place).filter(Boolean)), years = g.rows.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
+  const judged = g.rows.some(m => m.validation);
+  return line(key, {
+    name: styled(g.name) + (g.rows.some(m => m.type) ? '<span class="tag">Type</span>' : ''), note: many(g.rows.length, 'match', 'matches'),
+    bar: bar([barOf(best, 16)], length), identity: [best.adjusted === null ? '–' : pct(best.adjusted), pct(best.identity)], squares: g.rows.map(m => squareOf(...placeParts(m.place))),
+    where: where.length ? [`${where[0][0].replace(/, (US|CA)$/, '')} ${F(where[0][1])}`, where.length > 1 && `and ${many(where.length - 1, 'more place')}`].filter(Boolean) : ['No place recorded'],
+    first: [years.length ? years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}` : '–', 'collected'], second: [judged ? F(g.validated) : '–', 'validated', g.validated ? 'v' : ''],
+    held: { inside: () => g.rows.map((m, i) => blastRow(m, `${key}:${i}`, length, true)).join('') },
+  });
+}
+
+function mycoblast(db, one, r) {
+  const name = nameOf(db), state = one.blast?.[db], length = one.bases.length;
+  const idle = (text, buttons = '') => `<div class="wrap idle"><p>${text}</p><div class="links">${buttons}</div></div>`;
+  if (!state) return idle(`<b>${name} has not been searched for this sequence.</b> ${ABOUT_DATABASE[db]}`, `<button type="button" class="go" data-blast="${db}">Search ${name}</button>`);
+  if (state.status === 'running') return idle(`<b>Searching ${name}…</b> ${db === 'genbank' ? 'NCBI usually takes a few minutes.' : db === 'mycomap' ? 'This usually takes a few seconds.' : 'This usually takes under a minute.'} You can look at the other tabs while it runs.`);
+  if (state.status === 'failed') return idle(`<b>${name} was not searched.</b> ${E(state.message)}`, `<button type="button" class="b" data-blast="${db}">Try again</button>`);
+  if (state.status === 'off') return idle(`<b>MycoBLAST is not switched on here yet.</b> ${ABOUT_DATABASE[db]} Until then, copy your sequence and paste it in on mycomap.org.`,
+    '<button type="button" class="b" id="bases-out">Copy the sequence</button><a class="b" href="https://mycomap.org/mycoblast" target="_blank" rel="noopener">Open MycoBLAST</a>');
+  if (!state.count) return idle(`<b>No match in ${name}.</b> ${ABOUT_DATABASE[db]}`);
+  const listed = state.groups.slice(0, page).map((g, i) => [g, `${db}:${i}`]);
+  const section = (title, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3></div>${list.map(([g, key]) => blastGroup(g, key, length)).join('')}` : '';
+  return `<div class="wrap tools"><span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span><a class="lk" href="${E(state.address)}" target="_blank" rel="noopener">See this search on mycomap.org</a></div>
+${listHead(length, r.regions, ['Name', 'Adjusted, %', 'BLAST, %', 'Collected', 'Validated'])}
+${section(`${HIGH}% or closer`, listed.filter(([g]) => g.best >= HIGH))}
+${section(`Under ${HIGH}%`, listed.filter(([g]) => g.best < HIGH))}
+${state.groups.length > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, state.groups.length - page)} more of ${many(state.groups.length, 'name')}</button></div>` : ''}
+<div class="wrap fine"><span>${ABOUT_DATABASE[db]} Up to 100 matches are listed, under the names they carry there. Adjusted identity is MycoMap’s: it leaves out differences that are likely read errors.</span>
+${state.complete ? '' : '<span>Some names, places or adjusted identities could not be read this time.</span>'}</div>`;
+}
+
+/** What a database's box says before and after it is searched. */
+function blastBox(state) {
+  if (!state) return [null, 'Not searched', 'Select to search'];
+  if (state.status !== 'done') return [null, ...{ running: ['Searching…', ''], failed: ['Not searched', 'Select to see why'], off: ['Not switched on yet', ''] }[state.status]];
+  const [top] = state.groups;
+  return top ? [F(state.count), styled(top.name), `Closest is ${pct(top.best)}%`] : ['0', 'No match', ''];
 }
 
 // ---------------------------------------------------------------- the page
@@ -384,19 +494,17 @@ function draw() {
     `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => p.total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
   const top = text => `<div class="wrap"><div class="top"><div><h2>${E(one.name)}</h2>${text}</div>${picker}</div>`;
   if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
-  if (r.error || !r.pieces.length) {
-    $('out').innerHTML = `${top('')}<p class="warn">${r.error ? E(r.error) : 'No ITS1 or ITS2 of 40 bases or more was found in this sequence.'}</p></div>`;
-    return;
-  }
-  const s = summary(one, r);
+  if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
+  // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
+  const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
   $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
-${r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
-<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>
+${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
+${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
 <div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>MycoBLAST</span>
 ${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
-${DATABASES.map(([key, name], i) => box(key, name, null, 'Open in MycoBLAST', '', !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
-<section aria-label="Matches">${tab === 'datamine' ? datamine(one, r) : mycoblast(tab)}</section>`;
+${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
+<section aria-label="Matches">${tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 
 const table = () => {
@@ -408,17 +516,29 @@ const table = () => {
 async function copy(button, text, done) {
   try { await navigator.clipboard.writeText(text); button.textContent = done; } catch { button.textContent = 'Copying was blocked by the browser'; }
 }
-/** Draws again and puts the keyboard back where it was. */
-function redraw(selector) { draw(); $('out').querySelector(selector)?.focus({ preventScroll: true }); }
+/** Draws again and puts the keyboard back where it was, or where `selector` says. */
+function redraw(selector) {
+  const on = $('out').contains(document.activeElement) ? document.activeElement : null, [name] = on ? on.getAttributeNames().filter(x => x.startsWith('data-')) : [];
+  const back = selector || (name ? `[${name}="${CSS.escape(on.getAttribute(name))}"]` : on?.id && `#${on.id}`);
+  draw();
+  if (back) $('out').querySelector(back)?.focus({ preventScroll: true });
+}
 
 $('out').addEventListener('click', e => {
   const b = e.target.closest('button'), bars = e.target.closest('.diff');
   const row = b?.dataset.row ?? bars?.closest('.row').querySelector('[data-row]')?.dataset.row;
   if (row !== undefined) { if (!open.delete(row)) open.set(row, ''); redraw(`[data-row="${CSS.escape(row)}"]`); }
   if (!b) return;
-  const { detail, of, tab: next, region: spacer, cut: upTo } = b.dataset;
+  const { detail, of, tab: next, region: spacer, cut: upTo, blast: again } = b.dataset;
   if (detail) { open.set(of, detail); redraw(`[data-of="${CSS.escape(of)}"][data-detail="${detail}"]`); }
-  if (next) { tab = next; redraw(`[data-tab="${next}"]`); }
+  if (next) {
+    const one = results[shown];
+    if (tab !== next) page = PAGE;
+    tab = next;
+    if (next !== 'datamine' && !one.blast?.[next]) blast(one, next); // a database is searched when its tab is chosen, and only then
+    redraw(`[data-tab="${next}"]`);
+  }
+  if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
   if (b.id === 'more') { page += PAGE; draw(); }

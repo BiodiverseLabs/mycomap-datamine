@@ -146,6 +146,8 @@ pre { font: 13px/1.6 ui-monospace, Consolas, Menlo, monospace; white-space: pre-
 .idle { padding-top: 36px; padding-bottom: 40px; text-align: center; }
 .idle p { margin: 0 auto 16px; font-size: 16px; max-width: 70ch; }
 .idle .links { justify-content: center; }
+.idle .go { margin: 0; }
+a.lk { display: inline-flex; align-items: center; }
 .fold { padding: 4px 0; }
 .warn { background: #fdf1e7; border-radius: 8px; padding: 12px 14px; max-width: 80ch; font-size: 15px; }
 .fine { margin-top: 18px; font-size: 13px; color: var(--soft); }
