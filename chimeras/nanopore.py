@@ -334,17 +334,31 @@ def suspected(call, length):
     return bool(call and call.one - call.two >= BETTER and call.two <= FIT * length)
 
 
-def without_fused(found, skew=2.0):
-    """(parents, fused): takes out consensus sequences that two others, at least skew times commoner, could make.
+def fused_calls(found, skew=2.0):
+    """{index in found: Call} for each consensus sequence that two others, at least skew times commoner, could make.
 
-    Repeats until none are left, because many fused sequences can crowd the real parents out of the candidates.
+    left and right are indexes in found. Repeats until none are left, because many fused sequences can crowd the real
+    parents out of the candidates.
     """
-    parents, fused = list(found), []
-    while parents:
-        test = Parents(parents).test
-        bad = {i for i, (s, n) in enumerate(parents) if suspected(test(s, need=skew * n, skip=i), len(s))}
-        if not bad:
+    kept, calls = list(range(len(found))), {}
+
+    def test(parents, i):
+        call = tester.test(found[i][0], need=skew * found[i][1], skip=kept.index(i) if i in parents else -1)
+        return call and call._replace(left=kept[call.left], right=kept[call.right])
+    while kept:
+        tester, parents = Parents([found[i] for i in kept]), set(kept)
+        new = {i: c for i in kept if suspected(c := test(parents, i), len(found[i][0]))}
+        if not new:
             break
-        fused += [parents[i] for i in sorted(bad)]
-        parents = [c for i, c in enumerate(parents) if i not in bad]
-    return parents, fused
+        calls.update(new)
+        kept = [i for i in kept if i not in new]
+    for i in calls:                                  # name parents that were not suspected themselves, where they explain it too
+        if suspected(c := test(parents, i), len(found[i][0])):
+            calls[i] = c
+    return calls
+
+
+def without_fused(found, skew=2.0):
+    """(parents, fused): splits the output of consensus() by fused_calls()."""
+    calls = fused_calls(found, skew)
+    return [c for i, c in enumerate(found) if i not in calls], [found[i] for i in calls]

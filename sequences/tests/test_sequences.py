@@ -164,3 +164,43 @@ def test_quality_of_repeated_and_single_reads(tmp_path):
         n, ee_mean, ee_min, quality7 = got[stored]
         assert n == len(each) and ee_mean == pytest.approx(sum(mean)) and ee_min == pytest.approx(min(map(sum, each)))
         assert quality7 == "".join(str(min(int(min(-10 * math.log10(e) + 1e-6, 41)) // 6, 6)) for e in mean)
+
+
+ODD = rand(12)                                               # an end of 5.8S the list does not know
+UNKNOWN = SSU + ITS1 + S58[:-12] + ODD + ITS2 + LSU
+ADDED = {UNKNOWN[len(SSU + ITS1 + S58) - 16:][:16]: [("s58_end", 0, 5)]}
+
+
+def test_added_flanks_only_fill_in_missing_boundaries():
+    more = boundaries.Flanks(KNOWN, GENES, added=ADDED)
+    before, after = boundaries.place(UNKNOWN, FLANKS), boundaries.place(UNKNOWN, more)
+    assert (before.status, after.status) == ("incomplete", "placed")
+    assert after.cuts == before.cuts | {"s58_end": len(SSU + ITS1 + S58)}
+    assert boundaries.place(reverse_complement(UNKNOWN), more) == boundaries.Placement("placed", True, after.cuts)
+    # A read the list already finished stays as it was, even where an added flank sits in it.
+    inside = {ITS2[50:66]: [("lsu_start", 0, 5)], ITS1[50:66]: [("s58_end", 0, 5)]}
+    assert boundaries.place(FULL, boundaries.Flanks(KNOWN, GENES, added=inside)) == boundaries.place(FULL, FLANKS)
+    # Found twice, far apart: two copies joined, so nothing is filled in.
+    twice = UNKNOWN + rand(60) + next(iter(ADDED)) + rand(30)
+    assert boundaries.place(twice, more) == boundaries.place(twice, FLANKS)
+
+
+def test_added_flanks_never_change_a_counted_piece():
+    # ITS2 with an open left end is already counted. A new flank inside it would shorten it, so it is not used.
+    s = ITS2[40:] + LSU
+    more = boundaries.Flanks(KNOWN, GENES, added={s[20:36]: [("s58_end", 0, 5)]})
+    assert boundaries.place(s, more) == boundaries.place(s, FLANKS)
+
+
+def test_extending_the_list_keeps_old_rows_and_drops_stray_flanks(tmp_path):
+    old = tmp_path / "old.tsv"
+    old.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items()))
+    cuts = {"s58_start": 240, "s58_end": 398, "lsu_start": 578}
+    good = [(UNKNOWN, cuts)] * 5
+    new = learn_flanks.extend(boundaries.load(old), good)
+    assert new == {("s58_end", next(iter(ADDED))): (0, 5)}
+    stray = UNKNOWN[:-20] + next(iter(ADDED)) + UNKNOWN[-20:]
+    assert not learn_flanks.extend(boundaries.load(old), good + [(stray, cuts)])
+    learn_flanks.write_extended(old, "2026-12-23", new, tmp_path / "new.tsv")
+    got = boundaries.load(tmp_path / "new.tsv")
+    assert got.known == boundaries.load(old).known and got.added == ADDED

@@ -10,7 +10,7 @@ what each column means.
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores where `read_quality` is not kept |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
 | Inferred | `consensus`, `consensus_reads`, `consensus_runs`, `consensus_support` | Nanopore only. Built from the evidence, never added to it. See Nanopore below |
-| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `consensus_chimeras`, `consensus_chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -54,8 +54,18 @@ together. It is marked `joined`, no ITS is cut from it, and it is not sent to py
 the version of this code, such as `flanks-2026-12-22+2`. Files labelled without a version predate the joined check.
 
 1. `derive.py` places what it can and writes the repeated reads it could not finish to `RUN.todo.fa`.
-2. Run pyitsx on those, then `learn_flanks.py` over the old and new training sets to make the next list.
-3. Rerun `derive.py`. Reads seen once that cannot be placed are `deferred` and cost nothing until something matches them.
+2. Run pyitsx on those and on a sample of the `deferred` reads, then `learn_flanks.py --extend` to add what the list lacks.
+3. Rerun `derive.py`. Reads seen once that still cannot be placed are `deferred` and cost nothing until something matches them.
+
+`flanks-2026-12-23.tsv` is the list to use. It holds every row of `flanks-2026-12-22.tsv` plus 989 flanks with a date in the `added`
+column, learned from pyitsx's results on 532,359 pilot reads (`learn_flanks.py --extend`). Those are tried only on reads the older rows
+left `unplaced` or `incomplete`, and only fill in missing boundaries, so no cut moves and no count falls. They matter most for long
+reads, whose end of 5.8S was often unknown to the list and which are nearly all seen once, so they were never sent to pyitsx. In
+ERR16773363 (Nanopore) and ERR16773459 (PacBio), which the list never saw, complete ITS2 counts rose from 14,976 to 24,385 and from
+42,206 to 61,898. Many added flanks come from plants and other
+non-fungi. In studies left out while learning, 99.5% of the filled-in cuts were within 6 bases of pyitsx's, but only 13% on the same
+base, so treat the exact base as less certain than for the older rows. pyitsx often cuts these lineages in more than one place; the
+list always uses one. To bring a run made with the older list up to date, rerun `derive.py`. Nothing is downloaded again.
 
 `flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
 pyitsx because it learned from it, so it was also checked against barrnap's rRNA models, which it never saw. In the pilot, up to
@@ -99,8 +109,8 @@ Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_merge
 
 ```bash
 python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq
-python derive.py RUN out --flanks flanks-2026-12-22.tsv
-python consensus.py run RUN out --flanks flanks-2026-12-22.tsv      # Nanopore runs; also needs ../chimeras/requirements.txt
+python derive.py RUN out --flanks flanks-2026-12-23.tsv
+python consensus.py run RUN out --flanks flanks-2026-12-23.tsv      # Nanopore runs; also needs ../chimeras/requirements.txt
 python neighbours.py run out/RUN.observations.parquet out/RUN.neighbours.parquet
 python match_partials.py links.parquet --observations 'out/*.observations.parquet' --runs runs.csv --release test
 python totals.py segments shared --observations 'out/*.observations.parquet' --runs runs.csv && python totals.py build shared sequences.parquet
