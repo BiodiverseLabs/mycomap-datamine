@@ -1,0 +1,31 @@
+/* The Tree tab of the search page: tree.js */
+@media (min-width: 901px) {
+  .dbs { grid-template-columns: 1.25fr 1fr repeat(5, minmax(0, 1fr)); }
+  .dbs > span + span { grid-column: auto; padding-left: 2px; }
+  .dbs > span + span + span { grid-column: 3 / -1; }
+}
+.treetools label { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+.treetools select { min-width: 0; color: var(--ink); font-size: 14px; }
+.treekey { margin: 6px 0 0; }
+.treekey svg { vertical-align: -2px; margin-inline-end: 6px; }
+.treekey .num { color: #8a4100; font-weight: 600; }
+.treebox { border: 1px solid var(--rule); border-radius: 10px; overflow: auto; max-height: min(760px, 80vh); margin: 12px 0; }
+.treebox svg { display: block; font-size: 13px; }
+.own { fill: var(--close-valid); stroke: var(--chosen); stroke-width: 1.2; }
+.out { fill: #cfe2f2; stroke: var(--many); stroke-width: 1.2; }
+.limbs { fill: none; stroke: #6b645e; stroke-width: 1.2; }
+.treebox .to { stroke: var(--edge); stroke-dasharray: 2 3; }
+.treebox text { fill: var(--ink); }
+.treebox .dim { fill: var(--soft); font-size: 12px; }
+.treebox .type { fill: var(--tag-ink); font-weight: 600; }
+.treebox .sure { fill: #8a4100; font-size: 10.5px; text-anchor: end; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+.treebox .hit { fill: transparent; }
+.treebox a:hover .hit, .treebox a:focus-visible .hit { fill: var(--hover); }
+.treebox a:focus-visible { outline: none; }
+.treebox a:focus-visible text { text-decoration: underline; }
+.mine .hl { fill: var(--lead); }
+.mine path { fill: var(--counted); }
+.mine text { font-weight: 700; }
+.bar path { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.bar text { fill: var(--soft); font-size: 12px; }
+@media (max-width: 620px) { .treetools label, .treetools select { width: 100%; } .treetools label { flex-wrap: wrap; gap: 2px; } }

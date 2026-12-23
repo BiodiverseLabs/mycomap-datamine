@@ -1,6 +1,7 @@
 //! The API, version 1. The pages use these same addresses.
 
 use crate::edition::{Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
+use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -269,6 +270,82 @@ pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
         Err(other) => json!({"name": name, "error": format!("{other:?}")}),
     }).collect();
     Ok(Answer::Json(json!({"edition": e.name(), "difference": difference, "results": results})))
+}
+
+/// Every option of a request for tree sequences.
+pub const TREE_OPTIONS: [&str; 18] = ["sequence", "difference", "region", "include", "unvalidated", "likely_errors", "complete", "min_samples", "min_studies", "limit", "choose",
+    "country", "state", "material", "habitat", "host", "study", "format"];
+
+/// Reads what a tree is to hold: the pasted sequence without its name, and the choices.
+pub fn wish(ask: &Value) -> Result<(String, Wish), Refusal> {
+    let Some(fields) = ask.as_object() else { return bad("the request is a JSON object with a sequence") };
+    if let Some(k) = fields.keys().find(|k| !TREE_OPTIONS.contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: {}", TREE_OPTIONS.join(", ")));
+    }
+    let text = |name: &str| match &ask[name] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.trim()).filter(|s| !s.is_empty())),
+        _ => bad(format!("{name} is text")),
+    };
+    let one_of = |name: &str, first: &str, second: &str| match text(name)? {
+        None => Ok(false),
+        Some(v) if v == first => Ok(false),
+        Some(v) if v == second => Ok(true),
+        Some(_) => bad(format!("{name} is {first} or {second}")),
+    };
+    let whole = |name: &str, default: usize, from: usize, most: usize| match &ask[name] {
+        Value::Null => Ok(default),
+        v => v.as_u64().map(|n| n as usize).filter(|n| (from..=most).contains(n)).ok_or_else(|| Refusal::Bad(format!("{name} is a whole number from {from} to {most}"))),
+    };
+    let difference = match &ask["difference"] {
+        Value::Null => WIDEST,
+        v => v.as_f64().filter(|d| (0.0..=WIDEST).contains(d)).ok_or_else(|| Refusal::Bad(format!("difference is a share of the bases from 0 to {WIDEST}, such as 0.03")))?,
+    };
+    let regions = match text("region")?.map(str::to_ascii_uppercase).as_deref() {
+        None => vec![],
+        Some("BOTH") => vec![0, 1],
+        Some("ITS1") => vec![0],
+        Some("ITS2") => vec![1],
+        Some(_) => return bad("region is ITS1, ITS2 or both"),
+    };
+    let kinds: Vec<Kind> = match &ask["include"] {
+        Value::Null => Kind::ALL.iter().map(|k| k.1).collect(),
+        Value::Array(list) if !list.is_empty() => list.iter().map(|x| Kind::ALL.iter().find(|k| x == k.0).map(|k| k.1)).collect::<Option<_>>()
+            .ok_or_else(|| Refusal::Bad("include is a list of specimens, types and samples".into()))?,
+        _ => return bad("include is a list of specimens, types and samples"),
+    };
+    let mut only = Vec::new();
+    for name in ["country", "state", "material", "habitat", "host", "study"] {
+        only.extend(text(name)?.map(|v| (name.to_owned(), v.to_owned())));
+    }
+    let mut sequences = read(&ask["sequence"])?;
+    if sequences.len() > 1 {
+        return bad("a tree is for one sequence at a time");
+    }
+    Ok((sequences.remove(0).1, Wish {
+        difference, regions, kinds, only,
+        unvalidated: one_of("unvalidated", "hide", "show")?, likely_errors: one_of("likely_errors", "hide", "show")?, complete: one_of("complete", "any", "only")?,
+        min_samples: whole("min_samples", 1, 1, 1_000_000)?, min_studies: whole("min_studies", 1, 1, 1_000_000)?,
+        most: whole("limit", TIPS, 3, MOST_TIPS)?, closest: one_of("choose", "spread", "closest")?,
+    }))
+}
+
+/// The sequences for a tree with one pasted sequence: what a tree builder needs, as JSON or as FASTA.
+pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let ask: Value = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not JSON: {x}")))?;
+    let (bases, mut wish) = wish(&ask)?;
+    let fasta = match ask["format"].as_str() {
+        None if ask["format"].is_null() => false,
+        Some("json") => false,
+        Some("fasta") => true,
+        _ => return bad("format is json or fasta"),
+    };
+    let mut found = e.for_tree(&bases, &mut wish)?;
+    if fasta {
+        return Ok(Answer::Text(PLAIN, found["fasta"].as_str().unwrap_or("").to_owned()));
+    }
+    found.as_object_mut().expect("an object").remove("fasta");
+    Ok(Answer::Json(found))
 }
 
 /// The samples that hold any of up to `MOST_LISTED` sequences of each region, each counted once: what a group of matches adds up to.
