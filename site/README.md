@@ -143,6 +143,9 @@ searches as any MycoMap member, so keep it on the two servers only.
 To switch on FungAI, once MycoMap.org answers DataMine's questions: make two keys with `openssl rand -hex 32`. The first goes on both servers as
 `DATAMINE_FUNGAI_KEY`; whoever holds it can ask FungAI questions as any MycoMap member. The second lets FungAI read this API: it goes on MycoMap.org as
 `DATAMINE_READ_KEY`, and only its hash goes here, as `fungai:<hash>` in `DATAMINE_API_KEYS`, after a comma if there are others. Restart both.
+To try it first, also set `DATAMINE_FUNGAI_ONLY` here to your account number on MycoMap.org (`users.id`; commas between several): only those people then
+have the box or can ask, and everyone else's page stays as it was. Empty it and restart to open it to everyone. It covers this site only: FungAI on
+MycoMap.org answers from DataMine for everyone as soon as it has `DATAMINE_READ_KEY`.
 
 To switch on trees: make a token at https://dikarya.us/user/tokens with `jobs:read` and `jobs:write`, put it in `/etc/datamine/datamine.env` as
 `DATAMINE_DIKARYA_TOKEN`, and restart.

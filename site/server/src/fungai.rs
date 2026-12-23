@@ -34,6 +34,8 @@ fn refuse<T>(status: u16, code: &'static str, message: impl Into<String>) -> Res
 pub struct Fungai {
     site: String,
     key: Option<String>,
+    /// While it is being tried out: the accounts that have it. For anyone else it is not switched on.
+    only: Option<Vec<String>>,
     agent: ureq::Agent,
     running: Mutex<HashMap<String, usize>>,
 }
@@ -68,10 +70,21 @@ impl futures_core::Stream for Words {
 }
 
 impl Fungai {
-    /// Reads DATAMINE_FUNGAI_KEY and, for tests, DATAMINE_FUNGAI_SITE. Without a key the home page has no FungAI box.
+    /// Reads DATAMINE_FUNGAI_KEY, DATAMINE_FUNGAI_ONLY and, for tests, DATAMINE_FUNGAI_SITE. Without a key the home page has no FungAI box.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Fungai {
         let site = get("DATAMINE_FUNGAI_SITE").filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "https://mycomap.org".into());
         Fungai::new(&site, get("DATAMINE_FUNGAI_KEY").map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()))
+            .only(&get("DATAMINE_FUNGAI_ONLY").unwrap_or_default())
+    }
+
+    /// Keeps it to these MycoMap account numbers, with commas between. Nothing means everyone; anything else, however wrong, never does.
+    pub fn only(mut self, accounts: &str) -> Fungai {
+        self.only = Some(accounts.trim()).filter(|a| !a.is_empty()).map(|a| a.split(',').map(|id| id.trim().to_owned()).collect());
+        self
+    }
+
+    fn on_for(&self, person: Option<&str>) -> bool {
+        self.key.is_some() && self.only.as_ref().is_none_or(|only| person.is_some_and(|p| only.iter().any(|id| id == p)))
     }
 
     pub fn new(site: &str, key: Option<String>) -> Fungai {
@@ -83,12 +96,12 @@ impl Fungai {
             .user_agent("MycoMap-DataMine (+https://datamine.mycomap.org)")
             .build()
             .into();
-        Fungai { site: site.trim_end_matches('/').to_owned(), key, agent, running: Mutex::default() }
+        Fungai { site: site.trim_end_matches('/').to_owned(), key, only: None, agent, running: Mutex::default() }
     }
 
     /// Whether the home page shows the box, and whether this person can ask.
     pub fn ready(&self, person: Option<&str>) -> Value {
-        json!({"ready": self.key.is_some(), "signed_in": person.is_some()})
+        json!({"ready": self.on_for(person), "signed_in": person.is_some()})
     }
 
     fn post(&self, path: &str, person: &str, body: &Value) -> Result<ureq::http::Response<ureq::Body>, Refused> {
@@ -117,7 +130,7 @@ impl Fungai {
     }
 
     fn person<'a>(&self, person: Option<&'a str>) -> Result<&'a str, Refused> {
-        if self.key.is_none() {
+        if !self.on_for(person) {
             return refuse(503, "not_set_up", "FungAI is not switched on here yet.");
         }
         person.map_or_else(|| refuse(403, "sign_in_needed", "Asking FungAI here needs a MycoMap sign-in."), Ok)

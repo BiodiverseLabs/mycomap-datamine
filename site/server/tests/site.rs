@@ -1461,6 +1461,20 @@ async fn fungai_needs_a_person_and_a_key_and_says_why_it_cannot_answer() {
     assert_eq!(as_person(&wrong, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.1["error"]["code"], "key_refused");
     let (gone, [ada, _, _]) = with_fungai("fungai-gone", "http://127.0.0.1:1", "good");
     assert_eq!(as_person(&gone, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 502);
+    // While it is being tried out, everyone else's page is as if it were off.
+    let tried = |name: &str, only: &str| signed_in_to(name, Services { fungai: Fungai::new(&address, Some("good".into())).only(only), ..alone() });
+    let (trial, [ada, ben, _]) = tried("fungai-trial", " 1 , 30");
+    assert_eq!(as_person(&trial, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], true);
+    assert_eq!(as_person(&trial, &ada, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 200);
+    assert_eq!(as_person(&trial, &ben, "GET", "/api/v1/fungai", "").await.1["ready"], false);
+    let before = heard.lock().unwrap().len();
+    assert_eq!(as_person(&trial, &ben, "POST", "/api/v1/fungai", ask.to_string()).await.1["error"]["code"], "not_set_up");
+    assert_eq!(as_person(&trial, &ben, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 503);
+    assert_eq!(heard.lock().unwrap().len(), before, "nothing of theirs is passed on");
+    let (nobody, [ada, _, _]) = tried("fungai-nobody", ",");
+    assert_eq!(as_person(&nobody, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], false, "a slip never opens it to everyone");
+    let (all, [_, ben, _]) = tried("fungai-all", " ");
+    assert_eq!(as_person(&all, &ben, "GET", "/api/v1/fungai", "").await.1["ready"], true);
     let (off, [ada, _, _]) = signed_in("fungai-off", no_mycoblast());
     assert_eq!(as_person(&off, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], false, "the home page then shows no box");
     assert_eq!(as_person(&off, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 503);
