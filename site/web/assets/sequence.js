@@ -134,8 +134,9 @@ const placeList = (places, more) => E(and(more > 0 ? [...places, many(more, 'mor
 const groupsOf = v => E([v?.family, v?.order].filter(Boolean).join(', '));
 /** How far a name or type record is from this sequence. A base that could not be read clearly is not counted as a difference, but the match is not exact. */
 const apart = v => v.exact ? 'Exactly the same' : v.differences ? `${many(v.differences, 'base')} different` : 'No base different';
+const identity = v => v.exact || !v.differences ? '100%' : `${Math.min(v.identity, 99.9).toFixed(1)}%`;
 /** One name on one line. The bar is this sequence from end to end, marked where the other one differs. */
-const line = v => `<li><span class="nm">${link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="d">${apart(v)}</span><span class="w">${v.about}</span>
+const line = v => `<li><span class="nm">${link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="d"><b>${identity(v)}</b> ${apart(v)}</span><span class="w">${v.about}</span>
 <span class="strip" role="img" aria-label="${v.positions.length ? `Differs at ${many(v.positions.length, 'place')}` : 'No difference'}">${v.positions.map(p => `<i style="left:${100 * p / s.length}%"></i>`).join('')}</span>${v.note ? `<small>${v.note}</small>` : ''}</li>`;
 const shorter = v => v.compared < .9 * s.length ? `Compared over the ${F(v.compared)} bases they share.` : '';
 function drawVouchers() {
@@ -156,7 +157,7 @@ function specimenBand() {
   // Type records have a line of their own in the list.
   const unnamed = names.length ? exact.filter(v => !v.name_counted && !v.type).length : 0;
   const lead = main ? { name: main[0], url: main[1] === 1 ? named.find(v => v.name === main[0]).url : '', how: `<b>${many(main[1], 'specimen')}</b> ${main[1] === 1 ? 'has' : 'have'} exactly this ${part}`, of: named.find(v => v.name === main[0]), places: placesOf(main[0]).slice(0, 4).map(p => p[0] + (main[1] > 1 ? ` (${F(p[1])})` : '')), more: placesOf(main[0]).length - 4 }
-    : first && { name: first.name, url: first.specimens === 1 ? first.url : '', how: first.differences ? `<b>${apart(first)}</b>, the closest of any specimen` : '<b>No base clearly different</b>, but the match is not exact', soft: true, of: first, places: first.places, more: first.place_count - first.places.length };
+    : first && { name: first.name, url: first.specimens === 1 ? first.url : '', how: first.differences ? `<b>${identity(first)} identical</b>, ${apart(first)}, the closest of any specimen` : '<b>100% identical</b> where the bases could be read clearly, but the match is not exact', soft: true, of: first, places: first.places, more: first.place_count - first.places.length };
   const lines = [
     ...names.slice(1, 13).map(([name, n]) => {
       const v = named.find(x => x.name === name), places = placesOf(name);
@@ -170,7 +171,7 @@ function specimenBand() {
   return `<section id="specimens"><div class="in"><h2 style="margin-bottom:22px;font-size:22px">Closest specimens</h2>
 ${lead ? `<div class="lead"><p class="nm">${link(lead.url, styled(lead.name))}</p><p class="how${lead.soft ? ' soft' : ''}">${lead.how}</p><p class="m">${groupsOf(lead.of) ? `${groupsOf(lead.of)}. ` : ''}${lead.places.length ? `Collected in ${placeList(lead.places, lead.more)}. ` : ''}${lead.soft ? `${shorter(first)} A neighbor, not a name for this sequence.` : ''}</p></div>` : `<p class="how">No named specimen is within 20% of this ${region}.</p>`}
 ${!names.length && exact.length ? `<p class="warn" style="margin-bottom:22px">${many(exact.length, 'record')} ${exact.length === 1 ? 'has' : 'have'} exactly this ${region}, but none has a confirmed name.</p>` : ''}
-${lines.length ? `<h3 style="margin-bottom:10px">${main ? 'Other names, closest first' : 'Next closest names'}</h3><ul class="nx">${lines.map(line).join('')}</ul>${names.length > 13 ? `<p class="note">${many(names.length - 13, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Each name is compared by its nearest specimen. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
+${lines.length ? `<h3 style="margin-bottom:10px">${main ? 'Other names, closest first' : 'Next closest names'}</h3><ul class="nx">${lines.map(line).join('')}</ul>${names.length > 13 ? `<p class="note">${many(names.length - 13, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Each name is compared by its nearest specimen. The percentage is the share of compared bases that are the same. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
 ${flagged.length ? `<p class="note">${many(flagged.length, 'other record')} with these bases ${flagged.length === 1 ? 'is' : 'are'} flagged as a contaminant or as the wrong sequence, and left out here.</p>` : ''}
 ${unnamed ? `<p class="note">${many(unnamed, 'more record')} with these bases ${unnamed === 1 ? 'is' : 'are'} not counted, because the name is not confirmed or stops above genus.</p>` : ''}
 ${listed.length ? `<h3 style="margin:38px 0 8px">The ${listed.length === 1 ? '' : `${F(listed.length)} `}${names.length ? 'specimen' : 'record'}${listed.length === 1 ? '' : 's'} with exactly this ${part}</h3><ul id="vouchers" class="vt"></ul><button type="button" class="btn more" id="more-vouchers">Show 25 more</button>` : ''}</div></section>`;

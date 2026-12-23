@@ -75,9 +75,10 @@ section{padding-block:clamp(36px,4.6vw,64px)}
 .lead .soft b{color:var(--brown)}
 .lead p.m{color:var(--dim);margin-top:6px;max-width:75ch}
 .nx{border-bottom:1px solid var(--line)}
-.nx li{display:grid;grid-template-columns:minmax(0,1.5fr) 10.5em minmax(0,1.5fr) 130px;gap:3px 24px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font-size:15px}
+.nx li{display:grid;grid-template-columns:minmax(0,1.5fr) 13em minmax(0,1.5fr) 130px;gap:3px 24px;align-items:center;padding:11px 0;border-top:1px solid var(--line);font-size:15px}
 .nx .nm{font-size:16px;font-weight:600;color:var(--head)}
 .nx .d{color:var(--ink)}
+.nx .d b{display:inline-block;min-width:3.6em;font-variant-numeric:tabular-nums}
 .nx .w{color:var(--dim);font-size:14px}
 .nx small{grid-column:1/-1}
 .strip{position:relative;height:6px;background:#e9e1d6;border-radius:3px}
