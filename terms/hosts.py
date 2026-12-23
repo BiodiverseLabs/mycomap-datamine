@@ -47,7 +47,7 @@ class Taxa:
 
 def usable(t):
     """Only a named plant, animal, fungus or other eukaryote can be a host; 'soil metagenome' cannot."""
-    if not t or t.get("metagenome") == "true" or not t.get("lineage", "").startswith("Eukaryota"):
+    if not t or t.get("metagenome") == "true" or not t.get("lineage", "").startswith("Eukaryota") or re.match(r"Fungi$|Microbiota$|Bacteria\b|.* environmental samples?$", t.get("scientificName", "")):
         return None
     return t
 
@@ -66,6 +66,8 @@ def candidates(text):
     m = re.match(r"([A-Z][a-z]{3,}) [a-z-]{3,} [x×] (?:([A-Z][a-z]{3,}) )?[a-z-]{3,}", text)
     if m and m[2] in (None, m[1]):                                       # a hybrid within one genus is placed at the genus
         return [m[1]]
+    if re.fullmatch(r"[A-Z][a-z]{2,} [x×] ?[a-z-]{3,}", text):               # a named hybrid: "Populus x canadensis"
+        return [text.replace("×", "x "), text.split()[0]]
     if re.search(r"\b(?:and|or|x|mix|cross)\b|[/&+×,|]|\bsoil\b", text, re.I) and not re.search(r"fragaria x|citrus x", text, re.I):
         return []
     out = [text]
@@ -85,7 +87,7 @@ def candidates(text):
 
 
 GENERIC = {"plant", "plantae", "grass", "grasses", "native grasses", "prairie plants", "angiosperms", "animal", "human", "humans", "patient", "bee", "nematode", "mouse", "mice", "cat", "calf", "cow", "dog",
-           "horse", "pig", "turfgrass", "citrus", "db/db", "scn", "soy", "honeycrisp"}
+           "horse", "pig", "turfgrass", "rat", "rats", "sheep", "goat", "duck", "rabbit", "buffalo", "tea", "pea", "rye", "oat", "pear", "cherry", "plant sapiens", "plants", "tree", "trees", "piglet", "piglets", "flax", "coffee", "citrus", "db/db", "scn", "soy", "honeycrisp"}
 NOT_HOSTS = {"bacteria", "prokaryotes", "fungi", "fungus", "microbes", "archaea"}   # "Bacteria" is also a genus of stick insect
 
 

@@ -24,15 +24,16 @@ def tidy(text, labels=None):
         return ""
     labels = labels or {}
     named = CODE.sub(" ", text)
-    if re.search(r"[A-Za-z]{3}", named):
+    if re.search(r"[A-Za-z]{3}|\bpm ?(?:2\.5|10)\b", named, re.I):
         text = named
     else:
         text = " | ".join(labels.get(c) or "" for c in codes(text))
     text = BOILERPLATE.sub(" ", text)
     text = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", text)              # RootTissue
     text = re.sub(r"(?<=[A-Za-z])[._](?=[A-Za-z0-9])|(?<=\d)[_.](?=[A-Za-z])|_", " ", text)
+    text = re.sub(r"(?<=[A-Za-z]{4})(?=\d)|(?<=\d)(?=[A-Za-z]{4})", " ", text)   # soil12, 15soil
     text = re.sub(r"[\[\](){}\"]", " ", text)
-    text = re.sub(r"\bnon[- ]?rhizospher\w*(?: soils?)?", "bulk soil", text, flags=re.I)
+    text = re.sub(r"\b(?:non?|not)[- ]?rhizospher\w*(?: soils?)?", "bulk soil", text, flags=re.I)
     text = re.sub(r"\s+", " ", text).strip()
     return "" if MISSING.fullmatch(text) else text
 
