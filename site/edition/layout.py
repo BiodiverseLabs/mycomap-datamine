@@ -11,9 +11,10 @@ def checksum(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def write_manifest(out, name, counts, checks, catalog=None, specimens=None):
+def write_manifest(out, name, counts, checks, catalog=None, specimens=None, changes_after=None):
     """`catalog` is the date of the weekly catalog release the studies come from, if they come from one, and `specimens` that of
-    the nightly files from MycoMap.org that the specimens come from."""
+    the nightly files from MycoMap.org that the specimens come from. `changes_after` is the place in MycoMap.org's list of changed
+    sequences that those files go up to (follow_changes.py)."""
     files = {}
     for folder, _, names in os.walk(out):
         for n in names:
@@ -25,6 +26,8 @@ def write_manifest(out, name, counts, checks, catalog=None, specimens=None):
         manifest["catalog"] = catalog
     if specimens:
         manifest["specimens"] = specimens
+    if changes_after:
+        manifest["changes_after"] = changes_after
     with open(f"{out}/manifest.json", "w") as f:
         json.dump(manifest, f, indent=1)
 

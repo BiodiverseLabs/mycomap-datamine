@@ -35,6 +35,10 @@ up a whole server in a container and uses it.
   so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
   over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
   ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
+- **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
+  files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
+  front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly
+  linked observations, which new sequences are of types, and the counts on the home page. More than 100,000 changes in a day wait for it too. If the list doesn't answer, what was read last stays.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
@@ -104,8 +108,8 @@ up a whole server in a container and uses it.
   if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A link has no end date. To remove one, delete its row.
 - **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
-  time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Still from the copy: which sequences match, the
-  chart, trees, map spots, the closest specimens' counts, genus totals, downloads and the rest of the API.
+  time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
+  comes from the edition and the changes in front of it, so it can be a minute or two behind; genus totals and downloads are the edition's own.
 - **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
 - **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
@@ -155,6 +159,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
+| Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
 

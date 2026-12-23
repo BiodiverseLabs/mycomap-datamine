@@ -2,7 +2,7 @@
 //! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong
 
 use datamine_server::{auth::Access, current::Current, edition::{Edition, Failure}, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site, species::Species, trees::Trees};
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
@@ -28,10 +28,11 @@ async fn main() -> Result<(), Failure> {
             let fungai = Fungai::from_env(|name| std::env::var(name).ok());
             let species = Species::new("https://mycomap.org");
             let current = Current::new("https://mycomap.org");
+            let news = std::env::var_os("DATAMINE_CHANGES").map(|folder| site::News { folder: folder.into(), every: Duration::from_secs(10) });
             let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
             let listener = tokio::net::TcpListener::bind(address).await?;
             println!("edition {} on http://{address}", edition.name());
-            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, fungai }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, fungai, news }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
         }
         _ => {
             eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION");

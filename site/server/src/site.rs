@@ -21,15 +21,16 @@ use axum::Router;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
 pub struct Site {
-    edition: Edition,
+    /// The edition with the newest specimens (`follow`).
+    edition: RwLock<Arc<Edition>>,
     library: Library,
     mycoblast: Arc<MycoBlast>,
     species: Species,
@@ -46,6 +47,13 @@ pub struct Site {
 }
 
 type Shared = Arc<Site>;
+
+impl Site {
+    /// Take it once for each answer: the specimens can change between two calls.
+    fn edition(&self) -> Arc<Edition> {
+        self.edition.read().expect("no thread stops while holding it").clone()
+    }
+}
 
 /// The search results alone, for mycomap.org to show inside MycoBLAST. It opens without a sign-in, so that it can tell mycomap.org
 /// that one is needed. It holds no data: that comes from the API, which keeps asking for a sign-in.
@@ -130,10 +138,32 @@ pub struct Services {
     pub keys: Keys,
     pub searches: Searches,
     pub fungai: Fungai,
+    pub news: Option<News>,
+}
+
+/// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
+pub struct News {
+    pub folder: PathBuf,
+    pub every: Duration,
+}
+
+/// Puts the newest specimens in front of the edition's, without a restart. `seen` is the folder that was looked at last.
+fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
+    let Ok(newest) = folder.join("current").canonicalize() else { return };
+    if newest == *seen {
+        return;
+    }
+    let edition = site.edition();
+    match edition.with_news(&newest) {
+        Ok(edition) => *site.edition.write().expect("no thread stops while holding it") = Arc::new(edition),
+        // After a new edition is switched on, the one made for the edition before is still there for a minute.
+        Err(e) => eprintln!("the newest specimens in {} are not used: {e}", newest.display()),
+    }
+    *seen = newest;
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, fungai } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
@@ -144,17 +174,25 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    if let Some(News { folder, every }) = news {
+        let (site, mut seen) = (site.clone(), PathBuf::new());
+        follow(&site, &folder, &mut seen);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(every);
+            follow(&site, &folder, &mut seen);
+        });
+    }
     // Comparing the most widespread sequences with every specimen takes several seconds, so it is done before anyone asks.
     let early = site.clone();
-    std::thread::spawn(move || early.edition.without_specimen().len());
+    std::thread::spawn(move || early.edition().without_specimen().len());
     let v1 = Router::new()
-        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
-        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
-        .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
-        .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition, &body))))
-        .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition, &body))))
-        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition, &body))))
+        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition(), &body))))
+        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition(), &body))))
+        .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition(), &body))))
+        .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition(), &body))))
+        .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition(), &body))))
+        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition(), &body))))
         .route("/tree", get(|State(s): State<Shared>| async move { axum::Json(s.trees.ready()) }).post(build_tree))
         .route("/tree/{key}", get(look_at_tree))
         .route("/searches", post(save_search))
@@ -162,24 +200,24 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/mycoblast", post(run_mycoblast))
         .route("/fungai", get(about_fungai).post(ask_fungai))
         .route("/fungai/{answer}/feedback", post(rate_fungai))
-        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
-        .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
-        .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition, &id, &q, &body))))
-        .route("/sequences/{id}/samples/saying", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples_saying(&s.edition, &id, &q))))
-        .route("/checked", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::checked(&s.edition, &q))))
-        .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition, &id, &q))))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition(), &s.library, &id, &q))))
+        .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition(), &id, &q))))
+        .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition(), &id, &q, &body))))
+        .route("/sequences/{id}/samples/saying", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples_saying(&s.edition(), &id, &q))))
+        .route("/checked", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::checked(&s.edition(), &q))))
+        .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition(), &id, &q))))
         .route("/species/{name}", get(about_species))
         .route("/current", post(|State(s): State<Shared>, body: Bytes| saved(s, move |s| s.current.about(&body))))
-        .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
-        .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
-        .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition, &q))))
-        .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition, &name, &q))))
+        .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition().voucher(&id).map(Answer::Json))))
+        .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition(), &q))))
+        .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition(), &q))))
+        .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition(), &name, &q))))
         .route("/widespread", get(widespread))
         .route("/methods", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| s.methods(&q))))
-        .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
-        .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition, &s.library, &id))))
-        .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition, &id, &q))))
-        .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition)))))
+        .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition(), &q))))
+        .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
+        .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition(), &id, &q))))
+        .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
@@ -188,7 +226,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
         }))
-        .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition.name()})) }))
+        .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition().name(), "specimens_read": s.edition().specimens_read()})) }))
         .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))
         .route("/auth/dev-bridge/start", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| async move {
             reply(s.access.start(q.get("return_to").map_or("/", String::as_str), now()))
@@ -299,8 +337,8 @@ async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal
 
 /// Refused until the list is ready: waiting for it would take the turns that everyone else's searches need.
 async fn widespread(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> Response {
-    if site.edition.knows_without_specimen() {
-        return answer(site, move |s| api::widespread(&s.edition, &q)).await;
+    if site.edition().knows_without_specimen() {
+        return answer(site, move |s| api::widespread(&s.edition(), &q)).await;
     }
     let mut wait = error(StatusCode::SERVICE_UNAVAILABLE, "starting", "DataMine has just started and is still working this list out. Try again in a minute.");
     wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
@@ -352,11 +390,11 @@ fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
 /// Saves a search for a link to it.
 async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     let person = site.access.person(cookies(&headers), now());
-    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition.name(), now())).await
+    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())).await
 }
 
 async fn saved_search(State(site): State<Shared>, InPath(id): InPath<String>) -> Response {
-    saved(site, move |s| s.searches.find(&id, s.edition.name())).await
+    saved(site, move |s| s.searches.find(&id, s.edition().name())).await
 }
 
 async fn saved(site: Shared, work: impl FnOnce(&Site) -> Result<serde_json::Value, trees::Refused> + Send + 'static) -> Response {
@@ -385,7 +423,7 @@ async fn build_tree(State(site): State<Shared>, headers: HeaderMap, body: Bytes)
     let keep = picked.clone();
     let response = answer(site.clone(), move |s| {
         let (bases, mut wish) = api::wish(&ask)?;
-        *keep.lock().expect("no thread stops while holding it") = Some(s.edition.for_tree(&bases, &mut wish)?);
+        *keep.lock().expect("no thread stops while holding it") = Some(s.edition().for_tree(&bases, &mut wish)?);
         Ok(Answer::Json(json!({})))
     }).await;
     let found = picked.lock().expect("no thread stops while holding it").take();

@@ -268,8 +268,8 @@ impl Edition {
                 self.samples[region].read(number, &mut bases);
                 let id = identify(&dna::to_string(&bases));
                 let whole = self.with(|db| db.prepare_cached("select 1 from sequence where id = ? and region = ? and collection = 1 and open_ends = 0")?.exists(params![&id[..], region + 1])).expect("the edition's database answers");
-                let named = |c: &Close| i64::from(self.marks[region][c.hit.id]) & (NAMED | TYPE) != 0;
-                let keep = whole && self.flagged(region, Some(number)).is_ok_and(|f| f != true) && !search_adjusted(&self.vouchers[region], &bases, 0, NO_SPECIMEN_WITHIN).iter().any(named);
+                let named = |c: &Close| self.marked(region, c.hit.id, NAMED | TYPE);
+                let keep = whole && self.flagged(region, Some(number)).is_ok_and(|f| f != true) && !self.specimens_close(region, &bases, 0, NO_SPECIMEN_WITHIN).iter().any(named);
                 keep.then_some(Wide { region, number, samples, studies, id, bases })
             }).collect();
             wide.sort_by_key(|w| (std::cmp::Reverse((w.studies, w.samples)), w.id));

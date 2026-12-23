@@ -53,7 +53,7 @@ def main(vouchers, flanks, out, leave_out=None):
     con.execute(f"copy (select record, sequence from records) to '{raw}' (header false, delimiter '\t', quote '')")
     names = "{'record': 'varchar', 'status': 'varchar', 'region': 'varchar', 'left_edge': 'varchar', 'right_edge': 'varchar', 'bases': 'varchar'}"
     pieces = cut(raw, flanks, os.path.join(work, "pieces.tsv"))
-    con.execute(f"create table cuts as select * from read_csv({pieces}, delim='\t', header=false, quote='', columns={names})")
+    con.execute(f"create table cuts as select * from read_csv({pieces}, auto_detect=false, delim='\t', header=false, quote='', columns={names})")
     con.execute(f"""create table pieces as
         select record, region, {OPEN} as open_ends, 'flanks' as cut, bases from cuts
          where region is not null and 'missed' not in (left_edge, right_edge)""")
@@ -69,7 +69,7 @@ def main(vouchers, flanks, out, leave_out=None):
                         to '{source}' (header false, delimiter '\t', quote '')""")
         with open(source) as i, open(numbers, "w") as o:
             subprocess.run([TOOL, "build", os.path.join(out, f"{region}.seg")], stdin=i, stdout=o, check=True)
-        parts.append(f"""select '{region}' as region, number, open_ends, cut, record from read_csv('{numbers}', delim='\t',
+        parts.append(f"""select '{region}' as region, number, open_ends, cut, record from read_csv('{numbers}', auto_detect=false, delim='\t',
             header=false, quote='', columns={{'record': 'varchar', 'number': 'integer'}})
             join pieces using (record) where region = '{region}'""")
     con.execute(f"copy ({' union all '.join(parts)} order by all) to '{out}/links.parquet' (format parquet, compression zstd)")

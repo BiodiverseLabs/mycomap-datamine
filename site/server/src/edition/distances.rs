@@ -69,7 +69,7 @@ impl Edition {
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
         let (vouchers, samples) = std::thread::scope(|scope| {
             let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limits.samples));
-            (search_adjusted(&self.vouchers[region], q, ends, limits.vouchers), samples.join().expect("a search does not fail"))
+            (self.specimens_close(region, q, ends, limits.vouchers), samples.join().expect("a search does not fail"))
         });
         for (edits, number, near) in vouchers.iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))) {
             self.read(region, VOUCHERS, number, &mut t);
