@@ -19,7 +19,7 @@ It reads the folder that [`catalog/fetch.sh`](../catalog/fetch.sh) fills, and ne
 ```bash
 cd loci
 pip install -r ../catalog/requirements.txt
-python references.py loci.fa                                   # about 35,000 named sequences from ENA
+python references.py loci.fa                                   # about 35,000 named sequences from ENA, 10 to 20 minutes
 python find.py --raw raw --out out --its-catalog CATALOG WORLD_CATALOG --calls calls.csv
 python open_reads.py out/to_open.csv calls.csv --references loci.fa
 python find.py --raw raw --out out --its-catalog CATALOG WORLD_CATALOG --calls calls.csv --from-step decide

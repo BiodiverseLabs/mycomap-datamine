@@ -17,12 +17,16 @@ from functools import partial
 from multiprocessing import Pool
 from pathlib import Path
 
+import rules
+
 sys.path.append(str(Path(__file__).parents[1] / "catalog"))
 import screen  # noqa: E402
 
 FIELDS = ["run", "status", "spots", "median_len", "fungal_its", "hits"]
 READS, LENGTH = 16, 500
 SURE_LOCUS, SURE_KIND = .8, .7
+# SINTAX names can't hold spaces or commas
+NAMES = {x.replace(" ", "_").replace(",", ""): x for x in rules.LOCI}
 LINE = re.compile(r"d:(.*?)\(([\d.]+)\),p:(.*?)\(([\d.]+)\)")
 
 
@@ -40,7 +44,7 @@ def place(lines):
         name, _, rest = line.partition("\t")
         m = LINE.match(rest)
         if m and float(m[2]) >= SURE_LOCUS:
-            hits[name.rsplit("_", 1)[0]][f"{m[1]}:{m[3] if float(m[4]) >= SURE_KIND else '?'}"] += 1
+            hits[name.rsplit("_", 1)[0]][f"{NAMES.get(m[1], m[1])}:{m[3] if float(m[4]) >= SURE_KIND else '?'}"] += 1
     return hits
 
 

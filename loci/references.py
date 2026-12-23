@@ -42,8 +42,8 @@ WANTED = {
 }
 
 
-def curl(*args):
-    return subprocess.run(["curl", "-sSf", "--http1.1", "--retry", "5", "--retry-all-errors", "-m", "170", *args], capture_output=True, text=True, errors="replace", check=True).stdout
+def curl(*args, check=True):
+    return subprocess.run(["curl", "-sSf", "--http1.1", "--retry", "5", "--retry-all-errors", "-m", "170", *args], capture_output=True, text=True, errors="replace", check=check).stdout
 
 
 def fetch(item):
@@ -61,15 +61,16 @@ def fetch(item):
         genus[g] = genus.get(g, 0) + 1
         if genus[g] <= 3 and len(keep) < 1500:
             keep.append(r["accession"])
-    out = []
-    for i in range(0, len(keep), 100):
-        for b in curl(FASTA + ",".join(keep[i:i + 100])).split("\n>"):
+    out = {}
+    for i in range(0, len(keep), 100):  # ENA cuts some answers short; what came is enough, and a retry may repeat it
+        for b in curl(FASTA + ",".join(keep[i:i + 100]), check=False).split("\n>"):
             head, _, seq = b.lstrip(">").partition("\n")
             seq = re.sub("[^ACGTN]", "N", seq.replace("\n", "").upper())
             if head.startswith("ENA|") and len(seq) >= 150:
-                out.append(f">{head.split('|')[1]};tax=d:{locus.replace(' ', '_').replace(',', '')},p:{kind};\n{seq}\n")
+                name = head.split("|")[1]
+                out[name] = f">{name};tax=d:{locus.replace(' ', '_').replace(',', '')},p:{kind};\n{seq}\n"
     print(f"{locus} ({kind}): {len(out)}", flush=True)
-    return out
+    return list(out.values())
 
 
 if __name__ == "__main__":

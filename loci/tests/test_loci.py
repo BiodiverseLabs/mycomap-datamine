@@ -80,6 +80,7 @@ def test_untested_loci_need_a_label():
 
 def test_place():
     lines = ["R1_0\td:SSU(1.00),p:fungi(0.95)\t+", "R1_1\td:SSU(0.90),p:other(0.55)\t-", "R1_2\td:CYTB(0.30),p:other(0.30)\t+", "R1_3\t\t"]
+    assert open_reads.place(["R1_0\td:CYP51_/_ERG11(1.00),p:fungi(1.00)\t+"]) == {"R1": {"CYP51 / ERG11:fungi": 1}}
     assert open_reads.place(lines) == {"R1": {"SSU:fungi": 1, "SSU:?": 1}}
 
 
