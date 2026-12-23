@@ -52,6 +52,8 @@ def test_read_counts():
     assert read_counts(pairs, {})["ERR1"] == 501              # both mates were counted
     odd = pairs[:-1] + [("ERR5", "E", "PAIRED", 1011)]
     assert read_counts(odd, {})["ERR1"] == 1002
+    many = [(f"ERR{i}", "E", "PAIRED", 1000 + 2 * i) for i in range(99)] + [("ERR99", "E", "PAIRED", 1011)]
+    assert (read_counts(many, {})["ERR1"], read_counts(many, {})["ERR99"]) == (501, 1011)
     assert read_counts([("SRR1", "S", "PAIRED", 1000)] * 6, {})["SRR1"] == 1000
     rows = [("SRR1", "S", "PAIRED", None), ("SRR2", "S", "PAIRED", 0), ("SRR3", "S", "PAIRED", 7)]
     assert read_counts(rows, {"SRR1": 10, "SRR3": 99}) == {"SRR1": 10, "SRR2": None, "SRR3": 7}

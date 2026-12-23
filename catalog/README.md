@@ -43,6 +43,13 @@ library name, marks runs that hold the same data as an earlier one (`repeat_of`)
 (`read_count`), asking ENA for the ones the catalog lacks. Count samples by
 `sample_unit`, not by BioSample, and leave out runs with a `repeat_of` when adding up reads.
 
+The same reads are sometimes deposited again under another study. `copied_studies.py CATALOG [CATALOG ...]
+--out copy_candidates.parquet --reads first_reads.tsv --fastq-dump PATH [--papers study_status.parquet]` lists them: it finds pairs of studies that share more run
+read counts than chance gives, then opens the first 40 spots of up to three run pairs from each (all of them where those three disagree) and
+compares the reads. Trimmed copies are caught; copies whose reads were put in another order are not. The table has a row for each run
+of the later study, with `copy_of`, `verdict` for the two studies and `likely_copy`. It only marks candidates: nothing is
+taken out of the catalog or its totals, because the first 40 spots are not all the reads.
+
 `screen.py` reads runs in place from the public bucket, about 1 MB each. It starts much faster with
 the `fastq-dump-orig` binary that sra-tools installs beside `fastq-dump`.
 
