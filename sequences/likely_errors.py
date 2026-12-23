@@ -14,8 +14,11 @@ copies can cause a flag, so only their one-base variants are made and looked up.
 expected less than once.
 """
 import argparse
+import multiprocessing
+import os
 import shutil
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import duckdb
@@ -53,7 +56,20 @@ def batches(con, pattern, rows):
         yield group
 
 
-def flag(con, out, observations, runs, release, work, parts=64, rows=60_000_000, parents_at_once=20_000):
+def spell_variants(job):
+    """Writes every sequence one base from the common sequences numbered first to last."""
+    work, first, last, parts = job
+    con = duckdb.connect()
+    con.execute(f"set threads = 1; set memory_limit = '1GB'; set temp_directory = '{work}/spill{first}'")
+    con.execute(f"""copy (select h, id, spot, op, (h % {parts})::int part from (
+          select {HASH.format('(' + VARIANT + ')')} h, id, spot::smallint spot, op::tinyint op
+          from (select id, region, s, unnest(range(1, length(s) + 2)) spot from '{work}/parents.parquet' where id between {first} and {last})
+            cross join (select unnest(range(9)) op)
+          where spot <= length(s) or op > 4)
+        ) to '{work}/variants' (format parquet, compression zstd, partition_by (part), filename_pattern 'f{first}_{{i}}', overwrite_or_ignore)""")
+
+
+def flag(con, out, observations, runs, release, work, parts=64, rows=60_000_000, parents_at_once=20_000, jobs=None):
     work = Path(work)
     read_runs(con, runs)
     con.execute("create or replace temp table counted as select distinct run from run_info where coalesce(control_role, 'sample') = 'sample'")
@@ -82,14 +98,17 @@ def flag(con, out, observations, runs, release, work, parts=64, rows=60_000_000,
         from (select h, any_value(region) region, any_value(s) s from seen group by h) join common using (h)""")
     count = con.execute("select count(*) from parents").fetchone()[0]
 
-    # 3. Every sequence one base from them, split the same way
-    for first in range(1, count + 1, parents_at_once):
-        con.execute(f"""copy (select h, id, spot, op, (h % {parts})::int part from (
-              select {HASH.format('(' + VARIANT + ')')} h, id, spot::smallint spot, op::tinyint op
-              from (select id, region, s, unnest(range(1, length(s) + 2)) spot from parents where id between {first} and {first + parents_at_once - 1})
-                cross join (select unnest(range(9)) op)
-              where spot <= length(s) or op > 4)
-            ) to '{work}/variants' (format parquet, compression zstd, partition_by (part), filename_pattern 'f{first}_{{i}}', overwrite_or_ignore)""")
+    # 3. Every sequence one base from them, split the same way. DuckDB runs this on one thread, so the work is shared between processes
+    con.execute(f"copy (select id, region, s from parents order by id) to '{work}/parents.parquet' (format parquet)")
+    tasks = [(str(work), first, min(first + parents_at_once - 1, count), parts) for first in range(1, count + 1, parents_at_once)]
+    if len(tasks) > 1:
+        with ProcessPoolExecutor(jobs or os.cpu_count(), mp_context=multiprocessing.get_context("spawn")) as pool:
+            for k, _ in enumerate(pool.map(spell_variants, tasks)):
+                if k % 10 == 0:
+                    print(f"{k + 1} of {len(tasks)} groups of common sequences spelled out", flush=True)
+    else:
+        for task in tasks:
+            spell_variants(task)
 
     # 4. Look them up, keeping the commonest neighbour
     con.execute((Path(__file__).parent / "schema.sql").read_text())
@@ -121,12 +140,13 @@ def main():
         p.add_argument("--" + x, required=True)
     p.add_argument("--work", help="folder on a large disk for working files, removed at the end")
     p.add_argument("--memory", help="limit for DuckDB, such as 24GB")
+    p.add_argument("--jobs", type=int, help="processes for the slowest step, each using up to 1 GB beside --memory. Default: one per core")
     p.add_argument("--parts", type=int, default=64)
     a = p.parse_args()
     with tempfile.TemporaryDirectory(dir=a.work) as work:
         con = connect(a.memory, work)
         print("%d sequences are common enough to cause a flag, %d sequences flagged" %
-              flag(con, a.out, a.observations, a.runs, a.release, work, a.parts))
+              flag(con, a.out, a.observations, a.runs, a.release, work, a.parts, jobs=a.jobs))
         con.close()
 
 

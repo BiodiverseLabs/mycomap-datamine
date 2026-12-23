@@ -143,7 +143,8 @@ on 2026-12-23. Nothing is removed or hidden by default, because some flagged seq
   the flags and totals were compared with a separate calculation: all agreed except 15, and the eight opened all had an `N`.
 - **What the rule costs:** of sequences in two or more studies, 1.6% of known one-base errors and 90.7% of specimen matches stay unflagged.
 - **Time and size:** 17 minutes on 16 cores and 32 GB of memory (AWS c7g.4xlarge), 6.6 GB of memory at most, 3 GB of working files and a
-  1.1 GB result, for 22 GB of observations. All of North America should take about ten times as long and as much disk.
+  1.1 GB result, for 22 GB of observations. The slowest step, spelling out every one-base change, has since been shared between processes
+  (`--jobs`, one per core unless you say otherwise, each using up to 1 GB beside `--memory`). It gave the same 490,951 flags on the pilot's runs.
 
 ## Run it
 
