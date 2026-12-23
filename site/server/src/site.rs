@@ -178,7 +178,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -252,7 +252,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
         }))
