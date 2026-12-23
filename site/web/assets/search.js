@@ -257,11 +257,13 @@ function smallMap(squares, width) {
 /** Lines over the pasted sequence's length, marked where each match differs. */
 function bar(lines, length) {
   let y = 0, d = { axis: '', plain: '', valid: '', ignored: '', counted: '' };
-  for (const { from, to, marks, valid, height } of lines) {
+  for (const { height, parts, ...only } of lines) {
     const mid = y + height / 2, thin = Math.min(.5, height / 4);
     d.axis += `M0 ${mid - thin}H${length}V${mid + thin}H0Z`;
-    d[valid ? 'valid' : 'plain'] += `M${from - 1} ${y}H${to}V${y + height}H${from - 1}Z`;
-    for (const [at, ignored] of marks) d[ignored ? 'ignored' : 'counted'] += `M${at - .5} ${y}V${y + height}`;
+    for (const { from, to, marks, valid } of parts || [only]) {
+      d[valid ? 'valid' : 'plain'] += `M${from - 1} ${y}H${to}V${y + height}H${from - 1}Z`;
+      for (const [at, ignored] of marks) d[ignored ? 'ignored' : 'counted'] += `M${at - .5} ${y}V${y + height}`;
+    }
     y += height + 1;
   }
   const close = lines[0].close, tall = Math.max(1, y - 1);
@@ -271,12 +273,12 @@ ${['ignored', 'counted'].map(k => `<path d="${d[k]}" stroke="var(--${k})" stroke
 }
 
 /** One line of a list. Opening it shows `rows.get(key).panel(detail)` or the rows inside it. */
-function line(key, { kind = '', name, href, tag = '', note, bar, identity, squares = [], where = [], first, second, held }) {
+function line(key, { kind = '', name, title, href, tag = '', note, bar, identity, squares = [], where = [], first, second, held }) {
   rows.set(key, held);
   const isOpen = open.has(key);
   const arrow = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
   const button = `<button type="button" class="open${href ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
-  return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span><span class="t cut"><a href="${href}">${name}</a>${tag}</span>${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
+  return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
 ${bar}<div class="id"><b>${identity[0]}</b><span class="soft">${identity[1]}</span></div>
 <div class="found">${kind.includes('kid') ? '<span></span>' : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
 ${[first, second].map(([text, unit, tone = '']) => `<div class="num ${tone}" data-unit="${unit}">${text}</div>`).join('')}</div>${isOpen ? held.inside(open.get(key), key) : ''}`;
@@ -349,6 +351,10 @@ async function loadSamples(h, p) {
   redraw();
 }
 
+const regionTag = p => `<span class="reg ${p.region}">${p.region}</span>`;
+/** What people call a region, or both of them together. */
+const named = p => (p.region === 'both' ? 'ITS1 and ITS2' : p.region);
+
 function dataminePanel(h, p, detail, key) {
   const now = detail || 'alignment', whole = h.span >= p.bases.length;
   const body = {
@@ -358,7 +364,7 @@ function dataminePanel(h, p, detail, key) {
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
-  return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a></h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
+  return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a>${regionTag(p)}</h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
 ${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
@@ -366,20 +372,46 @@ ${body[now]()}</div></div>`;
 /** The most common places with their counts, and how many more there are. */
 const placesOf = (where, most) => [...where.slice(0, most).map(([x, c]) => `${/^(US|CA)$/.test(x) ? `${x}, no state` : x.replace(/, (US|CA)$/, '')} ${F(c)}`), where.length > most ? `and ${many(where.length - most, 'more place')}` : ''];
 
-function datamineRow(h, p, length, kid = false) {
+/** One sequence. In the combined list it is `row`, and `h` holds only the records that stand on that line. */
+function datamineRow(h, p, length, kid = false, row = null) {
   along(h, p);
   const labels = bySpecimen(h.records.filter(r => r.name), 'name'), type = h.records.some(r => r.marks & TYPE), n = specimens(h.records);
   const spots = [...h.places, ...h.records.map(x => ({ ...x, n: 1 }))], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
-  return line(`${p.region}:${h.id}`, {
-    kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
+  return line(row ? row.key : `${p.region}:${h.id}`, {
+    kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (row ? regionTag(p) : '') + (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
     note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => [x.square, x.n]),
     where: [...placesOf(where, h.same && !kid ? 3 : 1), h.materials.join(', ')].filter(Boolean),
     first: [h.samples ? F(h.samples) : '–', 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
-    held: { inside: (detail, key) => dataminePanel(h, p, detail, key) },
+    held: { inside: (detail, key) => (row ? panelsOf(row) : dataminePanel(h, p, detail, key)) },
   });
 }
+
+/**
+ * A line of the combined list: the ITS1 and the ITS2 that the same specimens have, or one sequence alone. Samples are counted for
+ * each sequence, because no read of a sample holds both.
+ */
+function joinedRow(row, p, length, kid = false) {
+  const { parts, records } = row, labels = bySpecimen(records.filter(x => x.name), 'name'), n = specimens(records);
+  if (parts.length === 1) return datamineRow({ ...parts[0].h, records }, parts[0].p, length, kid, row);
+  parts.forEach(({ h, p: of }) => along(h, of));
+  const homes = homesOf(records), where = addUp(homes.filter(x => x.place).map(x => [x.place, x.n]));
+  return line(row.key, {
+    kind: kid ? 'kid' : row.same ? 'lead' : '', name: parts.map(x => short(x.h.id)).join(' and '), href: `/sequences/${parts[0].h.id}`,
+    title: parts.map(({ h, p: of }, i) => `<span class="t cut"><a href="/sequences/${h.id}">${short(h.id)}</a>${regionTag(of)}${errorTag(h)}${!i && records.some(x => x.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</span>`).join(''),
+    note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : 'Only flagged records',
+    bar: bar([{ parts: parts.map(x => x.h), close: !row.edits, height: 16 }], length), identity: [pct(alike(row)), row.edits],
+    squares: [...homes, ...parts.flatMap(x => x.h.places)].map(x => [x.square, x.n]), where: placesOf(where, row.same && !kid ? 3 : 1).filter(Boolean),
+    first: [inLines(parts.map(x => (x.h.samples ? F(x.h.samples) : '–'))), 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
+    held: { inside: () => panelsOf(row) },
+  });
+}
+const inLines = texts => texts.map(x => `<span class="each">${x}</span>`).join('');
+/** The details of each sequence on a line, one under the other, each with its own switch. */
+const panelsOf = row => row.parts.map(({ h, p }) => { along(h, p); const key = `${row.key}:${p.region}:${h.id}`; return dataminePanel(h, p, open.get(key), key); }).join('');
+/** Where the specimens of some records come from. One with several records counts once. */
+const homesOf = records => [...new Map(records.map(x => [x.observation || x.record, x])).values()].map(x => ({ ...x, n: 1 }));
 
 /** How alike a match and the pasted region are, in percent, as the page writes it: so 99.2 holds what reads 99.20. */
 const alike = h => Number(pct(100 * (1 - h.edits / h.span)));
@@ -390,33 +422,36 @@ function merged(hits) {
 }
 
 const sums = new Map(); // region and IDs → the samples that hold any of them, or why they could not be counted
-/** What the merged matches add up to over the public samples, each sample counted once. Undefined while the server counts. */
-function addedUp(group, p) {
-  const ids = group.filter(h => h.samples).map(h => h.id), what = `${p.region}:${ids}`;
-  if (!ids.length) return { samples: 0, studies: 0, places: [], materials: [] };
+/** What some matches add up to over the public samples, each sample counted once. Undefined while the server counts. */
+function addedUp(group, p, checked = false) {
+  const lists = Object.fromEntries((p.region === 'both' ? ['ITS1', 'ITS2'] : [p.region]).map(x => [x, new Set()]));
+  for (const row of group) for (const { h, p: of } of row.parts || [{ h: row, p }]) if (h.samples) lists[of.region].add(h.id);
+  const ids = Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, [...v]])), what = JSON.stringify(ids);
+  if (!checked && Object.values(ids).every(x => !x.length)) return { samples: 0, studies: 0, places: [], materials: [] };
   if (!sums.has(what)) {
     sums.set(what, undefined);
-    ask('sequences/together', { region: p.region, ids }).catch(e => ({ error: e.message })).then(sum => { sums.set(what, sum); redraw(); });
+    ask('sequences/together', ids).catch(e => ({ error: e.message })).then(sum => { sums.set(what, sum); redraw(); });
   }
   return sums.get(what);
 }
 
+const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
+
 function mergedRow(group, p, length) {
-  const key = `${p.region}:merged`, best = along(group[0], p), sum = addedUp(group, p), records = group.flatMap(h => h.records), n = specimens(records);
+  const key = `${p.region}:merged`, best = group[0], parts = (best.parts || [{ h: best, p }]).map(x => along(x.h, x.p)), sum = addedUp(group, p), records = group.flatMap(h => h.records), n = specimens(records);
   const labels = bySpecimen(records.filter(r => r.name), 'name'), least = Math.min(...group.map(alike)), far = Math.max(...group.map(h => h.edits));
-  // A specimen can have records under several of the sequences. It counts once for its place.
-  const homes = [...new Map(records.map(x => [x.observation || x.record, x])).values()].map(x => ({ ...x, n: 1 }));
+  const homes = homesOf(records);
   const spots = [...(sum?.places || []).map(([state, country, c]) => ({ place: placeOf(state, country), square: squareOf(state, country), n: c })), ...homes], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
   const count = !sum ? '…' : sum.error ? '?' : sum.samples ? F(sum.samples) : '–';
-  return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${p.region}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
+  return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${named(p)}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
     : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>${line(key, {
-    kind: 'lead', name: `${F(group.length)} sequences merged`, tag: records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : '',
+    kind: 'lead', name: `${F(group.length)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`, tag: records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : '',
     note: labels.length ? `Specimen names: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimens without a name' : 'No specimen',
-    bar: bar([{ from: best.from, to: best.to, marks: best.marks, close: !best.edits, height: 16 }], length),
+    bar: bar([{ parts, close: !best.edits, height: 16 }], length),
     identity: [least === alike(best) ? pct(least) : `${pct(least)}–${alike(best)}`, far === best.edits ? far : `${best.edits}–${far}`], squares: spots.map(x => [x.square, x.n]),
     where: [...placesOf(where, 3), (sum?.materials || []).slice(0, 3).map(x => x[0]).join(', ')].filter(Boolean),
     first: [count, 'samples'], second: [n || '–', 'specimens', n ? 'v' : ''],
-    held: { inside: () => group.slice(0, page).map(h => datamineRow(h, p, length, true)).join('') + moreOf(group.length, 'merged sequence') },
+    held: { inside: () => group.slice(0, page).map(h => rowOf(h, p, length, true)).join('') + moreOf(group.length, p.region === 'both' ? 'merged line' : 'merged sequence') },
   })}`;
 }
 
@@ -424,7 +459,7 @@ function mergedRow(group, p, length) {
 function mergeTools(inside) {
   const close = inside.filter(h => alike(h) >= merge.at).length, short = merge.at < 100 * (1 - searched) - 1e-9;
   return `<span class="merge"><label><input type="checkbox" id="merge-on"${merge.on ? ' checked' : ''}> Merge if at least</label> <input class="b" type="number" id="merge-at" min="50" max="100" step="0.1" value="${merge.at}" aria-label="Percent identical to yours"> <label for="merge-at">% identical</label></span>${!merge.on ? ''
-    : short ? `<span>This search only looks up to ${searched * 100}% away. Choose more under “Show matches” to merge more.</span>` : close < 2 ? `<span>${close ? 'Only one sequence is' : 'No sequence is'} that close, so nothing is merged.</span>` : ''}`;
+    : short ? `<span>This search only looks up to ${searched * 100}% away. Choose more under “Show matches” to merge more.</span>` : close < 2 ? `<span>${close ? 'Only one match is' : 'No match is'} that close, so nothing is merged.</span>` : ''}`;
 }
 
 /**
@@ -440,7 +475,7 @@ function seen(p) {
     if (why) out[why].add(x.record);
     return !why;
   }) })).filter(h => h.samples || h.records.length);
-  return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, out: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.size])) };
+  return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, unseen: out, out: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.size])) };
 }
 
 const errorTag = h => h.likelyError ? '<span class="tag">Likely error</span>' : '';
@@ -451,8 +486,36 @@ function filtered(p) {
   return { ...p, hits, total: p.total - p.hits.length + hits.length, hiddenErrors: p.hits.length - hits.length };
 }
 
+/**
+ * Both regions as one list. The ITS1 and the ITS2 that the same specimens have make one line, compared over both. A sequence that no
+ * listed specimen ties to the other region is a line of its own: a read from a public sample holds only one of the two.
+ */
+function join(pieces) {
+  const ties = new Map(), lines = new Map(), used = new Set();
+  for (const p of pieces) for (const h of p.hits) for (const x of h.records) {
+    if (!ties.has(x.record)) ties.set(x.record, { record: x, parts: {} });
+    ties.get(x.record).parts[p.region] ||= { h, p };
+  }
+  const add = (parts, records) => {
+    const key = `both:${parts.map(x => x.h.id.slice(0, 16)).join('+')}:${parts.map(x => x.p.region).join('+')}`;
+    if (!lines.has(key)) lines.set(key, { key, parts, records: [] });
+    lines.get(key).records.push(...records);
+    parts.forEach(x => used.add(x.h));
+  };
+  for (const { record, parts } of ties.values()) add(pieces.map(p => parts[p.region]).filter(Boolean), [record]);
+  for (const p of pieces) for (const h of p.hits) if (!used.has(h)) add([{ h, p }], h.records);
+  const sum = (list, of) => list.reduce((n, x) => n + of(x), 0);
+  const hits = [...lines.values()].map(x => ({ ...x, edits: sum(x.parts, y => y.h.edits), span: sum(x.parts, y => y.h.span), same: x.parts.length === pieces.length && x.parts.every(y => y.h.same), likelyError: x.parts.some(y => y.h.likelyError) }))
+    .sort((a, b) => a.edits - b.edits || b.same - a.same || b.span - a.span || b.records.length - a.records.length);
+  const left = pieces[0].unseen && Object.keys(REASONS).map(k => [k, new Set(pieces.flatMap(p => [...p.unseen[k]])).size]);
+  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), out: left && Object.fromEntries(left), hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
+}
+
 function piecesOf(r) {
-  const pieces = r.pieces.map(seen).map(filtered), p = pieces.find(x => x.region === region) || pieces.reduce((a, b) => b.total > a.total ? b : a);
+  const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors}`;
+  if (r.placed && alone.length > 1 && r.both?.how !== how) r.both = { how, piece: join(alone) };
+  const pieces = r.placed && alone.length > 1 ? [r.both.piece, ...alone] : alone;
+  const p = pieces.find(x => x.region === region) || (r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a));
   region = p.region;
   const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
   return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
@@ -474,51 +537,52 @@ const MUSHROOM = [['M9.4 13h5.2l.8 5.7c.2 1.3-.8 2.5-2.1 2.5h-2.6c-1.3 0-2.3-1.2
  * How much stands behind a sequence that specimens have: a mushroom with the number of their records. It is filled in, and the
  * line shaded, if one of them is a record the modern view would show: validated and not flagged as a stray, or a GenBank type.
  */
-function weight(records) {
+function weight(records, both) {
   if (!records.length) return { strong: false, chip: '' };
   const own = records.filter(x => /^MM\d+$/.test(x.record)), types = records.length - own.length, why = own.map(x => whyNot(x.flags, x.marks & VALIDATED));
   const good = why.filter(x => !x).length, strays = why.filter(x => x === 'nontarget' || x === 'wrong').length, strong = good + types > 0;
-  const all = records.length, are = n => (n === 1 ? 'is' : 'are'), flagged = 'flagged as non-target or from the wrong specimen.';
-  const text = (all === 1 ? ['1 specimen record has this exact sequence.', types ? 'It is a GenBank type.' : strays ? `It is ${flagged}` : `It is ${good ? '' : 'not '}validated.`]
-    : [`${F(all)} specimen records have this exact sequence.`, types && `${F(types)} ${are(types)} from GenBank types.`, strays && `${F(strays)} ${are(strays)} ${flagged}`,
+  const all = records.length, are = n => (n === 1 ? 'is' : 'are'), flagged = 'flagged as non-target or from the wrong specimen.', what = both ? 'both of these exact sequences' : 'this exact sequence';
+  const text = (all === 1 ? [`1 specimen record has ${what}.`, types ? 'It is a GenBank type.' : strays ? `It is ${flagged}` : `It is ${good ? '' : 'not '}validated.`]
+    : [`${F(all)} specimen records have ${what}.`, types && `${F(types)} ${are(types)} from GenBank types.`, strays && `${F(strays)} ${are(strays)} ${flagged}`,
       own.length - strays === 1 ? `The other is ${good ? '' : 'not '}validated.` : own.length > strays && `${good ? F(good) : 'None'} of ${types || strays ? 'the others' : 'them'} ${are(good || 1)} validated.`]).filter(Boolean).join(' ');
   return { strong, chip: `<span class="chip" tabindex="0" role="img" aria-label="${text}" data-tip="${text}"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">${MUSHROOM.map(([d, part]) => `<path class="${part}" d="${d}"/>`).join('')}</svg>${F(all)}</span>` };
 }
 
 const datamineTable = (hits, p) => plainTable([['Sequence'], ['Specimens'], ['Specimen names'], ['Identity, %', 'n'], ['Bases apart', 'n'], ['Compared', 'n'], ['Samples', 'n'], ['Not validated', 'n'], ['Flagged']], hits.map(h => {
-  along(h, p);
-  const names = tally(h.records.map(x => x.name).filter(Boolean)), flags = tally(h.records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean));
-  const { strong, chip } = weight(h.records);
-  return { key: `classic:${p.region}:${h.id}`, strong, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id) + errorTag(h), chip, some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
-    pct(100 * (1 - h.edits / h.span)), h.edits, h.span, h.samples ? F(h.samples) : '–', h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
+  const parts = h.parts || [{ h, p }], tagged = p.region === 'both';
+  parts.forEach(x => along(x.h, x.p));
+  const names = tally(h.records.map(x => x.name).filter(Boolean)), flags = tally(h.records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean)), { strong, chip } = weight(h.records, parts.length > 1);
+  return { key: `classic:${h.key || `${p.region}:${h.id}`}`, strong, held: { inside: (detail, key) => (h.parts ? panelsOf(h) : dataminePanel(h, p, detail, key)) },
+    cells: [inLines(parts.map(x => short(x.h.id) + (tagged ? regionTag(x.p) : '') + errorTag(x.h))), chip, some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
+      pct(alike(h)), h.edits, h.span, inLines(parts.map(x => (x.h.samples ? F(x.h.samples) : '–'))), h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
 }));
 
 function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
-  const bins = Array.from({ length: widest + 1 }, () => 0);
+  const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
   p.hits.forEach(h => bins[h.edits]++);
   const { group, rest } = merged(inside), tallest = Math.max(1, ...bins), listed = rest.slice(0, page);
-  const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => datamineRow(h, p, length)).join('')}` : '';
+  const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => rowOf(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
-  return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
+  return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
 ${classic || !p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
 ${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
-${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above still include them.</span></div>` : ''}
-${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged. A mushroom shows how many specimen records have that exact sequence. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
+${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
+${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged. ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
-<span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
+<span class="sub">${p.region === 'both' ? 'Matches' : 'Sequences'} by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
 ${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
 ${group.length ? mergedRow(group, p, length) : ''}
-${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
-${section('No difference counted', `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
-${section(group.length ? 'Other close matches' : 'Close matches', `${many(apart, 'sequence')}${group.length ? ` below ${merge.at}%` : ''}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
+${section(`Identical to your ${r.placed ? named(p) : 'sequence'}`, '', exact)}
+${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} with unclear bases, of one region only, or longer or shorter than yours` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
+${section(group.length ? 'Other close matches' : 'Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}${group.length ? ` below ${merge.at}%` : ''}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${moreOf(rest.length)}
-<div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies searched so far. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
+<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
-    : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${p.region} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
-    : `<div class="wrap idle"><p><b>No ${p.region} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
+    : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
+    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
 }
 
 /** The samples that hold any match up to so many differences, each counted once, as the server added them up. */
@@ -526,19 +590,19 @@ const foundWithin = (p, edits) => p.within.findLast(x => x.differences <= edits)
 
 function summary(one, r) {
   const { p, inside, upTo } = piecesOf(r), same = inside.filter(h => h.same).length, fits = inside.filter(h => !h.edits && !h.same).length, more = inside.length - same - fits;
-  const found = foundWithin(p, upTo), records = inside.flatMap(h => h.records);
+  const both = p.region === 'both', sum = both ? addedUp(inside, p, true) : foundWithin(p, upTo), found = sum?.error ? undefined : sum, checked = both ? found?.checked : p.checked, records = inside.flatMap(h => h.records);
   const labels = bySpecimen(records.filter(x => x.name), 'name'), n = specimens(records);
-  const mine = r.placed ? p.region : 'sequence', within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
+  const mine = r.placed ? named(p) : 'sequence', within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
   return {
-    text: [same ? `Your ${mine} is in the collection, base for base.` : `No sequence in the collection is identical to your ${mine}.`,
+    text: [same ? `Your ${mine} ${both ? 'are' : 'is'} in the collection, base for base${both ? ', on the same specimen' : ''}.` : `No ${both ? 'specimen in the collection has both your' : 'sequence in the collection is identical to your'} ${mine}.`,
       fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference where both can be compared.`,
       more && `${F(more)} ${more === 1 ? 'differs' : 'differ'} by ${upTo === 1 ? '1 base' : `${upTo} bases or fewer`}.`].filter(Boolean).join(' '),
     facts: [
-      found.samples ? [`Found in ${F(found.samples)} of ${F(p.checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(p.checked.samples)} samples has a match counted here`],
-      ...(found.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
+      !found ? [sum ? 'The public samples could not be counted' : 'Counting the public samples…', sum ? `${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>` : ''] : found.samples ? [`Found in ${F(found.samples)} of ${F(checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(checked.samples)} samples has a match counted here`],
+      ...(found?.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
       n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : ['No specimen this close', 'Most fungi have no specimen here yet'],
     ],
-    box: [inside.length ? found.samples ? `In ${many(found.samples, 'public sample')}` : `${many(n, 'specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
+    box: [inside.length ? !found ? sum ? 'Not counted' : 'Counting samples…' : found.samples ? `In ${many(found.samples, 'public sample')}` : `${many(n, 'specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
     count: inside.length,
   };
 }
@@ -765,6 +829,10 @@ const table = () => {
   const r = results[shown]?.result;
   if (!r?.pieces?.length) return [];
   const { inside } = piecesOf(r), { group } = merged(inside);
+  const about = h => ({ 'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' ') });
+  const each = (h, name, of) => Object.fromEntries(['ITS1', 'ITS2'].map(x => [`${x} ${name}`, h.parts.find(y => y.p.region === x)]).map(([k, x]) => [k, x ? of(x.h) : '']));
+  if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span,
+    ...each(h, 'samples', x => x.samples), ...each(h, 'studies', x => x.studies), ...each(h, 'likely machine error', x => yesNo(x.likelyError)), ...about(h), ...each(h, 'bases', x => x.bases) }));
   return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
     'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
@@ -804,7 +872,7 @@ $('out').addEventListener('click', e => {
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
-  if (b.dataset.samples) { listedSamples.delete(b.dataset.samples.replace(/^classic:/, '')); redraw(`[data-of="${CSS.escape(b.dataset.samples)}"][data-detail="samples"]`); }
+  if (b.dataset.samples) { listedSamples.delete(b.dataset.samples.split(':').slice(-2).join(':')); redraw(`[data-of="${CSS.escape(b.dataset.samples)}"][data-detail="samples"]`); }
   if (b.dataset.file) save(b.dataset.file);
   if ('more' in b.dataset) { page += PAGE; draw(); }
   if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); redraw(); }
