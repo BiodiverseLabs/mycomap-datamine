@@ -29,23 +29,23 @@ js: map.js genus.js home.js
 
 <section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog is much larger than the pilot above. It covers the USA, Canada and Mexico. These studies have been found and screened. Collecting their sequences comes next.</p>
 <div class="seg" id="ir" role="group" aria-label="ITS region"></div><ul class="big" id="big" aria-live="polite"></ul>
-<div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Runs</th><th class="r">Share</th><th class="r">Samples</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
-<p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those runs, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region.</p></div>
-<div><div class="yh"><h3>Runs by year of public release</h3><div class="seg" id="ym" role="group" aria-label="Show the years as"></div></div><p class="key" id="yk"></p><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div><p class="small" id="yt" aria-hidden="true"></p>
+<div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Samples</th><th class="r">Share</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
+<p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can a few samples.</p></div>
+<div><div class="yh"><h3>Samples by year of public release</h3><div class="seg" id="ym" role="group" aria-label="Show the years as"></div></div><p class="key" id="yk"></p><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div><p class="small" id="yt" aria-hidden="true"></p>
 <details class="num"><summary>Show the numbers</summary><table><thead id="nh"></thead><tbody id="nb"></tbody></table></details></div></div>
 <h3 class="over" id="lh">Largest studies</h3><table class="stack"><thead><tr><th>Study</th><th>Where</th><th>Region</th><th class="r">Released</th><th class="r">Samples</th></tr></thead><tbody id="tb"></tbody></table>
 <p class="after"><a class="btn" id="all" href="/studies">Browse all studies</a></p></div></section>
 
 <section id="downloads"><div class="in two"><div><h2>Downloads and API</h2><p>DataMine is open. Its data is free to download under CC BY 4.0, and an API answers the same questions the pages do. The code is open source.</p><p>Raw reads stay in the public archives, and every record links back to its original run.</p><p><a class="btn" href="/downloads">Downloads and API</a></p></div>
-<ul class="dl"><li><h3>Study and run catalog</h3><span class="st y">Ready</span><p>Every screened study and run, with place, date, ITS region and platform.</p></li>
+<ul class="dl"><li><h3>Study catalog</h3><span class="st y">Ready</span><p>Every screened study and its samples, with place, date, ITS region and platform.</p></li>
 <li><h3>API</h3><span class="st y">Preview</span><p>Look up a sequence, a sample or a study from a script, or search with your own sequences.</p></li>
-<li><h3>Sequences and counts</h3><span class="st y">Preview</span><p>Each repeated sequence in the pilot, the runs it was found in and its number of reads in each.</p></li>
+<li><h3>Sequences and counts</h3><span class="st y">Preview</span><p>Each repeated sequence in the pilot, the samples it was found in and its number of reads in each.</p></li>
 <li><h3>Yearly release</h3><span class="st">Planned</span><p>A frozen copy to cite, so an analysis can be repeated later.</p></li></ul></div></section>
 
 <section class="cream" id="methods"><div class="in"><h2>Methods</h2><p class="sub">You choose how to group sequences. DataMine keeps two that differ by a single base as two. <a href="/methods">Read the draft methods</a></p>
 <ol class="steps"><li><h3>Find the studies</h3><p>Search the public archives for fungal ITS, including studies that don't label it.</p><span class="st y">North America cataloged</span></li>
-<li><h3>Check the reads</h3><p>Open sample reads from each study. In a random check of 400 runs from the first catalog, 98% were ITS and 93% were clearly fungal.</p><span class="st">Mixed studies under review</span></li>
-<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Pilot of 318 runs complete</span></li>
+<li><h3>Check the reads</h3><p>Open sample reads from each study. Of 398 random sequencing files we had judged only by their study, 96% were ITS and 92% were clearly fungal.</p><span class="st">Mixed studies under review</span></li>
+<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Pilot complete</span></li>
 <li><h3>Compare with vouchers</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Pilot complete</span></li></ol></div></section>
 
 <section id="planned"><div class="in"><h2>Planned data</h2><p class="sub">DataMine starts with ITS. None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>
