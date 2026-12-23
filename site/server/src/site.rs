@@ -6,6 +6,7 @@ use crate::edition::{Edition, Failure, Refusal};
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
+use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
 use axum::body::{Body, Bytes};
@@ -32,6 +33,7 @@ pub struct Site {
     species: Species,
     trees: Arc<Trees>,
     keys: Keys,
+    searches: Searches,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -116,10 +118,11 @@ pub struct Services {
     pub species: Species,
     pub trees: Trees,
     pub keys: Keys,
+    pub searches: Searches,
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, trees, keys } = services;
+    let Services { library, mycoblast, species, trees, keys, searches } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview)?;
@@ -130,7 +133,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     }
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, searches, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
         .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
@@ -140,6 +143,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition, &body))))
         .route("/tree", get(|State(s): State<Shared>| async move { axum::Json(s.trees.ready()) }).post(build_tree))
         .route("/tree/{key}", get(look_at_tree))
+        .route("/searches", post(save_search))
+        .route("/searches/{id}", get(saved_search))
         .route("/mycoblast", post(run_mycoblast))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
@@ -157,7 +162,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
-        .route("/", page("home")).route("/search", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
+        .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
@@ -269,6 +274,24 @@ async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Byt
 
 fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
     error(StatusCode::from_u16(status).expect("a status"), code, &message)
+}
+
+/// Saves a search for a link to it.
+async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition.name(), now())).await
+}
+
+async fn saved_search(State(site): State<Shared>, InPath(id): InPath<String>) -> Response {
+    saved(site, move |s| s.searches.find(&id, s.edition.name())).await
+}
+
+async fn saved(site: Shared, work: impl FnOnce(&Site) -> Result<serde_json::Value, trees::Refused> + Send + 'static) -> Response {
+    match tokio::task::spawn_blocking(move || work(&site)).await {
+        Ok(Ok(value)) => axum::Json(value).into_response(),
+        Ok(Err(why)) => refused(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
 }
 
 /// Picks the sequences for a tree and starts it, or says how far it is. "method" is fast or full; the other options are those of /tree-sequences.
