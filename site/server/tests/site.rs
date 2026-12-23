@@ -1325,6 +1325,15 @@ async fn a_name_gives_its_specimens_and_where_its_own_sequences_turned_up() {
     assert_eq!((&species["found"]["samples"], &species["found"]["studies"]), (&json!(3), &json!(2)));
     let (_, there) = json_of(&app, "/api/v1/names/Psathyrella%20candolleana?state=indiana").await;
     assert_eq!((&there["specimens"], &there["found"]["samples"], &there["found"]["searched"]["samples"]), (&json!(3), &json!(1), &json!(1)));
+    // Whose DNA it is, and whether that name has specimens in the place too.
+    assert_eq!(genus["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 3, "studies": 2, "specimens": 5}]), "{genus}");
+    assert_eq!(there["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 1, "studies": 1, "specimens": 3}]));
+    let (_, ohio) = json_of(&app, "/api/v1/names/Psathyrella?state=Ohio").await;
+    assert_eq!(ohio["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 2, "studies": 2, "specimens": 0}]), "found there without a specimen");
+    for kind in ["habitats", "hosts"] {
+        let counted: i64 = genus["found"][kind].as_array().unwrap().iter().map(|x| x[1].as_i64().unwrap()).sum();
+        assert_eq!(counted, 3, "every sample is under one of the {kind}, or under null");
+    }
     let (_, other) = json_of(&app, "/api/v1/names/Psathyrella%20typica").await;
     assert_eq!((&other["specimens"], &other["sequences"]["total"]), (&json!(1), &json!(0)));
     for (path, status) in [("Psathyrella%20nosuch", 404), ("Nosuch", 404), ("Psathyrella?state=Nowhere", 404), ("Psathyrella?limit=2", 400)] {
@@ -1332,6 +1341,20 @@ async fn a_name_gives_its_specimens_and_where_its_own_sequences_turned_up() {
     }
     let (_, text) = json_of(&app, "/api/v1/names/Psathyrella").await;
     assert!(!text.to_string().contains("\"map\"") && !text.to_string().contains("latitude"), "places are states, never spots");
+}
+
+#[tokio::test]
+async fn the_genera_found_most_in_a_place_say_how_much_was_searched_and_what_they_leave_out() {
+    let app = with_names("genera");
+    let (status, all) = widespread(&app, "/api/v1/genera").await;
+    assert_eq!((status, &all["searched"]), (200, &json!({"samples": 3, "studies": 2})), "{all}");
+    assert_eq!(all["genera"], json!([{"name": "Psathyrella", "samples": 3, "studies": 2}]));
+    assert!(all["note"].as_str().unwrap().contains("not a list of the most common fungi"));
+    let (_, ohio) = widespread(&app, "/api/v1/genera?state=ohio").await;
+    assert_eq!((&ohio["genera"][0]["samples"], &ohio["searched"]["samples"]), (&json!(2), &json!(2)));
+    assert_eq!(widespread(&app, "/api/v1/genera?limit=0").await.1["total"], 1);
+    assert_eq!(widespread(&app, "/api/v1/genera?state=Nowhere").await.0, 404);
+    assert_eq!(widespread(&app, "/api/v1/genera?genus=Russula").await.0, 400);
 }
 
 /// Asks for the widespread sequences, again for as long as the site says it is still working them out.
