@@ -94,6 +94,19 @@ function drawSamples() {
 }
 const COPIED = ['study', 'run', 'id', 'state', 'country', 'collected_from', 'collected_to', 'material', 'habitat', 'host', 'submitted_words', 'reads', 'region_reads'];
 const copied = () => [COPIED.join('\t'), ...s.samples.filter(r => passes(r)).map(r => COPIED.map(c => String(r[c] ?? '').replace(/\s+/g, ' ')).join('\t'))].join('\n');
+/** Keeps the filters in the address, after "?" because "#" names a part of the page, so that a filtered list can be shared and survives a reload. */
+const NAMES = [...FILTERS.map(f => f[0]), 'group'];
+function remember() {
+  const view = new URLSearchParams([['region', region || ''], ...NAMES.map(k => [k, filter[k] || '']), ['q', words], ['sort', $('sort').value], ['papers', kind]].filter(x => x[1]));
+  history.replaceState(null, '', `${location.pathname}${view.size ? `?${view}` : ''}${location.hash}`);
+}
+function recall() {
+  const view = new URLSearchParams(location.search), values = { group: groupOf, ...Object.fromEntries(FILTERS.map(f => [f[0], f[2]])) };
+  for (const k of NAMES) if (s.samples.some(r => values[k](r) === view.get(k))) filter[k] = view.get(k);
+  words = ($('q').value = view.get('q') || '').trim().toLowerCase();
+  if ([...$('sort').options].some(o => o.value === view.get('sort'))) $('sort').value = view.get('sort');
+  if (KINDS.some(k => k[0] === view.get('papers') && s.studies.some(x => k[2](x.id)))) kind = view.get('papers');
+}
 const redraw = () => { drawBars('groups', 'group', 2, groupOf); drawBars('habitats', 'habitat', 3, habitatOf); drawFilters(); drawSamples(); drawMap(); };
 
 // ---------------------------------------------------------------- studies and papers
@@ -298,7 +311,7 @@ function draw() {
   zoomMap($('map'));
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
   aboutSpecies();
-  if (some) { redraw(); drawStudies(); listen(); } else drawMap();
+  if (some) { recall(); redraw(); drawStudies(); listen(); } else drawMap();
   for (const box of document.querySelectorAll('[data-hide]')) box.onchange = () => $('map').classList.toggle(box.dataset.hide, !box.checked);
   $('map').onclick = pick;
   $('fasta').onclick = e => say(e.target, `>${short(s.id).replaceAll(' ', '')} ${s.region}\n${s.bases}\n`);
@@ -306,7 +319,7 @@ function draw() {
   if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
 function listen() {
-  const change = (key, value) => { filter[key] = value; samplesShown = 12; redraw(); };
+  const change = (key, value) => { filter[key] = value; samplesShown = 12; redraw(); remember(); };
   $('where').onclick = e => {
     const b = e.target.closest('.hb');
     if (!b) return;
@@ -315,16 +328,16 @@ function listen() {
     document.querySelector(`.hb[data-k="${k}"][data-v="${CSS.escape(v)}"]`)?.focus();
   };
   $('fil').onchange = e => { const k = e.target.dataset.k; change(k, e.target.value); $(`f-${k}`).focus(); };
-  $('q').oninput = e => { words = e.target.value.trim().toLowerCase(); samplesShown = 12; drawFilters(); drawSamples(); drawMap(); };
-  $('sort').onchange = drawSamples;
-  $('clear').onclick = () => { filter = {}; words = $('q').value = ''; samplesShown = 12; redraw(); $('q').focus(); };
+  $('q').oninput = e => { words = e.target.value.trim().toLowerCase(); samplesShown = 12; drawFilters(); drawSamples(); drawMap(); remember(); };
+  $('sort').onchange = () => { drawSamples(); remember(); };
+  $('clear').onclick = () => { filter = {}; words = $('q').value = ''; samplesShown = 12; redraw(); remember(); $('q').focus(); };
   $('copy').onclick = e => say(e.target, copied());
   $('more-samples').onclick = () => { samplesShown += 25; drawSamples(); };
   $('more-studies').onclick = () => { studiesShown += 10; drawStudies(); };
   $('chips').onclick = e => {
     const b = e.target.closest('.chip');
     if (!b) return;
-    kind = b.dataset.kind; studiesShown = 6; drawStudies();
+    kind = b.dataset.kind; studiesShown = 6; drawStudies(); remember();
     document.querySelector(`.chip[data-kind="${kind}"]`).focus();
   };
 }

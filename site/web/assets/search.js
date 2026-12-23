@@ -155,17 +155,19 @@ $('bases').addEventListener('input', () => { clearTimeout(wait); wait = setTimeo
 $('map').addEventListener('click', e => {
   const pick = e.target.closest('[data-pick]');
   if (pick) highlight(mapped.regions[pick.dataset.pick]);
-  if (e.target.closest('[data-clear]')) { $('bases').value = ''; lookAtBox(); $('bases').focus(); }
+  if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; lookAtBox(); $('bases').focus(); }
 });
 
-async function search() {
+/** Searches what is in the box. `before` is a search kept from earlier in this tab, to be shown as it was left. */
+async function search(before) {
   const list = read($('bases').value);
   const short = list.find(s => s.bases.length < SHORTEST);
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
     : short ? `“${short.name}” has ${many(short.bases.length, 'base')}. The shortest search is ${SHORTEST}.` : '';
   if (problem) { say(problem); return; }
   const mine = ++job, limit = Number($('limit').value);
-  results = list; searched = limit; choose(0);
+  results = list; searched = limit; submitted = $('bases').value; choose(0);
+  if (before) lookAgain(before);
   $('out').innerHTML = ''; draw();
   say(list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   await known;
@@ -178,8 +180,27 @@ async function search() {
     if (mine !== job) return;
     say(i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
+    if (i === shown) { if (before) scrollTo(0, before.scroll); else if ($('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
 }
+
+// The search is kept in this browser tab only, so that opening a match and coming back, or reloading, loses nothing.
+const KEPT = 'datamine-last-search';
+let submitted = '';
+function keep() {
+  const last = { text: submitted, limit: $('limit').value, shown, tab, region, cut, page, open: [...open], scroll: scrollY };
+  const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done')));
+  try {
+    if (!submitted) sessionStorage.removeItem(KEPT);
+    else try { sessionStorage.setItem(KEPT, JSON.stringify({ ...last, blast: done })); } catch { sessionStorage.setItem(KEPT, JSON.stringify(last)); } // without MycoBLAST's answers when they don't fit
+  } catch { /* storage is blocked or full, so the search is lost on leaving */ }
+}
+function lookAgain(before) {
+  ({ shown, tab, region, cut, page } = before);
+  open = new Map(before.open);
+  before.blast?.forEach((done, i) => { if (results[i]) results[i].blast = done; });
+}
+addEventListener('pagehide', keep);
 
 /** Shows one of the pasted sequences. */
 function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); }
@@ -229,12 +250,12 @@ ${['ignored', 'counted'].map(k => `<path d="${d[k]}" stroke="var(--${k})" stroke
 }
 
 /** One line of a list. Opening it shows `rows.get(key).panel(detail)` or the rows inside it. */
-function line(key, { kind = '', name, note, bar, identity, squares = [], where = [], first, second, held }) {
+function line(key, { kind = '', name, href, tag = '', note, bar, identity, squares = [], where = [], first, second, held }) {
   rows.set(key, held);
   const isOpen = open.has(key);
-  return `<div class="row r ${kind}"><div class="name"><button type="button" class="open" data-row="${E(key)}" aria-expanded="${isOpen}">
-<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
-<span><span class="t cut">${name}</span><span class="sub cut">${note}</span></span></button></div>
+  const arrow = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+  const button = `<button type="button" class="open${href ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
+  return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span><span class="t cut"><a href="${href}">${name}</a>${tag}</span>${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
 ${bar}<div class="id"><b>${identity[0]}</b><span class="soft">${identity[1]}</span></div>
 <div class="found">${kind.includes('kid') ? '<span></span>' : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
 ${[first, second].map(([text, unit, tone = '']) => `<div class="num ${tone}" data-unit="${unit}">${text}</div>`).join('')}</div>${isOpen ? held.inside(open.get(key), key) : ''}`;
@@ -294,12 +315,12 @@ function dataminePanel(h, p, detail, key) {
     alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${h.unsure ? '<span><i class="u"></i>Unclear base that fits, not counted</span>' : ''}${whole ? '' : `<span>Compared over ${h.span} bases, because one of the two stops there</span>`}</div>`,
     samples: () => `<table class="stack"><thead><tr><th>Sampled</th><th>Place</th><th>Collected</th><th>Copies</th><th>Study</th></tr></thead><tbody>${h.found.slice(0, FEW).map(({ sample: s, copies }) =>
       `<tr><td>${E([s.material, s.habitat, s.host].filter(Boolean).join(', ') || 'Not stated')}</td><td>${E(s.place)}</td><td>${E(s.when)}</td><td>${many(copies, 'copy', 'copies')}</td><td>${E(s.title)} <a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.study)}">${E(s.study)}</a></td></tr>`).join('')}</tbody></table>${h.found.length > FEW ? `<p class="soft">And ${F(h.found.length - FEW)} more samples.</p>` : ''}`,
-    vouchers: () => `<table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
+    vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
   return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a></h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
-${detailSwitch(key, [['alignment', 'Alignment'], h.found.length && ['samples', `Samples ${F(h.found.length)}`], h.records.length && ['vouchers', `Specimens ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
+${detailSwitch(key, [['alignment', 'Alignment'], h.found.length && ['samples', `Samples ${F(h.found.length)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
 
@@ -309,7 +330,7 @@ function datamineRow(h, p, length) {
   const spots = [...h.found.map(f => f.sample), ...h.records], where = tally(spots.map(x => x.place).filter(Boolean));
   const material = tally(h.found.map(f => f.sample.material).filter(Boolean)).map(x => x[0]);
   return line(`${p.region}:${h.id}`, {
-    kind: h.same ? 'lead' : '', name: short(h.id) + (type ? '<span class="tag">Type</span>' : ''),
+    kind: h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: type ? '<span class="tag">Type</span>' : '',
     note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => x.square),
@@ -339,7 +360,7 @@ ${p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div 
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
 ${listHead(length, r.regions, ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'])}
-${section(`Identical to your ${p.region}`, '', exact)}
+${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
 ${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${inside.length > page ? `<div class="wrap" style="padding-top:16px"><button type="button" class="b" id="more">Show ${Math.min(PAGE, inside.length - page)} more of ${F(inside.length)}</button></div>` : ''}
@@ -352,9 +373,9 @@ function summary(one, r) {
   const { p, inside, upTo } = piecesOf(r), same = inside.filter(h => h.same).length, fits = inside.filter(h => !h.edits && !h.same).length, more = inside.length - same - fits;
   const found = [...new Set(inside.flatMap(h => h.found.map(f => f.sample)))], records = inside.flatMap(h => h.records);
   const labels = bySpecimen(records.filter(x => x.name), 'name'), n = specimens(records), kinds = tally(found.map(s => s.material).filter(Boolean));
-  const within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
+  const mine = r.placed ? p.region : 'sequence', within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
   return {
-    text: [same ? `Your ${p.region} is in the collection, base for base.` : `No sequence in the collection is identical to your ${p.region}.`,
+    text: [same ? `Your ${mine} is in the collection, base for base.` : `No sequence in the collection is identical to your ${mine}.`,
       fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference where both can be compared.`,
       more && `${F(more)} ${more === 1 ? 'differs' : 'differ'} by ${upTo === 1 ? '1 base' : `${upTo} bases or fewer`}.`].filter(Boolean).join(' '),
     facts: [
@@ -512,7 +533,7 @@ const table = () => {
   const r = results[shown]?.result;
   if (!r?.pieces?.length) return [];
   return piecesOf(r).inside.map(h => ({ 'Sequence ID': h.id, 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.found.length, Studies: new Set(h.found.map(f => f.sample.study)).size,
-    'Voucher names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
+    'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
 async function copy(button, text, done) {
   try { await navigator.clipboard.writeText(text); button.textContent = done; } catch { button.textContent = 'Copying was blocked by the browser'; }
@@ -526,8 +547,8 @@ function redraw(selector) {
 }
 
 $('out').addEventListener('click', e => {
-  const b = e.target.closest('button'), bars = e.target.closest('.diff');
-  const row = b?.dataset.row ?? bars?.closest('.row').querySelector('[data-row]')?.dataset.row;
+  // A click anywhere on a line opens it, apart from its links and from text that was just selected.
+  const b = e.target.closest('button'), row = b ? b.dataset.row : e.target.closest('a') || String(getSelection()) ? undefined : e.target.closest('.r')?.querySelector('[data-row]')?.dataset.row;
   if (row !== undefined) { if (!open.delete(row)) open.set(row, ''); redraw(`[data-row="${CSS.escape(row)}"]`); }
   if (!b) return;
   const { detail, of, tab: next, region: spacer, cut: upTo, blast: again } = b.dataset;
@@ -571,7 +592,10 @@ const known = Promise.all([ask('samples?limit=5000'), fetch('/data/studies.json'
 // What the home page or a sequence page handed over.
 let handed = null;
 try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
-if (handed) $('bases').value = handed;
+let before = null;
+try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
+if (handed || before) $('bases').value = handed || before.text;
+if (before) { history.scrollRestoration = 'manual'; $('limit').value = before.limit; }
 lookAtBox();
-if (handed) search();
+if (handed || before) search(before);
 }
