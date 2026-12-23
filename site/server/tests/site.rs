@@ -97,7 +97,7 @@ fn edition(name: &str) -> PathBuf {
     }
     for (n, study, state) in [(0, "SRP1", "Indiana"), (1, "SRP1", "Ohio"), (2, "SRP2", "Ohio")] {
         let id = format!("SAMN{n}");
-        let facts = json!({"id": id, "run": format!("SRR{n}"), "study": study, "country": "USA", "state": state, "its2_reads": 1000});
+        let facts = json!({"id": id, "run": format!("SRR{n}"), "study": study, "country": "USA", "state": state, "material": if n < 2 { Some("soil") } else { None }, "its2_reads": 1000});
         db.execute("insert into sample values (?, ?, ?, ?, ?)", rusqlite::params![n, id, format!("SRR{n}"), study, facts.to_string()]).unwrap();
         db.execute("insert into found values (2, ?, ?, 100)", [samples[0], n]).unwrap();
     }
@@ -324,7 +324,8 @@ async fn a_search_lists_what_is_within_the_cutoff_and_says_what_it_refuses() {
         (status, serde_json::from_str::<Value>(&body).unwrap())
     }};
     let differences = |answer: &Value| -> Vec<i64> {
-        answer.to_string().split("\"differences\":").skip(1).map(|x| x.split([',', '}']).next().unwrap().parse().unwrap()).collect()
+        let lists = answer["results"].as_array().into_iter().flatten().flat_map(|r| r["pieces"].as_array().into_iter().flatten());
+        lists.flat_map(|p| p["matches"].as_array().unwrap()).map(|m| m["differences"].as_i64().unwrap()).collect()
     };
     let (status, found) = search(json!({"sequences": format!(">a\n{}", s.shared), "difference": 0.03})).await;
     assert_eq!((status, differences(&found)), (200, vec![0, 1]), "{found}");
@@ -341,6 +342,35 @@ async fn a_search_lists_what_is_within_the_cutoff_and_says_what_it_refuses() {
     }
     let (status, body) = search(json!({"sequences": ["ACGT", s.shared]})).await;
     assert!(status == 200 && body.to_string().contains("at least 50") && differences(&body) == [0, 1], "a sequence that is too short does not stop the others");
+}
+
+#[tokio::test]
+async fn a_search_counts_samples_and_a_match_lists_them_when_asked() {
+    let app = site("counts", "open");
+    let s = sequences();
+    let (_, _, body) = ask(&app, "POST", "/api/v1/search", &json!({"sequences": [s.shared]}).to_string()).await;
+    let found: Value = serde_json::from_str(&body).unwrap();
+    let piece = found["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").unwrap();
+    let (first, second) = (&piece["matches"][0], &piece["matches"][1]);
+    assert_eq!((&first["samples"], &first["studies"], &first["places"]), (&json!(3), &json!(2), &json!([["Ohio", "USA", 2], ["Indiana", "USA", 1]])));
+    assert_eq!((&second["samples"], &second["studies"], &second["places"]), (&json!(1), &json!(1), &json!([["Indiana", "USA", 1]])));
+    assert_eq!(piece["checked"], json!({"samples": 3, "studies": 2}));
+    // The neighbour's one sample also holds the first match, so it is not counted again.
+    assert_eq!(piece["within"], json!([{"differences": 0, "samples": 3, "studies": 2, "materials": [["soil", 2]]}, {"differences": 1, "samples": 3, "studies": 2, "materials": [["soil", 2]]}]));
+
+    let address = format!("/api/v1/sequences/{}/samples", short(&s.shared));
+    let (status, all) = json_of(&app, &address).await;
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.shared))).await;
+    let id = |list: &Value| list.as_array().unwrap().iter().map(|x| x["id"].clone()).collect::<Vec<_>>();
+    assert_eq!((status, &all["total"], id(&all["samples"])), (200, &json!(3), id(&page["samples"])));
+    assert_eq!((&all["samples"][0]["study_title"], &all["samples"][0]["reads"]), (&json!("Study SRP1"), &json!(100)));
+    let (_, rest) = json_of(&app, &format!("{address}?offset=2&limit=5")).await;
+    assert_eq!((&rest["total"], id(&rest["samples"])), (&json!(3), id(&page["samples"])[2..].to_vec()));
+    assert_eq!(json_of(&app, &format!("{address}?offset=9")).await.1["samples"], json!([]));
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}/samples", short(&s.partial))).await.1["total"], 0, "only on a specimen");
+    assert_eq!(json_of(&app, "/api/v1/sequences/DM000000000000/samples").await.0, 404);
+    assert_eq!(json_of(&app, &format!("{address}?limt=5")).await.0, 400);
+    assert_eq!(ask(&app, "GET", &format!("{address}?format=tsv"), "").await.2.lines().count(), 4);
 }
 
 #[tokio::test]

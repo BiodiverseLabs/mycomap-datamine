@@ -238,3 +238,38 @@ def test_a_specimen_is_mapped_only_in_north_america_and_its_coordinates_are_not_
                                             ("ST. JOHN'S-NORTH", "St. John's-North"), ("Purdue University", "Purdue University"), (None, None)])
 def test_an_institution_in_capitals_is_written_normally(archive, shown):
     assert names.center(archive) == shown
+
+
+def test_sequences_go_into_as_many_search_files_as_they_need(tmp_path, monkeypatch):
+    # In place of `its-search build`: numbers the sequences by their bases, as it does, and keeps its input as the "segment".
+    tool = tmp_path / "tool"
+    tool.write_text(f"""#!{sys.executable}
+import sys
+lines = sys.stdin.read().splitlines()
+open(sys.argv[2], "w").write("\\n".join(lines))
+order = sorted(x.split("\\t")[2] for x in lines)
+for x in lines:
+    print(x.split("\\t")[0], order.index(x.split("\\t")[2]), sep="\\t")
+""")
+    tool.chmod(0o755)
+    monkeypatch.setattr(build.prepare_vouchers, "TOOL", str(tool))
+    pieces = tmp_path / "pieces.tsv"
+
+    def made(lines, most):
+        pieces.write_text("".join(f"{x}\n" for x in lines))
+        build.segments(str(pieces), str(tmp_path / f"s{most}.seg"), str(tmp_path / "numbers.tsv"), most)
+        return [x.split("\t") for x in (tmp_path / "numbers.tsv").read_text().splitlines()], len(list(tmp_path.glob(f"s{most}.*seg")))
+
+    lines = ["a\t0\tTT", "b\t1\tAA", "c\t0\tGG", "d\t0\tCC"]
+    second = build.PART
+    assert made(lines, 3) == ([["a", "0", "2"], ["b", "1", "0"], ["c", "0", "1"], ["d", "0", str(second)]], 2)
+    assert made(lines, 2) == ([["a", "0", "1"], ["b", "1", "0"], ["c", "0", str(second + 1)], ["d", "0", str(second)]], 2), "a full last file is not followed by an empty one"
+    assert made([], 5) == ([], 1), "a region without sequences still gets its file"
+    assert sorted(p.name for p in tmp_path.glob("pieces*")) == ["pieces.tsv"]
+
+
+def test_rows_are_copied_in_parts_and_none_is_lost(tmp_path):
+    db = sqlite3.connect(tmp_path / "x.sqlite")
+    db.execute("create table t (a int, b text)")
+    build.copy(duckdb.connect(), db, "t", "select i, i::varchar from range(250001) x(i)")
+    assert db.execute("select count(*), sum(a), max(length(b)) from t").fetchone() == (250001, 250000 * 250001 // 2, 6)
