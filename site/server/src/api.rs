@@ -186,19 +186,24 @@ pub fn study(e: &Edition, library: &Library, id: &str) -> Result<Answer, Refusal
     Ok(Answer::Json(study[0].take()))
 }
 
-/// The repeated sequences found in one study.
+/// The repeated sequences found in one study. likely_errors=hide leaves out those that are probably one-base machine errors.
 pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
-    known(q, &["region", "limit", "offset", "format"])?;
+    known(q, &["region", "likely_errors", "limit", "offset", "format"])?;
     let (study, region) = (e.study(id)?, region(q)?);
+    let unflagged = match q.get("likely_errors").map(String::as_str).unwrap_or("show") {
+        "show" => false,
+        "hide" => true,
+        _ => return bad("likely_errors is show or hide"),
+    };
     let id = study["id"].as_str().unwrap_or("");
     let (offset, limit) = page(q)?;
-    let (total, rows) = e.found_in_study(id, region, offset, limit)?;
+    let (total, rows) = e.found_in_study(id, region, unflagged, offset, limit)?;
     let rows = rows.into_iter().map(|r| {
         let mut row = e.found_row(r)?;
         e.in_own_controls(id, &mut row);
         Ok(row)
     }).collect::<Result<Vec<_>, Refusal>>()?;
-    one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "negative_controls", "mock_communities",
+    one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
         "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens"])
 }
 

@@ -12,7 +12,7 @@ const ABOUT_DATABASE = {
   unite: 'The UNITE fungal ITS database and its species hypotheses.', trash: 'Sequences MycoMap’s curators have thrown out, to spot a shared problem.',
 };
 
-let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE;
+let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE, hideErrors = false;
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
 try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
@@ -46,7 +46,7 @@ function prepare(result, pasted) {
     region: p.region, checked: p.checked, within: p.within, start: p.start, end: p.start + p.bases.length, left: p.left, right: p.right, bases: p.bases, total: p.total,
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
-      samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
+      likelyError: m.likely_error, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
       records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '',
         marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
     })),
@@ -365,7 +365,7 @@ function datamineRow(h, p, length) {
   const labels = bySpecimen(h.records.filter(r => r.name), 'name'), type = h.records.some(r => r.marks & TYPE), n = specimens(h.records);
   const spots = [...h.places, ...h.records.map(x => ({ ...x, n: 1 }))], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
   return line(`${p.region}:${h.id}`, {
-    kind: h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: type ? '<span class="tag">Type</span>' : '',
+    kind: h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
     note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => [x.square, x.n]),
@@ -391,8 +391,16 @@ function seen(p) {
   return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, out: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.size])) };
 }
 
+const errorTag = h => h.likelyError ? '<span class="tag">Likely error</span>' : '';
+/** The matches without likely one-base machine errors, if that was asked for. The sequence that was pasted always stays. */
+function filtered(p) {
+  if (!hideErrors) return p;
+  const hits = p.hits.filter(h => h.same || !h.likelyError);
+  return { ...p, hits, total: p.total - p.hits.length + hits.length, hiddenErrors: p.hits.length - hits.length };
+}
+
 function piecesOf(r) {
-  const pieces = r.pieces.map(seen), p = pieces.find(x => x.region === region) || pieces.reduce((a, b) => b.total > a.total ? b : a);
+  const pieces = r.pieces.map(seen).map(filtered), p = pieces.find(x => x.region === region) || pieces.reduce((a, b) => b.total > a.total ? b : a);
   region = p.region;
   const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
   return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
@@ -412,7 +420,7 @@ function plainTable(titles, lines) {
 const datamineTable = (hits, p) => plainTable([['Sequence'], ['Specimen names'], ['Identity, %', 'n'], ['Bases apart', 'n'], ['Compared', 'n'], ['Samples', 'n'], ['Specimen records', 'n'], ['Not validated', 'n'], ['Flagged']], hits.map(h => {
   along(h, p);
   const names = tally(h.records.map(x => x.name).filter(Boolean)), flags = tally(h.records.flatMap(x => x.flags.split(',')).map(x => x.trim()).filter(Boolean));
-  return { key: `classic:${p.region}:${h.id}`, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id), some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
+  return { key: `classic:${p.region}:${h.id}`, held: { inside: (detail, key) => dataminePanel(h, p, detail, key) }, cells: [short(h.id) + errorTag(h), some(names.map(([n, c]) => `${styled(n)}${c > 1 ? ` (${F(c)})` : ''}`), 3, 'name'),
     pct(100 * (1 - h.edits / h.span)), h.edits, h.span, h.samples ? F(h.samples) : '–', h.records.length || '–', h.records.filter(x => /^MM\d+$/.test(x.record) && !(x.marks & VALIDATED)).length || '–', flags.map(([f, c]) => `${E(f === 'contaminant' ? 'non-target' : f)}${c > 1 ? ` (${F(c)})` : ''}`).join(', ')] };
 }));
 
@@ -424,8 +432,10 @@ function datamine(one, r) {
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => datamineRow(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = inside.filter(h => h.edits).length;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
+${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
 ${classic ? '' : leftOut('specimen record', 'specimen records', p.out)}
+${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above still include them.</span></div>` : ''}
 ${classic && p.total ? `${datamineTable(listed, p)}${moreOf(inside.length)}<div class="wrap fine"><span>Every match, closest first, with records that are not validated or are flagged.</span></div>` : p.total ? `${widest > 1 ? `<div class="wrap" style="padding-bottom:14px"><div class="bins" role="group" aria-label="Matches by bases apart">${bins.map((n, i) =>
     `<button type="button" data-cut="${i}" class="${i > upTo ? 'off' : i === upTo ? 'last' : ''}" aria-label="${many(n, 'sequence')} at ${many(i, 'base')} apart. Show up to here.">${n || ''}<i style="height:${n ? Math.max(2, 48 * n / tallest) : 0}px"></i><span>${i}</span></button>`).join('')}</div>
 <span class="sub">Sequences by bases apart from yours. Choose a number to set your own cutoff.</span></div>` : ''}
@@ -434,7 +444,7 @@ ${section(`Identical to your ${r.placed ? p.region : 'sequence'}`, '', exact)}
 ${section('No difference counted', `${many(inside.length - apart - inside.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
 ${section('Close matches', `${many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
 ${moreOf(inside.length)}
-<div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies searched so far. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.</span>
+<div class="wrap fine"><span>Samples are the ${F(p.checked.samples)} public samples with ${p.region} reads, from ${F(p.checked.studies)} studies searched so far. Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`
     : p.out?.unvalidated || p.out?.nontarget ? `<div class="wrap idle"><p><b>No ${p.region} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${p.region} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
@@ -670,7 +680,7 @@ function save(kind) {
   const of = {
     table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
       Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
-    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies,
+    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
       Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
@@ -679,10 +689,11 @@ function save(kind) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+const yesNo = v => v === true ? 'yes' : v === false ? 'no' : '';
 const table = () => {
   const r = results[shown]?.result;
   if (!r?.pieces?.length) return [];
-  return piecesOf(r).inside.map(h => ({ 'Sequence ID': h.id, 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies,
+  return piecesOf(r).inside.map(h => ({ 'Sequence ID': h.id, 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
     'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
 async function copy(button, text, done) {
@@ -717,6 +728,7 @@ $('out').addEventListener('click', e => {
     try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
     redraw(`[data-view="${view}"]`);
   }
+  if ('errors' in b.dataset) { hideErrors = !hideErrors; page = PAGE; redraw('[data-errors]'); }
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }

@@ -27,7 +27,7 @@ section{padding-block:clamp(40px,5vw,68px)}.two{display:grid;grid-template-colum
 .two p a.btn{color:#fff}.two p,.sub{color:var(--dim);max-width:60ch;margin:14px 0 0}
 .dark{background:var(--head);color:#fff}.dark h2,.dark h3{color:#fff}.dark p{color:#efe6dc}.dark a{color:#cbe690}
 .find{border-top:1px solid #ffffff3d;margin-top:28px;padding-top:22px}
-.hist{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px 14px;align-items:center;font-variant-numeric:tabular-nums}.hist i{display:block;height:26px;min-width:3px;background:var(--green);border-radius:0 4px 4px 0}.hist i{position:relative}.hist i::after{content:attr(data-s);visibility:visible;position:absolute;left:calc(100% + 8px);top:1px;font-style:normal;font-size:14px;color:#efe6dc;white-space:nowrap}.hist i.one{background:#b89f8a}.hist span:nth-child(3n){text-align:end}.hist .h{font-size:14px;color:#e2d5c8}
+.hist{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px 14px;align-items:center;font-variant-numeric:tabular-nums}.hist i{display:block;height:26px;min-width:3px;background:var(--green);border-radius:0 4px 4px 0}.hist i{position:relative}.hist i::after{content:attr(data-s);visibility:visible;position:absolute;left:calc(100% + 8px);top:1px;font-style:normal;font-size:14px;color:#efe6dc;white-space:nowrap}.hist i.one{background:#b89f8a}.hist:not(.both) span:nth-child(3n),.hist.both span:nth-child(4n),.hist.both span:nth-child(4n+3){text-align:end}.hist.both{grid-template-columns:auto minmax(0,1fr) auto auto}.hist .h{font-size:14px;color:#e2d5c8}
 .small,.dark .small{font-size:14px}
 .cream{background:var(--cream)}
 .seg{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
@@ -50,3 +50,4 @@ table{width:100%;border-collapse:collapse;font-size:15px;margin-top:8px}th{text-
 .stack thead{display:none}.stack tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:1px 0!important;text-align:start}.stack td[data-l]::before{content:attr(data-l) ': ';color:var(--dim)}}
 .gap{margin-bottom:14px}.over{margin-top:36px}.after{margin:22px 0 0}#rg{margin:0 0 18px}.dark .pill{color:#3f6310}
 .dark .pill:not([aria-pressed=true]){background:none;color:#fff;border-color:#ffffff80}
+@media(max-width:560px){.hist.both{grid-template-columns:auto auto auto}.hist.both i,.hist.both .h:nth-child(2){display:none}}
