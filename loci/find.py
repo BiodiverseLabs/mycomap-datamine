@@ -178,7 +178,10 @@ class Votes:
         return sum(self.n[locus].values())
 
     def kind(self, locus):
-        return max(self.n[locus], key=self.n[locus].get)
+        """A tie is mixed. Left to the order of the runs, it would change from one count to the next."""
+        n = self.n[locus]
+        most = [k for k in n if n[k] == max(n.values())]
+        return most[0] if len(most) == 1 else "mixed"
 
 
 def hash_run(run):
