@@ -4,9 +4,8 @@
 //! lists the closest ones.
 
 use super::*;
-use its_search::search::search_closest;
 
-/// How far it looks at most, as a share of the bases.
+/// How far it looks at most, as a share of the scored places, by adjusted identity.
 pub const FARTHEST: f64 = 0.1;
 /// Most differences between two sequences that are quick to count (`Pattern::distance`).
 const QUICK: usize = 31;
@@ -68,17 +67,18 @@ impl Edition {
     fn around(&self, region: usize, q: &[u8], ends: u8, limits: &Limits, hide_errors: bool) -> Result<Vec<Near>, Refusal> {
         let own = identify(&dna::to_string(q));
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
-        // Only the number of edits is needed, so nothing is lined up.
-        let edits_of = |limit: f64| search_closest(&self.vouchers[region], q, ends, limit, 0).rest;
-        let listed: HashSet<usize> = edits_of(limits.listed).into_iter().map(|r| r.1).collect();
-        for (edits, number) in edits_of(limits.vouchers) {
+        let (vouchers, samples) = std::thread::scope(|scope| {
+            let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limits.samples));
+            (self.specimens_close(region, q, ends, limits.vouchers), samples.join().expect("a search does not fail"))
+        });
+        for (edits, number, near) in vouchers.iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))) {
             self.read(region, VOUCHERS, number, &mut t);
             let i = *at.entry(identify(&dna::to_string(&t))).or_insert_with(|| {
                 list.push(Near { edits, listed: false, in_samples: false, records: Vec::new() });
                 list.len() - 1
             });
             list[i].edits = list[i].edits.min(edits);
-            list[i].listed |= listed.contains(&number);
+            list[i].listed |= near;
             let records: Vec<i64> = self.with(|db| db.prepare_cached("select record from link where region = ? and number = ?")?
                 .query_map(params![region + 1, number], |r| r.get(0))?.collect())?;
             list[i].records.extend(records);
@@ -92,7 +92,7 @@ impl Edition {
         }
         let own = at.get(&own).copied();
         let mut errors = HashSet::new();
-        for (edits, number) in search_parts(&self.samples[region], q, ends, limits.samples, 0).rest {
+        for (edits, number) in samples.iter().map(|c| (c.score.edits, c.hit.id)) {
             let i = known.get(&number).copied();
             if hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true {
                 errors.extend(i);
@@ -126,8 +126,8 @@ impl Edition {
             if pieces.is_empty() {
                 // No boundary found, so it is the whole sequence, the way round that a search within `listed` finds more.
                 let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
-                let fits = |q: &[u8]| search(&self.vouchers[region], q, ends, listed).0.len() + search_parts(&self.samples[region], q, ends, listed, 0).total();
-                pieces.push((region, if fits(&turned) > fits(&s) { &turned } else { &s }, ends));
+                let fits = |q: &[u8]| { let near = self.find_in(region, q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
+                pieces.push((region, if fits(&turned)? > fits(&s)? { &turned } else { &s }, ends));
             }
             pieces.retain(|p| p.0 == region);
         }

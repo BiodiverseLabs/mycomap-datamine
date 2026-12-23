@@ -1,7 +1,8 @@
-//! Searches that people saved to share: the pasted text and how the results were set, under an address nobody can guess.
+//! Searches as people pasted them, each under an address nobody can guess, so that every search has a link.
 //!
-//! Nothing is saved unless someone asks for a link. The results are not saved: whoever opens the link searches again, in the edition of
-//! that day, so the edition it was made with is kept beside it.
+//! The search page saves each finished search by itself. Such a search is deleted 90 days after it was last made, unless its link was copied
+//! or opened: from then on it is kept, like one that somebody asked a link for. The results are not saved: whoever opens the link searches
+//! again, in the edition of that day, so the edition it was made with is kept beside it.
 
 use crate::edition::{Failure, MOST_SEQUENCES};
 use crate::trees::Refused;
@@ -12,11 +13,13 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Mutex;
 
-/// Most links one person makes in a day, and most text kept in all.
-const MOST_A_DAY: i64 = 200;
+/// Most searches saved for one person in a day, and most text kept in all.
+const MOST_A_DAY: i64 = 1000;
 const MOST_BYTES: i64 = 5 << 30;
 const LARGEST_SETTINGS: usize = 4096;
 const DAY: i64 = 24 * 60 * 60;
+/// How long a search is kept that was saved by itself and whose link nobody used.
+const UNUSED: i64 = 90 * DAY;
 
 #[derive(Default)]
 pub struct Searches(Option<Mutex<Connection>>);
@@ -29,10 +32,13 @@ fn broken(e: rusqlite::Error) -> Refused {
 impl Searches {
     pub fn open(file: &Path) -> Result<Searches, Failure> {
         let db = Connection::open(file)?;
-        // `person` is only there to count how many links someone makes in a day. It is never shown.
+        // `person` is only there to count how many searches someone saves in a day. It is never shown.
+        // `unused` holds the searches that were saved by themselves and whose link nobody has used, with the time they were last made.
         db.execute_batch("pragma journal_mode = wal;
             create table if not exists search (id text primary key, content blob not null unique, made integer not null, person text not null, edition text not null, sequences text not null, settings text not null);
-            create index if not exists made_by on search (person, made);")?;
+            create index if not exists made_by on search (person, made);
+            create table if not exists unused (id text primary key, last integer not null);
+            create index if not exists unused_last on unused (last);")?;
         Ok(Searches(Some(Mutex::new(db))))
     }
 
@@ -50,7 +56,7 @@ impl Searches {
         Ok(db.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Saves a search and answers with its ID. The same search with the same settings has one ID.
+    /// Saves a search and answers with its ID. The same search with the same settings has one ID. `automatic` says that nobody asked for the link.
     pub fn save(&self, person: Option<&str>, body: &[u8], edition: &str, now: i64) -> Result<Value, Refused> {
         let bad = |why: String| Refused(400, "bad_request", why);
         let mut db = self.db()?;
@@ -59,7 +65,7 @@ impl Searches {
         let (Some(sequences), Some(_)) = (ask["sequences"].as_str(), ask["settings"].as_object()) else {
             return Err(bad("the request has sequences, as FASTA text, and settings, an object".into()));
         };
-        let settings = ask["settings"].to_string();
+        let (settings, automatic) = (ask["settings"].to_string(), ask["automatic"] == true);
         if settings.len() > LARGEST_SETTINGS {
             return Err(bad("the settings are too long".into()));
         }
@@ -70,30 +76,44 @@ impl Searches {
         let db = db.transaction().map_err(broken)?;
         let there: Option<String> = db.query_row("select id from search where content = ?", [&content[..]], |r| r.get(0)).optional().map_err(broken)?;
         if let Some(id) = there {
+            if automatic {
+                db.execute("update unused set last = ? where id = ?", params![now, id]).map_err(broken)?;
+            } else {
+                db.execute("delete from unused where id = ?", [&id]).map_err(broken)?;
+            }
+            db.commit().map_err(broken)?;
             return Ok(json!({"id": id}));
         }
+        db.execute("delete from search where id in (select id from unused where last < ?)", [now - UNUSED]).map_err(broken)?;
+        db.execute("delete from unused where last < ?", [now - UNUSED]).map_err(broken)?;
         let today: i64 = db.query_row("select count(*) from search where person = ? and made > ?", params![person, now - DAY], |r| r.get(0)).map_err(broken)?;
         if today >= MOST_A_DAY {
-            return Err(Refused(429, "too_many", format!("You have made {MOST_A_DAY} links in a day. Try again tomorrow.")));
+            return Err(Refused(429, "too_many", format!("{MOST_A_DAY} searches were saved for you in a day, which is the most. Try again tomorrow.")));
         }
-        let bytes: i64 = db.query_row("select page_count * page_size from pragma_page_count(), pragma_page_size()", [], |r| r.get(0)).map_err(broken)?;
+        let bytes: i64 = db.query_row("select (page_count - freelist_count) * page_size from pragma_page_count(), pragma_freelist_count(), pragma_page_size()", [], |r| r.get(0)).map_err(broken)?;
         if bytes >= MOST_BYTES {
-            return Err(Refused(503, "full", "There is no room for more links right now.".into()));
+            return Err(Refused(503, "full", "There is no room for more searches right now.".into()));
         }
         let mut random = [0u8; 12];
         getrandom::fill(&mut random).expect("the system gives random bytes");
         let id = URL_SAFE_NO_PAD.encode(random);
         db.execute("insert into search values (?, ?, ?, ?, ?, ?, ?)", params![id, &content[..], now, person, edition, sequences, settings]).map_err(broken)?;
+        if automatic {
+            db.execute("insert into unused values (?, ?)", params![id, now]).map_err(broken)?;
+        }
         db.commit().map_err(broken)?;
         Ok(json!({"id": id}))
     }
 
-    /// A saved search. `current` is the edition that the results will come from now.
+    /// A saved search, which is kept for good once it has been opened. `current` is the edition that the results will come from now.
     pub fn find(&self, id: &str, current: &str) -> Result<Value, Refused> {
-        self.db()?.query_row("select made, edition, sequences, settings from search where id = ?", [id], |r| {
+        let db = self.db()?;
+        let found = db.query_row("select made, edition, sequences, settings from search where id = ?", [id], |r| {
             let settings: String = r.get(3)?;
             Ok(json!({"id": id, "made": r.get::<_, i64>(0)?, "edition": r.get::<_, String>(1)?, "current_edition": current, "sequences": r.get::<_, String>(2)?,
                 "settings": serde_json::from_str::<Value>(&settings).unwrap_or_default()}))
-        }).optional().map_err(broken)?.ok_or_else(|| Refused(404, "not_found", "No saved search has this link. Check that all of it was copied.".into()))
+        }).optional().map_err(broken)?.ok_or_else(|| Refused(404, "not_found", "No saved search has this link. Check that all of it was copied. A search whose link nobody used for 90 days is deleted.".into()))?;
+        db.execute("delete from unused where id = ?", [id]).map_err(broken)?;
+        Ok(found)
     }
 }

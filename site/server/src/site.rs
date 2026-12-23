@@ -1,8 +1,12 @@
 //! Addresses, who may open them, and the pages.
 
+use crate::account::{Account, Caller, Rate};
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
+use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
+use crate::fungai::{self, Fungai};
+use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
@@ -10,30 +14,38 @@ use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, RwLock, Weak};
 use std::time::Duration;
 use tokio::sync::Semaphore;
-use tower_http::compression::CompressionLayer;
-use tower_http::services::ServeDir;
+use tower_http::compression::{predicate::{DefaultPredicate, NotForContentType, Predicate}, CompressionLayer};
+use tower_http::services::{ServeDir, ServeFile};
 
 pub struct Site {
-    edition: Edition,
+    /// The edition with the newest specimens (`follow`).
+    edition: RwLock<Arc<Edition>>,
     library: Library,
     mycoblast: Arc<MycoBlast>,
     species: Species,
+    current: Current,
     trees: Arc<Trees>,
     keys: Keys,
     searches: Searches,
+    fungai: Arc<Fungai>,
+    account: Account,
+    /// Requests of each person's keys, and of each address without one.
+    by_key: Rate,
+    by_address: Rate,
+    about: Bytes,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -43,10 +55,23 @@ pub struct Site {
 
 type Shared = Arc<Site>;
 
+impl Site {
+    /// Take it once for each answer: the specimens can change between two calls.
+    fn edition(&self) -> Arc<Edition> {
+        self.edition.read().expect("no thread stops while holding it").clone()
+    }
+}
+
+/// The search results alone, for mycomap.org to show inside MycoBLAST. It opens without a sign-in, so that it can tell mycomap.org
+/// that one is needed. It holds no data: that comes from the API, which keeps asking for a sign-in.
+const EMBED: &str = "/embed/search";
+/// Requests in a minute with the keys of one person, and from one address without a key once the site is open.
+const WITH_KEY: usize = 120;
+const WITHOUT_KEY: usize = 60;
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
-const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
 /// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
 /// A visitor who has not signed in is sent to the sign-in page, so in the preview that page's tags are the ones they read.
@@ -57,17 +82,34 @@ const LINK_PREVIEWS: &str = "User-agent: facebookexternalhit\nUser-agent: Facebo
 /// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
 /// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
 /// They are read once at the start, because a deploy replaces the folder while the old program still runs.
+///
+/// The styles and scripts that a page names are joined into /assets/<version>/page-<name>.css and .js. After an install no browser has any
+/// of them, and every file more is one more that can hold the page up.
 struct Assets {
     version: String,
     files: BTreeMap<String, Bytes>,
 }
 
 impl Assets {
-    fn read(folder: &Path) -> Result<Assets, Failure> {
+    fn read(web: &Path) -> Result<Assets, Failure> {
         let mut files = BTreeMap::new();
-        for file in std::fs::read_dir(folder)? {
+        for file in std::fs::read_dir(web.join("assets"))? {
             let file = file?;
             files.insert(file.file_name().to_string_lossy().into_owned(), Bytes::from(std::fs::read(file.path())?));
+        }
+        for file in std::fs::read_dir(web.join("pages"))? {
+            let path = file?.path();
+            let (text, name) = (std::fs::read_to_string(&path)?, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            let (head, _) = head_of(&text, &path)?;
+            // base.css comes first, as every page uses it. A line of its own and a semicolon keep the end of one script out of the next.
+            for (kind, first, between) in [("css", "base.css", "\n"), ("js", "", "\n;\n")] {
+                let parts = first.split_whitespace().chain(said(head, kind).split_whitespace())
+                    .map(|f| files.get(f).map(|b| &b[..]).ok_or_else(|| format!("{} names {f}, which is not in web/assets", path.display()))).collect::<Result<Vec<_>, _>>()?;
+                if !parts.is_empty() {
+                    let joined = parts.join(between.as_bytes());
+                    files.insert(format!("page-{name}.{kind}"), joined.into());
+                }
+            }
         }
         let mut all = Sha256::new();
         for (name, content) in &files {
@@ -97,23 +139,35 @@ impl Assets {
     }
 }
 
-/// Puts each page into the shared layout. A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, version: &str, edition: &str, preview: bool) -> Result<HashMap<String, String>, Failure> {
+/// The lines about a page, and the page itself.
+fn head_of<'a>(text: &'a str, path: &Path) -> Result<(&'a str, &'a str), Failure> {
+    Ok(text.split_once("\n---\n").ok_or_else(|| format!("{} has no --- line", path.display()))?)
+}
+
+/// What a line about a page says, such as "js: map.js places.js".
+fn said<'a>(head: &'a str, name: &str) -> &'a str {
+    head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim()
+}
+
+/// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
+/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
+fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
+    let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
     for file in std::fs::read_dir(web.join("pages"))? {
         let path = file?.path();
         let text = std::fs::read_to_string(&path)?;
-        let (head, main) = text.split_once("\n---\n").ok_or_else(|| format!("{} has no --- line", path.display()))?;
-        let of = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("").trim();
-        let css: String = of("css").split_whitespace().map(|f| format!("<link rel=\"stylesheet\" href=\"/assets/{f}\">\n")).collect();
-        let js: String = of("js").split_whitespace().map(|f| format!("<script src=\"/assets/{f}\" defer></script>\n")).collect();
-        let html = layout.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
+        let (head, main) = head_of(&text, &path)?;
+        let (of, name) = (|line: &str| said(head, line), path.file_stem().unwrap_or_default().to_string_lossy());
+        let css = format!("<link rel=\"stylesheet\" href=\"/assets/page-{name}.css\">\n");
+        let js = if of("js").is_empty() { String::new() } else { format!("<script src=\"/assets/page-{name}.js\" defer></script>\n") };
+        let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
-            .replace("\"/assets/", &format!("\"/assets/{version}/"))
-            .replace("{{version}}", version).replace("{{share-text}}", SHARE_TEXT)
+            .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
+            .replace("{{version}}", &assets.version).replace("{{share-text}}", SHARE_TEXT)
             .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
-        pages.insert(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), html);
+        pages.insert(name.into_owned(), html);
     }
     Ok(pages)
 }
@@ -123,58 +177,124 @@ pub struct Services {
     pub library: Library,
     pub mycoblast: MycoBlast,
     pub species: Species,
+    pub current: Current,
     pub trees: Trees,
     pub keys: Keys,
     pub searches: Searches,
+    pub fungai: Fungai,
+    pub news: Option<News>,
+    pub account: Account,
+}
+
+/// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
+pub struct News {
+    pub folder: PathBuf,
+    pub every: Duration,
+}
+
+/// Puts the newest specimens in front of the edition's, without a restart. `seen` is the folder that was looked at last.
+fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
+    let Ok(newest) = folder.join("current").canonicalize() else { return };
+    if newest == *seen {
+        return;
+    }
+    let edition = site.edition();
+    match edition.with_news(&newest) {
+        Ok(edition) => *site.edition.write().expect("no thread stops while holding it") = Arc::new(edition),
+        // After a new edition is switched on, the one made for the edition before is still there for a minute.
+        Err(e) => eprintln!("the newest specimens in {} are not used: {e}", newest.display()),
+    }
+    *seen = newest;
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, trees, keys, searches } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
     let preview = matches!(access, Access::SignedIn(_));
-    let assets = Assets::read(&web.join("assets"))?;
-    let pages = read_pages(web, &assets.version, edition.name(), preview)?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "downloads", "methods", "chimeras", "how-search-works", "signin", "missing"] {
+    let assets = Assets::read(web)?;
+    let pages = read_pages(web, &assets, edition.name(), preview, access.issuer())?;
+    for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
     }
+    let about = Bytes::from(std::fs::read(web.join("openapi.json"))?);
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition, library, mycoblast: Arc::new(mycoblast), species, trees: Arc::new(trees), keys, searches, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), about, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    if let Some(News { folder, every }) = news {
+        let (site, mut seen) = (site.clone(), PathBuf::new());
+        follow(&site, &folder, &mut seen);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(every);
+            follow(&site, &folder, &mut seen);
+        });
+    }
+    // Comparing the most widespread sequences with every specimen takes several seconds, and so does reading every genus's: it is done before anyone asks.
+    let early = site.clone();
+    std::thread::spawn(move || {
+        early.edition().without_specimen();
+        early.edition().by_genus();
+    });
+    if site.account.is_on() {
+        let (sender, woken) = mpsc::channel();
+        site.account.wake_with(sender);
+        let (site, runtime) = (Arc::downgrade(&site), tokio::runtime::Handle::current());
+        std::thread::spawn(move || work_on_jobs(&site, &woken, &runtime));
+    }
     let v1 = Router::new()
-        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition, &body))))
-        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition, &body))))
-        .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition, &body))))
-        .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition, &body))))
-        .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition, &body))))
-        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition, &body))))
+        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition(), &body))))
+        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition(), &body))))
+        .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition(), &body))))
+        .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition(), &body))))
+        .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition(), &body))))
+        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition(), &body))))
         .route("/tree", get(|State(s): State<Shared>| async move { axum::Json(s.trees.ready()) }).post(build_tree))
         .route("/tree/{key}", get(look_at_tree))
         .route("/searches", post(save_search))
         .route("/searches/{id}", get(saved_search))
         .route("/mycoblast", post(run_mycoblast))
-        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition, &s.library, &id, &q))))
-        .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition, &id, &q))))
-        .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition, &id, &q, &body))))
-        .route("/sequences/{id}/samples/saying", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples_saying(&s.edition, &id, &q))))
-        .route("/checked", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::checked(&s.edition, &q))))
-        .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition, &id, &q))))
+        .route("/fungai", get(about_fungai).post(ask_fungai))
+        .route("/fungai/{answer}/feedback", post(rate_fungai))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition(), &s.library, &id, &q))))
+        .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition(), &id, &q))))
+        .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition(), &id, &q, &body))))
+        .route("/sequences/{id}/samples/saying", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples_saying(&s.edition(), &id, &q))))
+        .route("/checked", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::checked(&s.edition(), &q))))
+        .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition(), &id, &q))))
         .route("/species/{name}", get(about_species))
-        .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition.voucher(&id).map(Answer::Json))))
-        .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
-        .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
-        .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition, &s.library, &id))))
-        .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition, &id, &q))))
-        .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition)))))
+        .route("/current", post(|State(s): State<Shared>, body: Bytes| saved(s, move |s| s.current.about(&body))))
+        .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition().voucher(&id).map(Answer::Json))))
+        .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition(), &q))))
+        .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition(), &q))))
+        .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition(), &name, &q))))
+        .route("/widespread", get(widespread))
+        .route("/genera", get(genera))
+        .route("/methods", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| s.methods(&q))))
+        .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition(), &q))))
+        .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
+        .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition(), &id, &q))))
+        .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
+        .route("/credits", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::credits(&s.edition(), &q)))
+            .post(|State(s): State<Shared>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::credits_of(&s.edition(), &q, &body))))
+        .route("/keys", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.keys(&who)))
+            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.account.make_key(&who, &body, now()))))
+        .route("/keys/{id}", delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_key(&who, &id))))
+        .route("/jobs", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.jobs(&who))).post(start_job))
+        .route("/jobs/{id}", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.job(&who, &id)))
+            .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_job(&who, &id))))
+        .route("/jobs/{id}/results", get(job_results))
+        .route("/jobs/{id}/credits", get(job_credits))
+        .route("/openapi.json", get(|State(s): State<Shared>| async move { ([(header::CONTENT_TYPE, "application/json")], s.about.clone()) }))
+        .nest_service("/files", files.clone())
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n".to_owned() } else { format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /\n") }
         }))
-        .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition.name()})) }))
+        .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition().name(), "specimens_read": s.edition().specimens_read()})) }))
         .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))
         .route("/auth/dev-bridge/start", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| async move {
             reply(s.access.start(q.get("return_to").map_or("/", String::as_str), now()))
@@ -184,16 +304,31 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         }))
         .nest("/api/v1", v1)
         .route("/assets/{*path}", get(|State(s): State<Shared>, InPath(path): InPath<String>| async move { s.assets.answer(&path) }))
+        .route("/data/names.json", get(|State(s): State<Shared>| answer(s, |s| Ok(Answer::Text("application/json", s.edition().home()[0].clone())))))
+        .route("/data/pilot.json", get(|State(s): State<Shared>| answer(s, |s| Ok(Answer::Text("application/json", s.edition().home()[1].clone())))))
+        .route("/data/names/{genus}", get(|State(s): State<Shared>, InPath(genus): InPath<String>| answer(s, move |s| s.edition().home_genus(&genus).map(Answer::Json))))
         .nest_service("/data", data)
         .nest_service("/files", files)
         .fallback(|State(s): State<Shared>| async move { s.page("missing", StatusCode::NOT_FOUND) })
         .layer(DefaultBodyLimit::max(LARGEST_REQUEST))
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("application/gzip"))))
         .layer(middleware::from_fn_with_state(site.clone(), gate))
         .with_state(site))
 }
 
 impl Site {
+    /// The words of the pages about how the data was made.
+    fn methods(&self, q: &Query) -> Result<Answer, Refusal> {
+        let page = match (q.len(), q.get("page").map(String::as_str)) {
+            (0, _) | (1, Some("methods")) => "methods",
+            (1, Some("search")) => "how-search-works",
+            (1, Some("chimeras")) => "chimeras",
+            (1, Some("downloads")) => "downloads",
+            _ => return Err(Refusal::Bad("page is methods, search, chimeras or downloads".into())),
+        };
+        Ok(Answer::Text(api::PLAIN, api::words_of(&self.pages[page])))
+    }
+
     fn page(&self, name: &str, status: StatusCode) -> Response {
         (status, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], self.pages[name].clone()).into_response()
     }
@@ -205,25 +340,29 @@ fn cookies(headers: &HeaderMap) -> &str {
 
 /// What a person can open before signing in: the sign-in page and what it needs, and the health check.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/robots.txt", "/healthz"].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+    ["/signin", "/robots.txt", "/healthz", EMBED].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
 }
 
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
-async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
+async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut request: Request, next: Next) -> Response {
     let (path, open) = (uri.path().to_owned(), matches!(site.access, Access::Open));
-    let person = is_public(&path) || site.access.lets_in(cookies(request.headers()), now());
-    let pass = match request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        Some(key) if !person && path.starts_with("/api/v1/") => site.keys.check(key),
-        _ => Pass::No,
-    };
-    let mut response = if person || pass == Pass::Yes {
-        next.run(request).await
-    } else if pass == Pass::TooMany {
-        let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "This key has sent too many requests. Try again in a minute.");
+    let api = path.starts_with("/api/v1/");
+    let (caller, too_many) = if api { who_asks(&site, request.headers()) } else { (Some(Caller::Nobody), false) };
+    let may = is_public(&path) || site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
+    let mut response = if open && api && request.method() == Method::OPTIONS {
+        // A browser asks this before a script on another site may send JSON or a key.
+        (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, DELETE"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type"), (header::ACCESS_CONTROL_MAX_AGE, "86400")]).into_response()
+    } else if too_many {
+        let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "That is too many requests in a minute. Try again in a minute. A key allows more than no key.");
         wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         wait
+    } else if let Some(caller) = caller.filter(|_| may) {
+        request.extensions_mut().insert(caller);
+        next.run(request).await
+    } else if open {
+        error(StatusCode::UNAUTHORIZED, "bad_key", "This key is not known here. It may have been removed. Send no key, or make a new one at /downloads#keys.")
     } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
-        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first.")
+        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first. A script needs a key, from /downloads#keys.")
     } else {
         let to = uri.path_and_query().map_or("/", |p| p.as_str());
         let to: String = to.bytes().map(|c| if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
@@ -232,9 +371,16 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
     let headers = response.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
+    let policy = if path == EMBED { POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {}", site.access.issuer())).try_into().ok() } else { None };
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy.unwrap_or(HeaderValue::from_static(POLICY)));
     if open && path.starts_with("/api/") {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("link, datamine-edition, retry-after"));
+    }
+    if api {
+        // In headers, so that they come with tables and FASTA too.
+        headers.insert(header::LINK, HeaderValue::from_static("<https://creativecommons.org/licenses/by/4.0/>; rel=\"license\""));
+        headers.extend(HeaderValue::from_str(site.edition().name()).ok().map(|name| (header::HeaderName::from_static("datamine-edition"), name)));
     }
     if !open {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
@@ -244,6 +390,103 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     }
     response
+}
+
+/// Who sent a request to the API, if they are known or need not be, and whether it is one too many. None: the key they sent is not one.
+fn who_asks(site: &Site, headers: &HeaderMap) -> (Option<Caller>, bool) {
+    if let Some(person) = site.access.person(cookies(headers), now()) {
+        return (Some(Caller::Person(person.id)), false);
+    }
+    if let Some(sent) = headers.get(header::AUTHORIZATION) {
+        let sent = sent.to_str().unwrap_or("");
+        return match site.keys.check(sent) {
+            Pass::Yes(name) => (Some(Caller::Key(format!("server:{name}"))), false),
+            Pass::TooMany => (None, true),
+            Pass::No => match sent.split_once(' ').filter(|x| x.0.eq_ignore_ascii_case("bearer")).and_then(|x| site.account.whose(x.1.trim())) {
+                Some(person) if !site.by_key.allows(&person) => (None, true),
+                person => (person.map(Caller::Key), false),
+            },
+        };
+    }
+    // The site's own pages ask several questions each, and nginx has a limit for them.
+    let own_page = headers.get("sec-fetch-site").is_some_and(|v| v == "same-origin");
+    let too_many = matches!(site.access, Access::Open) && !own_page
+        && headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).is_some_and(|address| !site.by_address.allows(&network(address)));
+    (Some(Caller::Nobody), too_many)
+}
+
+/// An address as limits count it. One household has a whole /64 of IPv6 addresses.
+fn network(address: &str) -> String {
+    match address.trim().parse::<std::net::Ipv6Addr>() {
+        Ok(a) => a.segments()[..4].iter().map(|s| format!("{s:x}")).collect::<Vec<_>>().join(":"),
+        Err(_) => address.trim().to_owned(),
+    }
+}
+
+/// Runs background jobs one after another, until the site is gone.
+fn work_on_jobs(site: &Weak<Site>, woken: &mpsc::Receiver<()>, runtime: &tokio::runtime::Handle) {
+    loop {
+        {
+            let Some(site) = site.upgrade() else { return };
+            let _ = site.account.tidy(now());
+            while let Ok(Some(job)) = site.account.next() {
+                let turn = std::cell::RefCell::new(None);
+                let rest = || {
+                    turn.replace(None);
+                    turn.replace(runtime.block_on(site.turns.acquire()).ok());
+                    if site.account.is_wanted(&job.id) { Ok(()) } else { Err(Refusal::Bad("It was removed.".into())) }
+                };
+                let result = jobs::run(&site.account, &site.edition(), &job, &rest);
+                let _ = site.account.finish(&job.id, result, now());
+            }
+        }
+        if woken.recv_timeout(Duration::from_secs(3600)) == Err(mpsc::RecvTimeoutError::Disconnected) {
+            return;
+        }
+    }
+}
+
+async fn start_job(State(site): State<Shared>, Extension(who): Extension<Caller>, body: Bytes) -> Response {
+    // The request is read as the job will read it, so that a mistake is told now and not in an hour.
+    let checked = body.clone();
+    let response = answer(site.clone(), move |s| {
+        let task = api::task(&checked)?;
+        s.edition().can_narrow(task.narrow())?;
+        Ok(Answer::Json(task.kind().into()))
+    }).await;
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    saved(site, move |s| {
+        let ask: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        s.account.add_job(&who, ask["kind"].as_str().unwrap_or(""), &ask, now())
+    }).await
+}
+
+async fn job_results(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, request: Request) -> Response {
+    let (file, name) = match tokio::task::spawn_blocking(move || site.account.results(&who, &id)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(why)) => return refused(why),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    };
+    match ServeFile::new_with_mime(file, &"application/gzip".parse().expect("a type")).try_call(request).await {
+        Ok(mut response) => {
+            response.headers_mut().extend(HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).ok().map(|v| (header::CONTENT_DISPOSITION, v)));
+            response.into_response()
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
+async fn job_credits(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>) -> Response {
+    let job = match site.account.job(&who, &id).and_then(|job| site.account.results(&who, &id).map(|_| job)) {
+        Ok(job) => job,
+        Err(why) => return refused(why),
+    };
+    answer(site, move |s| {
+        let studies = std::fs::read(s.account.file(&id, "credits")).ok().and_then(|t| serde_json::from_slice::<Vec<serde_json::Value>>(&t).ok());
+        api::credited(job["edition"].as_str().unwrap_or(""), &studies.ok_or_else(|| Refusal::Missing("the credits of this job are gone".into()))?, &q)
+    }).await
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -270,12 +513,62 @@ async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal
     }
 }
 
+/// Refused until the list is ready: waiting for it would take the turns that everyone else's searches need.
+async fn widespread(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> Response {
+    if site.edition().knows_without_specimen() {
+        return answer(site, move |s| api::widespread(&s.edition(), &q)).await;
+    }
+    starting()
+}
+
+async fn genera(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> Response {
+    if site.edition().knows_genera() {
+        return answer(site, move |s| api::genera(&s.edition(), &q)).await;
+    }
+    starting()
+}
+
+fn starting() -> Response {
+    let mut wait = error(StatusCode::SERVICE_UNAVAILABLE, "starting", "DataMine has just started and is still working this list out. Try again in a minute.");
+    wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+    wait
+}
+
 /// Starts a MycoBLAST search, or says how far it is. It never waits for the search, so it needs no turn.
 async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     let person = site.access.person(cookies(&headers), now());
     match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
         Ok(value) => axum::Json(value).into_response(),
         Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
+    }
+}
+
+async fn about_fungai(State(site): State<Shared>, headers: HeaderMap) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    axum::Json(site.fungai.ready(person.as_ref().map(|p| p.id.as_str()))).into_response()
+}
+
+fn not_asked(fungai::Refused(status, code, message): fungai::Refused) -> Response {
+    error(StatusCode::from_u16(status).expect("a status"), code, &message)
+}
+
+/// Passes a question to FungAI and its answer back, word by word. It waits on mycomap.org, so it takes no turn.
+async fn ask_fungai(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    match site.fungai.ask(person.as_ref().map(|p| p.id.as_str()), &body).await {
+        // nginx would otherwise keep the words until the answer is complete.
+        Ok(words) => ([(header::CONTENT_TYPE, "text/event-stream; charset=utf-8"), (header::CACHE_CONTROL, "no-store, no-transform"), (header::HeaderName::from_static("x-accel-buffering"), "no")], Body::from_stream(words)).into_response(),
+        Err(why) => not_asked(why),
+    }
+}
+
+async fn rate_fungai(State(site): State<Shared>, headers: HeaderMap, InPath(answer): InPath<u64>, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now());
+    let fungai = site.fungai.clone();
+    match tokio::task::spawn_blocking(move || fungai.rate(person.as_ref().map(|p| p.id.as_str()), answer, &body)).await {
+        Ok(Ok(value)) => axum::Json(value).into_response(),
+        Ok(Err(why)) => not_asked(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }
 }
 
@@ -286,11 +579,11 @@ fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
 /// Saves a search for a link to it.
 async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     let person = site.access.person(cookies(&headers), now());
-    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition.name(), now())).await
+    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())).await
 }
 
 async fn saved_search(State(site): State<Shared>, InPath(id): InPath<String>) -> Response {
-    saved(site, move |s| s.searches.find(&id, s.edition.name())).await
+    saved(site, move |s| s.searches.find(&id, s.edition().name())).await
 }
 
 async fn saved(site: Shared, work: impl FnOnce(&Site) -> Result<serde_json::Value, trees::Refused> + Send + 'static) -> Response {
@@ -319,7 +612,7 @@ async fn build_tree(State(site): State<Shared>, headers: HeaderMap, body: Bytes)
     let keep = picked.clone();
     let response = answer(site.clone(), move |s| {
         let (bases, mut wish) = api::wish(&ask)?;
-        *keep.lock().expect("no thread stops while holding it") = Some(s.edition.for_tree(&bases, &mut wish)?);
+        *keep.lock().expect("no thread stops while holding it") = Some(s.edition().for_tree(&bases, &mut wish)?);
         Ok(Answer::Json(json!({})))
     }).await;
     let found = picked.lock().expect("no thread stops while holding it").take();

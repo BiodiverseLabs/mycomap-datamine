@@ -1,5 +1,6 @@
 //! The API, version 1. The pages use these same addresses.
 
+use crate::edition::narrow::Narrow;
 use crate::edition::{Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
@@ -16,6 +17,9 @@ pub enum Answer {
 
 pub const TSV: &str = "text/tab-separated-values; charset=utf-8";
 pub const PLAIN: &str = "text/plain; charset=utf-8";
+
+pub const LICENSE: &str = "https://creativecommons.org/licenses/by/4.0/";
+const SITE: &str = "https://datamine.mycomap.org";
 
 /// Most rows in one answer.
 const MOST_ROWS: usize = 5000;
@@ -60,7 +64,7 @@ fn cell(v: &Value) -> String {
 fn table(columns: &[&str], rows: &[Value]) -> Answer {
     let mut out = columns.join("\t") + "\n";
     for r in rows {
-        out += &(columns.iter().map(|c| cell(&r[*c])).collect::<Vec<_>>().join("\t") + "\n");
+        out += &line(columns, r);
     }
     Answer::Text(TSV, out)
 }
@@ -149,6 +153,64 @@ pub fn checked(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     }
 }
 
+/// The filters among some options, those that were given.
+fn filters<'a>(q: &'a Query, names: &[&'static str]) -> Vec<(&'static str, &'a str)> {
+    names.iter().filter_map(|n| q.get(*n).map(|v| (*n, v.trim())).filter(|x| !x.1.is_empty())).collect()
+}
+
+/// Totals of the samples searched so far that fit the filters of `samples`.
+pub fn sample_totals(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    let names = ["study", "country", "state", "material", "habitat", "host"];
+    known(q, &names)?;
+    Ok(Answer::Json(e.totals(&filters(q, &names))?))
+}
+
+/// The specimens of a genus or species, and where the sequences that only they carry were found.
+pub fn name(e: &Edition, name: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["country", "state"])?;
+    Ok(Answer::Json(e.about_name(name, &filters(q, &["country", "state"]))?))
+}
+
+/// The sequences in the most studies that no named specimen comes close to.
+pub fn widespread(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["region", "country", "state", "limit"])?;
+    Ok(Answer::Json(e.widespread(region(q)?, &filters(q, &["country", "state"]), number(q, "limit", 10, 25)?)?))
+}
+
+/// The genera whose DNA is in the most samples that fit the filters of `samples`.
+pub fn genera(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["study", "country", "state", "material", "habitat", "host", "limit"])?;
+    Ok(Answer::Json(e.most_found_genera(&filters(q, &["study", "country", "state", "material", "habitat", "host"]), number(q, "limit", 25, 100)?)?))
+}
+
+/// The words of one of the site's own pages about its methods.
+pub fn words_of(page: &str) -> String {
+    let main = page.split_once("<main").and_then(|(_, rest)| rest.split_once('>')).map_or(page, |(_, rest)| rest.split("</main>").next().unwrap_or(rest));
+    let (mut out, mut rest) = (String::new(), main);
+    while let Some((text, more)) = rest.split_once('<') {
+        out += &text.split_whitespace().fold(if text.starts_with(char::is_whitespace) { " ".to_owned() } else { String::new() }, |s, w| if s.is_empty() || s == " " { s + w } else { s + " " + w });
+        if text.len() > 1 && text.ends_with(char::is_whitespace) {
+            out.push(' ');
+        }
+        let (tag, after) = more.split_once('>').unwrap_or((more, ""));
+        let name = tag.trim_start_matches('/').split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("").to_ascii_lowercase();
+        rest = after;
+        match name.as_str() {
+            // Drawings and code have no words for a reader.
+            "svg" | "script" | "style" if !tag.starts_with('/') && !tag.ends_with('/') => rest = after.split_once(&format!("</{name}>")).map_or("", |x| x.1),
+            // A bold number and the words after it, as in a row of totals, are drawn apart.
+            "b" | "strong" if tag.starts_with('/') && rest.starts_with(char::is_alphanumeric) => out.push(' '),
+            "a" | "b" | "i" | "em" | "strong" | "sup" | "sub" | "code" | "abbr" => {}
+            "li" if !tag.starts_with('/') => out += "\n- ",
+            "span" | "td" | "th" => out.push(' '),
+            _ => out.push('\n'),
+        }
+    }
+    out += rest;
+    let out = [("&lt;", "<"), ("&gt;", ">"), ("&nbsp;", " "), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")].iter().fold(out, |s, (a, b)| s.replace(a, b));
+    out.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l != "-").collect::<Vec<_>>().join("\n") + "\n"
+}
+
 const SAMPLE_COLUMNS: [&str; 24] = ["id", "run", "study", "reads", "region_reads", "share", "country", "state", "latitude", "longitude", "collected_from", "collected_to",
     "collected_precision", "material", "material_group", "material_basis", "habitat", "habitat_basis", "setting", "host", "host_relation", "ecoregion", "instrument", "submitted_words"];
 
@@ -210,12 +272,21 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
 
 pub fn releases(e: &Edition) -> Answer {
     let m = &e.manifest;
-    Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"],
+    let files: Vec<Value> = m["files"].as_object().into_iter().flatten().filter_map(|(name, f)| {
+        let name = name.strip_prefix("downloads/")?;
+        Some(json!({"name": name, "url": format!("/api/v1/files/{name}"), "bytes": f["bytes"], "sha256": f["sha256"]}))
+    }).collect();
+    Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"], "specimens_read": e.specimens_read(),
+        "license": LICENSE, "doi": null, "files": files,
         "note": "A preview from the samples searched so far. Not for citation: addresses and columns may still change."}))
 }
 
 /// The sequences of a search: FASTA text, or a list of texts and {name, bases}.
 fn read(sequences: &Value) -> Result<Vec<(String, String)>, Refusal> {
+    read_up_to(sequences, MOST_SEQUENCES)
+}
+
+fn read_up_to(sequences: &Value, most: usize) -> Result<Vec<(String, String)>, Refusal> {
     let mut out: Vec<(String, String)> = Vec::new();
     let next = |out: &Vec<(String, String)>| format!("Sequence {}", out.len() + 1);
     match sequences {
@@ -244,8 +315,8 @@ fn read(sequences: &Value) -> Result<Vec<(String, String)>, Refusal> {
     if out.is_empty() {
         return bad("there is no sequence to search");
     }
-    if out.len() > MOST_SEQUENCES {
-        return bad(format!("that is {} sequences; a search takes up to {MOST_SEQUENCES}", out.len()));
+    if out.len() > most {
+        return bad(format!("that is {} sequences; this takes up to {most}", out.len()));
     }
     Ok(out)
 }
@@ -258,23 +329,256 @@ fn share(v: &Value, default: f64) -> Result<f64, Refusal> {
     v.as_f64().filter(|d| (0.0..=WIDEST).contains(d)).ok_or_else(|| Refusal::Bad(format!("difference is a share of the bases from 0 to {WIDEST}, such as 0.03")))
 }
 
-/// Searches each sequence. One that cannot be searched gets an error of its own and does not stop the others.
-pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
-    let ask: Value = serde_json::from_slice(body).map_err(|x| Refusal::Bad(format!("the request is not JSON: {x}")))?;
-    let Some(fields) = ask.as_object() else { return bad("the request is a JSON object with sequences") };
-    if let Some(k) = fields.keys().find(|k| !["sequences", "difference"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequences, difference"));
+/// What samples can be asked for by, in a search, an export or a list of credits.
+const SAMPLE_OPTIONS: [&str; 6] = ["country", "state", "material", "habitat", "host", "study"];
+const NARROW_OPTIONS: [&str; 10] = ["region", "country", "state", "material", "habitat", "host", "study", "min_samples", "min_studies", "likely_errors"];
+/// Most sequences in one background search. The request itself holds up to 1 MB.
+const MOST_IN_JOB: usize = 2000;
+
+/// The conditions in a request.
+fn narrow(ask: &Value) -> Result<Narrow, Refusal> {
+    let text = |name: &str| match &ask[name] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.trim()).filter(|s| !s.is_empty())),
+        _ => bad(format!("{name} is text")),
+    };
+    let whole = |name: &str| match &ask[name] {
+        Value::Null => Ok(0),
+        v => v.as_u64().filter(|n| *n <= 1_000_000).map(|n| n as usize).ok_or_else(|| Refusal::Bad(format!("{name} is a whole number up to 1000000"))),
+    };
+    let mut only = Vec::new();
+    for name in SAMPLE_OPTIONS {
+        only.extend(text(name)?.map(|v| (name.to_owned(), v.to_owned())));
     }
-    let difference = share(&ask["difference"], 0.03)?;
-    let results: Vec<Value> = read(&ask["sequences"])?.into_iter().map(|(name, bases)| match e.find(&bases, difference) {
+    Ok(Narrow {
+        regions: match text("region")?.map(str::to_ascii_uppercase).as_deref() {
+            None | Some("BOTH") => vec![],
+            Some("ITS1") => vec![0],
+            Some("ITS2") => vec![1],
+            Some(_) => return bad("region is ITS1, ITS2 or both"),
+        },
+        only, min_samples: whole("min_samples")?, min_studies: whole("min_studies")?,
+        hide_errors: match text("likely_errors")? {
+            None | Some("show") => false,
+            Some("hide") => true,
+            Some(_) => return bad("likely_errors is show or hide"),
+        },
+    })
+}
+
+fn options(fields: &serde_json::Map<String, Value>, own: &[&str]) -> Result<(), Refusal> {
+    let all: Vec<&str> = own.iter().chain(&NARROW_OPTIONS).copied().collect();
+    match fields.keys().find(|k| !all.contains(&k.as_str())) {
+        Some(k) => bad(format!("there is no option {k:?} here. Options: {}", all.join(", "))),
+        None => Ok(()),
+    }
+}
+
+/// One sequence of a search, by name. One that cannot be searched gets an error of its own and does not stop the others.
+pub fn search_one(e: &Edition, (name, bases): &(String, String), difference: f64, narrow: &Narrow) -> Value {
+    match e.find_narrowed(bases, difference, narrow) {
         Ok(mut found) => {
-            found["name"] = name.into();
+            found["name"] = name.as_str().into();
             found
         }
-        Err(Refusal::Bad(m)) => json!({"name": name, "error": m}),
+        Err(Refusal::Bad(m) | Refusal::Missing(m)) => json!({"name": name, "error": m}),
         Err(other) => json!({"name": name, "error": format!("{other:?}")}),
-    }).collect();
-    Ok(Answer::Json(json!({"edition": e.name(), "difference": difference, "results": results})))
+    }
+}
+
+/// Searches each sequence.
+pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let fields = object(body)?;
+    options(&fields, &["sequences", "difference", "format"])?;
+    let ask = Value::Object(fields);
+    let (difference, narrow) = (share(&ask["difference"], 0.03)?, narrow(&ask)?);
+    let format = ask["format"].as_str().unwrap_or(if ask["format"].is_null() { "json" } else { "" });
+    if !["json", "tsv", "fasta"].contains(&format) {
+        return bad("format is json, tsv or fasta");
+    }
+    e.can_narrow(&narrow)?;
+    let results: Vec<Value> = read(&ask["sequences"])?.iter().map(|one| search_one(e, one, difference, &narrow)).collect();
+    let rows = || results.iter().flat_map(matches);
+    Ok(match format {
+        "tsv" => table(&MATCH_COLUMNS, &rows().collect::<Vec<_>>()),
+        "fasta" => {
+            let mut told = std::collections::HashSet::new();
+            Answer::Text(PLAIN, rows().filter(|r| !r["id"].is_null() && told.insert(r["id"].to_string())).map(|r| fasta(&r)).collect())
+        }
+        _ => Answer::Json(json!({"edition": e.name(), "difference": difference, "results": results})),
+    })
+}
+
+pub const MATCH_COLUMNS: [&str; 17] = ["query", "region", "id", "differences", "compared", "all_differences", "complete", "samples", "studies", "samples_checked", "studies_checked",
+    "likely_error", "specimen_names", "specimens", "matches", "note", "bases"];
+
+/// A row for each match of one searched sequence. A region without any has one row that says so, with the samples that could have shown it.
+/// A sequence without boundaries is tried as both regions, and when it matches one of them, nothing is said of the other.
+pub fn matches(result: &Value) -> Vec<Value> {
+    if let Some(why) = result["error"].as_str() {
+        return vec![json!({"query": result["name"], "note": format!("not searched: {why}")})];
+    }
+    let mut rows = Vec::new();
+    let pieces = result["pieces"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let one_of_them = pieces.iter().all(|p| p["left"] == "open" && p["right"] == "open");
+    let matched = pieces.iter().any(|p| p["total"].as_u64() > Some(0));
+    for p in pieces {
+        let of = |m: &Value| json!({"query": result["name"], "region": p["region"], "matches": p["total"], "samples_checked": p["checked"]["samples"], "studies_checked": p["checked"]["studies"], "note": m["note"]});
+        let list = p["matches"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if list.is_empty() && !(one_of_them && matched) {
+            rows.push(of(&json!({"note": "no match"})));
+        }
+        for m in list {
+            let mut row = of(m);
+            for column in ["id", "differences", "compared", "all_differences", "complete", "samples", "studies", "likely_error", "bases"] {
+                row[column] = m[column].clone();
+            }
+            let records = m["vouchers"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let names: std::collections::BTreeSet<&str> = records.iter().filter_map(|r| r["name"].as_str()).collect();
+            row["specimen_names"] = names.into_iter().collect::<Vec<_>>().into();
+            row["specimens"] = records.iter().map(|r| r["id"].clone()).collect::<Vec<_>>().into();
+            rows.push(row);
+        }
+    }
+    if rows.is_empty() {
+        rows.push(json!({"query": result["name"], "note": "the region asked for is not in this sequence"}));
+    }
+    rows
+}
+
+/// The public sequences among the matches of one searched sequence, with their regions.
+pub fn found(result: &Value) -> Vec<(usize, String)> {
+    result["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().into_iter().flatten()
+        .filter(|m| m["samples"].as_i64() > Some(0)).filter_map(|m| Some((usize::from(p["region"] == "ITS2"), m["id"].as_str()?.to_owned())))).collect()
+}
+
+pub const EVERY_COLUMNS: [&str; 14] = ["id", "region", "length", "samples_here", "studies_here", "reads_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
+    "specimen_name", "specimens", "bases"];
+
+pub fn line(columns: &[&str], row: &Value) -> String {
+    columns.iter().map(|c| cell(&row[*c])).collect::<Vec<_>>().join("\t") + "\n"
+}
+
+pub fn fasta(row: &Value) -> String {
+    format!(">DM{} {} samples={} studies={}\n{}\n", cell(&row["id"]), cell(&row["region"]), cell(&row["samples"]), cell(&row["studies"]), cell(&row["bases"]))
+}
+
+/// What a background job is to do.
+#[derive(Debug)]
+pub enum Task {
+    Sequences { narrow: Narrow, fasta: bool },
+    Search { sequences: Vec<(String, String)>, difference: f64, narrow: Narrow, fasta: bool },
+}
+
+impl Task {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Task::Sequences { .. } => "sequences",
+            Task::Search { .. } => "search",
+        }
+    }
+
+    pub fn narrow(&self) -> &Narrow {
+        match self {
+            Task::Sequences { narrow, .. } | Task::Search { narrow, .. } => narrow,
+        }
+    }
+}
+
+/// Reads a request for a background job.
+pub fn task(body: &[u8]) -> Result<Task, Refusal> {
+    let fields = object(body)?;
+    let kind = fields.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
+    options(&fields, match kind.as_str() {
+        "sequences" => &["kind", "format"],
+        "search" => &["kind", "format", "sequences", "difference"],
+        _ => return bad("kind is sequences, for every sequence that fits, or search, for the matches of a list"),
+    })?;
+    let ask = Value::Object(fields);
+    let narrow = narrow(&ask)?;
+    let fasta = match &ask["format"] {
+        Value::Null => false,
+        f if f == "tsv" => false,
+        f if f == "fasta" => true,
+        _ => return bad("format is tsv or fasta"),
+    };
+    Ok(if kind == "search" {
+        Task::Search { sequences: read_up_to(&ask["sequences"], MOST_IN_JOB)?, difference: share(&ask["difference"], 0.03)?, narrow, fasta }
+    } else {
+        Task::Sequences { narrow, fasta }
+    })
+}
+
+// ------------------------------------------------------------ credits
+
+const CREDIT_COLUMNS: [&str; 11] = ["study", "study_title", "submitter", "bioproject", "paper_title", "authors", "journal", "year", "doi", "paper_confirmed", "link"];
+
+/// The studies behind a sequence, or behind the samples that fit.
+pub fn credits(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["sequence", "region", "country", "state", "material", "habitat", "host", "study", "format"])?;
+    let only = filters(q, &SAMPLE_OPTIONS);
+    let studies = match (q.get("sequence"), only.is_empty()) {
+        (Some(_), false) => return bad("ask for a sequence or for samples, not both"),
+        (None, true) => return bad(format!("say what to credit: a sequence, or samples by {}", SAMPLE_OPTIONS.join(", "))),
+        (Some(id), true) => e.studies_with(id, region(q)?)?,
+        (None, false) => e.studies_fitting(&Narrow { only: only.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect(), ..Narrow::default() })?,
+    };
+    credited(e.name(), &e.credits(&studies)?, q)
+}
+
+/// The studies behind some sequences, such as the matches of a search.
+pub fn credits_of(e: &Edition, q: &Query, body: &[u8]) -> Result<Answer, Refusal> {
+    known(q, &["format"])?;
+    credited(e.name(), &e.credits(&e.studies_holding(&listed(&object(body)?)?.1, &Narrow::default())?)?, q)
+}
+
+/// A list of credits in the format asked for.
+pub fn credited(edition: &str, studies: &[Value], q: &Query) -> Result<Answer, Refusal> {
+    let link = |s: &Value| format!("https://www.ncbi.nlm.nih.gov/sra/?term={}", cell(&s["study"]));
+    match q.get("format").map(String::as_str).unwrap_or("json") {
+        "json" => Ok(Answer::Json(json!({"edition": edition, "license": LICENSE, "datamine": format!("MycoMap DataMine, data edition {edition}. {SITE}"), "total": studies.len(), "studies": studies}))),
+        "tsv" => {
+            let mut rows = Vec::new();
+            for s in studies {
+                let row = |p: &Value| json!({"study": s["study"], "study_title": s["title"], "submitter": s["submitter"], "bioproject": s["bioproject"], "paper_title": p["title"], "authors": p["authors"],
+                    "journal": p["journal"], "year": p["year"], "doi": p["doi"], "paper_confirmed": p["confirmed"], "link": link(s)});
+                match s["papers"].as_array().filter(|p| !p.is_empty()) {
+                    Some(papers) => rows.extend(papers.iter().map(row)),
+                    None => rows.push(row(&Value::Null)),
+                }
+            }
+            Ok(table(&CREDIT_COLUMNS, &rows))
+        }
+        "bibtex" => {
+            let text = |v: &Value| cell(v).chars().filter(|c| !"{}\\".contains(*c)).fold(String::new(), |mut s, c| {
+                if "%&#_$".contains(c) {
+                    s.push('\\');
+                }
+                s.push(c);
+                s
+            });
+            let mut out = format!("@misc{{datamine_{edition},\n  title = {{MycoMap DataMine, data edition {edition}}},\n  author = {{{{MycoMap DataMine}}}},\n  year = {{{}}},\n  url = {{{SITE}}},\n  note = {{CC BY 4.0}}\n}}\n", edition.get(..4).unwrap_or(""));
+            let mut told = std::collections::HashSet::new();
+            for s in studies {
+                let id = cell(&s["study"]);
+                out += &format!("\n@misc{{{id},\n  title = {{{}}},\n  author = {{{{{}}}}},\n  howpublished = {{NCBI Sequence Read Archive, {id}}},\n  url = {{{}}}\n}}\n", text(&s["title"]), text(&s["submitter"]), link(s));
+                for (i, p) in s["papers"].as_array().into_iter().flatten().enumerate() {
+                    if !p["doi"].is_null() && !told.insert(p["doi"].to_string().to_lowercase()) {
+                        continue;
+                    }
+                    let authors = p["authors"].as_array().map(Vec::as_slice).unwrap_or_default();
+                    // Each name in braces, because some are written with the family name first.
+                    let mut names: Vec<String> = authors.iter().map(|a| format!("{{{}}}", text(a))).collect();
+                    if p["author_count"].as_u64() > Some(authors.len() as u64) {
+                        names.push("others".into());
+                    }
+                    out += &format!("\n@article{{{id}_{},\n  title = {{{}}},\n  author = {{{}}},\n  journal = {{{}}},\n  year = {{{}}},\n  doi = {{{}}}\n}}\n", i + 1, text(&p["title"]), names.join(" and "), text(&p["journal"]), text(&p["year"]), cell(&p["doi"]));
+                }
+            }
+            Ok(Answer::Text("application/x-bibtex; charset=utf-8", out))
+        }
+        _ => bad("format is json, tsv or bibtex"),
+    }
 }
 
 /// Every option of a request for tree sequences.
@@ -446,6 +750,12 @@ mod tests {
     fn a_misspelled_option_is_refused_not_ignored() {
         let q = Query::from([("sate".into(), "Ohio".into())]);
         assert!(matches!(known(&q, &["state"]), Err(Refusal::Bad(m)) if m.contains("sate")));
+    }
+
+    #[test]
+    fn a_page_is_read_as_its_words_without_its_drawings() {
+        let page = "<head><title>No</title></head><main class=\"x\"><h1>What  counts</h1>\n<p>One <b>exact</b> sequence, <i>not</i> two &amp; more.</p><svg><text>no</text></svg><ul><li>First</li><li><b>2</b>samples</li></ul></main><footer>no</footer>";
+        assert_eq!(words_of(page), "What counts\nOne exact sequence, not two & more.\n- First\n- 2 samples\n");
     }
 
     #[test]

@@ -52,7 +52,9 @@ also gives each study a `study_group`, so that one dataset filed as two studies 
 taken out of the catalog or its totals, because the first 40 spots are not all the reads.
 
 `screen.py` reads runs in place from the public bucket, about 1 MB each. It starts much faster with
-the `fastq-dump-orig` binary that sra-tools installs beside `fastq-dump`.
+the `fastq-dump-orig` binary that sra-tools installs beside `fastq-dump`. It looks for conserved motifs at the ends of ITS. Some
+submitters trim those ends off, so runs without them are also compared with the ITS1 and ITS2 of 20,000 named fungi
+(`seed/its_references.fa.gz`). That finds fungi with a relative among them, not every fungus.
 
 ## How a run gets in
 
@@ -75,8 +77,8 @@ of one sample. If that place names only another marker, the run is left out.
   In a mixed study it takes 15 or more opened runs, at least 95% of them ITS.
 - `ITS, organism unclear`: its reads are ITS, but neither they nor the labels point to fungi.
 - `other organisms`: ITS of plants, coral algae, parasites or oomycetes.
-- `labelled ITS, reads unclear`: opened, or 15 or more of its group were, but the motifs were not found. Reads trimmed to the variable
-  part of ITS look like this, so these need a comparison with reference sequences.
+- `labelled ITS, reads unclear`: opened, or 15 or more of its group were, but neither the motifs nor the spacers of named
+  fungi were found.
 - `not ITS by its reads`: opened, and it is 16S or something else.
 - `probably not ITS`: not opened. Either no label names ITS and the group's opened run shows neither ITS
   nor 16S, or 15 or more of the group's runs were opened and none is ITS.

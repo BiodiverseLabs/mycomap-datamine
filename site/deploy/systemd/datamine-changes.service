@@ -1,0 +1,23 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. The site keeps the specimens it has.
+[Unit]
+Description=Ask MycoMap.org which specimens changed since the edition was made
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/datamine/release/edition/follow_changes.py
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/refresh.sh changes
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=10min
+MemoryMax=2G
+Nice=10
+ProtectSystem=strict
+ReadWritePaths=/srv/datamine/changes -/var/lib/datamine/health
+ProtectHome=yes
+PrivateTmp=yes
+# It runs every minute: what it says goes to the journal, that it started and finished does not.
+SyslogLevel=notice
+LogLevelMax=notice

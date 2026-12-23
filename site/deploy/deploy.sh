@@ -26,10 +26,14 @@ if [ ! -d "$release" ]; then
   build git -C "$source" checkout -q --force --detach "$sha"
   echo "== compiling (several minutes the first time)"
   build env RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet --manifest-path "$source/site/server/Cargo.toml"
+  build env RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet --manifest-path "$source/search/Cargo.toml"
   rm -rf "$release.next"
   install -d -m 755 "$release.next"
   install -m 755 "$source/site/server/target/release/datamine-server" "$release.next/"
   cp -r "$source/site/web" "$source/site/edition" "$release.next/"
+  # What the daily update of the specimens makes their search files with.
+  install -D -m 755 "$source/search/target/release/its-search" "$release.next/search/target/release/its-search"
+  install -m 644 "$source/search/prepare_vouchers.py" "$release.next/search/"
   chown -R root:root "$release.next"
   chmod -R u=rwX,go=rX "$release.next"
   mv "$release.next" "$release"
@@ -37,7 +41,8 @@ fi
 
 if [ -e "$root/current" ]; then
   echo "== checking it reads the edition in use"
-  runuser -u datamine -- "$release/datamine-server" check "$root/current/"
+  # Its files were read through when it was switched on. A setting, not an argument, because an older program may be the one going in.
+  DATAMINE_CHECKED="$root/current/" runuser -u datamine -- "$release/datamine-server" check "$root/current/"
 fi
 before="$(readlink "$root/release" || true)"
 switch "$root/release" "$release"

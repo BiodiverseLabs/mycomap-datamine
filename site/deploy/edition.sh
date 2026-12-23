@@ -17,8 +17,9 @@ valid_name() { [[ "$1" =~ ^[0-9a-z][0-9a-z.-]*$ ]]; }
 use() {
   valid_name "$1" && [ -d "$editions/$1" ] || { echo "there is no edition $1 in $editions" >&2; exit 1; }
   [ -e "$root/release" ] || { echo "deploy the program first: deploy.sh" >&2; exit 1; }
-  runuser -u datamine -- "$root/release/datamine-server" check "$editions/$1"
   before="$(readlink "$root/current" || true)"
+  # Files it shares with the edition that is on now were read through when that one was switched on.
+  DATAMINE_CHECKED="${before:+$root/current/}" runuser -u datamine -- "$root/release/datamine-server" check "$editions/$1"
   switch "$root/current" "$editions/$1"
   echo "edition $1 is switched on"
 }

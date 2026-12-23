@@ -8,6 +8,9 @@ Reads the flank list cannot fully place are left for pyitsx: status "incomplete"
 With a windows-*.tsv list the reads are cut into the 18S and 28S windows of windows.py instead. Reads that hold none are "unplaced",
 RUN.window_cuts.parquet says where the cuts are, and no RUN.todo.fa is written.
 
+With --ends, reads the flanks leave unplaced are also tried against the ends of known sequences (ends.py). It is only for runs whose
+conserved ends were trimmed off before deposit. Those placements have method "ends".
+
 If the run's read_quality file was not kept, expected errors are carried over from the observations already in DIR for
 every piece whose sequence, edges and copies did not change, and left empty for the rest.
 
@@ -24,6 +27,7 @@ import duckdb
 import numpy as np
 
 import boundaries
+import ends
 import windows
 from common import insert_sorted, reverse_complement, write_table
 from write_run import SCHEMA, load, workers
@@ -38,18 +42,21 @@ def region_errors(quality, start, end, reversed_):
     return float(np.power(10.0, -(q[start:end] * 6 + 2.5) / 10).sum())
 
 
-def pieces_of(reads, quality, flanks, rules=boundaries):
-    """reads: [(read_no, kind, sequence, copies)]. Yields (read_no, placement, pieces), pieces being the ITS parts to count."""
+def pieces_of(reads, quality, flanks, rules=boundaries, trimmed=None):
+    """reads: [(read_no, kind, sequence, copies)]. Yields (read_no, placement, pieces), pieces being the ITS parts to count.
+    trimmed: (known ends, distances) for a run to cut with ends.py too."""
     its = rules is boundaries
     for no, kind, s, copies in reads:
-        p = rules.place(s, flanks)
+        p, method = rules.place(s, flanks), "flanks"
+        if trimmed and p.status == "unplaced":
+            p, method = ends.place(s, *trimmed), "ends"
         status = p.status
         if its and status in ("unplaced", "incomplete", "conflict") and copies == 1:
             status = "deferred"
         oriented = reverse_complement(s) if p.reversed else s
         q = quality.get(no)
         found = boundaries.whole(boundaries.regions(oriented, p.cuts, flanks)) if its else windows.regions(oriented, p.cuts)
-        yield no, (status, p.reversed, p.cuts), [
+        yield no, (status, method if p.cuts else "", p.reversed, p.cuts), [
             (name, oriented[i:j], left, right, "" if q is None else region_errors(q, i, j, p.reversed), i, j)
             for name, i, j, left, right in found]
 
@@ -61,7 +68,7 @@ def flank_list(path, _changed):
     return code, code.load(path)
 
 
-def cut_part(run, directory, flanks_path, first, last, out):
+def cut_part(run, directory, flanks_path, first, last, out, trimmed=None, rules=None):
     """Cut reads first..last, and write OUT.placements.parquet, OUT.pieces.parquet and OUT.todo.fa."""
     d, con = Path(directory), duckdb.connect()
     con.execute("set threads = 1")
@@ -72,10 +79,10 @@ def cut_part(run, directory, flanks_path, first, last, out):
     reads = read("reads", "read_no, kind, sequence, copies")
     quality = dict(read("read_quality", "read_no, quality7")) if (d / f"{run}.read_quality.parquet").exists() else {}
     code, flanks = cutter(flanks_path)
-    rules, placements, rows, cut = rules_of(flanks_path), [], [], []
+    rules, placements, rows, cut = rules or rules_of(flanks_path), [], [], []
     with open(f"{out}.todo.fa", "w") as todo:
-        for (no, kind, s, copies), (_, (status, rev, cuts), pieces) in zip(reads, pieces_of(reads, quality, flanks, code)):
-            placements.append((run, no, rules, status, "flanks" if cuts else "", "" if rev is None else rev,
+        for (no, kind, s, copies), (_, (status, method, rev, cuts), pieces) in zip(reads, pieces_of(reads, quality, flanks, code, trimmed)):
+            placements.append((run, no, rules, status, method, "" if rev is None else rev,
                                *(cuts.get(b, "") for b in boundaries.ORDER)))
             rows += [(no, kind in ("joined", "single"), copies, *piece[:5]) for piece in pieces]
             cut += [(run, no, rules, name, "" if left == "open" else i, "" if right == "open" else j) for name, _, left, right, _, i, j in pieces]
@@ -115,11 +122,18 @@ def rules_of(flanks_path):
     return f"{Path(flanks_path).stem}+{cutter(flanks_path)[0].RULES}"
 
 
-def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None):
-    """jobs processes cut the reads, part reads at a time. The files do not depend on either. out: the folder to write to, if not directory."""
+def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None, ends_path=None):
+    """jobs processes cut the reads, part reads at a time. The files do not depend on either. out: the folder to write to, if not directory.
+    ends_path: known ends to try on reads the flanks leave unplaced."""
     d, flanks_path, rules = Path(directory), str(flanks_path), rules_of(flanks_path)
     to = Path(out or directory)
     to.mkdir(parents=True, exist_ok=True)
+    trimmed = None
+    if ends_path:
+        if cutter(flanks_path)[0] is windows:
+            raise ValueError("known ends are for ITS runs only")
+        trimmed = ends.find(ends_path, f"{d / run}.reads.parquet")
+        rules += f"+{Path(ends_path).stem}+{ends.RULES}"
     with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=to) as work:
         con = duckdb.connect(f"{work}/db")
         con.execute(f"set temp_directory = '{work}/spill'")
@@ -128,7 +142,7 @@ def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None
         con.execute(f"set threads = {jobs}")
         con.execute(SCHEMA)
         n = con.execute(f"select coalesce(max(read_no), 0) from '{d / run}.reads.parquet'").fetchone()[0]
-        tasks = [(run, str(d), flanks_path, i + 1, i + part, f"{work}/{i // part:06}") for i in range(0, max(n, 1), part)]
+        tasks = [(run, str(d), flanks_path, i + 1, i + part, f"{work}/{i // part:06}", trimmed, rules) for i in range(0, max(n, 1), part)]
         with workers(jobs if len(tasks) > 1 else 1) as start:
             for done in [start(cut_part, *t) for t in tasks]:
                 done.result()
@@ -155,7 +169,7 @@ def derive(run, directory, flanks_path, jobs=1, memory=None, part=PART, out=None
         write_table(con, "observations", str(old))
         if not by_window:
             with open(to / f"{run}.todo.fa", "wb") as f:
-                for *_, name in tasks:
+                for _, _, _, _, _, name, *_ in tasks:
                     with open(f"{name}.todo.fa", "rb") as g:
                         shutil.copyfileobj(g, f)
         return {"reads": dict(con.execute("select status, count(*) from placed group by 1 order by 2 desc, 1").fetchall()),
@@ -170,8 +184,9 @@ def main():
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--memory")
     p.add_argument("--out", help="folder to write to, if not DIR. Keeps the windows of an ITS run apart from its ITS files")
+    p.add_argument("--ends", help="list of known ITS ends, for a run whose conserved ends were trimmed off")
     a = p.parse_args()
-    print(json.dumps(derive(a.run, a.directory, a.flanks, a.jobs, a.memory, out=a.out)))
+    print(json.dumps(derive(a.run, a.directory, a.flanks, a.jobs, a.memory, out=a.out, ends_path=a.ends)))
 
 
 if __name__ == "__main__":

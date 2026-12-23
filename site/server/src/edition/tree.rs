@@ -6,6 +6,7 @@
 //!
 //! A specimen's record can hold both ITS1 and ITS2, and then stands in the tree with the two joined. A public read holds one of them.
 
+use super::questions::fold;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -65,10 +66,10 @@ struct Candidate {
 }
 
 #[derive(Default, Clone)]
-struct Counts {
-    samples: usize,
-    studies: usize,
-    reads: i64,
+pub(super) struct Counts {
+    pub(super) samples: usize,
+    pub(super) studies: usize,
+    pub(super) reads: i64,
 }
 
 struct Tip {
@@ -80,22 +81,22 @@ struct Tip {
 }
 
 /// The conditions on samples, by the numbers the samples in memory use.
-struct Only {
+pub(super) struct Only {
     fields: Vec<(Vec<usize>, HashSet<(usize, u32)>)>,
     study: Option<Option<usize>>,
 }
 
 impl Only {
-    fn holds(&self, s: &Sample) -> bool {
+    pub(super) fn holds(&self, s: &Sample) -> bool {
         self.study.is_none_or(|n| n == Some(s.study)) && self.fields.iter().all(|(at, values)| at.iter().any(|i| s.fields[*i].is_some_and(|v| values.contains(&(*i, v)))))
     }
 }
 
 impl Edition {
-    fn only(&self, wish: &Wish) -> Only {
+    pub(super) fn only(&self, wanted: &[(String, String)]) -> Only {
         let at = |field: &str| SAMPLE_FIELDS.iter().position(|f| *f == field).expect("it is a field");
         let mut only = Only { fields: Vec::new(), study: None };
-        for (field, wanted) in &wish.only {
+        for (field, wanted) in wanted {
             if field == "study" {
                 only.study = Some(self.studied.iter().position(|s| s.eq_ignore_ascii_case(wanted)));
                 continue;
@@ -103,13 +104,13 @@ impl Edition {
             // A kind of material can be asked for by its own name or by its group's, as in the list of samples.
             let fields: Vec<usize> = if field == "material" { vec![at("material"), at("material_group")] } else { vec![at(field)] };
             let values = fields.iter().flat_map(|i| self.values[*i].iter().enumerate()
-                .filter(|(_, v)| v.as_str().is_some_and(|v| v.to_lowercase() == wanted.to_lowercase())).map(|(n, _)| (*i, n as u32))).collect();
+                .filter(|(_, v)| v.as_str().is_some_and(|v| fold(v) == fold(wanted))).map(|(n, _)| (*i, n as u32))).collect();
             only.fields.push((fields, values));
         }
         only
     }
 
-    fn count(&self, region: usize, number: usize, only: &Only, narrowed: bool) -> Result<Counts, Refusal> {
+    pub(super) fn count(&self, region: usize, number: usize, only: &Only, narrowed: bool) -> Result<Counts, Refusal> {
         if !narrowed {
             return Ok(self.with(|db| db.prepare_cached("select samples, studies, reads from summary where region = ? and number = ?")?
                 .query_row(params![region + 1, number], |r| Ok(Counts { samples: r.get(0)?, studies: r.get(1)?, reads: r.get(2)? })))?);
@@ -120,7 +121,7 @@ impl Edition {
             if only.holds(s) {
                 counts.samples += 1;
                 counts.reads += reads;
-                studies.insert(s.study);
+                studies.insert(self.group[s.study]);
             }
         }
         counts.studies = studies.len();
@@ -129,10 +130,12 @@ impl Edition {
 
     /// Everything near one region of the pasted sequence. The same bases in both collections are one candidate.
     fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Vec<Candidate> {
-        let near = self.near_in(region, q, ends, wish.difference, 0);
+        // A tree is built from the bases themselves, so every difference counts here.
+        let vouchers = self.specimens_near(region, q, ends, wish.difference);
+        let samples = search_parts(&self.samples[region], q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
         let (mut list, mut t): (Vec<Candidate>, _) = (Vec::new(), Vec::new());
-        let found = near.found.iter().map(|f| (f.collection, f.hit.id, f.hit.alignment.edits)).chain(near.rest.iter().map(|(id, edits)| (SAMPLES, *id, *edits)));
+        let found = vouchers.iter().map(|h| (VOUCHERS, h.id, h.alignment.edits)).chain(samples.into_iter().map(|(edits, id)| (SAMPLES, id, edits)));
         for (collection, number, edits) in found {
             self.read(region, collection, number, &mut t);
             let bases = dna::to_string(&t);
@@ -216,7 +219,7 @@ impl Edition {
         let length = |region: usize| pieces.iter().find(|p| p.0 == region).map_or(1, |p| p.1.len());
 
         // What the public samples and the specimens' records say about each.
-        let only = self.only(wish);
+        let only = self.only(&wish.only);
         let mut out = json!({"likely_errors": 0, "incomplete": 0});
         let mut ties: BTreeMap<String, (Value, Kind, Vec<usize>)> = BTreeMap::new();
         let mut skipped = vec![false; candidates.len()];
@@ -337,7 +340,7 @@ impl Edition {
 }
 
 /// Samples say "USA" where MycoMap's records say "US".
-fn country(name: &str) -> String {
+pub(super) fn country(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "us" | "usa" | "united states" => "us".into(),
         "ca" | "canada" => "ca".into(),

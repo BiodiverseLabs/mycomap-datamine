@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for changed MycoMap.org specimens every minute
+
+[Timer]
+# systemd does not start it again while it runs.
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,1788 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "MycoMap DataMine API",
+  "version": "1",
+  "summary": "Fungal ITS sequences from public samples: where each was found, and in what.",
+  "description": "Examples and explanations: https://datamine.mycomap.org/downloads. A sequence that is not found is not shown to be absent: answers say how many samples could have shown it.",
+  "license": {
+   "name": "CC BY 4.0",
+   "url": "https://creativecommons.org/licenses/by/4.0/"
+  }
+ },
+ "servers": [
+  {
+   "url": "https://datamine.mycomap.org/api/v1"
+  }
+ ],
+ "security": [
+  {
+   "key": []
+  }
+ ],
+ "paths": {
+  "/search": {
+   "post": {
+    "operationId": "search",
+    "summary": "Close matches to up to 100 sequences, of 50 to 5,000 bases each.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Search"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Close matches to up to 100 sequences, of 50 to 5,000 bases each.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/sequences/{id}": {
+   "get": {
+    "operationId": "sequence",
+    "summary": "One sequence: its samples, studies, checks and nearest specimens.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/id"
+     },
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "fasta",
+        "tsv"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "One sequence: its samples, studies, checks and nearest specimens.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/sequences/{id}/samples": {
+   "get": {
+    "operationId": "sequenceSamples",
+    "summary": "The samples one sequence was found in, the largest share of a sample's reads first.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/id"
+     },
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/offset"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The samples one sequence was found in, the largest share of a sample's reads first.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/sequences/together": {
+   "post": {
+    "operationId": "together",
+    "summary": "The samples that hold any of some sequences, each counted once.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Ids"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The samples that hold any of some sequences, each counted once.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/sequences/finds": {
+   "post": {
+    "operationId": "finds",
+    "summary": "The samples that hold any of some sequences, one by one, as columns.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "ITS1": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 1000,
+          "description": "Whole sequence IDs of 64 characters."
+         },
+         "ITS2": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 1000,
+          "description": "Whole sequence IDs of 64 characters."
+         },
+         "records": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "maxItems": 50000
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The samples that hold any of some sequences, one by one, as columns.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/tree-sequences": {
+   "post": {
+    "operationId": "treeSequences",
+    "summary": "Sequences to build a tree from with one of yours.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Tree"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Sequences to build a tree from with one of yours.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/distances": {
+   "post": {
+    "operationId": "distances",
+    "summary": "How many sequences lie at each distance from one, and where the next cluster starts.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "sequence",
+         "region"
+        ],
+        "properties": {
+         "sequence": {
+          "type": "string"
+         },
+         "region": {
+          "type": "string",
+          "enum": [
+           "ITS1",
+           "ITS2",
+           "both"
+          ]
+         },
+         "difference": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.05,
+          "default": 0.03,
+          "description": "The share of the bases that may differ, by adjusted identity."
+         },
+         "likely_errors": {
+          "type": "string",
+          "enum": [
+           "show",
+           "hide"
+          ],
+          "default": "show",
+          "description": "hide leaves out sequences that are probably one-base machine errors."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "How many sequences lie at each distance from one, and where the next cluster starts.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/place": {
+   "post": {
+    "operationId": "place",
+    "summary": "Where ITS1 and ITS2 lie in one sequence.",
+    "responses": {
+     "200": {
+      "description": "Where ITS1 and ITS2 lie in one sequence.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    },
+    "requestBody": {
+     "required": true,
+     "content": {
+      "text/plain": {
+       "schema": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  },
+  "/samples": {
+   "get": {
+    "operationId": "samples",
+    "summary": "The samples searched so far.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/material"
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "$ref": "#/components/parameters/study"
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/offset"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The samples searched so far.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/samples/totals": {
+   "get": {
+    "operationId": "sampleTotals",
+    "summary": "Totals of the samples that fit, by place, material, habitat, host and study.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/material"
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "$ref": "#/components/parameters/study"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Totals of the samples that fit, by place, material, habitat, host and study.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/studies": {
+   "get": {
+    "operationId": "studies",
+    "summary": "The study catalog.",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "description": "Words in the title, submitter or accession.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "status",
+      "in": "query",
+      "description": "Such as ready.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "name": "platform",
+      "in": "query",
+      "description": "Such as Illumina.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "sampled",
+      "in": "query",
+      "description": "What was sampled.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "name": "searched",
+      "in": "query",
+      "description": "Whether its samples are searched here.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "yes",
+        "no"
+       ]
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/offset"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The study catalog.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/studies/{id}": {
+   "get": {
+    "operationId": "study",
+    "summary": "One study, by its study or BioProject accession.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "Such as SRP459830.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "One study, by its study or BioProject accession.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/studies/{id}/sequences": {
+   "get": {
+    "operationId": "studySequences",
+    "summary": "The repeated sequences found in one study, those with the most reads first.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "Such as SRP459830.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "name": "likely_errors",
+      "in": "query",
+      "description": "hide leaves out likely one-base machine errors.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "show",
+        "hide"
+       ]
+      }
+     },
+     {
+      "$ref": "#/components/parameters/limit"
+     },
+     {
+      "$ref": "#/components/parameters/offset"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The repeated sequences found in one study, those with the most reads first.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/vouchers/{id}/matches": {
+   "get": {
+    "operationId": "voucher",
+    "summary": "The ITS1 and ITS2 of a MycoMap or GenBank type record, and how many public samples hold exactly these bases.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "Such as MM104234.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The ITS1 and ITS2 of a MycoMap or GenBank type record, and how many public samples hold exactly these bases.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/names/{name}": {
+   "get": {
+    "operationId": "name",
+    "summary": "A genus or species: its specimens, and the public samples with a sequence that only they carry.",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "description": "Such as Hericium coralloides.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "A genus or species: its specimens, and the public samples with a sequence that only they carry.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/genera": {
+   "get": {
+    "operationId": "genera",
+    "summary": "The genera whose DNA is in the most of the samples that fit.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/material"
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "$ref": "#/components/parameters/study"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "How many.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 25
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The genera whose DNA is in the most of the samples that fit.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/widespread": {
+   "get": {
+    "operationId": "widespread",
+    "summary": "The sequences in the most studies that no named specimen comes close to.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "How many.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 25,
+       "default": 10
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The sequences in the most studies that no named specimen comes close to.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/credits": {
+   "get": {
+    "operationId": "credits",
+    "summary": "The studies and papers behind a sequence, or behind the samples that fit.",
+    "parameters": [
+     {
+      "name": "sequence",
+      "in": "query",
+      "description": "A sequence ID. Not together with the filters on samples.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "$ref": "#/components/parameters/region"
+     },
+     {
+      "$ref": "#/components/parameters/country"
+     },
+     {
+      "$ref": "#/components/parameters/state"
+     },
+     {
+      "$ref": "#/components/parameters/material"
+     },
+     {
+      "$ref": "#/components/parameters/habitat"
+     },
+     {
+      "$ref": "#/components/parameters/host"
+     },
+     {
+      "$ref": "#/components/parameters/study"
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv",
+        "bibtex"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The studies and papers behind a sequence, or behind the samples that fit.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "application/x-bibtex": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "post": {
+    "operationId": "creditsOf",
+    "summary": "The studies and papers behind some sequences, such as the matches of a search.",
+    "parameters": [
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv",
+        "bibtex"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Ids"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The studies and papers behind some sequences, such as the matches of a search.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "application/x-bibtex": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/jobs": {
+   "get": {
+    "operationId": "jobs",
+    "summary": "Your background jobs, the newest first.",
+    "responses": {
+     "200": {
+      "description": "Your background jobs, the newest first.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "post": {
+    "operationId": "startJob",
+    "summary": "Starts a background job. It needs a key.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Job"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Starts a background job. It needs a key.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/jobs/{id}": {
+   "get": {
+    "operationId": "job",
+    "summary": "How far a job is: waiting, running, done or failed.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The job's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "How far a job is: waiting, running, done or failed.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "removeJob",
+    "summary": "Stops a job and removes its results.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The job's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Stops a job and removes its results.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/jobs/{id}/results": {
+   "get": {
+    "operationId": "jobResults",
+    "summary": "The results of a job that is done, as a compressed table or FASTA.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The job's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The results of a job that is done, as a compressed table or FASTA.",
+      "content": {
+       "application/gzip": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/jobs/{id}/credits": {
+   "get": {
+    "operationId": "jobCredits",
+    "summary": "The studies and papers behind a job's results.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The job's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "format",
+      "in": "query",
+      "description": "How the answer is written.",
+      "schema": {
+       "enum": [
+        "json",
+        "tsv",
+        "bibtex"
+       ],
+       "type": "string",
+       "default": "json"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The studies and papers behind a job's results.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       },
+       "text/tab-separated-values": {
+        "schema": {
+         "type": "string"
+        }
+       },
+       "application/x-bibtex": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/releases": {
+   "get": {
+    "operationId": "releases",
+    "summary": "The data edition that is live, with its files, their sizes and checksums.",
+    "responses": {
+     "200": {
+      "description": "The data edition that is live, with its files, their sizes and checksums.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/files": {
+   "get": {
+    "operationId": "file",
+    "summary": "A file of the live edition. Its name comes after the address, as in /files/datamine-studies.csv.",
+    "responses": {
+     "200": {
+      "description": "A file of the live edition. Its name comes after the address, as in /files/datamine-studies.csv.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/methods": {
+   "get": {
+    "operationId": "methods",
+    "summary": "The words of the methods pages.",
+    "parameters": [
+     {
+      "name": "page",
+      "in": "query",
+      "description": "Which page.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "methods",
+        "search",
+        "chimeras",
+        "downloads"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The words of the methods pages.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/openapi.json": {
+   "get": {
+    "operationId": "description",
+    "summary": "This description.",
+    "responses": {
+     "200": {
+      "description": "This description.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "key": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "A key from https://datamine.mycomap.org/downloads#keys"
+   }
+  },
+  "responses": {
+   "Error": {
+    "description": "What went wrong. 400: the request. 401: the key. 404: nothing has that name. 409: an ID that fits several sequences, or a job that is not done. 429 and 503: wait, for as many seconds as Retry-After says when it is there.",
+    "content": {
+     "application/json": {
+      "schema": {
+       "$ref": "#/components/schemas/Error"
+      }
+     }
+    }
+   }
+  },
+  "parameters": {
+   "id": {
+    "name": "id",
+    "in": "path",
+    "description": "DM and 12 characters, or the first 12 to 64 characters of the SHA-256 of its bases.",
+    "required": true,
+    "schema": {
+     "type": "string"
+    }
+   },
+   "region": {
+    "name": "region",
+    "in": "query",
+    "description": "The ITS region.",
+    "schema": {
+     "type": "string",
+     "enum": [
+      "ITS1",
+      "ITS2"
+     ]
+    }
+   },
+   "country": {
+    "name": "country",
+    "in": "query",
+    "description": "A country's full name, such as USA.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "state": {
+    "name": "state",
+    "in": "query",
+    "description": "A state or province, such as Michigan.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "material": {
+    "name": "material",
+    "in": "query",
+    "description": "What was sampled, or its group.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "habitat": {
+    "name": "habitat",
+    "in": "query",
+    "description": "The habitat.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "host": {
+    "name": "host",
+    "in": "query",
+    "description": "The host's scientific name.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "study": {
+    "name": "study",
+    "in": "query",
+    "description": "A study accession.",
+    "schema": {
+     "type": "string"
+    }
+   },
+   "limit": {
+    "name": "limit",
+    "in": "query",
+    "description": "How many rows.",
+    "schema": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 5000,
+     "default": 100
+    }
+   },
+   "offset": {
+    "name": "offset",
+    "in": "query",
+    "description": "How many rows to skip.",
+    "schema": {
+     "type": "integer",
+     "minimum": 0,
+     "default": 0
+    }
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string"
+       },
+       "message": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "Ids": {
+    "type": "object",
+    "properties": {
+     "ITS1": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 1000,
+      "description": "Whole sequence IDs of 64 characters."
+     },
+     "ITS2": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 1000,
+      "description": "Whole sequence IDs of 64 characters."
+     }
+    }
+   },
+   "Search": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "sequences"
+    ],
+    "properties": {
+     "sequences": {
+      "description": "FASTA text, or a list of texts or of objects with name and bases.",
+      "oneOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "name": {
+             "type": "string"
+            },
+            "bases": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "bases"
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "difference": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.05,
+      "default": 0.03,
+      "description": "The share of the bases that may differ, by adjusted identity."
+     },
+     "region": {
+      "type": "string",
+      "enum": [
+       "ITS1",
+       "ITS2",
+       "both"
+      ],
+      "default": "both"
+     },
+     "country": {
+      "type": "string",
+      "example": "USA"
+     },
+     "state": {
+      "type": "string",
+      "example": "Michigan"
+     },
+     "material": {
+      "type": "string",
+      "example": "soil"
+     },
+     "habitat": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "study": {
+      "type": "string",
+      "example": "SRP459830"
+     },
+     "min_samples": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Found in at least this many of the samples that fit."
+     },
+     "min_studies": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Found in at least this many studies, among the samples that fit."
+     },
+     "likely_errors": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "default": "show",
+      "description": "hide leaves out sequences that are probably one-base machine errors."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "json",
+       "tsv",
+       "fasta"
+      ],
+      "default": "json"
+     }
+    }
+   },
+   "Tree": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "sequence"
+    ],
+    "properties": {
+     "sequence": {
+      "type": "string"
+     },
+     "difference": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.05,
+      "default": 0.05,
+      "description": "The share of the bases that may differ. Every base counts here."
+     },
+     "region": {
+      "type": "string",
+      "enum": [
+       "ITS1",
+       "ITS2",
+       "both"
+      ]
+     },
+     "include": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "specimens",
+        "types",
+        "samples"
+       ]
+      }
+     },
+     "unvalidated": {
+      "type": "string",
+      "enum": [
+       "hide",
+       "show"
+      ],
+      "default": "hide"
+     },
+     "likely_errors": {
+      "type": "string",
+      "enum": [
+       "hide",
+       "show"
+      ],
+      "default": "hide"
+     },
+     "complete": {
+      "type": "string",
+      "enum": [
+       "any",
+       "only"
+      ],
+      "default": "any"
+     },
+     "min_samples": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "min_studies": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 1000,
+      "default": 200
+     },
+     "choose": {
+      "type": "string",
+      "enum": [
+       "spread",
+       "closest"
+      ],
+      "default": "spread"
+     },
+     "country": {
+      "type": "string",
+      "example": "USA"
+     },
+     "state": {
+      "type": "string",
+      "example": "Michigan"
+     },
+     "material": {
+      "type": "string",
+      "example": "soil"
+     },
+     "habitat": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "study": {
+      "type": "string",
+      "example": "SRP459830"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "json",
+       "fasta"
+      ],
+      "default": "json"
+     }
+    }
+   },
+   "Job": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "kind"
+    ],
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "sequences",
+       "search"
+      ],
+      "description": "sequences: every sequence that fits, up to 1,000,000. search: the matches of up to 2,000 sequences."
+     },
+     "sequences": {
+      "description": "For kind search only. FASTA text or a list; a request holds up to 1 MB.",
+      "oneOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "array",
+        "items": {
+         "oneOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "name": {
+             "type": "string"
+            },
+            "bases": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "bases"
+           ]
+          }
+         ]
+        }
+       }
+      ]
+     },
+     "difference": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.05,
+      "default": 0.03,
+      "description": "The share of the bases that may differ, by adjusted identity."
+     },
+     "region": {
+      "type": "string",
+      "enum": [
+       "ITS1",
+       "ITS2",
+       "both"
+      ],
+      "default": "both"
+     },
+     "country": {
+      "type": "string",
+      "example": "USA"
+     },
+     "state": {
+      "type": "string",
+      "example": "Michigan"
+     },
+     "material": {
+      "type": "string",
+      "example": "soil"
+     },
+     "habitat": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "study": {
+      "type": "string",
+      "example": "SRP459830"
+     },
+     "min_samples": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Found in at least this many of the samples that fit."
+     },
+     "min_studies": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Found in at least this many studies, among the samples that fit."
+     },
+     "likely_errors": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "default": "show",
+      "description": "hide leaves out sequences that are probably one-base machine errors."
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "tsv",
+       "fasta"
+      ],
+      "default": "tsv"
+     }
+    }
+   }
+  }
+ }
+}

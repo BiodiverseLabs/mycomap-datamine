@@ -16,7 +16,7 @@ from common import reverse_complement  # noqa: E402
 random.seed(11)
 rand = lambda n: "".join(random.choice("ACGT") for _ in range(n))
 YEAST = {"18S": rand(1800), "28S": rand(3396)}
-LIST = Path(windows.__file__).with_name("windows-2026-12-23.tsv")
+LIST = Path(windows.__file__).with_name("windows-2026-12-23b.tsv")
 
 
 def window(name):
@@ -70,6 +70,20 @@ def test_a_window_that_runs_past_an_unknown_boundary_is_left_out(rows):
     assert {x[0] for x in cut(broken, flanks_of(rows))[1]} == {"28S_D2"}
 
 
+def test_a_read_that_starts_inside_v5_still_gives_its_end_whole(rows):
+    whole, late = window("18S_V5"), YEAST["18S"][970:1120]
+    assert cut(around("18S_V5"), flanks_of(rows)) == (
+        "placed", {("18S_V5", whole, "closed", "closed"), ("18S_V5S", window("18S_V5S"), "closed", "closed")})
+    assert cut(late, flanks_of(rows)) == (
+        "placed", {("18S_V5", late[:-38], "open", "closed"), ("18S_V5S", window("18S_V5S"), "closed", "closed")})
+
+
+def test_other_dna_teaches_nothing():
+    """The end of V9 has little of the gene after it, so what is lined up is short and must fit as well as a long stretch."""
+    assert all(learn_windows.carry(YEAST[gene], x, end, rand(400)) is None
+               for gene, *ends in windows.WINDOWS.values() for end, x in enumerate(ends) for _ in range(20))
+
+
 def test_gut_fungi_are_cut_between_their_primers():
     middle = rand(150)
     s = "GCGTTTAACACCACTGTTGTT" + middle + reverse_complement("GTCAACATCCTAAGCGTAGGTA")
@@ -83,7 +97,7 @@ def test_the_same_bases_are_cut_in_one_place():
 
 
 def test_derive_with_windows(tmp_path):
-    reads = [YEAST["18S"][600:900]] * 3 + [reverse_complement(YEAST["18S"][600:900]), rand(300)]
+    reads = [YEAST["18S"][600:850]] * 3 + [reverse_complement(YEAST["18S"][600:850]), rand(300)]
     (tmp_path / "s").write_text("".join(f"@r.{i} x\n{s}\n+\n{'I' * len(s)}\n" for i, s in enumerate(reads)))
     write_run.write_run("R", tmp_path, single=str(tmp_path / "s"))
     path = tmp_path / "w.tsv"
@@ -91,7 +105,7 @@ def test_derive_with_windows(tmp_path):
         f"{windows.NAMES[b]}\t{f}\t{shift}\t{n}\n" for b, f, shift, n in learn_windows.learn(YEAST, list(YEAST.values()) * 2)))
     derive.derive("R", tmp_path, path, out=tmp_path / "cut")
     read = lambda table, what: duckdb.sql(f"select {what} from '{tmp_path}/cut/R.{table}.parquet'").fetchall()
-    assert read("observations", "region::varchar, sequence, copies, rules") == [("18S_V4", window("18S_V4"), 4, "w+1")]
+    assert read("observations", "region::varchar, sequence, copies, rules") == [("18S_V4", window("18S_V4"), 4, "w+2")]
     assert sorted(read("placements", "status::varchar")) == [("placed",), ("unplaced",)]     # both strands are one read
     assert set(read("window_cuts", "region::varchar, cut_start, cut_end")) == {("18S_V4", 42, 189)}
     assert not list(tmp_path.glob("**/*.todo.fa"))

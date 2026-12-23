@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -133,8 +133,17 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into record values (4, 'MM5', ?)", [twin.to_string()]).unwrap();
         db.execute("insert into link values (2, ?, 4)", [vouchers[0]]).unwrap();
     }
-    for (at, marks) in [(0, 11), (1, 0)] {
+    for (at, marks) in [(0, if name == "no-named-specimens" { 0 } else { 11 }), (1, 0)] {
         db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
+    }
+    if name.starts_with("updated-specimens") {
+        // As site/edition/update_specimens.py leaves it: today's specimens in their own file, and older ones in the shared file.
+        db.execute("attach ? as own", [folder.join("specimens.sqlite").to_str()]).unwrap();
+        for t in ["sequence", "record", "marks", "link"] {
+            db.execute_batch(&format!("create table own.{t} as select * from main.{t}")).unwrap();
+        }
+        db.execute_batch("delete from own.sequence where collection = 1; delete from main.sequence where collection = 0; delete from main.link; delete from main.marks;
+            update main.record set facts = '{\"id\": \"old\", \"marks\": 0}'; insert into main.record values (99, 'MM99', '{}');").unwrap();
     }
     drop(db);
 
@@ -145,12 +154,13 @@ fn edition(name: &str) -> PathBuf {
         "sequences": {hex(&identify(&s.shared)): [5, 1, 0, 0]}}});
     std::fs::write(folder.join("pages/controls.json"), controls.to_string()).unwrap();
     std::fs::write(folder.join("downloads/datamine-studies.csv"), "title\n").unwrap();
-    let flanks = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sequences")).unwrap().map(|f| f.unwrap().path())
-        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
+    // The list that build.py names: the folder holds more than one, and they don't cut every sequence alike.
+    let list = build.split("\"sequences\", \"").nth(1).unwrap().split('"').next().unwrap();
+    let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
-        .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+        .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
@@ -165,7 +175,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -199,10 +209,114 @@ fn short(b: &str) -> String {
 }
 
 #[tokio::test]
+async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
+    let (before, after) = (edition("before-the-update"), edition("updated-specimens"));
+    Edition::open(&after).unwrap().check(None).unwrap();
+    let (before, after) = (site_at(&before, "open"), site_at(&after, "open"));
+    let s = sequences();
+    let same = |v: &Value| v.to_string().replace("before-the-update", "").replace("updated-specimens", "");
+    for path in [format!("/api/v1/sequences/{}", short(&s.shared)), format!("/api/v1/sequences/{}", short(&s.partial)), "/api/v1/vouchers/MM1/matches".into(), "/api/v1/vouchers/QB1/matches".into()] {
+        let ((was, a), (is, b)) = (json_of(&before, &path).await, json_of(&after, &path).await);
+        assert_eq!((was, is), (200, 200), "{path}");
+        assert_eq!(same(&a), same(&b), "{path}");
+    }
+    assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
+}
+
+/// What site/edition/follow_changes.py writes after MM1 got another name, MM2 was taken down and MM200 came, for the edition "updated-specimens".
+fn news(changes: &Path, goes_with: &str) {
+    let (s, made) = (sequences(), changes.join(format!("made-{goes_with}")));
+    std::fs::create_dir_all(&made).unwrap();
+    let list = [(dna::parse(s.shared.as_bytes()).unwrap(), 0), (dna::parse(s.far.as_bytes()).unwrap(), 0)];
+    let (segment, numbers) = segment::build(&list, true).unwrap();
+    std::fs::write(made.join("vouchers.ITS2.seg"), segment).unwrap();
+    std::fs::write(made.join("vouchers.ITS1.seg"), segment::build(&[], true).unwrap().0).unwrap();
+    std::fs::write(made.join("news.json"), json!({"edition": goes_with, "read": "2026-01-02T00:00:00Z", "records": 3}).to_string()).unwrap();
+    let db = rusqlite::Connection::open(made.join("news.sqlite")).unwrap();
+    db.execute_batch("create table sequence (id blob, region int, collection int, number int, open_ends int); create table record (number int, id text, facts text);
+        create table marks (region int, number int, marks int); create table link (region int, number int, record int); create table hidden (record integer primary key);
+        insert into hidden values (0), (1);").unwrap();
+    let renamed = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella nova", "genus": "Psathyrella", "marks": 9});
+    let added = json!({"id": "MM200", "source": "mycomap", "name": "Psathyrella recens", "genus": "Psathyrella", "marks": 9});
+    for (n, facts, bases) in [(0, renamed, &s.shared), (1, added, &s.far)] {
+        let (number, record) = (segment::number(1, numbers[n] as usize) as u32, 4 + n as i64);
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![record, facts["id"].as_str(), facts.to_string()]).unwrap();
+        db.execute("insert into link values (2, ?, ?)", rusqlite::params![number, record]).unwrap();
+        db.execute("insert into marks values (2, ?, 9)", [number]).unwrap();
+        db.execute("insert into sequence values (?, 2, 0, ?, 0)", rusqlite::params![identify(bases).to_vec(), number]).unwrap();
+    }
+    // In the edition itself MM3 and the type are left with the first sequence, and nobody with MM2's.
+    let old = segment::build(&[(dna::parse(s.shared.as_bytes()).unwrap(), 0), (dna::parse(s.partial.as_bytes()).unwrap(), 2)], true).unwrap().1;
+    db.execute("insert into marks values (2, ?, 2), (2, ?, 128)", [old[0], old[1]]).unwrap();
+    let _ = std::fs::remove_file(changes.join("current"));
+    std::os::unix::fs::symlink(&made, changes.join("current")).unwrap();
+}
+
+#[tokio::test]
+async fn specimens_that_changed_since_the_edition_was_made_are_shown_without_a_restart() {
+    let folder = edition("updated-specimens-live");
+    let changes = folder.join("changes");
+    std::fs::create_dir_all(&changes).unwrap();
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let services = Services { news: Some(site::News { folder: changes.clone(), every: std::time::Duration::from_millis(20) }), ..alone() };
+    let app = site::router(Edition::open(&folder).unwrap(), services, access, Path::new(WEB)).unwrap();
+    let s = sequences();
+    let path = format!("/api/v1/sequences/{}", short(&s.shared));
+    let read = |v: &Value| v["specimens_read"].clone();
+    let names = |v: &Value| v.to_string().matches("Psathyrella nova").count();
+    let far = json!({"sequences": s.far, "difference": 0.0}).to_string();
+    let found = async |record: &str| json_of(&app, &format!("/api/v1/vouchers/{record}/matches")).await.0;
+    let search = async || ask(&app, "POST", "/api/v1/search", &far).await.2;
+
+    assert_eq!((read(&json_of(&app, "/healthz").await.1), names(&json_of(&app, &path).await.1)), (Value::Null, 0));
+    assert_eq!((found("MM2").await, found("MM200").await, search().await.contains("MM200")), (200, 404, false));
+
+    // Made for another edition, as in the minute after a new one is switched on.
+    news(&changes, "another-edition");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!((read(&json_of(&app, "/healthz").await.1), found("MM200").await), (Value::Null, 404));
+
+    news(&changes, "updated-specimens-live");
+    for _ in 0..100 {
+        if !read(&json_of(&app, "/healthz").await.1).is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(read(&json_of(&app, "/healthz").await.1), "2026-01-02T00:00:00Z");
+    let shown = json_of(&app, &path).await.1.to_string();
+    assert!(shown.contains("Psathyrella nova") && !shown.contains("Psathyrella candolleana"), "the new name takes the old one's place: {shown}");
+    assert!(shown.contains("Psathyrella typica"), "records that did not change stay: {shown}");
+    assert_eq!((found("MM1").await, found("MM3").await, found("MM200").await), (200, 200, 200));
+    assert_eq!(found("MM2").await, 404, "a record that was taken down is gone");
+    assert!(search().await.contains("MM200"), "a new specimen is found by its bases");
+    let gone = async |path: &str, body: Value| ask_json(&app, &format!("/api/v1/{path}"), &body).await.2;
+    assert_eq!(gone("search", json!({"sequences": s.partial})).await["results"][0]["pieces"][1]["total"], 0, "bases that no record has any more match nothing");
+    assert_eq!(gone("tree-sequences", json!({"sequence": s.partial})).await["near"], 0, "and stay out of a tree");
+}
+
+#[tokio::test]
+async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
+    let app = site("embed", "signin");
+    let (status, headers, page) = ask(&app, "GET", "/embed/search", "").await;
+    let policy = |h: &axum::http::HeaderMap| h["content-security-policy"].to_str().unwrap().split("; ").find(|x| x.starts_with("frame-ancestors")).unwrap().to_owned();
+    assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
+    assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
+    let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
+    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", ""), "both pages run search.js, which needs the same files, apart from the tree and MycoMap.org's tables");
+    for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
+        assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
+    }
+    assert_eq!(ask(&app, "POST", "/api/v1/search", r#"{"sequences": "ACGT"}"#).await.0, 401, "its searches still need a sign-in");
+    let search = ask(&app, "GET", "/search", "").await.1["content-security-policy"].to_str().unwrap().to_owned();
+    assert!(search.split("; ").any(|x| x == "frame-src https://mycomap.org"), "pages may show MycoMap's own tables, and no other site's");
+}
+
+#[tokio::test]
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!((302..=303).contains(&status), "{page} answered {status}");
         assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
@@ -249,7 +363,7 @@ async fn a_shared_link_shows_its_picture_without_signing_in() {
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
@@ -262,7 +376,7 @@ async fn every_page_opens_once_the_site_is_public() {
     let (status, _, body) = ask(&app, "GET", "/no-such-page", "").await;
     assert!(status == 404 && body.contains("<html"));
     assert_eq!(json_of(&app, "/api/v1/no-such-thing").await.0, 404);
-    assert_eq!(json_of(&app, "/healthz").await.1, json!({"ok": true, "edition": "open"}));
+    assert_eq!(json_of(&app, "/healthz").await.1, json!({"ok": true, "edition": "open", "specimens_read": null}));
 }
 
 #[tokio::test]
@@ -276,9 +390,11 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
             std::fs::copy(f.path(), web.join(d).join(f.file_name())).unwrap();
         }
     }
-    std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
+    for f in ["layout.html", "bare.html", "openapi.json"] {
+        std::fs::copy(Path::new(WEB).join(f), web.join(f)).unwrap();
+    }
     let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), alone(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
-    let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
+    let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/page-home.css")).expect("the page names its version of its styles").to_owned();
 
     let before = start("assets-before");
     let old = address(&ask(&before, "GET", "/", "").await.2);
@@ -287,16 +403,23 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
     let page = ask(&after, "GET", "/", "").await.2;
     let new = address(&page);
     assert_ne!(old, new, "a changed file has a new address");
-    let version = new.trim_end_matches("home.css");
+    let version = new.trim_end_matches("page-home.css");
     for link in page.split('"').filter(|t| t.starts_with("/assets/")) {
         assert!(link.starts_with(version), "{link} could come from an old copy");
         assert_eq!(ask(&after, "GET", link, "").await.0, 200, "{link}");
     }
 
     let (status, headers, body) = ask(&after, "GET", &new, "").await;
-    assert_eq!((status, body.as_str(), headers["content-type"].to_str().unwrap()), (200, "body{color:red}", "text/css; charset=utf-8"));
+    assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "text/css; charset=utf-8"));
+    assert!(body.contains("@font-face") && body.contains("body{color:red}"), "the shared styles and the page's own");
     assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
-    assert_ne!(ask(&before, "GET", &old, "").await.2, "body{color:red}", "the old program keeps its own files while a deploy replaces them");
+    assert!(!ask(&before, "GET", &old, "").await.2.contains("body{color:red}"), "the old program keeps its own files while a deploy replaces them");
+    let (_, _, embed) = ask(&after, "GET", "/embed/search", "").await;
+    assert_eq!((embed.matches("<script").count(), embed.matches("rel=\"stylesheet\"").count()), (1, 1), "a page loads one script and one style sheet of its own");
+    let script = embed.split('"').find(|t| t.ends_with("/page-embed.js")).unwrap();
+    let script = ask(&after, "GET", script, "").await.2;
+    let at = |f: &str| script.find(&std::fs::read_to_string(web.join("assets").join(f)).unwrap()).unwrap_or_else(|| panic!("{f} is in it"));
+    assert!(at("examples.js") < at("live.js") && at("live.js") < at("search.js"), "in the order the page names them");
     for stale in [old.as_str(), "/assets/home.css"] {
         assert_eq!(ask(&after, "GET", stale, "").await.1["cache-control"], "no-store", "{stale}");
     }
@@ -605,13 +728,13 @@ async fn a_study_page_lists_its_papers_samples_and_sequences() {
 #[test]
 fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
     let folder = edition("check");
-    Edition::open(&folder).unwrap().check().unwrap();
+    Edition::open(&folder).unwrap().check(None).unwrap();
     let manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     let with = |change: &dyn Fn(&mut Value)| {
         let mut m = manifest.clone();
         change(&mut m);
         std::fs::write(folder.join("manifest.json"), m.to_string()).unwrap();
-        Edition::open(&folder).and_then(|e| e.check()).map_err(|e| e.to_string())
+        Edition::open(&folder).and_then(|e| e.check(None)).map_err(|e| e.to_string())
     };
     assert!(with(&|m| m["counts"]["found"] = 5.into()).unwrap_err().contains("table found"));
     assert!(with(&|m| m["checks"][0]["samples"] = 4.into()).unwrap_err().contains("has counts"));
@@ -619,6 +742,59 @@ fn an_edition_that_is_not_what_its_manifest_says_is_not_switched_on() {
     assert!(with(&|m| m["format"] = 2.into()).unwrap_err().contains("format 1"));
     std::fs::write(folder.join("pages/studies.json"), "[]").unwrap();
     assert!(with(&|_| ()).unwrap_err().contains("checksum"));
+}
+
+#[test]
+fn what_an_edition_shares_with_a_checked_one_is_not_read_again_but_everything_else_is() {
+    let (old, new) = (edition("checked"), edition("checked-next"));
+    let link = |name: &str| {
+        std::fs::remove_file(new.join(name)).unwrap();
+        std::fs::hard_link(old.join(name), new.join(name)).unwrap();
+    };
+    let check = || Edition::open(&new).and_then(|e| e.check(Some(&old))).map_err(|e| e.to_string());
+    let manifest: Value = serde_json::from_slice(&std::fs::read(old.join("manifest.json")).unwrap()).unwrap();
+    let says = |folder: &std::path::Path, m: &Value| std::fs::write(folder.join("manifest.json"), m.to_string()).unwrap();
+    says(&new, &manifest);
+    link("datamine.sqlite");
+    check().unwrap();
+
+    // The shared file was not read: damage that both manifests agree on goes unseen. A check without the old edition sees it.
+    let mut both = manifest.clone();
+    both["files"]["datamine.sqlite"]["sha256"] = "0".into();
+    both["counts"]["found"] = 5.into();
+    says(&old, &both);
+    says(&new, &both);
+    check().unwrap();
+    assert!(Edition::open(&new).unwrap().check(None).is_err());
+
+    says(&old, &manifest);
+    assert!(check().unwrap_err().contains("datamine.sqlite does not match"), "the two manifests must say the same of it");
+    let mut fewer = manifest.clone();
+    fewer["counts"]["record"] = 1.into();
+    says(&new, &fewer);
+    assert!(check().unwrap_err().contains("table record"), "the specimens are always counted");
+    says(&new, &manifest);
+    std::fs::write(new.join("pages/studies.json"), "[]").unwrap();
+    assert!(check().unwrap_err().contains("studies.json"), "a file of its own is read");
+}
+
+#[tokio::test]
+async fn studies_that_hold_the_same_samples_count_as_one_but_are_listed_apart() {
+    let folder = edition("study-groups");
+    let id = short(&sequences().shared);
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    assert_eq!(db.execute("update sample set facts = json_set(facts, '$.study_group', 'SRP1') where study = 'SRP2'", []).unwrap(), 1);
+    db.execute("update summary set studies = 1", []).unwrap();
+    drop(db);
+    let app = site_at(&folder, "open");
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{id}")).await;
+    assert_eq!((&page["counts"]["studies"], page["studies"].as_array().unwrap().len()), (&json!(1), 2));
+    let (_, _, found) = ask_json(&app, "/api/v1/search", &json!({"sequences": sequences().shared})).await;
+    let text = found.to_string();
+    assert!(text.contains("\"studies\":1") && !text.contains("\"studies\":2"), "{found}");
+    let (_, all) = json_of(&app, "/api/v1/samples/totals").await;
+    assert_eq!((&all["studies"], all["by"]["study"].as_array().unwrap().len()), (&json!(1), 2));
+    assert_eq!(all["by"]["state"], json!([["Ohio", 2, 1], ["Indiana", 1, 1]]));
 }
 
 /// A site that asks for a sign-in, and the cookies of three people who have signed in to it.
@@ -727,12 +903,30 @@ async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_
         ("too many", json!({"sequences": ">a\nACGT\n".repeat(101), "settings": {}}))] {
         assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &wrong.to_string()).await.0, 400, "{why}");
     }
-    for i in 0..199 {
-        Searches::open(&file).unwrap().save(Some("2"), json!({"sequences": "ACGT", "settings": {"i": i}}).to_string().as_bytes(), "e", now()).map_err(|e| e.2).unwrap();
+    let many = Searches::open(&file).unwrap();
+    for i in 0..999 {
+        many.save(Some("2"), json!({"sequences": "ACGT", "settings": {"i": i}}).to_string().as_bytes(), "e", now()).map_err(|e| e.2).unwrap();
     }
     let one = |i: i32| json!({"sequences": "ACGTA", "settings": {"i": i}}).to_string();
-    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 200th of the day");
+    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 1,000th of the day");
     assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(2)).await.0, 429);
+}
+
+#[test]
+fn a_search_saved_by_itself_goes_after_90_days_unless_its_link_was_used() {
+    let file = std::env::temp_dir().join(format!("datamine-test-{}-unused.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let (kept, day) = (Searches::open(&file).unwrap(), 24 * 60 * 60);
+    let save = |text: &str, automatic: bool, on: i64| kept.save(Some("1"), json!({"sequences": text, "settings": {}, "automatic": automatic}).to_string().as_bytes(), "e", on * day).map_err(|e| e.2).unwrap()["id"].as_str().unwrap().to_owned();
+    let [unused, opened, again, asked, both] = [save("A", true, 0), save("C", true, 0), save("G", true, 0), save("T", false, 0), save("AC", true, 0)];
+    assert!(kept.find(&opened, "e").is_ok());
+    assert_eq!(save("G", true, 60), again, "the same search keeps its address");
+    assert_eq!(save("AC", false, 1), both, "a link was asked for after all");
+    save("later", true, 91);
+    let there = |id: &str| kept.find(id, "e").is_ok();
+    assert!(!there(&unused), "nobody used its link");
+    assert!(there(&opened) && there(&asked) && there(&both), "a link that was used or asked for stays");
+    assert!(there(&again), "it was made again 31 days ago");
 }
 
 #[tokio::test]
@@ -892,6 +1086,49 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
     let (status, found) = json_of(&app, "/api/v1/species/Russula%20nova").await;
     assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null})), "no records and a failed part are left out");
     assert_eq!(json_of(&app, "/api/v1/species/..%2Fadmin").await.0, 400);
+}
+
+#[tokio::test]
+async fn an_observation_validated_since_the_edition_was_made_is_known_and_asked_for_once_a_minute() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let mycomap = Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = request.uri().to_string();
+            log.lock().unwrap().push(path.clone());
+            if path.contains("mo:9") {
+                return (axum::http::StatusCode::BAD_GATEWAY, "{}".to_owned());
+            }
+            let read = |id: &str, field: &str, number: u64, own: &str, flags: Value| json!({"id": id, field: number, "validationStatus": own, "validated": false, "scientificName": "Cortinarius sp. 'IN48'",
+                "flags": flags, "approvalStatus": "approved", "location": "{\"region\":\"Pennsylvania\",\"county\":\"Westmoreland County\",\"country\":\"US\"}", "latitude": 41.123456, "validatedByName": "Somebody"});
+            let sequences = if path.contains("?ids=") { json!([read("7", "inatObservationId", 3, "not_assessed", json!(["low"]))]) }
+                else { json!([read("5", "inatObservationId", 1, "verified", json!([])), read("6", "inatObservationId", 1, "not_assessed", json!(["contaminant"]))]) };
+            (axum::http::StatusCode::OK, json!({"sequences": sequences}).to_string())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mycomap).await.unwrap() });
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&edition("current")).unwrap(), Services { current: Current::new(&address), ..alone() }, open, Path::new(WEB)).unwrap();
+    let look = |records: Value| { let app = app.clone(); async move { let (status, _, body) = ask(&app, "POST", "/api/v1/current", &json!({"records": records}).to_string()).await; (status, serde_json::from_str::<Value>(&body).unwrap()) } };
+
+    for _ in 0..2 {
+        let (status, now) = look(json!(["inat:1", "inat:2", "MM7"])).await;
+        assert_eq!((status, &now["complete"]), (200, &json!(true)));
+        assert_eq!(now["found"]["inat:1"], json!([{"record": "MM5", "name": "Cortinarius sp. 'IN48'", "flags": "", "standing": "validated", "place": "Pennsylvania, US", "trashed": false},
+            {"record": "MM6", "name": "Cortinarius sp. 'IN48'", "flags": "contaminant", "standing": "", "place": "Pennsylvania, US", "trashed": false}]));
+        assert_eq!((&now["found"]["inat:2"], &now["found"]["MM7"][0]["flags"]), (&json!([]), &json!("low")));
+        assert!(!now.to_string().contains("41.1") && !now.to_string().contains("Somebody") && !now.to_string().contains("Westmoreland"), "only what the page needs is passed on");
+    }
+    assert_eq!(asked.lock().unwrap().len(), 2, "one request for observations, one for sequences, and the second look comes from memory");
+
+    let (status, now) = look(json!(["inat:1", "mo:9"])).await;
+    assert_eq!((status, &now["complete"], now["found"].as_object().unwrap().len()), (200, &json!(false), 1), "what is known is still given");
+    for bad in [json!([]), json!(["inat:1&ids=2"]), json!(["gb:OP743416"]), json!("inat:1"), json!((0..2001).map(|n| format!("inat:{n}")).collect::<Vec<_>>())] {
+        assert_eq!(look(bad).await.0, 400);
+    }
 }
 
 #[tokio::test]
@@ -1107,7 +1344,7 @@ async fn distances_count_every_match_by_how_far_it_is_and_only_records_the_moder
     assert_eq!((status, &all["region"], &all["length"]), (200, &json!("ITS2"), &json!(200)));
     let counts: Vec<u64> = all["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
     assert_eq!(counts.len(), 21, "0 to 10% of 200 bases");
-    assert_eq!((counts[0], counts[4]), (1, 1), "a sequence on a specimen and in samples counts once");
+    assert_eq!((counts[0], counts[4]), (33, 1), "itself, once though on a specimen and in samples, and 32 where only the lengths of runs differ");
     let near = crowd(&s.shared).into_iter().chain([s.neighbour.clone(), s.shared.clone(), s.far.clone()]).collect::<std::collections::BTreeSet<_>>().len() as u64;
     assert_eq!(counts.iter().sum::<u64>(), near, "all of them, though a search lists 1,000");
     assert_eq!(all["next_cluster"], Value::Null, "one stray is no cluster");
@@ -1122,5 +1359,616 @@ async fn distances_refuse_what_they_cannot_count() {
     for body in [json!({"sequence": shared}), json!({"sequence": shared, "region": "LSU"}), json!({"sequence": shared, "region": "both"}), json!({"sequence": shared, "region": "ITS2", "difference": 0.2}),
         json!({"sequence": shared, "region": "ITS2", "likely_errors": "maybe"}), json!({"sequence": shared, "region": "ITS2", "limit": 3}), json!({"sequence": format!(">a\n{shared}\n>b\n{shared}"), "region": "ITS2"}), json!([1])] {
         assert_eq!(ask_json(&app, "/api/v1/distances", &body).await.0, 400, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn the_home_page_gets_no_line_for_each_sample_and_a_genuss_sequences_only_when_asked() {
+    let app = with_names("home-files");
+    let (status, names) = json_of(&app, "/data/names.json").await;
+    assert_eq!((status, &names["genera"]["Psathyrella"]), (200, &json!([{"0": [0, 3, 1, 2], "1": [0, 1]}])));
+    assert_eq!(names["names"][1], json!("Psathyrella typica"));
+    let (status, found) = json_of(&app, "/data/names/Psathyrella").await;
+    assert_eq!((status, found), (200, json!([[short(&sequences().shared), "ITS2"]])));
+    assert_eq!(json_of(&app, "/data/names/Nosuch").await.0, 404);
+
+    let folder = edition("home-totals");
+    std::fs::write(folder.join("pages/pilot.json"), json!({"runs": 3, "bins": {"ITS2": [[1, 1, 5]]}, "samples": [[1, 2, "Soil", "forest", 0, 9]]}).to_string()).unwrap();
+    // Two of its three samples are from the same spot, and one has none.
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    assert_eq!(db.execute("update sample set facts = json_set(facts, '$.map', json('[700,400]')) where number < 2", []).unwrap(), 2);
+    drop(db);
+    let (_, totals) = json_of(&site_at(&folder, "open"), "/data/pilot.json").await;
+    assert_eq!((&totals["runs"], &totals["bins"]["ITS2"], &totals["samples"]), (&json!(3), &json!([[1, 1, 5]]), &Value::Null));
+    assert_eq!(totals["checked"], json!({"ITS1": {"samples": 0, "spots": []}, "ITS2": {"samples": 3, "spots": [[700, 400]]}}));
+}
+
+/// The test edition with the files behind the totals and the names.
+fn with_names(name: &str) -> Router {
+    let folder = edition(name);
+    let shared = short(&sequences().shared);
+    let names = json!({"names": ["Psathyrella candolleana", "Psathyrella typica"], "places": [["Indiana", "USA"], ["Québec", "Canada"]],
+        "genera": {"Psathyrella": [{"0": [0, 3, 1, 2], "1": [0, 1]}, [[shared, "ITS2"]]]}});
+    std::fs::write(folder.join("pages/names.json"), names.to_string()).unwrap();
+    let facts = json!({"states": [["USA", "Indiana", 40], ["USA", "Ohio", 60]], "regions": {"all": {"samples": 120, "studies": 2}}});
+    std::fs::write(folder.join("pages/facts.json"), facts.to_string()).unwrap();
+    site_at(&folder, "open")
+}
+
+#[tokio::test]
+async fn totals_count_the_samples_that_fit_and_say_how_many_the_catalog_has() {
+    let app = with_names("totals");
+    let (status, all) = json_of(&app, "/api/v1/samples/totals").await;
+    assert_eq!((status, &all["samples"], &all["studies"], &all["edition"]), (200, &json!(3), &json!(2), &json!("totals")));
+    assert_eq!(all["cataloged"], json!({"samples": 120, "studies": 2}));
+    assert_eq!(all["by"]["state"], json!([["Ohio", 2, 2], ["Indiana", 1, 1]]));
+    assert_eq!(all["by"]["material"], json!([["soil", 2, 1], [null, 1, 1]]), "a sample that doesn't state its material is still counted");
+    assert_eq!(all["by"]["study"], json!([["SRP1", "Soil fungi of Indiana", 2], ["SRP2", "Oak leaves", 1]]));
+    let (_, ohio) = json_of(&app, "/api/v1/samples/totals?state=ohio&material=Soil").await;
+    assert_eq!((&ohio["samples"], &ohio["cataloged"]), (&json!(1), &Value::Null), "the catalog isn't counted by material");
+    let (_, indiana) = json_of(&app, "/api/v1/samples/totals?state=Indiana").await;
+    assert_eq!((&indiana["samples"], &indiana["cataloged"]["samples"]), (&json!(1), &json!(40)));
+    assert!(!all.to_string().contains("run"), "samples are counted, never runs");
+    let (status, no) = json_of(&app, "/api/v1/samples/totals?state=Indianna").await;
+    assert!(status == 404 && no["error"]["message"].as_str().unwrap().contains("indianna"), "a misspelled place is not an empty one: {no}");
+    assert_eq!(json_of(&app, "/api/v1/samples/totals?sate=Ohio").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_name_gives_its_specimens_and_where_its_own_sequences_turned_up() {
+    let app = with_names("names");
+    let (status, genus) = json_of(&app, "/api/v1/names/psathyrella").await;
+    assert_eq!((status, &genus["rank"], &genus["names"], &genus["specimens"]), (200, &json!("genus"), &json!(2), &json!(6)));
+    let (_, species) = json_of(&app, "/api/v1/names/Psathyrella%20candolleana").await;
+    assert_eq!(species["by_place"], json!([["Indiana", "USA", 3], ["Québec", "Canada", 2]]));
+    assert_eq!(species["sequences"]["list"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "samples": 3, "studies": 2}]));
+    assert_eq!((&species["found"]["samples"], &species["found"]["studies"]), (&json!(3), &json!(2)));
+    let (_, there) = json_of(&app, "/api/v1/names/Psathyrella%20candolleana?state=indiana").await;
+    assert_eq!((&there["specimens"], &there["found"]["samples"], &there["found"]["searched"]["samples"]), (&json!(3), &json!(1), &json!(1)));
+    // Whose DNA it is, and whether that name has specimens in the place too.
+    assert_eq!(genus["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 3, "studies": 2, "specimens": 5}]), "{genus}");
+    assert_eq!(there["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 1, "studies": 1, "specimens": 3}]));
+    let (_, ohio) = json_of(&app, "/api/v1/names/Psathyrella?state=Ohio").await;
+    assert_eq!(ohio["found"]["by_name"], json!([{"names": ["Psathyrella candolleana"], "samples": 2, "studies": 2, "specimens": 0}]), "found there without a specimen");
+    for kind in ["habitats", "hosts"] {
+        let counted: i64 = genus["found"][kind].as_array().unwrap().iter().map(|x| x[1].as_i64().unwrap()).sum();
+        assert_eq!(counted, 3, "every sample is under one of the {kind}, or under null");
+    }
+    let (_, other) = json_of(&app, "/api/v1/names/Psathyrella%20typica").await;
+    assert_eq!((&other["specimens"], &other["sequences"]["total"]), (&json!(1), &json!(0)));
+    for (path, status) in [("Psathyrella%20nosuch", 404), ("Nosuch", 404), ("Psathyrella?state=Nowhere", 404), ("Psathyrella?limit=2", 400)] {
+        assert_eq!(json_of(&app, &format!("/api/v1/names/{path}")).await.0, status, "{path}");
+    }
+    let (_, text) = json_of(&app, "/api/v1/names/Psathyrella").await;
+    assert!(!text.to_string().contains("\"map\"") && !text.to_string().contains("latitude"), "places are states, never spots");
+}
+
+#[tokio::test]
+async fn the_genera_found_most_in_a_place_say_how_much_was_searched_and_what_they_leave_out() {
+    let app = with_names("genera");
+    let (status, all) = widespread(&app, "/api/v1/genera").await;
+    assert_eq!((status, &all["searched"]), (200, &json!({"samples": 3, "studies": 2})), "{all}");
+    assert_eq!(all["genera"], json!([{"name": "Psathyrella", "samples": 3, "studies": 2}]));
+    assert!(all["note"].as_str().unwrap().contains("not a list of the most common fungi"));
+    let (_, ohio) = widespread(&app, "/api/v1/genera?state=ohio").await;
+    assert_eq!((&ohio["genera"][0]["samples"], &ohio["searched"]["samples"]), (&json!(2), &json!(2)));
+    assert_eq!(widespread(&app, "/api/v1/genera?limit=0").await.1["total"], 1);
+    assert_eq!(widespread(&app, "/api/v1/genera?state=Nowhere").await.0, 404);
+    assert_eq!(widespread(&app, "/api/v1/genera?genus=Russula").await.0, 400);
+}
+
+/// Asks for the widespread sequences, again for as long as the site says it is still working them out.
+async fn widespread(app: &Router, path: &str) -> (u16, Value) {
+    for _ in 0..1000 {
+        let (status, headers, body) = ask(app, "GET", path, "").await;
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        if status != 503 {
+            return (status, answer);
+        }
+        assert!(answer["error"]["code"] == "starting" && headers.contains_key("retry-after"), "{answer}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the list was never ready");
+}
+
+#[tokio::test]
+async fn a_widespread_sequence_is_listed_only_if_no_named_specimen_is_near() {
+    let (_, named) = widespread(&site("widespread", "open"), "/api/v1/widespread").await;
+    assert_eq!(named["total"], 0, "{named}");
+    let app = with_names("no-named-specimens");
+    let (status, found) = widespread(&app, "/api/v1/widespread").await;
+    let one = &found["sequences"][0];
+    assert_eq!((status, &found["total"], &one["id"], &one["samples"], &one["studies"]), (200, &json!(1), &json!(hex(&identify(&sequences().shared))), &json!(3), &json!(2)), "{found}");
+    assert_eq!((&one["negative_controls"], &one["samples_there"]), (&json!(1), &Value::Null));
+    let (_, there) = widespread(&app, "/api/v1/widespread?state=Indiana").await;
+    assert_eq!((&there["total"], &there["sequences"][0]["samples_there"]), (&json!(1), &json!(1)));
+    assert_eq!(widespread(&app, "/api/v1/widespread?region=ITS1").await.1["total"], 0);
+    assert_eq!(widespread(&app, "/api/v1/widespread?limit=1000").await.0, 400);
+}
+
+#[tokio::test]
+async fn the_methods_can_be_read_as_plain_text() {
+    let app = site("methods-text", "open");
+    for page in ["", "?page=methods", "?page=search", "?page=chimeras", "?page=downloads"] {
+        let (status, headers, text) = ask(&app, "GET", &format!("/api/v1/methods{page}"), "").await;
+        assert!(status == 200 && headers["content-type"].to_str().unwrap().starts_with("text/plain") && text.len() > 500, "{page}");
+        assert!(!text.contains("</") && !text.contains("<p"), "{page}");
+    }
+    assert_eq!(json_of(&app, "/api/v1/methods?page=home").await.0, 400);
+}
+
+/// The rest of an answer, sent when the test says so.
+struct Rest(tokio::sync::mpsc::Receiver<&'static str>);
+
+impl futures_core::Stream for Rest {
+    type Item = Result<&'static str, std::convert::Infallible>;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, context: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(context).map(|x| x.map(Ok))
+    }
+}
+
+/// What to send as an answer: one sender for each question asked.
+type Answers = Arc<Mutex<Vec<tokio::sync::mpsc::Sender<&'static str>>>>;
+
+/// FungAI on a small mycomap.org. The key "good" opens it; person 2 has asked too much and person 3 has closed their account.
+async fn pretend_fungai() -> (String, Heard, Answers) {
+    let (heard, answers) = (Heard::default(), Answers::default());
+    let (log, open) = (heard.clone(), answers.clone());
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let (log, open) = (log.clone(), open.clone());
+        async move {
+            let path = request.uri().to_string();
+            let (key, person) = {
+                let header = |name: &str| request.headers().get(name).map_or("", |v| v.to_str().unwrap()).to_owned();
+                (header("x-datamine-key"), header("x-datamine-user"))
+            };
+            let body = String::from_utf8(request.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            log.lock().unwrap().push(format!("{path} for:{person} {body}"));
+            let said = |status: u16, body: Value| axum::response::Response::builder().status(status).body(Body::from(body.to_string())).unwrap();
+            match (key.as_str(), person.as_str(), path.as_str()) {
+                ("good", "2", _) => said(429, json!({"error": "Slow down, please."})),
+                ("good", "3", _) => said(403, json!({"error": "no", "code": "account_unavailable"})),
+                ("good", _, "/api/fungai/chat/stream") => {
+                    let (send, rest) = tokio::sync::mpsc::channel(8);
+                    open.lock().unwrap().push(send);
+                    axum::response::Response::builder().header("content-type", "text/event-stream").body(Body::from_stream(Rest(rest))).unwrap()
+                }
+                ("good", _, "/api/fungai/chat/77/feedback") => said(200, json!({"ok": true})),
+                _ => said(401, json!({"error": "Invalid key"})),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, heard, answers)
+}
+
+fn with_fungai(name: &str, address: &str, key: &str) -> (Router, [String; 3]) {
+    signed_in_to(name, Services { fungai: Fungai::new(address, Some(key.into())), ..alone() })
+}
+
+async fn question(app: &Router, cookie: &str, body: &Value) -> axum::response::Response {
+    let request = Request::builder().method("POST").uri("/api/v1/fungai").header("cookie", cookie).body(Body::from(body.to_string())).unwrap();
+    app.clone().oneshot(request).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_question_goes_to_fungai_for_the_person_who_asked_and_the_answer_comes_word_by_word() {
+    let (address, heard, answers) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai", &address, "good");
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/fungai", "").await.1, json!({"ready": true, "signed_in": true}));
+    let r = question(&app, &ada, &json!({"userMessage": "Where?", "messages": [], "sessionId": "s1", "site": "org", "userId": 9, "staff": true})).await;
+    assert_eq!((r.status().as_u16(), &r.headers()["content-type"], &r.headers()["x-accel-buffering"]), (200, &"text/event-stream; charset=utf-8".parse().unwrap(), &"no".parse().unwrap()));
+    let mut words = r.into_body();
+    let send = answers.lock().unwrap()[0].clone();
+    for part in ["data: {\"type\":\"delta\"}\n\n", ": ping\n\n", "data: {\"type\":\"done\"}\n\n"] {
+        send.send(part).await.unwrap();
+        let heard = tokio::time::timeout(Duration::from_secs(5), words.frame()).await.expect("each part arrives before the next is sent");
+        assert_eq!(heard.unwrap().unwrap().into_data().unwrap(), part.as_bytes());
+    }
+    drop(send);
+    answers.lock().unwrap().clear();
+    assert!(words.frame().await.is_none());
+    let asked = heard.lock().unwrap()[0].clone();
+    let body = asked.strip_prefix("/api/fungai/chat/stream for:1 ").expect("the person is named by this server");
+    assert_eq!(serde_json::from_str::<Value>(body).unwrap(), json!({"userMessage": "Where?", "messages": [], "sessionId": "s1", "site": "datamine"}), "only the question is passed on");
+}
+
+#[tokio::test]
+async fn fungai_needs_a_person_and_a_key_and_says_why_it_cannot_answer() {
+    let (address, heard, _) = pretend_fungai().await;
+    let (app, [ada, ben, cyd]) = with_fungai("fungai-rules", &address, "good");
+    let ask = json!({"userMessage": "Where?"});
+    for (cookie, status, code) in [(&ben, 429, "too_many"), (&cyd, 403, "account_unavailable")] {
+        let (got, answer) = as_person(&app, cookie, "POST", "/api/v1/fungai", ask.to_string()).await;
+        assert_eq!((got, &answer["error"]["code"]), (status, &json!(code)));
+    }
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/fungai", "Where?").await.0, 400);
+    heard.lock().unwrap().clear();
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into()));
+    let anyone = site::router(Edition::open(&edition("fungai-open")).unwrap(), Services { fungai: Fungai::new(&address, Some("good".into())), ..alone() }, open, Path::new(WEB)).unwrap();
+    assert_eq!(json_of(&anyone, "/api/v1/fungai").await.1["signed_in"], false);
+    let (status, _, body) = self::ask(&anyone, "POST", "/api/v1/fungai", &ask.to_string()).await;
+    assert!(status == 403 && body.contains("sign_in_needed"));
+    assert_eq!(self::ask(&anyone, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 403);
+    let hash = hex(&Sha256::digest("a-long-random-key"));
+    let (reader, _) = signed_in_to("fungai-reader", Services { keys: Keys::from_env(|_| Some(format!("fungai:{hash}"))).0, fungai: Fungai::new(&address, Some("good".into())), ..alone() });
+    let with_key = |method: &str, path: &str| Request::builder().method(method).uri(path).header("authorization", "Bearer a-long-random-key").body(Body::from(ask.to_string())).unwrap();
+    assert_eq!(reader.clone().oneshot(with_key("GET", "/api/v1/samples/totals")).await.unwrap().status(), 200, "FungAI's own key reads the data");
+    assert_eq!(reader.clone().oneshot(with_key("POST", "/api/v1/fungai")).await.unwrap().status(), 403, "and asks nothing for anyone");
+    assert!(heard.lock().unwrap().is_empty(), "nothing went to mycomap.org");
+
+    let (wrong, [ada, _, _]) = with_fungai("fungai-key", &address, "bad");
+    assert_eq!(as_person(&wrong, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.1["error"]["code"], "key_refused");
+    let (gone, [ada, _, _]) = with_fungai("fungai-gone", "http://127.0.0.1:1", "good");
+    assert_eq!(as_person(&gone, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 502);
+    // While it is being tried out, everyone else's page is as if it were off.
+    let tried = |name: &str, only: &str| signed_in_to(name, Services { fungai: Fungai::new(&address, Some("good".into())).only(only), ..alone() });
+    let (trial, [ada, ben, _]) = tried("fungai-trial", " 1 , 30");
+    assert_eq!(as_person(&trial, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], true);
+    assert_eq!(as_person(&trial, &ada, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 200);
+    assert_eq!(as_person(&trial, &ben, "GET", "/api/v1/fungai", "").await.1["ready"], false);
+    let before = heard.lock().unwrap().len();
+    assert_eq!(as_person(&trial, &ben, "POST", "/api/v1/fungai", ask.to_string()).await.1["error"]["code"], "not_set_up");
+    assert_eq!(as_person(&trial, &ben, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":1}").await.0, 503);
+    assert_eq!(heard.lock().unwrap().len(), before, "nothing of theirs is passed on");
+    let (nobody, [ada, _, _]) = tried("fungai-nobody", ",");
+    assert_eq!(as_person(&nobody, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], false, "a slip never opens it to everyone");
+    let (all, [_, ben, _]) = tried("fungai-all", " ");
+    assert_eq!(as_person(&all, &ben, "GET", "/api/v1/fungai", "").await.1["ready"], true);
+    let (off, [ada, _, _]) = signed_in("fungai-off", no_mycoblast());
+    assert_eq!(as_person(&off, &ada, "GET", "/api/v1/fungai", "").await.1["ready"], false, "the home page then shows no box");
+    assert_eq!(as_person(&off, &ada, "POST", "/api/v1/fungai", ask.to_string()).await.0, 503);
+}
+
+#[tokio::test]
+async fn a_person_who_leaves_stops_their_answer_and_can_ask_again() {
+    let (address, _, answers) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai-leaves", &address, "good");
+    let ask = json!({"userMessage": "Where?"});
+    let mut running = Vec::new();
+    for _ in 0..3 {
+        running.push(question(&app, &ada, &ask).await);
+    }
+    assert!(running.iter().all(|r| r.status() == 200));
+    assert_eq!(question(&app, &ada, &ask).await.status(), 429, "three answers at once are enough");
+    drop(running);
+    let sends = answers.lock().unwrap().clone();
+    for send in &sends {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while send.send(": ping\n\n").await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("mycomap.org is told that nobody is listening");
+    }
+    for _ in 0..200 {
+        if question(&app, &ada, &ask).await.status() == 200 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the places were never given back");
+}
+
+#[tokio::test]
+async fn a_rating_of_an_answer_is_passed_on() {
+    let (address, heard, _) = pretend_fungai().await;
+    let (app, [ada, _, _]) = with_fungai("fungai-rating", &address, "good");
+    let (status, _) = as_person(&app, &ada, "POST", "/api/v1/fungai/77/feedback", json!({"rating": -1, "sessionId": "s1"}).to_string()).await;
+    assert_eq!(status, 200);
+    let sent = heard.lock().unwrap()[0].clone();
+    assert!(sent.starts_with("/api/fungai/chat/77/feedback for:1 ") && sent.contains("\"rating\":-1") && sent.contains("\"sessionId\":\"s1\""), "{sent}");
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/fungai/77/feedback", "{\"rating\":5}").await.0, 400);
+}
+
+// ------------------------------------------------------------ keys, jobs, filters and credits
+
+fn account(name: &str) -> Services {
+    let folder = std::env::temp_dir().join(format!("datamine-test-{}-account-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    Services { account: Account::open(&folder).unwrap(), ..alone() }
+}
+
+/// A request of a script: with a key, or with none.
+async fn script(app: &Router, key: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let mut request = Request::builder().method(method).uri(path).header("x-forwarded-for", "192.0.2.1");
+    if !key.is_empty() {
+        request = request.header("authorization", format!("Bearer {key}"));
+    }
+    let r = app.clone().oneshot(request.body(Body::from(if body.is_null() { String::new() } else { body.to_string() })).unwrap()).await.unwrap();
+    let status = r.status().as_u16();
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned().into()))
+}
+
+async fn new_key(app: &Router, cookie: &str) -> (String, String) {
+    let (status, made) = as_person(app, cookie, "POST", "/api/v1/keys", r#"{"name": "my script"}"#).await;
+    assert_eq!(status, 200, "{made}");
+    (made["id"].as_str().unwrap().to_owned(), made["key"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn a_person_makes_a_key_that_reads_the_data_until_it_is_removed() {
+    let (app, [ada, bob, _]) = signed_in_to("own-keys", account("own-keys"));
+    let (id, key) = new_key(&app, &ada).await;
+    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 200);
+    let list = as_person(&app, &ada, "GET", "/api/v1/keys", "").await.1;
+    assert_eq!((&list["keys"][0]["name"], list.to_string().contains(&key)), (&json!("my script"), false), "a key is shown once");
+    assert_eq!(as_person(&app, &bob, "GET", "/api/v1/keys", "").await.1["keys"], json!([]));
+
+    // It stands for reading only: no person's searches elsewhere, no other keys, no pages.
+    for (method, path) in [("POST", "/api/v1/tree"), ("GET", "/api/v1/keys"), ("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/x")] {
+        assert_eq!(script(&app, &key, method, path, Value::Null).await.0, if path.ends_with("tree") { 503 } else { 403 }, "{method} {path}");
+    }
+    assert_eq!(script(&app, &key, "GET", "/data/studies.json", Value::Null).await.0, 401);
+
+    assert_eq!(as_person(&app, &bob, "DELETE", &format!("/api/v1/keys/{id}"), "").await.0, 404, "nobody else's key");
+    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 200);
+    assert_eq!(as_person(&app, &ada, "DELETE", &format!("/api/v1/keys/{id}"), "").await.0, 200);
+    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 401);
+
+    for _ in 0..5 {
+        new_key(&app, &ada).await;
+    }
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/keys", r#"{"name": "one more"}"#).await.0, 409);
+    assert_eq!(as_person(&app, &bob, "POST", "/api/v1/keys", "{}").await.0, 400, "a key needs a name");
+    assert_eq!(ask(&app, "POST", "/api/v1/keys", "{}").await.0, 401);
+}
+
+#[tokio::test]
+async fn one_persons_keys_share_a_limit() {
+    let (app, [ada, bob, _]) = signed_in_to("key-limit", account("key-limit"));
+    let (one, two, other) = (new_key(&app, &ada).await.1, new_key(&app, &ada).await.1, new_key(&app, &bob).await.1);
+    for i in 0..120 {
+        assert_eq!(script(&app, if i % 2 == 0 { &one } else { &two }, "GET", "/api/v1/releases", Value::Null).await.0, 200, "{i}");
+    }
+    assert_eq!(script(&app, &one, "GET", "/api/v1/releases", Value::Null).await.0, 429);
+    assert_eq!(script(&app, &other, "GET", "/api/v1/releases", Value::Null).await.0, 200);
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/releases", "").await.0, 200, "the pages still work");
+}
+
+#[tokio::test]
+async fn once_open_scripts_without_a_key_have_a_lower_limit_and_pages_have_none() {
+    let access = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned())).0;
+    let app = site::router(Edition::open(&edition("open-limit")).unwrap(), account("open-limit"), access, Path::new(WEB)).unwrap();
+    for _ in 0..60 {
+        assert_eq!(script(&app, "", "GET", "/api/v1/releases", Value::Null).await.0, 200);
+    }
+    assert_eq!(script(&app, "", "GET", "/api/v1/releases", Value::Null).await.0, 429);
+    let page = Request::builder().uri("/api/v1/releases").header("x-forwarded-for", "192.0.2.1").header("sec-fetch-site", "same-origin").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(page).await.unwrap().status(), 200);
+    assert_eq!(script(&app, "dm_not-a-key", "GET", "/api/v1/releases", Value::Null).await.0, 401, "a wrong key is told, not ignored");
+    assert_eq!(ask(&app, "GET", "/downloads", "").await.0, 200);
+    let (status, headers, _) = ask(&app, "OPTIONS", "/api/v1/search", "").await;
+    assert_eq!((status, headers["access-control-allow-origin"].to_str().unwrap()), (204, "*"));
+    assert_eq!(script(&app, "", "POST", "/api/v1/jobs", json!({"kind": "sequences"})).await.0, 429);
+    let r = ask(&app, "POST", "/api/v1/jobs", r#"{"kind": "sequences"}"#).await;
+    assert_eq!(r.0, 401, "a job needs a key: {}", r.2);
+}
+
+async fn narrowed(app: &Router, options: Value) -> (u16, Value) {
+    let mut ask = json!({"sequences": sequences().shared, "difference": 0.03});
+    ask.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+    let (status, _, body) = ask_json(app, "/api/v1/search", &ask).await;
+    (status, if status == 200 { body["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").cloned().unwrap_or(Value::Null) } else { body })
+}
+
+/// The matches as (samples, studies, specimens), closest first.
+fn counts(piece: &Value) -> Vec<(i64, i64, usize)> {
+    piece["matches"].as_array().unwrap().iter().map(|m| (m["samples"].as_i64().unwrap(), m["studies"].as_i64().unwrap(), m["vouchers"].as_array().unwrap().len())).collect()
+}
+
+#[tokio::test]
+async fn a_search_counts_only_the_samples_that_fit_and_says_how_many_could_have_shown_it() {
+    let app = site("narrow", "open");
+    let of = async |options: Value| narrowed(&app, options).await.1;
+    let all = of(json!({})).await;
+    assert_eq!((counts(&all), &all["checked"]), (vec![(3, 2, 3), (1, 1, 0)], &json!({"samples": 3, "studies": 2})));
+
+    let ohio = of(json!({"state": "ohio", "country": "USA"})).await;
+    assert_eq!((counts(&ohio), &ohio["checked"]), (vec![(2, 2, 0)], &json!({"samples": 2, "studies": 2})), "the specimens here have no state");
+    let soil = of(json!({"material": "soil", "region": "ITS2"})).await;
+    assert_eq!((counts(&soil), &soil["checked"]), (vec![(2, 1, 3), (1, 1, 0)], &json!({"samples": 2, "studies": 1})), "what a sample is says nothing about specimens");
+    assert_eq!(counts(&of(json!({"study": "SRP2", "min_samples": 1})).await), [(1, 1, 3)]);
+    assert_eq!(counts(&of(json!({"min_studies": 2})).await), [(3, 2, 3)]);
+    assert_eq!(counts(&of(json!({"min_samples": 9})).await), [(3, 2, 3)], "a sequence that a specimen has stays, with its counts");
+    assert_eq!(of(json!({"region": "ITS1"})).await, Value::Null);
+
+    for (options, status) in [(json!({"state": "Ohoi"}), 404), (json!({"material": "sole"}), 404), (json!({"region": "LSU"}), 400), (json!({"sate": "Ohio"}), 400), (json!({"min_samples": "2"}), 400), (json!({"format": "xml"}), 400)] {
+        assert_eq!(narrowed(&app, options.clone()).await.0, status, "{options}");
+    }
+}
+
+#[tokio::test]
+async fn a_search_can_be_a_table_or_fasta_and_a_miss_is_a_row_too() {
+    let app = site("search-table", "open");
+    let s = sequences();
+    let body = json!({"sequences": format!(">mine\n{}\n>odd\n{}\n>short\nACGT", s.shared, bases(77, 200)), "format": "tsv"}).to_string();
+    let (status, headers, text) = ask(&app, "POST", "/api/v1/search", &body).await;
+    assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "text/tab-separated-values; charset=utf-8"));
+    assert_eq!((headers["datamine-edition"].to_str().unwrap(), headers["link"].to_str().unwrap()), ("search-table", "<https://creativecommons.org/licenses/by/4.0/>; rel=\"license\""));
+    let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{text}");
+    let column = |name: &str| rows[0].iter().position(|c| *c == name).unwrap();
+    let mine: Vec<_> = rows.iter().filter(|r| r[0] == "mine" && !r[column("id")].is_empty()).collect();
+    assert_eq!((mine.len(), mine[0][column("samples")], mine[0][column("specimen_names")]), (2, "3", "Psathyrella candolleana; Psathyrella typica"));
+    let odd = rows.iter().find(|r| r[0] == "odd" && r[1] == "ITS2").unwrap();
+    assert_eq!((odd[column("note")], odd[column("samples_checked")]), ("no match", "3"));
+    assert!(rows.iter().any(|r| r[0] == "short" && r[column("note")].starts_with("not searched: ")));
+    let fasta = ask(&app, "POST", "/api/v1/search", &body.replace("tsv", "fasta")).await.2;
+    assert_eq!((fasta.matches('>').count(), fasta.lines().nth(1).unwrap()), (2, s.shared.as_str()));
+}
+
+#[tokio::test]
+async fn credits_name_the_studies_and_papers_behind_an_answer() {
+    let app = site("credits", "open");
+    let s = sequences();
+    let studies = async |path: &str| json_of(&app, &format!("/api/v1/credits?{path}")).await.1["studies"].as_array().unwrap().iter().map(|s| s["study"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(studies(&format!("sequence={}", short(&s.shared))).await, ["SRP1", "SRP2"]);
+    assert_eq!(studies(&format!("sequence={}", short(&s.neighbour))).await, ["SRP1"]);
+    assert_eq!(studies("state=Indiana").await, ["SRP1"]);
+    let (_, _, found) = ask_json(&app, "/api/v1/credits", &json!({"ITS2": [hex(&identify(&s.neighbour))]})).await;
+    assert_eq!((&found["total"], &found["studies"][0]["papers"][0]["doi"]), (&json!(1), &json!("10.1/held")));
+    let table = ask(&app, "GET", "/api/v1/credits?country=USA&format=tsv", "").await.2;
+    assert_eq!(table.lines().count(), 4, "a row for each paper, and one for a study without any: {table}");
+    let bib = ask(&app, "GET", "/api/v1/credits?country=USA&format=bibtex", "").await.2;
+    assert_eq!((bib.matches("@misc{").count(), bib.matches("@article{").count(), bib.matches('{').count()), (3, 2, bib.matches('}').count()), "{bib}");
+    for bad in ["", "?sequence=a11a9e76e9fd&state=Ohio", "?state=Ohio&format=ris"] {
+        assert_eq!(json_of(&app, &format!("/api/v1/credits{bad}")).await.0, 400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn a_release_lists_its_files_with_checksums_and_a_key_can_download_them() {
+    let (app, [ada, ..]) = signed_in_to("release-files", account("release-files"));
+    let key = new_key(&app, &ada).await.1;
+    let release = script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.1;
+    let file = &release["files"][0];
+    assert_eq!((&file["name"], &file["url"], release["files"].as_array().unwrap().len()), (&json!("datamine-studies.csv"), &json!("/api/v1/files/datamine-studies.csv"), 1));
+    let text = script(&app, &key, "GET", file["url"].as_str().unwrap(), Value::Null).await;
+    assert_eq!((text.0, hex(&Sha256::digest(text.1.as_str().unwrap()))), (200, file["sha256"].as_str().unwrap().to_owned()));
+    for outside in ["/api/v1/files/../manifest.json", "/api/v1/files/%2e%2e/manifest.json"] {
+        assert_eq!(script(&app, &key, "GET", outside, Value::Null).await.0, 404, "{outside}");
+    }
+}
+
+async fn finished_job(app: &Router, key: &str, body: Value) -> Value {
+    let (status, mut job) = script(app, key, "POST", "/api/v1/jobs", body).await;
+    assert_eq!(status, 200, "{job}");
+    for _ in 0..500 {
+        if !["waiting", "running"].contains(&job["state"].as_str().unwrap()) {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        job = script(app, key, "GET", &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), Value::Null).await.1;
+    }
+    panic!("the job never ended: {job}");
+}
+
+async fn results(app: &Router, key: &str, job: &Value) -> String {
+    let request = Request::builder().uri(job["results"].as_str().unwrap()).header("authorization", format!("Bearer {key}")).header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+    let r = app.clone().oneshot(request).await.unwrap();
+    assert_eq!((r.status().as_u16(), r.headers().get("content-encoding")), (200, None), "it is compressed once");
+    assert!(r.headers()["content-disposition"].to_str().unwrap().contains(".gz\""));
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&body[..]), &mut text).unwrap();
+    text
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_lists_every_sequence_that_fits() {
+    let (app, [ada, bob, _]) = signed_in_to("crowded-jobs", account("jobs"));
+    let (key, other) = (new_key(&app, &ada).await.1, new_key(&app, &bob).await.1);
+    let s = sequences();
+    let job = finished_job(&app, &key, json!({"kind": "sequences", "state": "Ohio"})).await;
+    assert_eq!((&job["state"], &job["rows"], &job["edition"], &job["request"]["state"]), (&json!("done"), &json!(1), &json!("crowded-jobs"), &json!("Ohio")), "{job}");
+    let table = results(&app, &key, &job).await;
+    let rows: Vec<Vec<&str>> = table.lines().map(|l| l.split('\t').collect()).collect();
+    let row: std::collections::HashMap<&str, &str> = rows[0].iter().copied().zip(rows[1].iter().copied()).collect();
+    assert_eq!((row["id"], row["samples_here"], row["studies_here"], row["reads_here"], row["samples"], row["bases"]), (hex(&identify(&s.shared)).as_str(), "2", "2", "200", "3", s.shared.as_str()));
+    let credits = script(&app, &key, "GET", job["credits"].as_str().unwrap(), Value::Null).await.1;
+    assert_eq!(credits["total"], 2);
+
+    // One study, from its own table, and the whole edition, from the totals.
+    let study = finished_job(&app, &key, json!({"kind": "sequences", "study": "SRP1", "format": "fasta"})).await;
+    let fasta = results(&app, &key, &study).await;
+    assert!(fasta.contains(&s.shared) && fasta.contains(&s.neighbour) && fasta.matches('>').count() == 2, "{fasta}");
+    let everything = finished_job(&app, &key, json!({"kind": "sequences"})).await;
+    assert!(everything["rows"].as_i64().unwrap() > 1000, "{everything}");
+    let few = finished_job(&app, &key, json!({"kind": "sequences", "study": "SRP1", "min_studies": 5})).await;
+    assert_eq!((&few["state"], &few["rows"]), (&json!("done"), &json!(0)));
+
+    // Only whose it is sees it, with any of their keys or signed in.
+    let address = format!("/api/v1/jobs/{}", job["id"].as_str().unwrap());
+    for path in [address.clone(), format!("{address}/results"), format!("{address}/credits")] {
+        assert_eq!(script(&app, &other, "GET", &path, Value::Null).await.0, 404, "{path}");
+    }
+    assert_eq!(script(&app, &other, "DELETE", &address, Value::Null).await.0, 404);
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/jobs", "").await.1["jobs"].as_array().unwrap().len(), 4);
+    assert_eq!(as_person(&app, &ada, "DELETE", &address, "").await.0, 200);
+    assert_eq!(script(&app, &key, "GET", &format!("{address}/results"), Value::Null).await.0, 404);
+
+    // A mistake is told at once and is no job; five are a day's worth, removed ones too.
+    for (wrong, status) in [(json!({}), 400), (json!({"kind": "sequences", "sequences": "ACGT"}), 400), (json!({"kind": "search"}), 400), (json!({"kind": "sequences", "state": "Ohoi"}), 404), (json!({"kind": "sequences", "format": "json"}), 400)] {
+        assert_eq!(script(&app, &key, "POST", "/api/v1/jobs", wrong.clone()).await.0, status, "{wrong}");
+    }
+    finished_job(&app, &key, json!({"kind": "sequences", "state": "Indiana"})).await;
+    assert_eq!(script(&app, &key, "POST", "/api/v1/jobs", json!({"kind": "sequences"})).await.0, 429);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn likely_errors_stay_out_of_a_search_and_a_job_when_asked() {
+    let folder = edition("errors-hidden");
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch("create table if not exists likely_error (region int, number int, copies int, neighbour blob, neighbour_copies int, primary key (region, number)) without rowid").unwrap();
+    db.execute("insert into likely_error select region, number, 2, id, 400 from sequence where id = ? and collection = 1", [identify(&sequences().neighbour).to_vec()]).unwrap();
+    drop(db);
+    let keys = Keys::from_env(|_| Some(format!("server:{}", hex(&Sha256::digest("a-key"))))).0;
+    let access = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned())).0;
+    let app = site::router(Edition::open(&folder).unwrap(), Services { keys, ..account("errors-hidden") }, access, Path::new(WEB)).unwrap();
+    assert_eq!(counts(&narrowed(&app, json!({"likely_errors": "hide"})).await.1), [(3, 2, 3)]);
+    for (narrow, shown, hidden) in [(json!({}), 2, 1), (json!({"state": "Indiana"}), 2, 1), (json!({"study": "SRP1"}), 2, 1)] {
+        for (errors, rows) in [("show", shown), ("hide", hidden)] {
+            let mut body = json!({"kind": "sequences", "likely_errors": errors});
+            body.as_object_mut().unwrap().extend(narrow.as_object().unwrap().clone());
+            if narrow == json!({"study": "SRP1"}) && errors == "hide" {
+                assert_eq!(script(&app, "a-key", "POST", "/api/v1/jobs", body).await.0, 429, "the sixth of the day");
+                continue;
+            }
+            assert_eq!(finished_job(&app, "a-key", body.clone()).await["rows"], rows, "{body}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_searches_more_sequences_than_one_request_does() {
+    let (app, [ada, ..]) = signed_in_to("search-job", account("search-job"));
+    let key = new_key(&app, &ada).await.1;
+    let s = sequences();
+    let many: String = (0..150).map(|i| format!(">q{i}\n{}\n", if i == 149 { s.shared.clone() } else { bases(1000 + i, 200) })).collect();
+    assert_eq!(script(&app, &key, "POST", "/api/v1/search", json!({"sequences": many})).await.0, 400);
+    let job = finished_job(&app, &key, json!({"kind": "search", "sequences": many, "region": "ITS2", "min_studies": 2})).await;
+    assert_eq!(job["state"], "done", "{job}");
+    assert!(job["request"]["sequences"].is_null(), "what was pasted is not sent back");
+    let table = results(&app, &key, &job).await;
+    let others: Vec<&str> = table.lines().skip(1).filter(|l| !l.contains("no match")).collect();
+    assert_eq!((table.lines().count(), others.len()), (151, 1), "{others:#?}");
+    assert!(others[0].starts_with("q149\t") && others[0].contains(&s.shared), "{others:?}");
+    assert_eq!(script(&app, &key, "GET", job["credits"].as_str().unwrap(), Value::Null).await.1["total"], 2);
+}
+
+#[tokio::test]
+async fn without_a_folder_for_them_keys_and_jobs_are_off_and_the_rest_works() {
+    let (app, [ada, ..]) = signed_in_to("no-account", alone());
+    for (method, path) in [("GET", "/api/v1/keys"), ("POST", "/api/v1/keys"), ("GET", "/api/v1/jobs")] {
+        assert_eq!(as_person(&app, &ada, method, path, "{}").await.0, 503, "{method} {path}");
+    }
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/releases", "").await.0, 200);
+}
+
+/// The addresses that are for the site's own pages, and may change with them.
+const PAGES_OWN: [&str; 13] = ["/keys", "/keys/{id}", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+
+#[tokio::test]
+async fn the_description_of_the_api_and_the_page_name_every_address() {
+    let app = site("described", "open");
+    let (_, about) = json_of(&app, "/api/v1/openapi.json").await;
+    let page = ask(&app, "GET", "/downloads", "").await.2;
+    let program = include_str!("../src/site.rs");
+    let v1 = &program[program.find("let v1 = Router::new()").unwrap()..program.find("let page = |name").unwrap()];
+    for path in v1.split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap()) {
+        if PAGES_OWN.contains(&path) || ["/species/{name}", "/current"].contains(&path) {
+            assert!(about["paths"][path].is_null(), "{path} is not promised to anyone");
+            continue;
+        }
+        assert!(about["paths"][path].is_object(), "openapi.json does not have {path}");
+        let bare = path.split('{').next().unwrap();
+        assert!(page.contains(&format!("/api/v1{bare}")), "the page does not name {path}");
+    }
+    // Every reference in it leads somewhere.
+    for part in about.to_string().split("\"#/").skip(1).map(|r| r.split('"').next().unwrap()) {
+        assert!(about.pointer(&format!("/{part}")).is_some(), "{part}");
     }
 }

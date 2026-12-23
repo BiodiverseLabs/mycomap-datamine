@@ -1,5 +1,5 @@
 # The DataMine site: pages, search and API over the edition that is switched on. It can read the data and change nothing.
-# The one thing it writes is the searches that people saved to share, in /var/lib/datamine-searches.
+# It writes only the searches that people saved to share, in /var/lib/datamine-searches, and their keys and background jobs, in /var/lib/datamine-account.
 [Unit]
 Description=MycoMap DataMine
 After=network.target
@@ -10,8 +10,10 @@ ConditionPathExists=/srv/datamine/current
 [Service]
 User=datamine
 Environment=DATAMINE_LIBRARY=/srv/datamine/library/works.json
+Environment=DATAMINE_CHANGES=/srv/datamine/changes
 Environment=DATAMINE_SEARCHES=/var/lib/datamine-searches/searches.sqlite
-StateDirectory=datamine-searches
+Environment=DATAMINE_ACCOUNT=/var/lib/datamine-account
+StateDirectory=datamine-searches datamine-account
 StateDirectoryMode=0700
 EnvironmentFile=/etc/datamine/datamine.env
 ExecStart=/srv/datamine/release/datamine-server serve /srv/datamine/current/ /srv/datamine/release/web 127.0.0.1:5200

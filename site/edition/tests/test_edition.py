@@ -321,12 +321,44 @@ def test_samples_that_share_a_biosample_are_counted_apart_and_controls_never_cou
     assert ask("select run, reads from '@totals.parquet' where region = 2 order by 1") == [("R1", 4), ("R2", 2), ("R3", 3), ("R4", 3), ("R5", 9)]
 
 
+def test_studies_of_one_group_count_as_one_study(tmp_path):
+    con = duckdb.connect()
+    con.execute(f"""copy (select *, biosample as sample from (values ('R1', 'S1', 'S1', 'sample', 'B1'), ('R2', 'S2', 'S1', 'sample', 'B2'), ('R3', 'S3', '', 'sample', 'B3'))
+        t(run, study, study_group, control_role, biosample)) to '{tmp_path}/runs.csv' (header)""")
+    con.execute(f"""copy (select run, 'ITS2' as region, sequence, 'closed' as left_edge, 'closed' as right_edge, 1 as copies, 0 as copies_mate
+        from (values ('R1', 'AAAA'), ('R2', 'AAAA'), ('R1', 'CCCC'), ('R2', 'CCCC'), ('R3', 'CCCC')) t(run, sequence)) to '{tmp_path}/observations.parquet'""")
+    for parts in (1, 7):
+        out = tmp_path / f"out{parts}"
+        public.main(f"{tmp_path}/observations.parquet", f"{tmp_path}/runs.csv", str(out), parts=parts)
+        assert json.loads((out / "bins.json").read_text())["2"] == {"1": 1, "2": 1}
+        assert con.execute(f"select study, study_group from '{out}/samples.parquet' order by number").fetchall() == [("S1", "S1"), ("S2", "S1"), ("S3", "S3")]
+
+
+def test_an_edition_keeps_the_checksums_of_files_it_shares_with_the_one_it_was_made_from(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for d in (old, new):
+        d.mkdir()
+    (old / "large").write_text("sequences")
+    (old / "small").write_text("before")
+    write_manifest(str(old), "old", {}, [])
+    said = json.loads((old / "manifest.json").read_text())
+    said["files"]["large"]["sha256"] = "as the old edition says"
+    (old / "manifest.json").write_text(json.dumps(said))
+    os.link(old / "large", new / "large")
+    (new / "small").write_text("after")
+    write_manifest(str(new), "new", {}, [], old=str(old))
+    files = json.loads((new / "manifest.json").read_text())["files"]
+    assert files["large"]["sha256"] == "as the old edition says" and files["small"]["sha256"] == checksum(new / "small")
+
+
 def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(tmp_path):
     con = duckdb.connect()
     con.execute("create table runs as select 'R1' as run, 'sample' as role")
     con.execute(f"copy (select 'R1' as run) to '{tmp_path}/totals.parquet'")
     (tmp_path / "bins.json").write_text(json.dumps({"1": {"1": 7}, "2": {"1": 100, "2": 10, "4": 3, "60": 1}}))
     con.execute("create table summary as select * from (values (2, 0, 2), (2, 1, 4), (2, 2, 1), (2, 3, 60)) t(region, number, studies)")
+    # Number 3 was never read from end to end in the samples, and number 1's namesake is a specimen's.
+    con.execute("create table numbered as select * from (values (2, 1, 0, 0), (2, 1, 1, 0), (2, 1, 2, 0), (2, 1, 3, 2), (2, 0, 3, 0)) t(region, collection, number, open_ends)")
     # Number 2 is in two samples of one study. The fourth flag is on a sequence that only one sample holds, so the edition doesn't list it.
     con.execute("create table likely_error as select * from (values (2, 0), (2, 1), (2, 2)) t(region, number)")
     con.execute(f"copy (select unnest(['ITS2', 'ITS2', 'ITS2', 'ITS2', 'ITS1']) as region) to '{tmp_path}/flags.parquet'")
@@ -334,4 +366,5 @@ def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(t
     assert said["bins"]["ITS2"] == [[1, 1, 100], [2, 2, 10], [3, 5, 3], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
     assert said["unflagged"]["ITS2"] == [[1, 1, 98], [2, 2, 9], [3, 5, 2], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
     assert said["unflagged"]["ITS1"][0] == [1, 1, 6]
+    assert (said["repeated"], said["complete"]) == ({"ITS1": 0, "ITS2": 4}, {"ITS1": 0, "ITS2": 3})
     assert "unflagged" not in build.pilot_facts(con, [], [], tmp_path), "an edition without flags shows one count"

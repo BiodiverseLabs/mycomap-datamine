@@ -18,6 +18,20 @@ saved earlier for its examples and cannot start a new search.
 - An end that stops before the ITS boundary is open: only the shared stretch is compared, and it must be 50 bases or more.
 - Names are the vouchers' own labels, not identifications.
 
+### Adjusted identity
+
+The website ranks, cuts off and merges by MycoBLAST's adjusted identity (`src/adjusted.rs`), not by the plain count above. A longer or shorter run of one
+base or of a repeated pair costs nothing, and a gap is one difference. It follows the Python package
+[adjusted-identity](https://github.com/joshuaowalker/adjusted-identity) by Josh Walker, and `tests/test_adjusted.py` compares 20,000 pairs with it. Of 388
+saved MycoBLAST matches, 368 come out with the same percentage. The others are all below 97.5%, where BLAST placed the gaps elsewhere.
+
+A substitution between two runs, such as AAAGG against AAGGG, costs nothing either. So some real differences between close species are not counted:
+*Trametes versicolor* MM936804 and *T. ochracea* MM124253 differ at 4 bases of ITS2, and at 2 by adjusted identity.
+
+Because such a match can be far away by plain count, `search_adjusted` looks at least 10% away. No distance is certain. For three sequences, looking to 20%
+instead found 3 more matches within 3% adjusted, of about 9,600. For 160 others, looking to 10% instead of 7% added about 1 in 150.
+For 260 sequences of specimens (130 ITS1, 130 ITS2; edition 2026-12-23g), looking to 20% found 70 more of 13,237, about 1 in 190, in 13 of the searches. Within 0.8% it found 3 more of 4,102.
+
 ## How it works
 
 1. `src/cut.rs` cuts the query with the flank list that cuts the reads (`sequences/boundaries.py`). `tests/test_cut.py`
@@ -28,6 +42,8 @@ saved earlier for its examples and cannot start a new search.
    untouched and sits within k bases of its place. So the k + 1 blocks with the fewest entries are enough, and blocks that a
    whole genus shares are stepped around. When there are too few blocks, or they are all common, it checks every sequence
    of similar length instead, which needs no index.
+   A quick check comes first: k edits leave all but k of a sequence's 8-base pieces in the query, at most k places off. Two to
+   four in five sequences keep fewer and are dropped there. No match can be. Long lists are split over the cores.
 4. `src/align.rs` counts the edits and lines the two sequences up.
 
 Between complete regions no match inside the limit is skipped, at any length. With an open end that is not guaranteed when the
@@ -126,3 +142,8 @@ results for the examples. None of these, nor the page's data files, belong in th
 - Running MycoBLAST from its tabs, which needs the finished site and a signed-in visitor.
 - The background search of one-time sequences as a service. Only the scan itself exists.
 - A hosted service. The page runs the whole search in the visitor's browser, which works up to a few hundred thousand sequences.
+
+The quick check and the use of every core came later (2026-12-23). Against the version before, on edition 2026-12-23j: 780 searches made from real
+sequences with 0 to 7 random edits, some with ambiguity codes or cut short, at 0, 0.8, 3, 5 and 10%. The 3.3 million matches were the same. On 4 cores the median
+search by adjusted identity went from 1.2 to 0.4 s in the largest ITS1 file and from 1.5 to 0.3 s in ITS2. On the website with 2 cores, the *Trametes versicolor* example
+went from 1.5 to 0.7 s with the files in memory.

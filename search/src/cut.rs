@@ -17,6 +17,8 @@ pub struct Flanks {
     /// Known flanks by their first and by their last 8 bases: a flank one base away still shares one of the halves.
     halves: [Vec<Vec<u32>>; 2],
     anchors: Hits,
+    /// Flanks learned later (rows with a date in the "added" column). They only fill in boundaries that the others leave missing.
+    added: Hits,
     /// Pieces from inside SSU, 5.8S and LSU, compared letter by letter: some hold an N, which must meet an N.
     genes: [HashSet<Vec<u8>>; 3],
 }
@@ -45,6 +47,8 @@ pub struct Placement {
 
 type Cuts = [Option<i64>; 4];
 
+const NO_CUTS: Cuts = [None; 4];
+
 struct Scan {
     cuts: Cuts,
     known: bool,    // an exact flank is present
@@ -56,13 +60,14 @@ fn ends_gene(boundary: usize) -> bool {
 }
 
 impl Flanks {
-    /// Reads the tab-separated flank list: boundary, flank, reach, shift, support.
+    /// Reads the tab-separated flank list: boundary, flank, reach, shift, support, and in newer lists the date a row was added.
     pub fn parse(text: &str) -> Result<Flanks, String> {
         let mut lines = text.lines();
         let header: Vec<&str> = lines.next().ok_or("empty flank list")?.split('\t').collect();
         let column = |name: &str| header.iter().position(|h| *h == name).ok_or(format!("flank list has no column {name}"));
         let (b, f, r, s, n) = (column("boundary")?, column("flank")?, column("reach")?, column("shift")?, column("support")?);
-        let mut out = Flanks { known: Hits::new(), halves: [vec![Vec::new(); 1 << 16], vec![Vec::new(); 1 << 16]], anchors: Hits::new(), genes: Default::default() };
+        let later = column("added").ok();
+        let mut out = Flanks { known: Hits::new(), halves: [vec![Vec::new(); 1 << 16], vec![Vec::new(); 1 << 16]], anchors: Hits::new(), added: Hits::new(), genes: Default::default() };
         for line in lines {
             let v: Vec<&str> = line.split('\t').collect();
             let flank = crate::dna::parse(v[f].as_bytes()).ok().filter(|x| x.len() == K).ok_or_else(|| format!("bad flank {}", v[f]))?;
@@ -70,7 +75,13 @@ impl Flanks {
                 let number = |i: usize| v[i].parse::<i64>().map_err(|e| format!("{}: {e}", v[i]));
                 let reach = number(r)?;
                 let shift = number(s)? + if ends_gene(boundary) { reach } else { -reach };
-                let table = if reach != 0 { &mut out.anchors } else { &mut out.known };
+                let table = if reach != 0 {
+                    &mut out.anchors
+                } else if later.and_then(|i| v.get(i)).is_some_and(|date| !date.is_empty()) {
+                    &mut out.added
+                } else {
+                    &mut out.known
+                };
                 table.entry(word(&flank).ok_or_else(|| format!("boundary flank {} holds an ambiguity code", v[f]))?).or_default().push((boundary, shift, number(n)?));
             } else if let Some(gene) = ["SSU", "5.8S", "LSU"].iter().position(|x| *x == v[b]) {
                 out.genes[gene].insert(flank);
@@ -160,28 +171,81 @@ impl Flanks {
         out
     }
 
-    /// Cuts refer to the reverse complement when `reversed` is true.
-    pub fn place(&self, s: &[u8]) -> Placement {
-        let nothing = |status, reversed| Placement { status, reversed, pieces: Vec::new() };
-        let back = reverse_complement(s);
-        let (forward, backward) = (self.scan(s), self.scan(&back));
+    /// The placement without the added flanks, its cuts, and whether they refer to the reverse complement, if that is known.
+    fn place_known(&self, s: &[u8], back: &[u8]) -> (Placement, Cuts, Option<bool>) {
+        let nothing = |status, reversed: Option<bool>| (Placement { status, reversed: reversed == Some(true), pieces: Vec::new() }, NO_CUTS, reversed);
+        let (forward, backward) = (self.scan(s), self.scan(back));
         if forward.repeated || backward.repeated || (forward.known && backward.known) {
-            return nothing("joined", false);
+            return nothing("joined", None);
         }
         let (forward, backward) = (forward.cuts, backward.cuts);
-        let count = |c: &Cuts| c.iter().flatten().count();
         if count(&forward) == count(&backward) {
-            return nothing(if count(&forward) > 0 { "conflict" } else { "unplaced" }, false);
+            return nothing(if count(&forward) > 0 { "conflict" } else { "unplaced" }, None);
         }
         let reversed = count(&backward) > count(&forward);
-        let (cuts, oriented) = if reversed { (backward, &back[..]) } else { (forward, s) };
+        let (cuts, oriented) = if reversed { (backward, back) } else { (forward, s) };
         if !consistent(&cuts) {
-            return nothing("conflict", reversed);
+            return nothing("conflict", Some(reversed));
         }
         let pieces = self.pieces(oriented, &cuts);
-        let missed = pieces.iter().any(|p| p.left == Edge::Missed || p.right == Edge::Missed);
-        Placement { status: if missed { "incomplete" } else { "placed" }, reversed, pieces }
+        let status = if pieces.iter().all(whole) { "placed" } else { "incomplete" };
+        (Placement { status, reversed, pieces }, cuts, Some(reversed))
     }
+
+    /// The cuts plus the missing boundaries that an added flank shows. None if one is found twice, as in joined copies.
+    fn fill(&self, s: &[u8], cuts: &Cuts) -> Option<Cuts> {
+        let mut seen = cuts.map(|c| c.map(|c| (c, c)));
+        let mut best: [Option<(i64, i64)>; 4] = [None; 4];
+        for (i, w) in s.windows(K).enumerate().filter_map(|(i, w)| Some((i, word(w)?))) {
+            for &(boundary, shift, support) in self.added.get(&w).into_iter().flatten() {
+                let cut = i as i64 + if ends_gene(boundary) { K as i64 } else { 0 } + shift;
+                let (a, b) = seen[boundary].unwrap_or((cut, cut));
+                seen[boundary] = Some((a.min(cut), b.max(cut)));
+                if (0..=s.len() as i64).contains(&cut) {
+                    best[boundary] = best[boundary].max(Some((support, -cut)));
+                }
+            }
+        }
+        if seen.iter().flatten().any(|(a, b)| b - a > REPEAT_GAP) {
+            return None;
+        }
+        Some(std::array::from_fn(|b| cuts[b].or(best[b].map(|x| -x.1))))
+    }
+
+    /// Cuts refer to the reverse complement when `reversed` is true.
+    pub fn place(&self, s: &[u8]) -> Placement {
+        let back = reverse_complement(s);
+        let (first, cuts, reversed) = self.place_known(s, &back);
+        if !["unplaced", "incomplete"].contains(&first.status) || self.added.is_empty() {
+            return first;
+        }
+        let mut filled = Vec::new();
+        for (oriented, way) in [(s, false), (&back[..], true)] {
+            if reversed.is_some_and(|r| r != way) {
+                continue;
+            }
+            let Some(more) = self.fill(oriented, &cuts) else { return first };
+            if count(&more) > count(&cuts) && consistent(&more) {
+                filled.push((oriented, way, more));
+            }
+        }
+        let [(oriented, reversed, more)] = filled[..] else { return first };
+        let pieces = self.pieces(oriented, &more);
+        if first.pieces.iter().any(|p| whole(p) && !pieces.contains(p)) {
+            return first; // a piece that was already counted would change
+        }
+        let status = if pieces.iter().all(whole) { "placed" } else { "incomplete" };
+        Placement { status, reversed, pieces }
+    }
+}
+
+fn count(cuts: &Cuts) -> usize {
+    cuts.iter().flatten().count()
+}
+
+/// Whether a piece is counted: it does not run into a gene.
+fn whole(p: &Piece) -> bool {
+    p.left != Edge::Missed && p.right != Edge::Missed
 }
 
 fn consistent(cuts: &Cuts) -> bool {

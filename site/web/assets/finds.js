@@ -1,7 +1,7 @@
 // What a merged result adds up to over its samples and specimens: a summary on the search page, and a full map in a window over it.
 // On the full map, one mark stands for everything of its kind at one spot, so that a common species stays quick to draw and nothing hides another.
-/** Returns what draws the summary and what opens the map. The search page hands over the small tools of its own that both use too. */
-function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE }) {
+/** Returns what draws the summary and what opens the map. `showing` is told when the map opens and closes. The map waits for its answer before it opens. The search page hands over the small tools of its own that both use too. */
+function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE, showing }) {
   const MOST = 100; // entries written out for one spot
   const box = Object.assign(document.createElement('dialog'), { className: 'finds' });
   box.setAttribute('aria-labelledby', 'finds-title');
@@ -91,7 +91,7 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
       // A specimen can have several records. It counts once, at a spot if any of them has one.
       const one = new Map();
       for (const x of records) {
-        const full = { ...x, ...found.records[x.record] }, key = x.specimen || x.observation || x.record;
+        const full = { ...x, ...found.records[x.record], ...(x.live && { name: x.name, place: x.place }) }, key = x.specimen || x.observation || x.record;
         if (!one.has(key) || (full.map && !one.get(key).map)) one.set(key, full);
       }
       return { land, studies: found.studies, samples: samplesOf(found).map(x => ({ ...x, place: placeOf(x.state, x.country) })), specimens: [...one.values()] };
@@ -103,13 +103,20 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
   /** Forgets what could not be loaded, so that it is asked for again. */
   const retry = () => { for (const [what, x] of kept) if (x.error) kept.delete(what); };
 
+  let opening = false;
   /** Opens the map for some sequences by region and the specimens' records. `title` is its heading. */
   async function openMap(title, ids, records) {
+    if (opening) return;
     const mine = ++asking;
     pinned = null; spots = [];
     const wait = text => { box.innerHTML = `<div class="bar"><h2 id="finds-title">${E(title)}</h2><button type="button" class="b" data-close>Close</button></div><p class="none" role="status">${text}</p>`; };
     wait('Loading the map…');
-    if (!box.open) box.showModal();
+    if (!box.open) {
+      opening = true;
+      await showing(true);
+      opening = false;
+      box.showModal();
+    }
     const x = await load(ids, records);
     if (mine !== asking || !box.open) return;
     if (x.error) {
@@ -210,6 +217,6 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
   });
   // Escape closes a card that is kept open first, and then the window.
   box.addEventListener('cancel', e => { if (pinned) { e.preventDefault(); const mark = pinned; hide(); mark.focus(); } });
-  box.addEventListener('close', () => { asking++; box.innerHTML = ''; });
+  box.addEventListener('close', () => { asking++; box.innerHTML = ''; showing(false); });
   return { summary, openMap, retry };
 }

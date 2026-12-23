@@ -1,8 +1,12 @@
 //! The DataMine website: one program serves the pages, the sequence search and the API, all from one edition of the data.
 
+pub mod account;
 pub mod api;
 pub mod auth;
+pub mod current;
 pub mod edition;
+pub mod fungai;
+pub mod jobs;
 pub mod keys;
 pub mod library;
 pub mod mycoblast;

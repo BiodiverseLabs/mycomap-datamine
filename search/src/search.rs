@@ -8,6 +8,7 @@
 //! A sequence with an open end has no fixed position, so it is found through shared blocks anywhere in the overlap.
 //! That can miss a match whose overlap has nearly as many edits as whole blocks.
 
+use crate::adjusted::{adjust, Adjusted};
 use crate::align::{align, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
@@ -59,7 +60,7 @@ fn free_ends(q_open: u8, open: u8) -> u8 {
 }
 
 /// `q_open` holds LEFT_OPEN and RIGHT_OPEN, each also times OVERRUNS. `limit` is the largest share of differing bases, from 0 up to 0.2.
-pub fn search<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
+pub fn search<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> (Vec<Hit>, Work) {
     let found = search_closest(s, q, q_open, limit, usize::MAX);
     (found.hits, found.work)
 }
@@ -83,9 +84,12 @@ impl Matches {
     }
 }
 
+/// Fewest alignments worth a thread of their own.
+const ALIGNED: usize = 500;
+
 /// Lines up only the `most` closest matches. A common species can have tens of thousands, and lining each one up takes
 /// most of the time.
-pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
     let limit = limit.clamp(0.0, 0.2);
     let (q_open, overruns) = (q_open % OVERRUNS, q_open / OVERRUNS);
     let mut work = Work::default();
@@ -97,21 +101,26 @@ pub fn search_closest<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], q_open:
     partial(s, q, [q_open, overruns], &words, limit, &mut hits, &mut cut_short, &mut work);
     plain.sort_unstable();
     let mut rest = plain.split_off(most.min(plain.len()));
-    let mut t = Vec::new();
-    for (edits, id) in plain {
-        let class = s.class_of(id);
-        s.read(class, id, &mut t);
-        let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
-        hits.push(Hit { id, open: 0, length: class.length, alignment });
-    }
+    hits.extend(in_parts(&plain, ALIGNED, |part| {
+        let mut t = Vec::new();
+        part.iter().map(|&(edits, id)| {
+            let class = s.class_of(id);
+            s.read(class, id, &mut t);
+            let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
+            Hit { id, open: 0, length: class.length, alignment }
+        }).collect::<Vec<_>>()
+    }).into_iter().flatten());
     cut_short.sort_unstable_by_key(|c| (c.edits, s.class_of(c.id).open != 0, c.id));
     rest.extend(cut_short.drain(most.min(cut_short.len())..).map(|c| (c.edits, c.id)));
-    for c in cut_short {
-        let class = s.class_of(c.id);
-        s.read(class, c.id, &mut t);
-        let alignment = align(q, free_ends(q_open, class.open), &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
-        hits.push(Hit { id: c.id, open: class.open, length: class.length, alignment });
-    }
+    hits.extend(in_parts(&cut_short, ALIGNED, |part| {
+        let mut t = Vec::new();
+        part.iter().map(|c| {
+            let class = s.class_of(c.id);
+            s.read(class, c.id, &mut t);
+            let alignment = align(q, free_ends(q_open, class.open), &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
+            Hit { id: c.id, open: class.open, length: class.length, alignment }
+        }).collect::<Vec<_>>()
+    }).into_iter().flatten());
     let mut found = Matches { hits, rest, work };
     found.keep(most);
     found
@@ -140,19 +149,92 @@ pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], 
     })
 }
 
+/// A match by adjusted identity.
+pub struct Close {
+    pub hit: Hit,
+    pub score: Adjusted,
+}
+
+/// Adjusted identity leaves out repeats and counts a long gap once, so a close match can differ in many more bases than it is scored for.
+/// A search by it looks this much farther by plain count, and at least as far as `LOOK`.
+const FARTHER: f64 = 0.05;
+const LOOK: f64 = 0.1;
+/// Most edits that `Pattern` counts quickly.
+const QUICK: usize = 31;
+
+/// How far to look by plain count for what lies within `limit` by adjusted identity. No bound is certain, because a gap of any length is
+/// one difference. See README.md for how many are missed.
+fn look(length: usize, limit: f64) -> f64 {
+    if limit == 0.0 { 0.0 } else { limit.max(LOOK).max((limit + FARTHER).min(QUICK as f64 / (length + QUICK) as f64)) }
+}
+
+/// Every match within `limit` by adjusted identity, a share of the scored places. A limit of 0 finds only what has no difference at all.
+pub fn search_adjusted<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    let found = search(s, q, q_open, look(q.len(), limit)).0;
+    in_parts(&found, ALIGNED, |part| {
+        let mut t = Vec::new();
+        part.iter().filter_map(|hit| {
+            s.read(s.class_of(hit.id), hit.id, &mut t);
+            let mut alignment = hit.alignment.clone();
+            let score = adjust(q, &t, &mut alignment);
+            (score.within(limit)).then_some(Close { hit: Hit { alignment, ..*hit }, score })
+        }).collect::<Vec<_>>()
+    }).into_iter().flatten().collect()
+}
+
+/// The same over several segments, as `search_parts`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_adjusted_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    let one = &|i: usize| {
+        let mut found = search_adjusted(&parts.0[i], q, q_open, limit);
+        found.iter_mut().for_each(|c| c.hit.id = number(i, c.hit.id));
+        found
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..parts.0.len()).map(|i| scope.spawn(move || one(i))).collect();
+        let mut all = one(0);
+        others.into_iter().for_each(|o| all.extend(o.join().expect("a search does not fail")));
+        all
+    })
+}
+
 /// Matches without ambiguity codes go to `plain`, as edits and number, because nothing more is needed to rank them.
-fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, plain: &mut Vec<(usize, usize)>, work: &mut Work) {
+fn complete<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, plain: &mut Vec<(usize, usize)>, work: &mut Work) {
     let k = edits_allowed(q.len(), limit);
     let ids = s.complete_ids(q.len().saturating_sub(k)..q.len() + k + 1);
     if ids.is_empty() {
         return;
     }
-    let filter = Filter::new(words, k);
+    let filter = Filter::new(q, k);
     let found = if s.has_index() { look_up(s, q.len(), words, k, &ids, work) } else { None };
     let found = found.unwrap_or_else(|| {
         work.scanned += ids.len();
         ids.collect()
     });
+    for (some_hits, some_plain, compared) in in_parts(&found, 50_000, |part| compare(s, q, limit, k, &filter, part)) {
+        hits.extend(some_hits);
+        plain.extend(some_plain);
+        work.compared += compared;
+    }
+}
+
+/// Does the work on slices of the list, in the same order, on as many threads as there are cores. Each gets at least `fewest`. A browser has one.
+fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+    let cores = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    let threads = cores.min(list.len() / fewest);
+    if threads < 2 {
+        return vec![work(list)];
+    }
+    let work = &work;
+    std::thread::scope(|scope| {
+        let running: Vec<_> = list.chunks(list.len().div_ceil(threads)).map(|part| scope.spawn(move || work(part))).collect();
+        running.into_iter().map(|r| r.join().expect("a search does not fail")).collect()
+    })
+}
+
+/// Compares the query with these complete sequences: the hits, the matches without ambiguity codes, and how many got past the filter.
+fn compare<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], limit: f64, k: usize, filter: &Filter, found: &[usize]) -> (Vec<Hit>, Vec<(usize, usize)>, usize) {
+    let (mut hits, mut plain, mut compared) = (Vec::new(), Vec::new(), 0);
     let (pattern, mut t) = (Pattern::new(q), Vec::new());
     let plain_query = q.iter().all(|&m| dna::is_plain(m));
     let mut class = s.class_of(found.first().copied().unwrap_or(0));
@@ -167,15 +249,18 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
         if !ambiguous && !filter.may_match(packed, class.length) {
             continue;
         }
-        work.compared += 1;
+        compared += 1;
         if plain_query && !ambiguous {
             let Some(edits) = pattern.distance_packed(packed, class.length, k) else { continue };
             if edits as f64 <= limit * q.len().max(class.length) as f64 + 1e-9 {
                 plain.push((edits, id));
             }
         } else {
+            if !ambiguous && pattern.distance_packed(packed, class.length, k).is_none() {
+                continue;
+            }
             s.read(class, id, &mut t);
-            if pattern.distance(&t, k).is_none() {
+            if ambiguous && pattern.distance(&t, k).is_none() {
                 continue;
             }
             let a = align(q, 0, &t, 0, 0, k).expect("the band holds this alignment");
@@ -184,6 +269,7 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
             }
         }
     }
+    (hits, plain, compared)
 }
 
 /// Sequences to start loading together.
@@ -226,33 +312,39 @@ fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Opti
     Some(found)
 }
 
-/// A quick check on packed bases: k edits leave all but k of a target's whole blocks somewhere in the query.
+/// A quick check on packed bases. k edits leave all but k of a target's 8-base pieces somewhere in the query, at most k places off.
+/// Most sequences of other species keep too few, and are not compared any further.
 struct Filter {
-    seen: Vec<u64>, // the query's 16-base windows, hashed to 16 bits, so it can pass too much but never too little
+    places: Vec<u64>, // for each 8 bases, the pieces of a target that may hold them, one bit each
     k: usize,
-    usable: bool, // false if the query holds a window with too many readings
+    usable: bool, // false if the query holds 8 bases with too many readings
 }
 
+const PIECE: usize = 8;
+
 impl Filter {
-    fn new(words: &[Option<Vec<u32>>], k: usize) -> Self {
-        let mut seen = vec![0u64; 1024];
-        for &w in words.iter().flatten().flatten() {
-            seen[Self::bit(w) >> 6] |= 1 << (Self::bit(w) & 63);
+    fn new(q: &[u8], k: usize) -> Self {
+        let mut places = vec![0u64; 1 << (2 * PIECE)];
+        let mut usable = true;
+        for (at, w) in q.windows(PIECE).enumerate() {
+            let Some(readings) = dna::words(w) else { usable = false; break };
+            let pieces = at.saturating_sub(k).div_ceil(PIECE)..=((at + k) / PIECE).min(63);
+            let bits = pieces.fold(0, |bits, piece| bits | 1 << piece);
+            readings.iter().for_each(|&w| places[w as usize] |= bits);
         }
-        Filter { seen, k, usable: words.iter().all(|w| w.is_some()) }
+        Filter { places, k, usable }
     }
 
-    fn bit(word: u32) -> usize {
-        (word.wrapping_mul(0x9E37_79B1) >> 16) as usize
-    }
-
+    #[inline]
     fn may_match(&self, packed: &[u8], length: usize) -> bool {
-        let need = (length / BLOCK).saturating_sub(self.k);
-        need == 0 || !self.usable || need <= packed[..length / BLOCK * 4].chunks_exact(4)
-            .filter(|b| {
-                let bit = Self::bit(u32::from_be_bytes((*b).try_into().unwrap()));
-                self.seen[bit >> 6] >> (bit & 63) & 1 == 1
-            }).count()
+        let pieces = (length / PIECE).min(64);
+        let need = pieces.saturating_sub(self.k);
+        if need == 0 || !self.usable {
+            return true;
+        }
+        let kept: u64 = packed.chunks_exact(2).take(pieces).enumerate()
+            .map(|(piece, b)| self.places[u16::from_be_bytes([b[0], b[1]]) as usize] >> piece & 1).sum();
+        kept as usize >= need
     }
 }
 
@@ -280,7 +372,7 @@ fn reaches((edits, q_end, t_end): (usize, usize, usize), limit: f64) -> Option<b
 
 /// Matches that only need lining up if they are among the closest go to `cut_short`.
 #[allow(clippy::too_many_arguments)]
-fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, cut_short: &mut Vec<CutShort>, work: &mut Work) {
+fn partial<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], words: &[Option<Vec<u32>>], limit: f64, hits: &mut Vec<Hit>, cut_short: &mut Vec<CutShort>, work: &mut Work) {
     let first = if q_open | overruns == 0 { s.complete } else { 0 };
     if first == s.len || !s.has_index() {
         return;
@@ -305,11 +397,21 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
         }
     }
     shared.sort_unstable();
+    let groups: Vec<_> = shared.chunk_by(|a, b| a.0 == b.0).collect();
+    for (some_hits, some_cut_short, compared) in in_parts(&groups, 5_000, |part| compare_shared(s, q, [q_open, overruns], limit, part)) {
+        hits.extend(some_hits);
+        cut_short.extend(some_cut_short);
+        work.compared += compared;
+    }
+}
+
+/// Compares the query with sequences that share blocks with it. Each group holds the places of one sequence's shared blocks, as `partial` lists them.
+fn compare_shared<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]: [u8; 2], limit: f64, groups: &[&[(usize, i64)]]) -> (Vec<Hit>, Vec<CutShort>, usize) {
+    let (mut hits, mut cut_short, mut compared) = (Vec::new(), Vec::new(), 0);
     let (n, mut t) = (q.len() as i64, Vec::new());
     let pattern = Pattern::new(q);
     let plain_query = q.iter().all(|&m| dna::is_plain(m));
     let mut bands = Vec::new();
-    let groups: Vec<_> = shared.chunk_by(|a, b| a.0 == b.0).collect();
     for (at, group) in groups.iter().enumerate() {
         if at % AHEAD == 0 {
             s.expect_bases(groups[at..].iter().take(AHEAD).map(|g| g[0].0));
@@ -337,7 +439,7 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
             }
             bands.push((center, (k + (high - low + 1) / 2) as usize));
         }
-        work.compared += bands.len();
+        compared += bands.len();
         if plain_query && bands.iter().all(|b| b.1 <= 31) && !s.is_ambiguous(id) {
             // Counting the edits is many times faster than lining up, and settles nearly every sequence.
             let packed = s.packed(class, id);
@@ -367,6 +469,21 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
         }
         if let Some(alignment) = best {
             hits.push(Hit { id, open: class.open, length: class.length, alignment });
+        }
+    }
+    (hits, cut_short, compared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_parts;
+
+    #[test]
+    fn a_list_worked_on_in_parts_keeps_its_order_and_loses_nothing() {
+        for length in [0, 1, 9, 10, 11, 1001] {
+            let list: Vec<usize> = (0..length).collect();
+            let together: Vec<usize> = in_parts(&list, 5, |part| part.to_vec()).into_iter().flatten().collect();
+            assert_eq!(together, list);
         }
     }
 }

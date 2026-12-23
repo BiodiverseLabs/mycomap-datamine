@@ -1,0 +1,13 @@
+/* The key and job boxes on Downloads and API. */
+.own{max-width:980px;margin-top:14px;padding:16px;border:1px solid var(--line);border-radius:10px;background:var(--cream)}
+.own[hidden]{display:none}
+.own label{display:block;font-weight:600;margin-bottom:6px}
+.own .row{display:flex;flex-wrap:wrap;gap:10px}
+.own input{flex:1 1 240px;min-width:0;min-height:46px;box-sizing:border-box;padding:0 12px;border:1px solid var(--dim);border-radius:8px;background:#fff;color:var(--ink);font:inherit}
+.own .btn{font:inherit;font-weight:600;cursor:pointer}
+.own p{margin:12px 0 0}.own p:empty{display:none}
+.own ul{list-style:none;margin:10px 0 0;padding:0}.own ul:empty{display:none}
+.own li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;max-width:none;padding:8px 0;border-top:1px solid var(--line)}
+.own li span:first-child{flex:1 1 220px}
+.own li button{min-height:40px;padding:0 14px;border:1px solid var(--dim);border-radius:8px;background:#fff;color:var(--ink);font:inherit;cursor:pointer}
+.own .secret{display:block;margin-top:8px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;user-select:all}

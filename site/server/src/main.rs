@@ -1,8 +1,9 @@
 //! datamine-server serve EDITION WEB [ADDRESS]    serves the site, on 127.0.0.1:5200 unless told otherwise
-//! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong
+//! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong. Files that are
+//!                                                hard links to those of DATAMINE_CHECKED, an edition that passed before, are not read again
 
-use datamine_server::{auth::Access, edition::{Edition, Failure}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site, species::Species, trees::Trees};
-use std::path::Path;
+use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site, species::Species, trees::Trees};
+use std::{path::Path, time::Duration};
 
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
@@ -10,7 +11,8 @@ async fn main() -> Result<(), Failure> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["check", folder] => {
             let edition = Edition::open(Path::new(folder))?;
-            edition.check()?;
+            let checked = std::env::var_os("DATAMINE_CHECKED").filter(|c| !c.is_empty());
+            edition.check(checked.as_deref().map(Path::new))?;
             println!("edition {} is complete and answers its test questions", edition.name());
         }
         ["serve", folder, web, ref rest @ ..] if rest.len() < 2 => {
@@ -19,17 +21,21 @@ async fn main() -> Result<(), Failure> {
             let (trees, about_trees) = Trees::from_env(|name| std::env::var(name).ok());
             let (keys, about_keys) = Keys::from_env(|name| std::env::var(name).ok());
             let (searches, about_searches) = Searches::from_env(|name| std::env::var(name).ok());
-            for alert in alerts.into_iter().chain(about_trees).chain(about_keys).chain(about_searches) {
+            let (account, about_account) = Account::from_env(|name| std::env::var(name).ok());
+            for alert in alerts.into_iter().chain(about_trees).chain(about_keys).chain(about_searches).chain(about_account) {
                 eprintln!("[CONFIG-ALERT] {alert}");
             }
             // The papers MycoMap Library holds: the file that site/edition/library.py writes.
             let library = Library::new(std::env::var_os("DATAMINE_LIBRARY").map(Into::into));
             let mycoblast = MycoBlast::from_env(|name| std::env::var(name).ok());
+            let fungai = Fungai::from_env(|name| std::env::var(name).ok());
             let species = Species::new("https://mycomap.org");
+            let current = Current::new("https://mycomap.org");
+            let news = std::env::var_os("DATAMINE_CHANGES").map(|folder| site::News { folder: folder.into(), every: Duration::from_secs(10) });
             let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
             let listener = tokio::net::TcpListener::bind(address).await?;
             println!("edition {} on http://{address}", edition.name());
-            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, trees, keys, searches }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
         }
         _ => {
             eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION");

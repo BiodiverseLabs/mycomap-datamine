@@ -73,6 +73,25 @@ pyitsx because it learned from it, so it was also checked against barrnap's rRNA
 92.3% (5.8S end) and 95.8% (LSU start) of repeated reads, and 97.7, 97.6, 85.7 and 92.8% of one-time reads. Many of the other
 5.8S ends are whole lineages always cut in one other place, which keeps their IDs stable. No person has checked the cuts yet.
 
+### Runs whose conserved ends were trimmed off
+
+Some depositors trim the primers, or all of the genes, before depositing. No flank is left, so the list cuts almost none of those reads.
+For such runs only, add `--ends ends-2026-12-23.tsv` (`ends.py`). It lists the first and last 16 bases of the ITS1 and ITS2
+sequences seen complete in 2 or more pilot runs. In one run every boundary sits the same number of bases from the end of the read, usually
+0, 1, 3 or 5. That number is learned from the run, and a read is cut there only if it has a known end at exactly that place. Reads that stop
+short stay partial. These placements have method `ends`, and `rules` names both lists.
+
+Tested by learning from four fifths of the pilot studies, stripping the genes from 90 sets of reads of the other 44 studies, and cutting them blind.
+The distance was right in 149 cases and not found in 25. In 6 it pointed 15 bases in, and in the two of those runs that were
+looked at, those 15 bases were 5.8S that the flank list had missed. Of the copies that truly held a whole region,
+58% were cut whole, 21% were cut on one side only, and 21% were not cut. None was cut in the wrong place.
+
+It finds only sequences whose ends are already known. With the genes gone nothing else shows that a read is ITS, so new
+lineages are undercounted in these runs, and a low count there means less than elsewhere. A longer list finds more:
+`python ends.py learn 'observations/*.parquet'`. With all 975,906 ends of the same four fifths, seen in any run, 69% were cut whole and
+12% not at all, still with fewer than 1 in 10,000 in the wrong place. The list can be a `.tsv`, `.tsv.gz` or `.parquet` file of boundary, bases and the number of
+different sequences with that end. The 20,000 commonest ends show where a run's boundaries are, and all of them are used to cut. Runs with too few reads to agree on a distance are left as they were.
+
 ## Nanopore
 
 A whole Nanopore read is nearly always unique, but in runs under about 2% read error the cut ITS1 and ITS2 pieces do repeat exactly
@@ -107,25 +126,31 @@ Checked 2026-12-23. Not being in the other platform's reads is no proof of an er
 
 These genes have no natural start and end, and studies read different parts. So `windows.py` cuts fixed windows between conserved places,
 clear of the common primer sites. Each window is a region of its own. **Never add windows together, or to ITS.** Reads are saved with
-`write_run.py` as for ITS, then cut with `derive.py --flanks windows-2026-12-23.tsv`, which can be repeated with better windows later.
+`write_run.py` as for ITS, then cut with `derive.py --flanks windows-2026-12-23b.tsv`, which can be repeated with better windows later.
 
 | Region | Place on the yeast gene (from 0) | |
 |---|---|---|
+| `18S_V2` | 104-360 | |
 | `18S_V4` | 642-789 | |
-| `18S_V7V8` | 1336-1636 | |
+| `18S_V5` | 860-1082 | The part most used for arbuscular mycorrhizal fungi |
+| `18S_V5S` | 1000-1082 | The end of V5, for studies whose reads start too late for all of it. A read with V5 has this too |
+| `18S_V7V8` | 1336-1626 | |
 | `18S_V9` | 1667-1769 | |
 | `28S_D1` | 110-298 | |
 | `28S_D2` | 423-635 | |
 | `28S_AGF` | inside D2 | Anaerobic gut fungi, read with primers of their own that lie inside D2 |
 
 - **Uncut reads** stay in `placements` as `unplaced`, `conflict` or `joined`. Count them, because a run of them can mean another window
-  is needed: SRR1868522 reads 28S 638-975 and SRR28324369 reads 18S 817-1198, so neither has a window.
-- **The list** was learned by `learn_windows.py` from NCBI reference sequences (`loci/references.py`), and from reads of the test runs for groups the
-  references lack, such as arbuscular mycorrhizal fungi. It is not limited to fungi.
-- **Tried on 44 runs** (2026-12-23), the same runs that some flanks were learned from, so expect
-  somewhat less elsewhere. Of 133,142 reads of 120 bases or more seen twice or more in a run, 82% held a whole window. The rest mostly stop
-  before a window ends. The same bases were cut in two places in at most 0.35% of reads, except the start of V4 (1.0%) and the end of V7-V8
-  (0.8%), nearly all in one Nanopore run. No person has checked these cuts, and the `likely_errors` rule is untested on these genes.
+  is needed. SRR1868522, for one, reads 28S 638-975, which has none. Many are bacteria or primer dimers.
+- **Partial is common in V4** where a study's primer ends at its first base (ERP185190) or the two reads of a pair do not meet (SRP750490).
+- **The list** was learned by `learn_windows.py` from NCBI reference sequences (`loci/references.py`), and from reads of the test runs for groups
+  the references lack, such as arbuscular mycorrhizal fungi. It is not limited to fungi. Use `windows-2026-12-23b.tsv`. The first list,
+  `windows-2026-12-23.tsv`, lacks V2 and V5, ends V7-V8 at 1636, inside a common primer, and learned some ends of V9 from stray DNA. Its
+  cuts do not mix with the new ones: V7-V8 differs in every read, and V9 in about 3%. Cut those runs again.
+- **Tried on 73 runs** (2026-12-23). In 5 studies the list never saw, 92 to 98% of reads in four hold the whole of V5, and 99% in one the whole of V7-V8.
+  In two that start later, 80 and 100% hold V5S. On the first 44 runs, the same bases were cut in two places in at most 0.5% of
+  reads, except the start of V4 (1.1%) and the end of V2 (1.3%), nearly all in one Nanopore run. No person has checked these cuts, and the
+  `likely_errors` rule is untested on these genes.
 
 ## The second count
 
@@ -143,7 +168,8 @@ on 2026-12-23. Nothing is removed or hidden by default, because some flagged seq
   the flags and totals were compared with a separate calculation: all agreed except 15, and the eight opened all had an `N`.
 - **What the rule costs:** of sequences in two or more studies, 1.6% of known one-base errors and 90.7% of specimen matches stay unflagged.
 - **Time and size:** 17 minutes on 16 cores and 32 GB of memory (AWS c7g.4xlarge), 6.6 GB of memory at most, 3 GB of working files and a
-  1.1 GB result, for 22 GB of observations. All of North America should take about ten times as long and as much disk.
+  1.1 GB result, for 22 GB of observations. The slowest step, spelling out every one-base change, has since been shared between processes
+  (`--jobs`, one per core unless you say otherwise, each using up to 1 GB beside `--memory`). It gave the same 490,951 flags on the pilot's runs.
 
 ## Run it
 
@@ -163,7 +189,8 @@ python totals.py segments shared --observations 'out/*.observations.parquet' --r
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
-python derive.py RUN out --flanks windows-2026-12-23.tsv --out windows      # 18S and 28S runs
+python derive.py RUN out --flanks flanks-2026-12-23.tsv --ends ends-2026-12-23.tsv      # runs whose conserved ends were trimmed off
+python derive.py RUN out --flanks windows-2026-12-23b.tsv --out windows      # 18S and 28S runs
 python -m pytest tests
 ```
 

@@ -16,22 +16,41 @@ let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region =
 const MERGE_AT = 99.2; // percent identical to the pasted sequence
 let merge = { on: true, at: MERGE_AT }; // the DataMine tab shows everything this close as one result
 // What each classic table is sorted by: a column's title, and whether the most comes first.
-const FIRST_SORTS = { datamine: { by: 'Bases apart', down: false }, blast: { by: 'Adjusted, %', down: true } };
+const FIRST_SORTS = { datamine: { by: 'Differences', down: false }, blast: { by: 'Adjusted, %', down: true } };
 let sorts = { ...FIRST_SORTS };
-let link = null; // the address that opens these results, while they are set the way it has them
+let link = null; // the saved search that these results are: its ID, and the settings it was saved with
 let from = null; // the saved search these results were opened from
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
-try { if (localStorage.getItem('datamine-view') === 'classic') view = 'classic'; } catch { /* storage is blocked, so the choice lasts for this page */ }
+const limitBox = $('limit');
+/** On /embed/search, the address of the site that shows this page inside its own, mycomap.org. See "inside another site" below. */
+const shownBy = document.body.dataset.shownBy || '';
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
 
+/**
+ * Inside another site. That site sends { type: 'search', name, bases, view } and is told how the search went: { type: 'ready' }, 'signed-out',
+ * 'shown' with { matches, answer, note }, or 'failed' with { message }. Then { type: 'size', height } is the height of all that is drawn, now and
+ * whenever it changes, so that only that site's page scrolls. { type: 'full', on } says when the full map opens and closes, for the whole window.
+ * 'ready' comes with margins: false, because this page leaves the side margins to that site.
+ */
+const tell = what => { if (shownBy && parent !== window) parent.postMessage(what, shownBy); };
+let height = 0, mapOpen = false;
+/** Only for results: while a search runs the page keeps its height. The full map takes the whole window, which would give a false one. */
+function tellSize(again) {
+  const r = results[shown]?.result, now = Math.ceil(document.body.getBoundingClientRect().height);
+  if (!shownBy || !r || r.error || mapOpen || (now === height && !again)) return;
+  height = now;
+  tell({ type: 'size', height });
+}
+if (shownBy) new ResizeObserver(() => tellSize()).observe(document.body);
 const say = text => { $('state').textContent = text; };
 /** Asks the API. Its refusals are written for people, so they are shown as they are. */
 async function ask(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
-  if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname)}`); throw new Error('Sign in again to go on.'); }
+  if (response.status === 401 && shownBy) { tell({ type: 'signed-out' }); throw Object.assign(new Error('Sign in to MycoMap to see DataMine’s results.'), { code: 'sign_in' }); }
+  if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname + location.search)}`); throw new Error('Sign in again to go on.'); }
   const answer = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(answer.error?.message || 'The search failed. Try again in a moment.'), { code: answer.error?.code });
   return answer;
@@ -44,6 +63,22 @@ const CODES = Object.fromEntries(`Alabama AL,Alaska AK,Arizona AZ,Arkansas AR,Ca
 function squareOf(state, country) {
   if (state && CODES[state] && (!country || /^(US|USA|CA|Canada)$/.test(country))) return CODES[state];
   return !country || /^(US|USA|CA|Canada)$/.test(country) ? '' : EUROPE.has(country) ? 'Europe' : ASIA.has(country) ? 'Asia' : 'Elsewhere';
+}
+
+const live = liveRecords({ ask, validated: VALIDATED });
+const LIVE = { now: 'Names, validation and flags of MycoMap records are as MycoMap.org has them now.', partly: 'Names, validation and flags of the closest MycoMap records are as MycoMap.org has them now. The others are from DataMine’s copy.',
+  copy: 'MycoMap.org did not answer, so names, validation and flags of its records are from DataMine’s copy and can be out of date.' };
+/** Corrects the MycoMap records of a sequence's matches, closest first, and draws them again. */
+async function bringUpToDate(one) {
+  const { pieces } = one.result, hits = pieces.flatMap(p => p.hits).sort((a, b) => a.edits - b.edits), records = hits.flatMap(h => h.records);
+  if (!records.length) return;
+  one.live = await live(records);
+  if (!results.includes(one)) return; // another search has taken its place
+  for (const h of hits) h.records = h.records.filter(x => !x.gone);
+  for (const x of records) x.square = squareOf(...placeParts(x.place));
+  for (const p of pieces) { const n = p.hits.length; p.hits = p.hits.filter(h => h.samples || h.records.length); p.total -= n - p.hits.length; p.modern = p.kin = p.short = null; }
+  one.result.both = null;
+  redraw();
 }
 
 /** A search result as the page draws it: every match with its voucher records and the samples it was found in. */
@@ -163,39 +198,44 @@ $('bases').addEventListener('input', () => { clearTimeout(wait); wait = setTimeo
 $('map').addEventListener('click', e => {
   const pick = e.target.closest('[data-pick]');
   if (pick) highlight(mapped.regions[pick.dataset.pick]);
-  if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; lookAtBox(); $('bases').focus(); }
+  if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; link = from = null; followLink(); lookAtBox(); $('bases').focus(); }
 });
 
 /** Searches what is in the box. `before` is a search kept from earlier in this tab, to be shown as it was left. */
-async function search(before) {
+/** `before` is what a kept or saved search looked like. A new search opens in the modern view, unless `sameView` says it is the one on the page looked at anew. */
+async function search(before, sameView = false) {
   const list = read($('bases').value);
   const short = list.find(s => s.bases.length < SHORTEST);
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
     : short ? `“${short.name}” has ${many(short.bases.length, 'base')}. The shortest search is ${SHORTEST}.` : '';
-  if (problem) { say(problem); return; }
-  const mine = ++job, limit = Number($('limit').value);
-  results = list; searched = limit; submitted = $('bases').value; choose(0); link = from = null;
-  if (before) lookAgain(before);
+  if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
+  const mine = ++job, limit = Number(limitBox.value);
+  if ($('bases').value !== submitted) link = null;
+  results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; choose(0);
+  if (before) lookAgain(before); else if (!sameView) view = 'modern';
   $('out').innerHTML = ''; draw();
-  say(list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
+  say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
   for (const [i, one] of list.entries()) {
     try {
       const { results: [answer] } = await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit });
       one.result = prepare(answer, one.bases);
-    } catch (e) { one.result = { error: e.message }; }
+    } catch (e) { one.result = { error: e.message, code: e.code }; }
     if (mine !== job) return;
-    say(i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
+    say(shownBy ? '' : i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
-    if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if ($('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
+    if (one.result.pieces) bringUpToDate(one);
+    if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
+  if (!shownBy && !link && !list.every(s => s.result.error)) saveSearch(true);
 }
 
 // The search is kept in this browser tab only, so that opening a match and coming back, or reloading, loses nothing.
 const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
-  const last = { text: submitted, limit: $('limit').value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, open: [...open], scroll: scrollY };
+  if (shownBy) return;
+  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, link, from, address: location.pathname + location.search, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -208,8 +248,9 @@ function lookAgain(before) {
   merge = before.merge || merge;
   sorts = { ...FIRST_SORTS, ...before.sorts };
   hideErrors = !!before.hideErrors;
-  view = before.view || view;
+  view = before.view || 'modern';
   ({ link = null, from = null } = before);
+  if (!link?.base) link = null;
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
   });
@@ -218,40 +259,68 @@ addEventListener('pagehide', keep);
 
 /** Shows one of the pasted sequences. */
 
-// ---------------------------------------------------------------- a link to these results
+// ---------------------------------------------------------------- the address of these results
 
-/** Everything that decides what the page shows, as a link keeps it. */
-const settings = () => ({ limit: searched, shown, tab, view, region, cut, merge, sorts, hideErrors });
-const stateNow = () => JSON.stringify([submitted, settings()]);
-const addressOf = id => `${location.origin}/search/${id}`;
-/** The address bar has the link only as long as the page shows what the link opens. */
-function followLink() {
-  if (link && link.state !== stateNow()) link = null;
-  const path = link ? `/search/${link.id}` : '/search';
-  if (location.pathname !== path) history.replaceState(null, '', path);
+// A finished search is saved under an ID, and its address is /search/<ID>. What the page is set to follows in the address, so changing it saves nothing.
+
+/** Everything that decides what the page shows, as short words for the address. */
+const inWords = s => ({ within: `${Math.round(s.limit * 1000) / 10}%`, sequence: s.shown + 1, tab: s.tab, view: s.view, region: s.region || 'auto', cut: s.cut ?? 'none', merge: s.merge.on ? s.merge.at : 'off',
+  sort: s.sorts.datamine.by + (s.sorts.datamine.down ? ', down' : ''), blastsort: s.sorts.blast.by + (s.sorts.blast.down ? ', down' : ''), errors: s.hideErrors ? 'hidden' : 'shown' });
+const PLAIN = { limit: .03, shown: 0, tab: 'datamine', view: 'modern', region: '', cut: null, merge: { on: true, at: MERGE_AT }, sorts: FIRST_SORTS, hideErrors: false };
+const settings = () => ({ limit: searched, shown, tab, view, region: region === usual ? '' : region, cut, merge, sorts, hideErrors });
+/** The address names only what differs from `link.base`, the settings the search was saved with. */
+function pathOf({ id, base }) {
+  const said = Object.entries(inWords(settings())).filter(([k, v]) => String(v) !== String(inWords(base)[k]));
+  return `/search/${id}${said.length ? `?${new URLSearchParams(said)}` : ''}`;
 }
-const linkTools = () => `<div class="share">${link ? `<label for="link">Link to these results</label><input id="link" readonly value="${E(addressOf(link.id))}"><button type="button" class="b" data-copy-link>Copy</button>`
-  : '<button type="button" class="b" data-share>Get a link to these results</button>'}<span class="soft" id="share-note">${link ? 'Anyone who signs in to DataMine can open it. It shows' : 'This saves'} your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}.</span></div>`;
+const addressOf = link => location.origin + pathOf(link);
+/** The other way round: the settings an address asks for, over those the search was saved with. `readSaved` checks them. */
+function fromWords(query, base) {
+  const w = { ...inWords(base), ...Object.fromEntries(new URLSearchParams(query)) }, sort = x => ({ by: x.replace(/, down$/, ''), down: x.endsWith(', down') });
+  return { limit: Math.round(parseFloat(w.within) * 10) / 1000, shown: w.sequence - 1, tab: w.tab, view: w.view, region: w.region === 'auto' ? '' : w.region, cut: w.cut === 'none' ? null : Number(w.cut),
+    merge: w.merge === 'off' ? { on: false } : { on: true, at: Number(w.merge) }, sorts: { datamine: sort(w.sort), blast: sort(w.blastsort) }, hideErrors: w.errors === 'hidden' };
+}
+function followLink() {
+  const path = link ? pathOf(link) : '/search';
+  if (!shownBy && location.pathname + location.search !== path) history.replaceState(null, '', path);
+}
+const yours = () => `your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}`;
+function linkTools() {
+  if (link) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${shownBy ? '' : 'This search is saved. '}Anyone who signs in to DataMine can open the link and see ${yours()}.${shownBy ? '' : ' If nobody uses it for 90 days, it is deleted.'}</span></div>`;
+  if (shownBy || results.some(s => !s.result)) return '';
+  return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
+}
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const fromNote = () => !from ? '' : `<p class="from">Opened from a link made on ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the link was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
+const fromNote = () => !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
 
-async function makeLink(button) {
-  const state = stateNow();
-  button.disabled = true;
+let unsaved = ''; // why the search on the page could not be saved
+/** Saves the search on the page, by itself when it has finished, or because someone asked for a link where that isn't done. */
+async function saveSearch(automatic) {
+  const mine = job;
+  unsaved = '';
   try {
-    const { id } = await ask('searches', { sequences: submitted, settings: settings() });
-    if (state !== stateNow()) { redraw(); return; } // it was changed meanwhile, so the link would open something else
-    link = { id, state };
-    redraw('[data-copy-link]');
-    $('link').select();
-    copy($('out').querySelector('[data-copy-link]'), addressOf(id), 'Copied');
-  } catch (e) { button.disabled = false; $('share-note').textContent = e.message; }
+    const { id } = await ask('searches', { sequences: submitted, settings: {}, automatic });
+    if (mine !== job) return;
+    link = { id, base: PLAIN };
+  } catch (e) { if (mine !== job) return; unsaved = e.message; }
+  redraw();
+}
+async function makeLink(button) {
+  button.disabled = true;
+  await saveSearch(!shownBy);
+  if (!shownBy) return;
+  if (link) { $('link').select(); copyLink($('out').querySelector('[data-copy-link]')); } else $('share-note').textContent = unsaved;
+}
+function copyLink(button) {
+  $('link').select();
+  copy(button, addressOf(link), 'Copied');
+  if (!shownBy) ask(`searches/${link.id}`).catch(() => {}); // opened once, a search is kept for good
 }
 
 /** A saved search as the page may use it. Someone else made it, so nothing in it is taken unless it is one of the page's own choices. */
 function readSaved({ id, made, edition, current_edition: now, sequences, settings: s }) {
   const one = (x, list) => (list.includes(x) ? x : list[0]), number = (x, least, most) => typeof x === 'number' && x >= least && x <= most;
-  const limits = [...$('limit').options].map(o => Number(o.value));
+  const limits = [...limitBox.options].map(o => Number(o.value));
   const sort = which => { const x = s.sorts?.[which]; return COLUMNS[which].some(c => c.by && c.title === x?.by) ? { by: x.by, down: !!x.down } : FIRST_SORTS[which]; };
   return {
     view: one(s.view, ['modern', 'classic']), text: String(sequences), limit: String(limits.includes(s.limit) ? s.limit : .03), shown: number(s.shown, 0, read(String(sequences)).length - 1) ? Math.floor(s.shown) : 0, tab: one(s.tab, ['datamine', 'tree', ...DATABASES.map(d => d[0])]),
@@ -272,11 +341,14 @@ function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new
 const REASONS = { unvalidated: 'not validated', nontarget: 'non-target', wrong: 'from the wrong specimen' };
 const whyNot = (flags, validated) => /(^|,)\s*(contaminant|non[-_ ]?target)\s*(,|$)/i.test(flags || '') ? 'nontarget' : /(^|,)\s*wrong([-_ ]specimen)?\s*(,|$)/i.test(flags || '') ? 'wrong' : validated ? '' : 'unvalidated';
 const total = out => Object.values(out).reduce((a, b) => a + b, 0);
-const VIEWS = () => `<div class="sw" role="group" aria-label="View">${[['modern', 'Modern'], ['classic', 'Classic']].map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
+/** The two views by name. Inside MycoBLAST, which has a Modern and a Classic of its own, they are named for what they show. */
+const VIEW_NAMES = shownBy ? [['modern', 'Charts and map'], ['classic', 'Full table']] : [['modern', 'Modern'], ['classic', 'Classic']];
+const CLASSIC = shownBy ? 'the full table' : 'classic view';
+const VIEWS = () => `<div class="sw" role="group" aria-label="View">${VIEW_NAMES.map(([id, label]) => `<button type="button" data-view="${id}" aria-pressed="${id === view}">${label}</button>`).join('')}</div>`;
 /** What the modern view left out, so that nobody takes a short list for everything. */
 const leftOut = (one, more, out, also = '') => {
   const n = total(out);
-  return n || also ? `<div class="wrap left"><span>${n ? `${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.` : ''}${also}</span> <button type="button" class="lk" data-view="classic">Show everything in classic view</button></div>` : '';
+  return n || also ? `<div class="wrap left"><span>${n ? `${many(n, one, more)} left out: ${Object.keys(REASONS).filter(k => out[k]).map(k => `${F(out[k])} ${REASONS[k]}`).join(', ')}.` : ''}${also}</span> <button type="button" class="lk" data-view="classic">Show everything in ${CLASSIC}</button></div>` : '';
 };
 
 const styled = n => { const m = /^(\S+)( sp\. .*| sp\.)$/.exec(n); return m ? `<i>${E(m[1])}</i>${E(m[2])}` : n ? `<i>${E(n)}</i>` : 'No name'; };
@@ -356,7 +428,7 @@ function lineUp(query, match, ops, q, t, back = false) {
   const blocks = [];
   for (let at = 0; at < ops.length; at += 60) {
     const part = [...ops.slice(at, at + 60)], from = [q, t], text = [[], []];
-    const kind = { '=': '', '~': 'u', X: 'x', '+': 'g', '-': 'g' };
+    const kind = { '=': '', '~': 'u', X: 'x', '+': 'g', '-': 'g', x: 'u', '>': 'u', '<': 'u' }; // u: not counted
     part.forEach((op, i) => {
       const a = query[at + i], b = match[at + i];
       if (a !== '-') q++;
@@ -377,9 +449,9 @@ function along(h, p) {
   let q = h.q, t = h.t;
   h.marks = []; h.query = ''; h.match = '';
   for (const op of h.ops) {
-    h.query += op === '-' ? '-' : p.bases[q++];
-    h.match += op === '+' ? '-' : h.bases[t++];
-    if (op !== '=') h.marks.push([p.start + Math.max(1, q), op === '~' ? 1 : 0]);
+    h.query += '-<'.includes(op) ? '-' : p.bases[q++];
+    h.match += '+>'.includes(op) ? '-' : h.bases[t++];
+    if (op !== '=') h.marks.push([p.start + Math.max(1, q), 'X+-'.includes(op) ? 0 : 1]);
   }
   h.from = p.start + h.q + 1; h.to = p.start + q;
   return h;
@@ -415,7 +487,7 @@ function leftOutPart(p) {
   const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
   return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
-    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. The classic view has them all.</p>` : ''}</div>`}`;
+    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
 }
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
@@ -450,9 +522,9 @@ function kinOf(x, p) {
   return (p.kin.get(specimenOf(x)) || []).filter(([r]) => r.record !== x.record);
 }
 function dataminePanel(h, p, detail, key) {
-  const now = detail || 'alignment', whole = h.span >= p.bases.length;
+  const now = detail || 'alignment', whole = h.to - h.from + 1 >= p.bases.length;
   const body = {
-    alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${h.unsure ? '<span><i class="u"></i>Unclear base that fits, not counted</span>' : ''}${whole ? '' : `<span>Compared over ${h.span} bases, because one of the two stops there</span>`}</div>`,
+    alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${/[~x<>]/.test(h.ops) ? '<span><i class="u"></i>Not counted: an unclear base that fits, a repeat of another length (AAG against AGG, for example), or more of the same gap</span>' : ''}${whole ? '' : `<span>Compared over ${h.to - h.from + 1} of your bases, because one of the two stops there</span>`}</div>`,
     samples: () => samplesTable(h, p, key),
     vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
@@ -535,13 +607,20 @@ function addedUp(group, p, checked = false) {
 
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
-const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE });
+const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE,
+  showing: on => {
+    mapOpen = on;
+    tell({ type: 'full', on });
+    if (!on) tellSize(true);
+    // The other site first makes this frame as large as its window. Opened before that, the map would make the browser scroll that site to it.
+    else if (shownBy) return new Promise(ready => { addEventListener('resize', ready, { once: true }); setTimeout(ready, 300); });
+  } });
 const chart = distanceChart({ E, F, many, some, styled, ask, redraw: () => redraw() });
 /** For the classic view: what is merged and how it is counted, or that the samples could not be. */
 function mergedNote(group, p, sum) {
   const far = Math.max(...group.map(h => h.edits));
   return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${named(p)}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
-    : `${far ? `Up to ${many(far, 'base')} apart. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
+    : `${far ? `Up to ${many(far, 'difference')}. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
 }
 const mergedName = (group, p) => `${F(group.length)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`;
 /** The samples of what is merged: '…' while the server counts them. */
@@ -553,10 +632,10 @@ const moreMerged = (group, p) => moreOf(group.length, p.region === 'both' ? 'mer
 /** The merged result of the modern view: what it adds up to, and its matches when they are asked for. */
 function mergedPart(group, p, length, regions, checked) {
   const key = `${p.region}:merged`, isOpen = open.has(key), records = group.flatMap(h => h.records), labels = bySpecimen(records.filter(r => r.name), 'name');
-  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${mergedName(group, p)}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(group.map(alike), pct)}% identical to your ${named(p)}, ${(far => far ? `${many(far, 'base')} apart at most` : 'no base apart')(Math.max(...group.map(h => h.edits)))}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
+  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${mergedName(group, p)}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(group.map(alike), pct)}% identical to your ${named(p)}, ${(far => far ? `with ${many(far, 'difference')} at most` : 'with no difference counted')(Math.max(...group.map(h => h.edits)))}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
 <button type="button" class="b" data-row="${key}" aria-expanded="${isOpen}">${isOpen ? 'Hide' : 'Show'} the merged matches</button></div>${finds.summary(key, sampledIds(group, p), records, checked?.samples)}</div></div>${isOpen ? `${listHead(length, regions, HEADS)}${group.slice(0, page).map(h => rowOf(h, p, length, true)).join('')}${moreMerged(group, p)}` : ''}`;
 }
-const HEADS = ['Sequence', 'Identity, %', 'Bases apart', 'Samples', 'Specimens'];
+const HEADS = ['Sequence', 'Identity, %', 'Differences', 'Samples', 'Specimens'];
 
 /** The switch for merging and its percentage, and what that does when it isn't plain to see. */
 function mergeTools(inside) {
@@ -614,11 +693,13 @@ function join(pieces) {
   return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
 }
 
+let usual = ''; // the region a result opens with
 function piecesOf(r) {
   const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors}`;
   if (r.placed && alone.length > 1 && r.both?.how !== how) r.both = { how, piece: join(alone) };
   const pieces = r.placed && alone.length > 1 ? [r.both.piece, ...alone] : alone;
-  const p = pieces.find(x => x.region === region) || (r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a));
+  const first = r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a), p = pieces.find(x => x.region === region) || first;
+  usual = first.region;
   region = p.region;
   const widest = Math.max(1, ...p.hits.map(h => h.edits), Math.floor(searched * p.bases.length)), upTo = Math.min(cut ?? widest, widest);
   return { pieces, p, widest, upTo, inside: p.hits.filter(h => h.edits <= upTo) };
@@ -698,9 +779,9 @@ const COLUMNS = {
     { title: 'Sequence', tip: 'DataMine’s ID for one exact sequence. Select an ID in the list for its samples, specimens and bases.' },
     { title: 'Specimens', by: h => linked(h.records).size, tip: 'How many specimens have exactly this sequence. Linked records count once: several reads of one observation, or one collection on both iNaturalist and Mushroom Observer. A number such as +2 is how many more records those specimens have in these results. A filled mushroom on a green line means at least one is validated or a GenBank type.' },
     { title: 'Specimen names', up: true, by: h => namesOn(h.records)[0]?.[0], tip: 'The names on those specimens, most common first, with the number of specimens. They are labels on specimens, not an identification of your sequence.' },
-    { title: 'Identity, %', number: true, by: h => alike(h), tip: 'The share of the bases compared that are the same as yours. Every changed, missing or extra base counts. It is not MycoMap’s adjusted identity, which leaves out differences that are likely read errors. Only unclear bases, such as N or R, are not counted when they could match.' },
-    { title: 'Bases apart', number: true, up: true, by: h => h.edits, tip: 'How many bases are changed, missing or extra, compared with yours.' },
-    { title: 'Bases compared', number: true, by: h => h.span, tip: 'How many bases of the sequence could be lined up with yours. It is lower for sequences that are cut short, so their identity rests on less.' },
+    { title: 'Identity, %', number: true, by: h => alike(h), tip: 'Adjusted identity, worked out as MycoBLAST does: the share of the bases compared that are the same as yours. A longer or shorter run of one base, or of a repeated pair such as ATAT, is not counted, because sequencing often gets those wrong. A gap counts once, however long it is. Unclear bases, such as N or R, are not counted when they could match. MycoBLAST can show another number for the same record, because it compares the whole read and not only ITS1 and ITS2.' },
+    { title: 'Differences', number: true, up: true, by: h => h.edits, tip: 'How many differences from yours count for the identity. A sequence with 0 is not always identical: open it to see what is not counted.' },
+    { title: 'Bases compared', number: true, by: h => h.span, tip: 'How many places the identity is worked out over. Repeats that differ in length are left out, and a gap is one place. It is lower for sequences that are cut short, so their identity rests on less.' },
     { title: 'Samples', number: true, by: h => Math.max(...(h.parts || [{ h }]).map(x => x.h.samples || 0)), tip: 'How many public samples have exactly this sequence. On a line with an ITS1 and an ITS2, each has its own number, and sorting uses the larger.' },
     { title: 'Not validated', number: true, by: h => unvalidated(h.records), tip: 'How many of the MycoMap specimens are not validated on MycoMap.' },
     { title: 'Flagged', by: h => flagsOn(h.records).reduce((n, x) => n + x[1], 0) || null, tip: 'Flags on the specimen records in MycoMap, with how many have each: low is low quality, non-target is another organism, and wrong is the wrong specimen. Sorted by the number of flags.' },
@@ -739,10 +820,11 @@ function datamineTable(group, rest, p) {
     lines.unshift({ key: `classic:${p.region}:merged`, strong: x.strong, under: { lines: () => sorted(group, COLUMNS.datamine, 'datamine').slice(0, page).map(one), more: moreMerged(group, p) },
       cells: [mergedName(group, p), x.chip, x.names, range(group.map(alike), pct), range(group.map(h => h.edits)), range(group.map(h => h.span)), mergedSamples(addedUp(group, p)), x.unvalidated, x.flags] });
   }
-  const far = p.total > p.hits.length && !['Bases apart', 'Identity, %'].includes(sorts.datamine.by);
+  const far = p.total > p.hits.length && !['Differences', 'Identity, %'].includes(sorts.datamine.by);
   return `${far ? `<div class="wrap left"><span>Sorted among the closest ${F(p.hits.length)} of ${F(p.total)} matches. Farther ones are not in this list, even if they would sort higher.</span></div>` : ''}${plainTable(COLUMNS.datamine, lines, 'datamine')}`;
 }
 
+const liveNote = one => (one.live ? ` ${LIVE[one.live]}` : '');
 function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
@@ -755,21 +837,22 @@ function datamine(one, r) {
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
   const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
-<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
+<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
-${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Unclear base, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}</div>
-${!p.total ? '' : `<div class="wrap tools slimmer">${mergeTools(inside)}</div>`}
+${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
+${shownBy && link ? `<div class="wrap">${linkTools()}</div>` : ''}
+${!p.total && !shownBy ? '' : `<div class="wrap tools slimmer">${p.total ? mergeTools(inside) : ''}</div>`}
 ${classic ? '' : leftOutPart(p)}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
-${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
-<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'base')} apart` : `None listed below ${merge.at}%`}</span></div>
+${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
+<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'difference')}` : `None listed below ${merge.at}%`}</span></div>
 ${bars}${listed.length ? `${listHead(length, r.regions, HEADS)}${listed.map(h => rowOf(h, p, length)).join('')}` : ''}${foot}` : `${bars}
 ${listHead(length, r.regions, HEADS)}
 ${section(`Identical to your ${r.placed ? named(p) : 'sequence'}`, '', exact)}
-${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} with unclear bases, of one region only, or longer or shorter than yours` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} with unclear bases, or longer or shorter than yours`, fits)}
-${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'base')} apart`, listed.filter(h => h.edits))}
+${section('No difference counted', p.region === 'both' ? `${many(rest.length - apart - rest.filter(h => h.same).length, 'match', 'matches')} not the same as yours base for base, or of one region only` : `${many(rest.length - apart - rest.filter(h => h.same).length, 'sequence')} not the same as yours base for base`, fits)}
+${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
     : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: the preview holds a small part of the public data.</p></div>`}`;
@@ -782,11 +865,11 @@ function summary(one, r) {
   const { p, inside, upTo } = piecesOf(r), same = inside.filter(h => h.same).length, fits = inside.filter(h => !h.edits && !h.same).length, more = inside.length - same - fits;
   const both = p.region === 'both', sum = both ? addedUp(inside, p, true) : foundWithin(p, upTo), found = sum?.error ? undefined : sum, checked = both ? found?.checked : p.checked, records = inside.flatMap(h => h.records);
   const labels = bySpecimen(records.filter(x => x.name), 'name'), n = specimens(records);
-  const mine = r.placed ? named(p) : 'sequence', within = upTo ? `Within ${many(upTo, 'base')}` : 'Identical';
+  const mine = r.placed ? named(p) : 'sequence', within = upTo ? `Up to ${many(upTo, 'difference')}` : 'No difference counted';
   return {
     text: [same ? `Your ${mine} ${both ? 'are' : 'is'} in the collection, base for base${both ? ', on the same specimen' : ''}.` : `No ${both ? 'specimen in the collection has both your' : 'sequence in the collection is identical to your'} ${mine}.`,
-      fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference where both can be compared.`,
-      more && `${F(more)} ${more === 1 ? 'differs' : 'differ'} by ${upTo === 1 ? '1 base' : `${upTo} bases or fewer`}.`].filter(Boolean).join(' '),
+      fits && `${F(fits)} ${same ? 'more ' : ''}${fits === 1 ? 'shows' : 'show'} no difference that counts.`,
+      more && `${F(more)} ${more === 1 ? 'has' : 'have'} ${upTo === 1 ? '1 difference' : `${upTo} differences or fewer`}.`].filter(Boolean).join(' '),
     facts: [
       !found ? [sum ? 'The public samples could not be counted' : 'Counting the public samples…', sum ? `${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>` : ''] : found.samples ? [`Found in ${F(found.samples)} of ${F(checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(checked.samples)} samples has a match counted here`],
       ...(found?.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
@@ -924,7 +1007,13 @@ function mycoblast(db, one, r) {
   const list = state.modern, about = `<div class="wrap fine"><span>${ABOUT_DATABASE[db]} Up to 100 matches are listed, under the names they carry there. Adjusted identity is MycoMap’s: it leaves out differences that are likely read errors.</span>
 ${state.complete ? '' : '<span>Some names, places or adjusted identities could not be read this time.</span>'}</div>`;
   const link = `<a class="lk" href="${E(state.address)}" target="_blank" rel="noopener">See this search on mycomap.org</a>`;
-  if (view === 'classic') return `<div class="wrap tools">${VIEWS()}${link}</div>${blastTable(sorted(state.matches.map((m, i) => ({ ...m, i })), blastColumns(db), 'blast').slice(0, page).map(m => [m, m.i]), db, length)}${moreOf(state.matches.length, 'match')}${about}`;
+  if (view === 'classic') {
+    const tools = `<div class="wrap tools">${VIEWS()}${link}</div>`, status = theirs.status(state, db, name);
+    framed = [state, db];
+    if (status === 'waiting') return `${tools}${idle(`<b>Opening the table from MycoMap.org…</b> This usually takes a few seconds.`)}`;
+    if (status === 'shown') return `${tools}<div class="wrap fine"><span>${ABOUT_DATABASE[db]} This is MycoMap.org’s own table.</span></div>`;
+    return `${tools}${blastTable(sorted(state.matches.map((m, i) => ({ ...m, i })), blastColumns(db), 'blast').slice(0, page).map(m => [m, m.i]), db, length)}${moreOf(state.matches.length, 'match')}${about}`;
+  }
   const listed = list.groups.slice(0, page).map((g, i) => [g, `${db}:${i}`]);
   const section = (title, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3></div>${list.map(([g, key]) => blastGroup(g, key, length)).join('')}` : '';
   const tools = `<div class="wrap tools">${VIEWS()}<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>${link}</div>${leftOut('match', 'matches', list.out)}`;
@@ -938,52 +1027,69 @@ ${about}`;
 }
 
 /** What a database's box says before and after it is searched. */
-function blastBox(state) {
+function blastBox(state, db) {
   if (!state) return [null, 'Not searched', 'Select to search'];
   if (state.status !== 'done') return [null, ...{ running: ['Searching…', ''], failed: ['Not searched', 'Select to see why'], off: ['Not switched on yet', ''] }[state.status]];
   const { groups: [top], count } = state.modern;
   if (view === 'classic' && state.matches.length) {
     const [first] = byName(state.matches);
-    return [F(state.matches.length), styled(first.name), `Closest is ${pct(first.best)}%`];
+    return [F(theirs.matches(state, db) ?? state.matches.length), styled(first.name), `Closest is ${pct(first.best)}%`];
   }
   return top ? [F(count), styled(top.name), `Closest is ${pct(top.best)}%`] : state.matches.length ? ['0', 'No validated match', `${F(state.matches.length)} left out`] : ['0', 'No match', ''];
 }
 
 // ---------------------------------------------------------------- the page
 
+/** MycoMap.org's own tables, in theirs.js, and the search and database whose table the page being drawn wants. */
+const theirs = shownBy ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
+let framed = null;
 /** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
-const tree = treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
+const tree = shownBy ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
 
 function draw() {
   const one = results[shown], r = one?.result;
   if (!one) return;
   rows = new Map();
-  followLink();
   const down = $('out').querySelector('.all')?.scrollTop || 0;
   tree.before($('out'));
   tree.start(one, tab === 'tree');
+  framed = null;
   write(one, r);
+  followLink();
+  theirs.show(...(framed || []));
   tree.after($('out'));
   if (down) $('out').querySelector('.all').scrollTop = down;
+  if (!shownBy) return;
+  // How far to look stands beside the merging here. It is the same box all along, and keeps the keyboard.
+  $('out').querySelector('.slimmer')?.prepend(limitBox.parentElement);
+  if (limitUsed && limitBox.isConnected) { limitBox.focus({ preventScroll: true }); limitUsed = false; }
+  tellSize(true);
+}
+let limitUsed = false;
+/** What the DataMine box says of a result, as plain text for the site that shows this page. */
+function tellShown({ count, box }) {
+  const [answer, note] = box.map(html => new DOMParser().parseFromString(html || '', 'text/html').body.textContent.trim());
+  tell({ type: 'shown', matches: count, answer, note });
 }
 function write(one, r) {
   const picker = results.length > 1 ? `<label>Result for <select class="b" id="which">${results.map((s, i) =>
     `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => seen(p).total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
-  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div><h2>${E(one.name)}</h2>${text}${fromNote()}</div>${picker}</div>`;
+  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div>${shownBy ? '' : `<h2>${E(one.name)}</h2>`}${text}${fromNote()}</div>${picker}</div>`;
   if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
+  if (r.error && r.code !== 'sign_in') tell({ type: 'failed', message: r.error });
   if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
   // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
   const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
-  const linkRow = `<div class="wrap">${linkTools()}</div>`;
-  $('out').innerHTML = `${top(`<p>${s.text}</p>`)}
+  tellShown(s);
+  $('out').innerHTML = `${top(shownBy ? '' : `<p>${s.text}</p>`)}${shownBy ? '' : linkTools()}
 ${none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`}
 ${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-<div class="dbs" role="group" aria-label="Database"><span>Counts every base</span><span>Built by Dikarya</span><span>MycoBLAST</span>
-${box('datamine', 'DataMine', F(s.count), s.box[0], s.box[1], 'first')}
+${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>DataMine</span><span>Built by Dikarya</span><span>MycoBLAST</span>
+${box('datamine', 'All fungal sequences', F(s.count), s.box[0], s.box[1], 'first')}
 ${box('tree', 'Tree', ...tree.box(one), 'first')}
-${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key]), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>
-<section aria-label="Matches">${linkRow}${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key], key), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
+<section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
 }
 
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */
@@ -1013,9 +1119,9 @@ function batch() {
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 function save(kind) {
   const of = {
-    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), 'Bases apart': p.closest?.edits,
+    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), Differences: p.closest?.edits,
       Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
-    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
       Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
@@ -1031,9 +1137,9 @@ const table = () => {
   const { inside: found } = piecesOf(r), { group } = merged(found), inside = view === 'classic' ? sorted(found, COLUMNS.datamine, 'datamine') : found;
   const about = h => ({ 'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' ') });
   const each = (h, name, of) => Object.fromEntries(['ITS1', 'ITS2'].map(x => [`${x} ${name}`, h.parts.find(y => y.p.region === x)]).map(([k, x]) => [k, x ? of(x.h) : '']));
-  if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span,
+  if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span,
     ...each(h, 'samples', x => x.samples), ...each(h, 'studies', x => x.studies), ...each(h, 'likely machine error', x => yesNo(x.likelyError)), ...about(h), ...each(h, 'bases', x => x.bases) }));
-  return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), 'Bases apart': h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+  return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
     'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
 };
 async function copy(button, text, done) {
@@ -1065,12 +1171,11 @@ $('out').addEventListener('click', e => {
   }
   if (look) {
     view = look; cut = null; page = PAGE; open = new Map();
-    try { localStorage.setItem('datamine-view', view); } catch { /* it lasts for this page */ }
     redraw(`[data-view="${view}"]`);
   }
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
   if ('share' in b.dataset) makeLink(b);
-  if ('copyLink' in b.dataset) { $('link').select(); copy(b, addressOf(link.id), 'Copied'); }
+  if ('copyLink' in b.dataset) copyLink(b);
   if (b.dataset.sort) { sortBy(b.dataset.whichTable, b.dataset.sort); redraw(`[data-sort="${b.dataset.sort}"]`); }
   if (b.dataset.turn) { const which = b.dataset.turn; sortBy(which, sorts[which].by); redraw(`[data-turn="${which}"]`); }
   if ('errors' in b.dataset) { hideErrors = !hideErrors; page = PAGE; redraw('[data-errors]'); }
@@ -1092,16 +1197,31 @@ $('out').addEventListener('click', e => {
 // What a mushroom or a column stands for, beside it while the mouse or the keyboard is on it. Outside the table, which would cut it off.
 const tip = Object.assign(document.createElement('div'), { className: 'tip', hidden: true });
 document.body.append(tip);
-const hideTip = () => { tip.hidden = true; };
+let inSight = null;
+const hideTip = () => { tip.hidden = true; inSight?.disconnect(); };
 for (const kind of ['mouseover', 'focusin']) $('out').addEventListener(kind, e => {
   const on = e.target.closest('[data-tip]');
-  tip.hidden = !on;
-  if (!on) return;
+  if (!on) return hideTip();
+  tip.hidden = false;
   tip.textContent = on.dataset.tip;
-  const at = on.getBoundingClientRect(), below = at.bottom + 6 + tip.offsetHeight < innerHeight;
+  placeTip(on, innerHeight);
+  if (!shownBy) return;
+  // Inside another site this page is as high as all it holds. Only an observer knows what of it is in the reader's window, and just after
+  // a scroll its first answer can be out of date. So it watches the explanation itself until that is hidden or has moved above.
+  inSight?.disconnect();
+  inSight = new IntersectionObserver(([seen], observer) => {
+    if (seen.intersectionRatio > .99) return;
+    observer.disconnect();
+    if (!tip.hidden) placeTip(on, 0);
+  }, { threshold: .99 });
+  inSight.observe(tip);
+});
+/** Under what it explains, or above it when that would end below `bottom`. */
+function placeTip(on, bottom) {
+  const at = on.getBoundingClientRect(), below = at.bottom + 6 + tip.offsetHeight < bottom;
   tip.style.left = `${Math.max(8, Math.min(at.left, innerWidth - tip.offsetWidth - 8))}px`;
   tip.style.top = `${below ? at.bottom + 6 : at.top - 6 - tip.offsetHeight}px`;
-});
+}
 $('out').addEventListener('mouseleave', hideTip);
 $('out').addEventListener('focusout', hideTip);
 addEventListener('scroll', hideTip, { passive: true });
@@ -1118,7 +1238,7 @@ $('out').addEventListener('change', e => {
   }
 });
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
-$('limit').addEventListener('change', () => { if (results.length) search(); });
+limitBox.addEventListener('change', () => { limitUsed = true; if (results.length) search(null, true); });
 EXAMPLES.forEach(x => {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'lk', textContent: x.label });
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
@@ -1129,24 +1249,37 @@ EXAMPLES.forEach(x => {
 
 // What the home page or a sequence page handed over.
 let handed = null;
-try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
+if (!shownBy) try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
 let before = null;
-try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
+if (!shownBy) try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
 /** Starts with what was kept or saved, if there is any. */
 function begin(before) {
   if (handed || before) $('bases').value = handed || before.text;
-  if (before) { if (before.scroll !== undefined) history.scrollRestoration = 'manual'; $('limit').value = before.limit; }
+  if (before) { if (before.scroll !== undefined) history.scrollRestoration = 'manual'; limitBox.value = before.limit; }
   lookAtBox();
   if (handed || before) search(before);
 }
+if (shownBy) {
+  addEventListener('message', e => {
+    if (e.origin !== shownBy || e.source !== parent || e.data?.type !== 'search') return;
+    const { name, bases, view: wished } = e.data;
+    if (typeof bases !== 'string') return;
+    view = wished === 'classic' ? 'classic' : 'modern';
+    $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
+    job++; results = []; $('out').innerHTML = ''; // what the last sequence found must not be told as this one's
+    search(null, true);
+  });
+  if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';
+  tell({ type: 'ready', margins: false });
+}
 const wanted = location.pathname.match(/^\/search\/([^/]+)/)?.[1];
-if (!wanted || before?.link?.id === wanted) begin(before);
+if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || (before?.link?.base && before.address === location.pathname + location.search)) begin(before);
 else {
   say('Opening the saved search…');
   ask(`searches/${wanted}`).then(saved => {
-    before = readSaved(saved);
-    begin(before);
-    if (results.length) { link = { id: saved.id, state: stateNow() }; draw(); }
+    const base = readSaved(saved);
+    base.link = { id: saved.id, base: { ...PLAIN, ...Object.fromEntries(Object.keys(PLAIN).map(k => [k, base[k]])), limit: Number(base.limit) } };
+    begin(Object.assign(readSaved({ ...saved, settings: fromWords(location.search, base.link.base) }), { link: base.link }));
   }).catch(e => { say(e.message); lookAtBox(); });
 }
 }

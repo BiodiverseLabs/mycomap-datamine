@@ -3,7 +3,7 @@
 
 create type read_kind    as enum ('joined', 'single', 'r1', 'r2');
 create type region       as enum ('ITS1', 'ITS2', 'ITS',           -- ITS = ITS1, 5.8S and ITS2 together
-  '18S_V4', '18S_V7V8', '18S_V9', '28S_D1', '28S_D2', '28S_AGF');  -- windows of other genes, see windows.py. Never added together or to ITS
+  '18S_V4', '18S_V7V8', '18S_V9', '28S_D1', '28S_D2', '28S_AGF', '18S_V2', '18S_V5', '18S_V5S');  -- windows of other genes, see windows.py. Never added together or to ITS
 create type edge         as enum ('closed', 'open', 'missed');
   -- closed: the boundary was found. open: the read ends first. missed: a boundary further out was found,
   -- so this one must be in the read but was not recognised.
@@ -45,7 +45,7 @@ create table placements (       -- one row per read
   run varchar not null, read_no integer not null, rules varchar not null,
   status       varchar not null,      -- placed, incomplete, unplaced, deferred, conflict, joined
                                       -- joined: two ITS copies in one read, end to end or on opposite strands. No ITS is cut from it
-  method       varchar,               -- flanks, or flanks+pyitsx
+  method       varchar,               -- flanks, flanks+pyitsx, or ends (known sequence ends, in runs whose conserved ends were trimmed off)
   reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
   ssu_end integer, s58_start integer, s58_end integer, lsu_start integer);  -- 0-based cuts, null if not found
                                       -- 18S and 28S runs: placed, unplaced (no window in the read), conflict or joined, and the cuts are in window_cuts

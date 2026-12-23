@@ -33,11 +33,11 @@ async function showExample(i, asked) {
   const at = `/api/v1/sequences/${x.id}`, [s, columns] = await Promise.all([json(at), json(`${at}/samples/columns`)]);
   s.samples = samplesOf(columns);
   if (genus || example !== i) return;
-  const reads = s.region === 'ITS1' ? 4 : 5, checked = pilot.samples.filter(p => p[reads] > 0);
-  $('map').innerHTML = land + [...new Map(checked.filter(p => p[0] !== null).map(p => [`${p[0]} ${p[1]}`, p])).values()].map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
+  const checked = pilot.checked[s.region];
+  $('map').innerHTML = land + checked.spots.map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
-  $('scope').textContent = `So far: ${s.region} from ${F(checked.length)} samples in the USA, Canada and Mexico`;
+  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in the USA, Canada and Mexico`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
@@ -54,8 +54,12 @@ async function showExample(i, asked) {
   if (asked) $('msg').innerHTML = `<b>${short(s.id)}</b> is in ${many(c.samples, 'sample')} from ${many(c.studies, 'study', 'studies')}. ${SEE} · <a href="/sequences/${s.id}">Open its page</a>`;
 }
 
-function showGenus() {
-  const [byName, found] = names.genera[genus], place = $('pl').value === '' ? null : Number($('pl').value), at = place === null ? 'North America' : names.places[place][0];
+async function showGenus() {
+  const asking = genus, held = names.genera[asking];
+  // Its sequences come when they are asked for: those of all genera together are large.
+  try { held[1] ??= await json(`/data/names/${encodeURIComponent(asking)}`); } catch { if (genus === asking) $('msg').textContent = 'Its sequences did not load. Try again in a moment.'; return; }
+  if (genus !== asking) return;
+  const [byName, found] = held, place = $('pl').value === '' ? null : Number($('pl').value), at = place === null ? 'North America' : names.places[place][0];
   const list = [], here = i => place === null || names.samples[i][2] === place;
   // Samples from the same spot are listed once, with how many there are.
   const searched = names.samples.reduce((n, s) => n + (s[2] === place ? s[3] ?? 1 : 0), 0);
@@ -189,6 +193,16 @@ function country(facts, name) {
 }
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
+/** Three figures: 17.2M, 236M, 2.15B. */
+const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) if (n >= size * .9995) return `${Number((n / size).toPrecision(3))}${letter}`; return String(n); };
+/** Complete sequences of ITS1 and ITS2: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too. */
+function asvs({ complete, repeated, bins }) {
+  const both = x => x.ITS1 + x.ITS2, all = region => bins[region].reduce((n, b) => n + b[2], 0);
+  const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
+  const which = 'complete ITS1 or ITS2 sequences';
+  $('t-asvs').innerHTML = `<div class="two">${complete ? one(both(complete), 'in two or more samples', which) + one(all('ITS1') + all('ITS2'), 'total with singletons', which)
+    : one(both(repeated), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
+}
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
 function catalog(facts) {
@@ -264,7 +278,7 @@ Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
-  if (p.repeated) total('asvs', F(p.repeated.ITS1 + p.repeated.ITS2), `exact ITS1 or ITS2 sequences in 2 or more samples, from the first ${F(p.runs)} samples counted`);
+  if (p.repeated) asvs(p);
   if (!genus && !new URLSearchParams(location.hash.slice(1)).get('genus')) await showExample(0);
 }).catch(noExample);
 json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });

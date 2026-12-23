@@ -7,8 +7,8 @@ data. It starts as a preview that needs a MycoMap account to open.
 | --- | --- |
 | `edition/` | Python that makes an edition: a numbered folder with everything the site reads, never changed once made |
 | `server/` | One Rust program that serves the pages, the search and the API from an edition. The search itself is [`../search`](../search/README.md) |
-| `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build |
-| `deploy/` | The server: setup, deploys, editions, the weekly refresh, the daily request to Library, checks |
+| `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build. The server joins the styles and the scripts that a page names into one file each when it starts |
+| `deploy/` | The server: setup, deploys, editions, the weekly catalog and daily specimens, the daily request to Library, checks |
 
 ## Run it here
 
@@ -25,17 +25,29 @@ up a whole server in a container and uses it.
 
 ## Rules
 
+- **Results holds dated reports.** `/results` lists them (`web/pages/results.html`). A report is a page of its own with a script and a data file, styled by
+  `web/assets/results.css`, and needs a route in `server/src/site.rs`. Its numbers are fixed when it is made and don't follow the edition, so its header says when it was
+  made and from which samples.
 - **An edition never changes.** New data makes a new edition beside the old one. It is checked in full (checksums, row counts, test
   questions with known answers) before the site switches to it, and the one before it stays for going back.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
-  sequences and vouchers change only when `build.py` is run again.
+  public sequences change only when `build.py` is run again.
+- **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
+  (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;
+  so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
+  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
+  ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
+- **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
+  files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
+  front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly
+  linked observations, which new sequences are of types, and the counts on the home page. More than 100,000 changes in a day wait for it too. If the list doesn't answer, what was read last stays.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
 - **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
   67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
-  same time. A search lines up only the 1,000 matches it lists, and counts the others.
+  same time. A search lines up every match, to work out its adjusted identity, and lists 1,000.
   Fewer files are faster: 2 million sequences in 8 files instead of 1 took 11 to 14 instead of 3 to 4 ms for a typical search, so raise
   `--segment-size` on a machine with the memory for it.
 - **A search answer counts samples and doesn't name them.** The page asks for a match's samples when someone opens it. With the pilot's 252
@@ -51,8 +63,13 @@ up a whole server in a container and uses it.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
-  validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. The server sends everything either
+  validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. Every new search opens in
+  the modern view; a link, a reload or going back keeps the one that was chosen. The server sends everything either
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
+- **In the classic view, a finished MycoBLAST search shows MycoMap.org's own table** in a frame, `/embed/mycoblast/<job>?db=…` there
+  (`web/assets/theirs.js`). If it doesn't say it is shown within 8 seconds, the page shows DataMine's table of the same matches, and doesn't
+  wait again until it is reloaded. The frame says how high its content is (`{ type: 'size', height }`) and is made that high, so that only the
+  page scrolls; until it says so, the frame is as high as the window and scrolls inside.
 - **ITS1 and ITS2 are combined through specimens.** When a pasted sequence holds both regions, the list opens with both: records that hold a
   listed ITS1 and a listed ITS2 make one line, compared over both. A public read holds one region, so a sequence that no listed record ties
   to the other region stands alone. The page does this (`join()` in `web/assets/search.js`); samples are added up by the server.
@@ -60,9 +77,12 @@ up a whole server in a container and uses it.
   the pasted region as one result; people can change that or turn it off. `/api/v1/sequences/together` counts each sample once.
   In the modern view the merged result opens as a summary (studies, samples, reads, specimens, ecology, places) with a full map of
   every find, both drawn by `web/assets/finds.js` from `/api/v1/sequences/finds`.
+- **Identity in the DataMine tab is MycoBLAST's adjusted identity** (Stephen, 2026-12-23), worked out by `../search/src/adjusted.rs`: runs of one base
+  and repeated pairs are free, and a gap counts once. `differences` and `compared` in a search answer are by it; `all_differences` has the plain count.
+  "Identical" is still only for the same bases. The tree and a sequence's own page still count every base.
 - **The distance chart looks past the list, out to the next cluster.** `/api/v1/distances` only counts, so it can go to 10% and count every match.
   `next_cluster()` in `server/src/edition/distances.rs` has the rule, and `web/assets/distances.js` draws it. For ITS1 and ITS2 together, past the list only
-  what specimens have counts. Comparing is much slower past 31 differences, so both regions are first compared to 31 and go on only if no cluster shows.
+  what specimens have counts. Comparing is much slower past 31 bases, so both regions first look as far as that allows and go on only if no cluster shows.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine
@@ -75,12 +95,36 @@ up a whole server in a container and uses it.
 - **ITS1 and ITS2 have a tree each.** Nothing lines up an ITS1 read with an ITS2 read. In tests on 2026-12-23 with MAFFT, trimAl and IQ-TREE, trees with
   both put some sequences more than 100% change away that differ by a few bases, and trimAl's gappyout cut away most of the region that fewer sequences
   had. The same sequences in a tree of one region were all in place.
+- **MycoMap.org can show the results inside MycoBLAST,** from `/embed/search`: the results alone, in `web/bare.html`. It is the only page
+  another site can frame, and only MycoMap.org can. It opens without a sign-in and holds no data; its searches need one like all others.
+  The two pages talk by `postMessage`, as `web/assets/search.js` describes at `shownBy`.
+  It tells MycoMap.org how high its results are, so that only that page scrolls, and when the full map opens, which takes the whole window. It opens in the view it is
+  sent (`view`), never the one kept in the browser. There the views are named "Charts and map" and "Full table", because MycoBLAST has a Modern and a Classic of its own.
+- **FungAI on the home page is MycoMap.org's FungAI.** There is one assistant, and it runs there. When someone asks, `server/src/fungai.rs` sends the
+  question to MycoMap.org with `DATAMINE_FUNGAI_KEY` and the person's account number, and passes the answer on as it is written; `web/assets/fungai.js`
+  shows it. MycoMap.org counts the questions of both sites against one limit. Asking needs a sign-in. Nothing is kept here: a conversation stays in the browser
+  tab until it is cleared or the person signs out. When they leave, MycoMap.org is told within 15 seconds, so that it stops writing. Without the key the page shows no box.
+- **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
+  `/api/v1/samples/totals`, `/api/v1/names/{name}`, `/api/v1/genera` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
+- **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
+  A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
+  minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
+- **Background jobs make files** (`server/src/jobs.rs`): every sequence that fits some filters, or the matches of up to 2,000 sequences, with the studies to credit. One runs at a time, and it gives its turn
+  back at every step, so people waiting for a search go first. It keeps the edition it started with. Someone can start 5 a day; results stay 30 days, up to 5 GB in all. A job that was running when the server
+  stopped starts again once.
+- **The filters of searches and jobs are in `server/src/edition/narrow.rs`.** A name that no sample has is refused, so a typing mistake never reads as "not found".
+- **The API's addresses are described in `web/openapi.json`,** which a test compares with the program and the Downloads page. Addresses it leaves out are the pages' own.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
-- **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search is kept in the browser tab only, until it is cleared or the person signs out.
-- **A link to search results saves the search, and only when someone asks for one.** `/search/<id>` has a random ID of 96 bits. `server/src/searches.rs` keeps the
-  pasted text with its names, the page's settings and the edition, in the file that `DATAMINE_SEARCHES` names. Results are not kept: a link searches again, and the page says
-  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A link has no end date. To remove one, delete its row.
+- **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search's address has a random ID instead, and its results are kept in the browser tab only, until it is cleared or the person signs out.
+- **Every finished search is saved and has its own address,** `/search/<id>`, with a random ID of 96 bits. The same text in the same edition has one ID. How the page is set
+  follows in the address, so changing it saves nothing. `server/src/searches.rs` keeps the pasted text with its names and the edition, in the file that `DATAMINE_SEARCHES` names. On `/embed/search` a search is saved only when someone asks for a link. Results are not kept: a link searches again, and the page says
+  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A search whose link nobody copied or opened
+  is deleted 90 days after it was last made; the others have no end date. To remove one, delete its row.
+- **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
+  for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
+  time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
+  comes from the edition and the changes in front of it, so it can be a minute or two behind; genus totals and downloads are the edition's own.
 - **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
 - **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
@@ -111,6 +155,13 @@ To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMa
 `/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
 searches as any MycoMap member, so keep it on the two servers only.
 
+To switch on FungAI, once MycoMap.org answers DataMine's questions: make two keys with `openssl rand -hex 32`. The first goes on both servers as
+`DATAMINE_FUNGAI_KEY`; whoever holds it can ask FungAI questions as any MycoMap member. The second lets FungAI read this API: it goes on MycoMap.org as
+`DATAMINE_READ_KEY`, and only its hash goes here, as `fungai:<hash>` in `DATAMINE_API_KEYS`, after a comma if there are others. Restart both.
+To try it first, also set `DATAMINE_FUNGAI_ONLY` here to your account number on MycoMap.org (`users.id`; commas between several): only those people then
+have the box or can ask, and everyone else's page stays as it was. Empty it and restart to open it to everyone. It covers this site only: FungAI on
+MycoMap.org answers from DataMine for everyone as soon as it has `DATAMINE_READ_KEY`.
+
 To switch on trees: make a token at https://dikarya.us/user/tokens with `jobs:read` and `jobs:write`, put it in `/etc/datamine/datamine.env` as
 `DATAMINE_DIKARYA_TOKEN`, and restart.
 
@@ -125,10 +176,12 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | See the editions, or go back to one | `edition.sh list`, `sudo /usr/local/lib/datamine/edition.sh use <name>` |
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
+| Renew the specimens now | `sudo systemctl start datamine-specimens` |
+| Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
 
-A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refresh fail with a
+A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
 
 ### When something fails
