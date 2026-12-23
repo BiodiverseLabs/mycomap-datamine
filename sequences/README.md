@@ -7,8 +7,9 @@ what each column means.
 
 | Layer | Tables | Rule |
 | --- | --- | --- |
-| Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores once `read_quality` is gone |
+| Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores where `read_quality` is not kept |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
+| Inferred | `consensus`, `consensus_reads`, `consensus_runs`, `consensus_support` | Nanopore only. Built from the evidence, never added to it. See Nanopore below |
 | Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
@@ -33,6 +34,7 @@ what each column means.
 | --- | --- | --- | --- |
 | Reads | Added | Never rebuilt for a better method. A writer bug means fetching the affected runs again as a new version | Marked withdrawn in `run_status`, left out of the next release |
 | Evidence | Added | Recomputed from saved reads, with no download. IDs change where a cut moves, and `recuts` links old to new | Left out |
+| Consensus | Added | Recomputed from saved reads, with a new method version | Left out |
 | Totals | One sealed segment per study, merged on a schedule | Recomputed from the evidence | That study's segment is dropped, and the sequences in it are summed again |
 | Search blocks | Added | Recomputed from the totals | Recomputed for those sequences |
 | Releases | A frozen, dated copy | Never edited. The previous one stays available | Stay as published |
@@ -61,6 +63,36 @@ pyitsx because it learned from it, so it was also checked against barrnap's rRNA
 92.3% (5.8S end) and 95.8% (LSU start) of repeated reads, and 97.7, 97.6, 85.7 and 92.8% of one-time reads. Many of the other
 5.8S ends are whole lineages always cut in one other place, which keeps their IDs stable. No person has checked the cuts yet.
 
+## Nanopore
+
+A whole Nanopore read is nearly always unique, but in runs under about 2% read error the cut ITS1 and ITS2 pieces do repeat exactly
+and count like any other. `consensus.py` adds what exact matching misses, mostly whole ITS, by grouping similar reads of one run. The
+two stand side by side because each finds sequences the other loses: a consensus can merge versions one base apart, and exact repeats
+need clean reads.
+
+- **Which reads:** complete pieces under 3% expected errors, 20,000 at most per region, drawn at random. A run whose typical piece is
+  over 2% is `experimental` and left out of `consensus_support`. Over 4%, or without real quality scores, nothing is attempted.
+- **Strong or weak:** strong if a read of the run carries the sequence exactly (`exact_copies`), or for a whole ITS from 10 or more
+  reads. Weak ones are kept and marked.
+- **`absorbed`** lists repeated exact sequences within two edits that have no consensus of their own. They may be real versions.
+- **`consensus_support`** counts samples and studies apart from the exact ones. Most of those studies also hold the sequence exactly,
+  so never add the two.
+- **Repeated errors:** a machine can misread the same bases the same way in many runs. `neighbours.py` flags a sequence when every
+  Nanopore run that has it holds a sequence one base away at least 3 times commoner, and no other platform or specimen has it. The
+  flag means caution, not error, and no count changes. Do not present a flagged sequence as replicated between studies.
+
+Checked 2026-12-23. Not being in the other platform's reads is no proof of an error, since different molecules were read.
+
+- Two soils and a mock community also read by PacBio (ERP189832, typical error 1.3-1.9%): strong consensus sequences were in the PacBio
+  reads base for base in 1,060 of 1,138 (ITS1), 796 of 846 (ITS2) and 890 of 974 (whole ITS). Weak ones: 161 of 245, 100 of 170 and
+  409 of 625.
+- Runs over 4% error, forced through against Illumina ITS2 of the same samples. Soil from another lab (SRP711601, two runs): 209 of 354
+  strong ones matched, and 77 of 90 when only reads under 1% error were used. A run at 5% (ERP164252): 17 of 55. So the limit
+  stays, and a stricter read limit may rescue some of these runs later.
+- Flag, in the two soils: of ITS1 and ITS2 sequences with 2+ copies, about half of the flagged ones were in PacBio reads of that study, against
+  83% of the others. Of 1,197 ITS1 and ITS2 sequences in two or more of seven Nanopore studies, 483 were flagged.
+- Time: 2 to 6 minutes on one core per run of up to 60,000 reads.
+
 ## Run it
 
 Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_mergepairs`, keeping both unjoined files.
@@ -68,8 +100,12 @@ Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_merge
 ```bash
 python write_run.py RUN out --joined m.fastq --r1 n1.fastq --r2 n2.fastq
 python derive.py RUN out --flanks flanks-2026-12-22.tsv
+python consensus.py run RUN out --flanks flanks-2026-12-22.tsv      # Nanopore runs; also needs ../chimeras/requirements.txt
+python neighbours.py run out/RUN.observations.parquet out/RUN.neighbours.parquet
 python match_partials.py links.parquet --observations 'out/*.observations.parquet' --runs runs.csv --release test
 python totals.py segments shared --observations 'out/*.observations.parquet' --runs runs.csv && python totals.py build shared sequences.parquet
+python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
+python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python -m pytest tests
 ```
 
@@ -102,10 +138,6 @@ Three things are missing from the shared tables, to be added with the first new 
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
-- Nearly every whole Nanopore read is unique. Cut ITS1 and ITS2 pieces do repeat exactly in runs under about 2% read error, and
-  seldom at 4% or more. Repeats can still be a machine error made again: of 470 sequences found in two or more of six Nanopore
-  studies, 159 were one base from a sequence at least 3 times commoner in every one of them. `neighbours` shows this. Consensus sequences built inside a run
-  are planned as their own table, in `schema.sql`. They are never added to exact counts.
 - Some archive runs hold many samples pooled together but are listed as one. `find_pooled.py` finds them from the barcodes left
   in the saved reads. It found 6 of the 318 pilot runs, all from studies with one to three runs. Until a barcode list names the
   samples, count such a run as one sample. Splitting one never adds a study.
@@ -113,9 +145,10 @@ Three things are missing from the shared tables, to be added with the first new 
   reports them, but does not yet turn them into observations.
 - Some gene pieces in the flank list contain an `N`. Match them as written. Skipping them leaves gene DNA in the ITS of a few reads.
 - One file per run is for processing. Pack finished runs into files of about 50 million rows before querying them.
-- `read_quality` is temporary. For North America it goes to archive storage until the error, chimera and Nanopore methods settle, and
-  is then deleted. For the rest of the world it is used while a run is processed and not kept. `ee_mean` and `ee_min` stay.
-  Without it, sequences and counts can still be recut from the saved reads, and `derive.py` keeps the scores of pieces that did
-  not change. New pieces, stored reads woken later included, have only the whole read's score. Per-base scores for a new
-  Nanopore or error method would mean downloading those runs again.
+- `read_quality` is kept for good for every Nanopore run, everywhere, because the score at the base where two sequences differ helps
+  tell a real version from an error, and averages lose it. For other platforms, North America's goes to archive storage until the
+  error and chimera methods settle and is then deleted, and the rest of the world's is used while a run is processed and not kept.
+  `ee_mean` and `ee_min` always stay. Without `read_quality`, sequences and counts can still be recut from the saved reads, and
+  `derive.py` keeps the scores of pieces that did not change. New pieces, stored reads woken later included, have only the whole
+  read's score.
 - 7-level quality rebuilds a region's mean expected errors to within the rounding. It cannot rebuild the best copy's.

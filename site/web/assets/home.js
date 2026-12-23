@@ -57,6 +57,8 @@ async function showExample(i, asked) {
 function showGenus() {
   const [byName, found] = names.genera[genus], place = $('pl').value === '' ? null : Number($('pl').value), at = place === null ? 'North America' : names.places[place][0];
   const list = [], here = i => place === null || names.samples[i][2] === place;
+  // Samples from the same spot are listed once, with how many there are.
+  const searched = names.samples.reduce((n, s) => n + (s[2] === place ? s[3] ?? 1 : 0), 0);
   let specimens = 0;
   for (const n in byName) {
     let count = 0;
@@ -79,7 +81,7 @@ function showGenus() {
     + (list.length > 10 ? `<button type="button" class="link" id="ma">${all ? 'Show fewer' : `Show all ${F(list.length)} names`}</button>` : '')
     + (sequences.length ? `<p>Sequences: ${sequences.slice(0, 6).map(q => `<a href="/sequences/${q.id}">${short(q.id)}</a> (${q.region}, ${many(q.studies, 'study', 'studies')})`).join(', ')}${sequences.length > 6 ? ` and ${F(sequences.length - 6)} more` : ''}.</p>` : '');
   if ($('ma')) $('ma').onclick = () => { all = !all; showGenus(); };
-  $('cap').textContent = `${place === null ? '' : `${many(names.samples.filter(s => s[2] === place).length, 'sample')} from ${at} ${names.samples.filter(s => s[2] === place).length === 1 ? 'has' : 'have'} been searched. Pale dots are other places with this genus. `}Names are the ones on MycoMap specimens, temporary codes included. Specimens named only to genus are left out. One species can carry several sequences, so the sequence count is not a species count.`;
+  $('cap').textContent = `${place === null ? '' : `${many(searched, 'sample')} from ${at} ${searched === 1 ? 'has' : 'have'} been searched. Pale dots are other places with this genus. `}Names are the ones on MycoMap specimens, temporary codes included. Specimens named only to genus are left out. One species can carry several sequences, so the sequence count is not a species count.`;
   $('msg').innerHTML = `${species ? `<b>${asked ? many(asked, 'specimen') : 'No specimens'}</b> named ${styled(species)} in ${E(at)}. DataMine shows the whole genus: ` : ''}<b>${list.length ? many(list.length, 'species name') : 'no species names'}</b>${species ? '' : ` of <i>${E(genus)}</i> in ${E(at)}`}${sequences.length ? ` and ${many(sequences.length, 'sequence')}` : ''}. ${SEE}`;
   remember();
 }

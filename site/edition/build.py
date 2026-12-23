@@ -255,13 +255,20 @@ def home_genera(con, a, listed):
         from numbered p join numbered v on v.id = p.id and v.region = p.region and v.collection = {VOUCHERS} and v.open_ends = 0
         join links l on l.region = 'ITS' || v.region and l.number = v.number join records r on r.id = l.record
        where p.collection = {SAMPLES} and r.marks & {NAMED} > 0 group by all having count(distinct r.genus) = 1""")
+    # Samples from the same spot are one entry, with how many there are: thousands of samples share a few hundred spots.
+    spots, held = {}, {}
+    for s in listed:
+        spot = (*s.get("map", (None, None)), places.get(s.get("state"), -1))
+        held[spot] = held.get(spot, 0) + 1
+        s["spot"] = spots.setdefault(spot, len(spots))
+    con.execute("create table spots (sample int, spot int)")
+    con.executemany("insert into spots values (?, ?)", [(s["number"], s["spot"]) for s in listed])
     public = {}
-    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(sample))
-            from same join found using (region, number) group by genus, region, id order by 4 desc, 3""").fetchall():
+    for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(distinct spot))
+            from same join found using (region, number) join spots using (sample) group by genus, region, id order by 4 desc, 3""").fetchall():
         public.setdefault(genus, []).append([sid, region, studies, found])
-    state = {s["number"]: places.get(s.get("state"), -1) for s in listed}
     return {"places": [[p[1], country[p[0]]] for p in base["places"]], "names": list(names),
-            "samples": [[*s.get("map", [None, None]), state[s["number"]]] for s in listed],
+            "samples": [[*spot, held[spot]] for spot in spots],
             "genera": {g: [voucher.get(g, {}), public.get(g, [])] for g in sorted(set(voucher) | set(public))}}
 
 

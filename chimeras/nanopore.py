@@ -229,12 +229,16 @@ def first_groups(reads, error):
     return sorted({polish(c, [reads[i] for i in m[:60]]) for c, m in zip(centres, members) if len(m) >= 2})
 
 
-def consensus(reads, error=ERROR, workers=1, rounds=3):
-    """[(sequence, reads nearest to it)], most first. Give the best reads first if their quality is known."""
+def consensus(reads, error=ERROR, workers=1, rounds=3, members=False):
+    """[(sequence, reads nearest to it)], most first. Give the best reads first if their quality is known: the order matters.
+
+    members=True gives [(sequence, [index of each read])] instead. Reads of sequences that end with fewer than MIN_READS
+    are in none of the lists.
+    """
     drafts = first_groups(reads, error)
     WORK["reads"] = reads
 
-    def members():
+    def assign():
         WORK.update(sequences=drafts, table=word_table(drafts))
         out = defaultdict(list)
         for i, x in enumerate(_map(_assign, range(len(reads)), workers)):
@@ -244,14 +248,15 @@ def consensus(reads, error=ERROR, workers=1, rounds=3):
     for _ in range(rounds):
         if not drafts:
             return []
-        found = _map(_versions, [(drafts[x], m) for x, m in members().items()], workers)
+        found = _map(_versions, [(drafts[x], m) for x, m in assign().items()], workers)
         new = sorted({s for f in found for s in f})
         if new == drafts:
             break
         drafts = new
-    counts = [(drafts[x], len(m)) for x, m in members().items() if len(m) >= MIN_READS] if drafts else []
+    found = [(drafts[x], m) for x, m in assign().items() if len(m) >= MIN_READS] if drafts else []
     WORK.clear()
-    return sorted(counts, key=lambda c: (-c[1], c[0]))
+    found.sort(key=lambda c: (-len(c[1]), c[0]))
+    return found if members else [(s, len(m)) for s, m in found]
 
 
 # ---------------------------------------------------------------- 2. two parents or one
