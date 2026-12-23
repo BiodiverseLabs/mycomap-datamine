@@ -6,7 +6,7 @@ The archive lists such a run as one sample. Reads are saved untrimmed, so the ba
 there. A run is reported when at least 4 different prefixes of one length sit before the same primer
 and together make up most of the reads that have a prefix, with none holding more than half.
 Random bases and spacers added by some protocols fail this: they spread over too many prefixes,
-or over several lengths. Tuned on the 318 pilot runs, where every run found came from a study with
+or over several lengths, or the prefixes differ only at a few random bases beside a fixed spacer. Tuned on the 318 pilot runs, where every run found came from a study with
 three or fewer runs, so only such studies need checking.
 """
 import argparse
@@ -28,6 +28,7 @@ PATTERNS = [(name, len(p), re.compile("".join(CODES.get(c, c) for c in p[-13:]))
 SHORTEST, LONGEST = 4, 24   # bases a barcode may have, with any sequencing key before it
 MIN_BARCODES = 4
 MIN_READS = 200
+MIN_VARIED = 4              # bases at which the barcodes of a run must differ. Fewer are random bases, as in AAAAA + NNN
 
 
 def prefix(end):
@@ -82,6 +83,8 @@ def barcodes(total, prefixes, primer, gene_pieces):
             keep.append((v, p))
     share = sum(v for v, _ in keep) / n
     if len(keep) < MIN_BARCODES or share < 0.6 or keep[0][0] > 0.5 * n:
+        return None
+    if sum(len(set(column)) > 1 for column in zip(*(p for _, p in keep))) < min(MIN_VARIED, length):
         return None
     return [p for _, p in keep], share, n / total
 

@@ -36,3 +36,8 @@ def test_spacers_of_several_lengths_are_not_barcodes():
 
 def test_no_prefix():
     assert find([""] * 5) is None
+
+
+def test_a_fixed_spacer_with_a_few_random_bases_is_not_a_barcode():
+    assert find(["AAAAA" + "".join(w) for w in itertools.product("ACGT", repeat=3)]) is None
+    assert find(["ATGC" + x for x in ("ATGC", "TACG", "GCAT", "CGTA")]) is not None       # fixed bases before real barcodes
