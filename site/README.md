@@ -33,11 +33,15 @@ up a whole server in a container and uses it.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
-- **Public sequences can span several search files.** One holds up to 67 million; the rest go on in `samples.ITS2.1.seg` and so on, and are
-  searched at the same time. A search lines up only the 1,000 matches it lists, and counts the others.
-- **Not ready for all of North America yet.** A search answer names every sample of every match it lists. Measured on the pilot's 252 samples and
-  on copies of them up to 10,080: for the commonest species that took 0.05 to 0.1 and 0.2 to 0.7 seconds, and the answers grew from 0.8 to 7 MB. With 300,000 samples the page must get counts,
-  and ask for the samples when someone opens a match. `edition/build.py` also keeps every repeated sequence in memory.
+- **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
+  67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
+  same time. A search lines up only the 1,000 matches it lists, and counts the others.
+- **A search answer counts samples and doesn't name them.** The page asks for a match's samples when someone opens it. With the pilot's 252
+  samples copied to 299,880, a search for the commonest species took 1.0 to 1.7 seconds and its answer was under 1 MB.
+- **The build keeps the public sequences on disk,** so there can be more of them than fit in memory. With 8 million
+  made-up sequences beside the pilot's and `--memory 1500MB --segment-size 2097152`, it took 6.5 minutes on 4 cores and no program used more than 1.8 GB.
+- **Two answers are still too big for all of North America.** A sequence's page lists every sample it was found in: 50 to 64 MB and 2 to 4 seconds
+  for the commonest species in the same test. The list of a study's sequences reads the whole `found` table each time: 1 second at 19 million rows.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
