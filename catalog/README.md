@@ -37,6 +37,11 @@ downloads and the same rules, and leaves out every run that the North America ca
 | `to_open.csv` | run to open first: one per labelled group, five per unlabelled study |
 | `to_sort.csv` | run marked `check each run`, to open next: up to 20 per group, then every run where those disagree |
 
+Some submitters file every sample of a study under one BioSample. `real_samples.py runs.parquet
+sample_units.parquet` gives each run the sample it really belongs to (`sample_unit`), judged from its
+library name, and marks runs that hold the same data as an earlier one (`repeat_of`). Count samples by
+`sample_unit`, not by BioSample, and leave out runs with a `repeat_of` when adding up reads.
+
 `screen.py` reads runs in place from the public bucket, about 1 MB each. It starts much faster with
 the `fastq-dump-orig` binary that sra-tools installs beside `fastq-dump`.
 
