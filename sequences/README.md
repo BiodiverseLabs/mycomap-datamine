@@ -73,6 +73,23 @@ pyitsx because it learned from it, so it was also checked against barrnap's rRNA
 92.3% (5.8S end) and 95.8% (LSU start) of repeated reads, and 97.7, 97.6, 85.7 and 92.8% of one-time reads. Many of the other
 5.8S ends are whole lineages always cut in one other place, which keeps their IDs stable. No person has checked the cuts yet.
 
+### Runs whose conserved ends were trimmed off
+
+Some depositors trim the primers, or all of the genes, before depositing. No flank is left, so the list cuts almost none of those reads.
+For such runs only, add `--ends ends-2026-12-23.tsv` (`ends.py`). It lists the first and last 16 bases of the ITS1 and ITS2
+sequences seen complete in 2 or more pilot runs. In one run every boundary sits the same number of bases from the end of the read, usually
+0, 1, 3 or 5. That number is learned from the run, and a read is cut there only if it has a known end at exactly that place. Reads that stop
+short stay partial. These placements have method `ends`, and `rules` names both lists.
+
+Tested by learning from four fifths of the pilot studies, stripping the genes from 90 sets of reads of the other 44 studies, and cutting them blind.
+The distance was right in 149 cases and not found in 25. In 6 it pointed 15 bases in, and in the two of those runs that were
+looked at, those 15 bases were 5.8S that the flank list had missed. Of the copies that truly held a whole region,
+58% were cut whole, 21% were cut on one side only, and 21% were not cut. None was cut in the wrong place.
+
+It finds only sequences whose ends are already known. With the genes gone nothing else shows that a read is ITS, so new
+lineages are undercounted in these runs, and a low count there means less than elsewhere. A longer list finds more:
+`python ends.py learn 'observations/*.parquet'`. Runs with too few reads to agree on a distance are left as they were.
+
 ## Nanopore
 
 A whole Nanopore read is nearly always unique, but in runs under about 2% read error the cut ITS1 and ITS2 pieces do repeat exactly
@@ -170,6 +187,7 @@ python totals.py segments shared --observations 'out/*.observations.parquet' --r
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
+python derive.py RUN out --flanks flanks-2026-12-23.tsv --ends ends-2026-12-23.tsv      # runs whose conserved ends were trimmed off
 python derive.py RUN out --flanks windows-2026-12-23b.tsv --out windows      # 18S and 28S runs
 python -m pytest tests
 ```
