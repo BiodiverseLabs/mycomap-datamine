@@ -117,7 +117,7 @@ A release holds the tables above and:
 
 | File | Holds |
 | --- | --- |
-| `changes.md`, `update.json` | what changed, for people and for programs |
+| `changes.md`, `update.json` | what changed, for people and for programs, counted in samples as on the catalog page |
 | `added_runs.parquet` | runs that were not in the last catalog |
 | `changed_fields.parquet` | run, field, old value, new value |
 | `sample_units.parquet` | run, and the real sample it belongs to (`sample_unit`, from `real_samples.py`). Count samples by it, because some studies are filed under one BioSample |
