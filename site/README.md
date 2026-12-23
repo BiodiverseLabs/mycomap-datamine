@@ -27,7 +27,7 @@ up a whole server in a container and uses it.
 
 - **Results holds dated reports.** `/results` lists them (`web/pages/results.html`). A report is a page of its own with a script and a data file, styled by
   `web/assets/results.css`, and needs a route in `server/src/site.rs`. Its numbers are fixed when it is made and don't follow the edition, so its header says when it was
-  made and from which samples. When the site holds all of North America, take the sentence about a tenth out of the header of `above-and-below-ground.html`.
+  made and from which samples.
 - **An edition never changes.** New data makes a new edition beside the old one. It is checked in full (checksums, row counts, test
   questions with known answers) before the site switches to it, and the one before it stays for going back.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
