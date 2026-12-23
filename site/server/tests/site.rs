@@ -154,8 +154,9 @@ fn edition(name: &str) -> PathBuf {
         "sequences": {hex(&identify(&s.shared)): [5, 1, 0, 0]}}});
     std::fs::write(folder.join("pages/controls.json"), controls.to_string()).unwrap();
     std::fs::write(folder.join("downloads/datamine-studies.csv"), "title\n").unwrap();
-    let flanks = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../sequences")).unwrap().map(|f| f.unwrap().path())
-        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("flanks-")).unwrap();
+    // The list that build.py names: the folder holds more than one, and they don't cut every sequence alike.
+    let list = build.split("\"sequences\", \"").nth(1).unwrap().split('"').next().unwrap();
+    let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
@@ -1809,9 +1810,9 @@ async fn a_job_searches_more_sequences_than_one_request_does() {
     assert_eq!(job["state"], "done", "{job}");
     assert!(job["request"]["sequences"].is_null(), "what was pasted is not sent back");
     let table = results(&app, &key, &job).await;
-    // A random sequence can look as if it held another region's boundary, and then its row says that instead.
-    let missed = table.matches("no match").count() + table.matches("the region asked for is not in this sequence").count();
-    assert_eq!((table.lines().count(), missed, table.contains(&s.shared)), (151, 149, true));
+    let others: Vec<&str> = table.lines().skip(1).filter(|l| !l.contains("no match")).collect();
+    assert_eq!((table.lines().count(), others.len()), (151, 1), "{others:#?}");
+    assert!(others[0].starts_with("q149\t") && others[0].contains(&s.shared), "{others:?}");
     assert_eq!(script(&app, &key, "GET", job["credits"].as_str().unwrap(), Value::Null).await.1["total"], 2);
 }
 
