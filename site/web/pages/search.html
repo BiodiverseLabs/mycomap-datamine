@@ -1,7 +1,7 @@
 title: Search
 section: search
-css: search.css
-js: examples.js map.js samples.js finds.js search.js
+css: search.css tree.css
+js: examples.js map.js samples.js finds.js tree.js search.js
 ---
 <div class="start" id="top">
 <h1>DataMine search</h1>
@@ -19,11 +19,12 @@ js: examples.js map.js samples.js finds.js search.js
 <section class="about"><div class="wrap"><h2>What this searches</h2><ul>
 <li><strong>Public study samples</strong>ITS1 and ITS2 sequences found in two or more of the samples searched so far. Sequences seen in only one sample are left out for now.</li>
 <li><strong>MycoMap specimens and types</strong>Sequenced MycoMap specimens and GenBank type records. A record with only one of the two regions is searched the same way.</li>
-<li><strong>It isn’t BLAST</strong>Your sequence is cut into ITS1 and ITS2, looked up by short shared pieces, and lined up over the whole region. Every difference counts, so sequences one base apart stay separate. Between complete regions, no match inside your limit is skipped.</li>
+<li><strong>It isn’t BLAST</strong>Your sequence is cut into ITS1 and ITS2, looked up by short shared pieces, and lined up over the whole region. Every difference counts, so sequences one base apart stay separate. Between complete regions, no match inside your limit is skipped. <a href="/methods/search">How the search works</a></li>
 <li><strong>When to use MycoBLAST</strong>BLAST ranks the best-matching stretches of any gene, so it also finds distant relatives. The DataMine search only looks inside the limit you set. MycoBLAST runs only when you choose one of its tabs, for the sequence you are looking at.</li>
 <li><strong>Names are the specimens’ own</strong>Each name, temporary code names included, is the label on that specimen. It is not an identification of your sequence. Reads suspected of being chimeras, or of sitting on the wrong specimen, are left out until they are reviewed.</li>
 <li><strong>Modern and classic view</strong>The modern view leaves out MycoMap records that are not validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match in a plain table. There, a mushroom marks the sequences that specimens have, with the number of their records.</li>
 <li><strong>ITS1 and ITS2 together</strong>If your sequence holds both regions, the list starts with both combined: the ITS1 and ITS2 that the same specimens have make one line, compared over both. Reads from public samples hold only one region, so nothing ties theirs together, and their samples are counted for each sequence. Choose ITS1 or ITS2 to see one region alone.</li>
 <li><strong>Merging close sequences</strong>The DataMine tab shows every sequence at least 99.2% identical to yours as one result. You can change the percentage or turn merging off. It only changes what you see: each sequence keeps its own ID and page. In the modern view, the merged result has a summary of its studies, samples, reads and specimens, what was sampled and where, and a full map of every find.</li>
-<li><strong>What you paste</strong>It is sent to DataMine’s server to be compared, and is not stored there. If you choose a MycoBLAST tab, that sequence is also sent to MycoMap, which keeps the search, and for GenBank to NCBI. The search runs under your own MycoMap account and shows in your MycoBLAST history on mycomap.org. DataMine remembers the matches for two hours.</li>
+<li><strong>The tree</strong>Where trees are switched on, each search also gets a tree of your sequence with up to 200 matches, from specimens and public samples. ITS1 and ITS2 have a tree each, because a public read holds only one of them. Dikarya, Alan Rockefeller’s tree builder, makes it.</li>
+<li><strong>What you paste</strong>It is sent to DataMine’s server to be compared, and is not stored there. For the tree, its ITS1 or ITS2 goes to Dikarya with the matches, without the name you gave it or your account. If you choose a MycoBLAST tab, that sequence is also sent to MycoMap, which keeps the search, and for GenBank to NCBI. The search runs under your own MycoMap account and shows in your MycoBLAST history on mycomap.org. DataMine remembers the matches for two hours.</li>
 </ul></div></section>

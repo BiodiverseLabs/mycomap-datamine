@@ -1,7 +1,7 @@
 //! datamine-server serve EDITION WEB [ADDRESS]    serves the site, on 127.0.0.1:5200 unless told otherwise
 //! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong
 
-use datamine_server::{auth::Access, edition::{Edition, Failure}, library::Library, mycoblast::MycoBlast, site, species::Species};
+use datamine_server::{auth::Access, edition::{Edition, Failure}, keys::Keys, library::Library, mycoblast::MycoBlast, site, species::Species, trees::Trees};
 use std::path::Path;
 
 #[tokio::main]
@@ -16,7 +16,9 @@ async fn main() -> Result<(), Failure> {
         ["serve", folder, web, ref rest @ ..] if rest.len() < 2 => {
             let edition = Edition::open(Path::new(folder))?;
             let (access, alerts) = Access::from_env(|name| std::env::var(name).ok());
-            for alert in alerts {
+            let (trees, about_trees) = Trees::from_env(|name| std::env::var(name).ok());
+            let (keys, about_keys) = Keys::from_env(|name| std::env::var(name).ok());
+            for alert in alerts.into_iter().chain(about_trees).chain(about_keys) {
                 eprintln!("[CONFIG-ALERT] {alert}");
             }
             // The papers MycoMap Library holds: the file that site/edition/library.py writes.
@@ -26,7 +28,7 @@ async fn main() -> Result<(), Failure> {
             let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
             let listener = tokio::net::TcpListener::bind(address).await?;
             println!("edition {} on http://{address}", edition.name());
-            axum::serve(listener, site::router(edition, library, mycoblast, species, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, trees, keys }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
         }
         _ => {
             eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION");
