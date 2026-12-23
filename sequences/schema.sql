@@ -3,7 +3,7 @@
 
 create type read_kind    as enum ('joined', 'single', 'r1', 'r2');
 create type region       as enum ('ITS1', 'ITS2', 'ITS',           -- ITS = ITS1, 5.8S and ITS2 together
-  '18S_V4', '18S_V7V8', '18S_V9', '28S_D1', '28S_D2', '28S_AGF');  -- windows of other genes, see windows.py. Never added together or to ITS
+  '18S_V4', '18S_V7V8', '18S_V9', '28S_D1', '28S_D2', '28S_AGF', '18S_V2', '18S_V5', '18S_V5S');  -- windows of other genes, see windows.py. Never added together or to ITS
 create type edge         as enum ('closed', 'open', 'missed');
   -- closed: the boundary was found. open: the read ends first. missed: a boundary further out was found,
   -- so this one must be in the read but was not recognised.

@@ -63,7 +63,8 @@ def carry(yeast, position, is_end, s):
     for outside in OUTSIDE:
         before, after = (INSIDE, outside) if is_end else (outside, INSIDE)
         low = max(0, position - before)
-        found = edlib.align(yeast[low:position + after], s, mode="HW", task="path", k=MOST_EDITS[outside])
+        around = yeast[low:position + after]            # cut short where the gene ends, and then fewer edits are allowed
+        found = edlib.align(around, s, mode="HW", task="path", k=MOST_EDITS[outside] * len(around) // (outside + INSIDE))
         if found["editDistance"] >= 0:
             first, last = found["locations"][0]
             if outside == OUTSIDE[0] or (len(s) - last if is_end else first) <= OUTSIDE[0] - outside:
@@ -74,7 +75,7 @@ def carry(yeast, position, is_end, s):
     for n, op in re.findall(r"(\d+)(.)", found["cigar"]):
         for _ in range(int(n)):
             if i == position and op in "=X":
-                return j, before + after - 3 * found["editDistance"]
+                return j, len(around) - 3 * found["editDistance"]
             i += op in "=XI"
             j += op in "=XD"
     return None
@@ -95,7 +96,7 @@ def place(yeast, boundaries, s):
             found = carry(yeast[WINDOWS[b[0]][0]], WINDOWS[b[0]][1 + b[1]], b[1], t)
             if found:
                 j, score = found
-                before = max((x for x in best if x[2] is None or x[2] < j), key=lambda x: x[0])
+                before = max((x for x in best if x[2] is None or x[2] <= j), key=lambda x: x[0])
                 best.append((before[0] + max(score, 1), (before[1] or ()) + ((b, j),), j))
         options.append((max(best, key=lambda x: x[0]), t))
     (_, places, _), t = max(options, key=lambda x: x[0][0])
