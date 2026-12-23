@@ -2,7 +2,8 @@
 -- Read README.md first: it explains why the tables are split this way.
 
 create type read_kind    as enum ('joined', 'single', 'r1', 'r2');
-create type region       as enum ('ITS1', 'ITS2', 'ITS');          -- ITS = ITS1, 5.8S and ITS2 together
+create type region       as enum ('ITS1', 'ITS2', 'ITS',           -- ITS = ITS1, 5.8S and ITS2 together
+  '18S_V4', '18S_V7V8', '18S_V9', '28S_D1', '28S_D2', '28S_AGF');  -- windows of other genes, see windows.py. Never added together or to ITS
 create type edge         as enum ('closed', 'open', 'missed');
   -- closed: the boundary was found. open: the read ends first. missed: a boundary further out was found,
   -- so this one must be in the read but was not recognised.
@@ -47,6 +48,11 @@ create table placements (       -- one row per read
   method       varchar,               -- flanks, or flanks+pyitsx
   reversed     boolean,               -- true if cuts refer to the reverse complement of reads.sequence
   ssu_end integer, s58_start integer, s58_end integer, lsu_start integer);  -- 0-based cuts, null if not found
+                                      -- 18S and 28S runs: placed, unplaced (no window in the read), conflict or joined, and the cuts are in window_cuts
+
+create table window_cuts (      -- 18S and 28S runs only: one row per read and window
+  run varchar not null, read_no integer not null, rules varchar not null, region region not null,
+  cut_start integer, cut_end integer);  -- 0-based, on the read turned as in placements. Null where the read ends first
 
 create table observations (     -- the evidence: one row per run, region, trimmed sequence and pair of edges
   run varchar not null, rules varchar not null, region region not null,
