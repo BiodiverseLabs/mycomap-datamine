@@ -118,7 +118,7 @@ def main():
     todo = [r["run"] for r in csv.DictReader(a.runs.open())]
     done = {r["run"] for r in csv.DictReader(a.calls.open())} if a.calls.exists() else set()
     with a.calls.open("a", newline="") as fh, tempfile.TemporaryDirectory() as tmp, Pool(a.jobs) as pool:
-        w = csv.DictWriter(fh, FIELDS)
+        w = csv.DictWriter(fh, FIELDS, lineterminator="\n")
         if not done:
             w.writeheader()
         look = partial(screen, tool=a.fastq_dump, workdir=tmp, max_spots=a.spots)

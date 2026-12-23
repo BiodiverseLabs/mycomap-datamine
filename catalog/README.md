@@ -120,6 +120,7 @@ A release holds the tables above and:
 | `changes.md`, `update.json` | what changed, for people and for programs |
 | `added_runs.parquet` | runs that were not in the last catalog |
 | `changed_fields.parquet` | run, field, old value, new value |
+| `sample_units.parquet` | run, and the real sample it belongs to (`sample_unit`, from `real_samples.py`). Count samples by it, because some studies are filed under one BioSample |
 | `withdrawn.parquet` | every run that has left the catalog, with the date we noticed and why: withdrawn, no longer public, or its record changed and no longer matches |
 | `sample_terms`, `run_roles`, `vocabulary.csv` | cleaned habitat, host and location, described in [`terms/`](../terms/README.md) |
 | `papers`, `study_papers`, `recovered_values`, `study_status` | the tables described in [`papers/`](../papers/README.md) |

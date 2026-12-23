@@ -36,7 +36,7 @@ LATE_DAYS = 60         # and for everything released this recently, because it c
 ROUNDS = 8             # most times to open runs of mixed groups and rebuild
 RETRY_DAYS = 60        # a new run whose reads could not be opened is tried again for this long
 MAX_WITHDRAWN = 0.02   # more than this share gone at once means a broken download, not withdrawals
-TABLES = ("runs", "samples", "studies", "unscreened")
+TABLES = ("runs", "samples", "studies", "unscreened", "sample_units")
 # Record fields worth reporting. Sizes and links are left out: archives recompute them.
 FIELDS = ("study", "bioproject", "biosample", "organism", "country", "state", "lat", "lon", "collection_date",
           "isolation_source", "host", "env_broad", "env_local", "env_medium", "its_region", "its_target", "evidence",
@@ -170,17 +170,19 @@ def fetch_ena(raw, work, since, today):
 # ---------------------------------------------------------------- opening reads
 
 def drop_retries(calls, runs, today):
-    """Forget failed attempts on recent runs: reads can reach the public bucket after the metadata does."""
-    if not calls.exists() or not runs.exists():
+    """Forget failed attempts on recent runs: reads can reach the public bucket after the metadata does.
+
+    Always writes the file anew, with one kind of line ending, because DuckDB cannot read a mix of two."""
+    if not calls.exists():
         return
     recent = {r for (r,) in duckdb.execute("select run from read_parquet(?) where released >= ?",
-                                           [str(runs), today - dt.timedelta(days=RETRY_DAYS)]).fetchall()}
+                                           [str(runs), today - dt.timedelta(days=RETRY_DAYS)]).fetchall()} if runs.exists() else set()
     with calls.open(newline="") as fh:
         reader = csv.DictReader(fh)
         rows, names = list(reader), reader.fieldnames
     keep = [r for r in rows if r["status"] in ("ok", "bad accession") or r["run"] not in recent]
     with calls.open("w", newline="") as fh:
-        w = csv.DictWriter(fh, names)
+        w = csv.DictWriter(fh, names, lineterminator="\n")
         w.writeheader()
         w.writerows(keep)
 
@@ -225,11 +227,15 @@ def check(con, old_count):
 def report(con, new, today, since, facts):
     one = lambda q: con.execute(q).fetchone()[0]
     con.execute(f"create or replace view st as from read_parquet('{new}/studies.parquet')")
+    con.execute(f"create or replace view units as from read_parquet('{new}/sample_units.parquet')")
     # Only runs that need the archive's record to have changed; a new status usually comes from opening reads.
     r = {
         "date": str(today), "since": str(since) if since else None, **facts,
         "runs": one("select count(*) from n"), "ready_runs": one("select count(*) from n where status = 'ready'"),
         "ready_studies": one("select count(distinct study) from n where status = 'ready'"),
+        # some studies are filed under one BioSample, so samples are counted by real_samples.py's units
+        "ready_samples": one("select count(distinct sample_unit) from n join units using (run) where status = 'ready'"),
+        "added_ready_samples": one("select count(distinct sample_unit) from added join units using (run) where status = 'ready'"),
         "added_runs": one("select count(*) from added"),
         "added_ready_runs": one("select count(*) from added where status = 'ready'"),
         "new_studies": one("select count(*) from (select distinct study from added) anti join o using (study)"),
@@ -248,8 +254,8 @@ def report(con, new, today, since, facts):
     clean = lambda s: re.sub(r"[\s|]+", " ", s or "no title").strip()[:160]
     lines = [f"# Catalog update, {today}", "",
              f"Compared with the catalog of {since}." if since else "First catalog; nothing to compare with.", "",
-             f"- Ready: {r['ready_runs']:,} runs in {r['ready_studies']:,} studies",
-             f"- Added: {r['added_runs']:,} runs, {r['added_ready_runs']:,} of them ready; {r['new_studies']:,} new studies",
+             f"- Ready: {r['ready_runs']:,} runs of {r['ready_samples']:,} samples in {r['ready_studies']:,} studies",
+             f"- Added: {r['added_runs']:,} runs, {r['added_ready_runs']:,} of them ready ({r['added_ready_samples']:,} samples); {r['new_studies']:,} new studies",
              f"- Became ready after opening reads or a changed record: {r['newly_ready_runs']:,} runs",
              f"- Records changed: {r['changed_runs']:,} runs",
              f"- Left the catalog: {sum(r['gone'].values()):,} runs"
@@ -344,6 +350,7 @@ def main():
     waiting = newest_first(out / "to_sort.csv", out / "runs.parquet", calls, 0, work / "next.csv")[1]
     facts.update(opened=first + second, waiting=waiting)
 
+    subprocess.run([sys.executable, HERE / "real_samples.py", out / "runs.parquet", out / "sample_units.parquet"], check=True)
     con = duckdb.connect()
     old = previous if previous.exists() else work / "nothing.parquet"
     if not previous.exists():
