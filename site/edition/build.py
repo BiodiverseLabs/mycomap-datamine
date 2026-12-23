@@ -262,7 +262,7 @@ def home_genera(con, a, listed):
         held[spot] = held.get(spot, 0) + 1
         s["spot"] = spots.setdefault(spot, len(spots))
     con.execute("create table spots (sample int, spot int)")
-    con.executemany("insert into spots values (?, ?)", [(s["number"], s["spot"]) for s in listed])
+    con.execute("insert into spots select unnest(?::int[]), unnest(?::int[])", [[s["number"] for s in listed], [s["spot"] for s in listed]])
     public = {}
     for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study), list_sort(list(distinct spot))
             from same join found using (region, number) join spots using (sample) group by genus, region, id order by 4 desc, 3""").fetchall():
