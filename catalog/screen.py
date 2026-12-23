@@ -73,7 +73,7 @@ def call_reads(spots):
 def dump(tool, source, max_spots, timeout):
     """Reads of the first spots, mates together. `source` is a file or a URL."""
     out = subprocess.run([tool, "-X", str(max_spots), "--split-spot", "--skip-technical", "--fasta", "0", "-Z", str(source)],
-                         capture_output=True, text=True, timeout=timeout).stdout
+                         capture_output=True, text=True, errors="replace", timeout=timeout).stdout
     spots, name = {}, None
     for line in out.splitlines():
         if line.startswith(">"):
