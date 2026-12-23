@@ -103,6 +103,14 @@ up a whole server in a container and uses it.
   tab until it is cleared or the person signs out. When they leave, MycoMap.org is told within 15 seconds, so that it stops writing. Without the key the page shows no box.
 - **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
   `/api/v1/samples/totals`, `/api/v1/names/{name}` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
+- **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
+  A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
+  minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
+- **Background jobs make files** (`server/src/jobs.rs`): every sequence that fits some filters, or the matches of up to 2,000 sequences, with the studies to credit. One runs at a time, and it gives its turn
+  back at every step, so people waiting for a search go first. It keeps the edition it started with. Someone can start 5 a day; results stay 30 days, up to 5 GB in all. A job that was running when the server
+  stopped starts again once.
+- **The filters of searches and jobs are in `server/src/edition/narrow.rs`.** A name that no sample has is refused, so a typing mistake never reads as "not found".
+- **The API's addresses are described in `web/openapi.json`,** which a test compares with the program and the Downloads page. Addresses it leaves out are the pages' own.
 - **Another server can read the API with a key,** set in `DATAMINE_API_KEYS` (`server/src/keys.rs`). It opens the data only: trees and MycoBLAST need a person.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search's address has a random ID instead, and its results are kept in the browser tab only, until it is cleared or the person signs out.

@@ -1,10 +1,12 @@
 //! Addresses, who may open them, and the pages.
 
+use crate::account::{Account, Caller, Rate};
 use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
 use crate::fungai::{self, Fungai};
+use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
@@ -12,21 +14,21 @@ use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
 use axum::body::{Body, Bytes};
-use axum::extract::{DefaultBodyLimit, OriginalUri, Path as InPath, Query as InQuery, Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Router;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{mpsc, Arc, RwLock, Weak};
 use std::time::Duration;
 use tokio::sync::Semaphore;
-use tower_http::compression::CompressionLayer;
-use tower_http::services::ServeDir;
+use tower_http::compression::{predicate::{DefaultPredicate, NotForContentType, Predicate}, CompressionLayer};
+use tower_http::services::{ServeDir, ServeFile};
 
 pub struct Site {
     /// The edition with the newest specimens (`follow`).
@@ -39,6 +41,11 @@ pub struct Site {
     keys: Keys,
     searches: Searches,
     fungai: Arc<Fungai>,
+    account: Account,
+    /// Requests of each person's keys, and of each address without one.
+    by_key: Rate,
+    by_address: Rate,
+    about: Bytes,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
@@ -58,6 +65,9 @@ impl Site {
 /// The search results alone, for mycomap.org to show inside MycoBLAST. It opens without a sign-in, so that it can tell mycomap.org
 /// that one is needed. It holds no data: that comes from the API, which keeps asking for a sign-in.
 const EMBED: &str = "/embed/search";
+/// Requests in a minute with the keys of one person, and from one address without a key once the site is open.
+const WITH_KEY: usize = 120;
+const WITHOUT_KEY: usize = 60;
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
@@ -139,6 +149,7 @@ pub struct Services {
     pub searches: Searches,
     pub fungai: Fungai,
     pub news: Option<News>,
+    pub account: Account,
 }
 
 /// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
@@ -163,7 +174,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
     let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(&web.join("assets"))?;
     let pages = read_pages(web, &assets.version, edition.name(), preview, access.issuer())?;
@@ -172,9 +183,10 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
             return Err(format!("web/pages has no {name}.html").into());
         }
     }
+    let about = Bytes::from(std::fs::read(web.join("openapi.json"))?);
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), about, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -186,6 +198,12 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     // Comparing the most widespread sequences with every specimen takes several seconds, so it is done before anyone asks.
     let early = site.clone();
     std::thread::spawn(move || early.edition().without_specimen().len());
+    if site.account.is_on() {
+        let (sender, woken) = mpsc::channel();
+        site.account.wake_with(sender);
+        let (site, runtime) = (Arc::downgrade(&site), tokio::runtime::Handle::current());
+        std::thread::spawn(move || work_on_jobs(&site, &woken, &runtime));
+    }
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition(), &body))))
         .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition(), &body))))
@@ -218,6 +236,18 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
         .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition(), &id, &q))))
         .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
+        .route("/credits", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::credits(&s.edition(), &q)))
+            .post(|State(s): State<Shared>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::credits_of(&s.edition(), &q, &body))))
+        .route("/keys", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.keys(&who)))
+            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.account.make_key(&who, &body, now()))))
+        .route("/keys/{id}", delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_key(&who, &id))))
+        .route("/jobs", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.jobs(&who))).post(start_job))
+        .route("/jobs/{id}", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.job(&who, &id)))
+            .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_job(&who, &id))))
+        .route("/jobs/{id}/results", get(job_results))
+        .route("/jobs/{id}/credits", get(job_credits))
+        .route("/openapi.json", get(|State(s): State<Shared>| async move { ([(header::CONTENT_TYPE, "application/json")], s.about.clone()) }))
+        .nest_service("/files", files.clone())
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
@@ -240,7 +270,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .nest_service("/files", files)
         .fallback(|State(s): State<Shared>| async move { s.page("missing", StatusCode::NOT_FOUND) })
         .layer(DefaultBodyLimit::max(LARGEST_REQUEST))
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new().compress_when(DefaultPredicate::new().and(NotForContentType::const_new("application/gzip"))))
         .layer(middleware::from_fn_with_state(site.clone(), gate))
         .with_state(site))
 }
@@ -273,21 +303,25 @@ fn is_public(path: &str) -> bool {
 }
 
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
-async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request: Request, next: Next) -> Response {
+async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut request: Request, next: Next) -> Response {
     let (path, open) = (uri.path().to_owned(), matches!(site.access, Access::Open));
-    let person = is_public(&path) || site.access.lets_in(cookies(request.headers()), now());
-    let pass = match request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        Some(key) if !person && path.starts_with("/api/v1/") => site.keys.check(key),
-        _ => Pass::No,
-    };
-    let mut response = if person || pass == Pass::Yes {
-        next.run(request).await
-    } else if pass == Pass::TooMany {
-        let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "This key has sent too many requests. Try again in a minute.");
+    let api = path.starts_with("/api/v1/");
+    let (caller, too_many) = if api { who_asks(&site, request.headers()) } else { (Some(Caller::Nobody), false) };
+    let may = is_public(&path) || site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
+    let mut response = if open && api && request.method() == Method::OPTIONS {
+        // A browser asks this before a script on another site may send JSON or a key.
+        (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, DELETE"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type"), (header::ACCESS_CONTROL_MAX_AGE, "86400")]).into_response()
+    } else if too_many {
+        let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "That is too many requests in a minute. Try again in a minute. A key allows more than no key.");
         wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         wait
+    } else if let Some(caller) = caller.filter(|_| may) {
+        request.extensions_mut().insert(caller);
+        next.run(request).await
+    } else if open {
+        error(StatusCode::UNAUTHORIZED, "bad_key", "This key is not known here. It may have been removed. Send no key, or make a new one at /downloads#keys.")
     } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
-        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first.")
+        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first. A script needs a key, from /downloads#keys.")
     } else {
         let to = uri.path_and_query().map_or("/", |p| p.as_str());
         let to: String = to.bytes().map(|c| if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
@@ -300,6 +334,12 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
     headers.insert(header::CONTENT_SECURITY_POLICY, policy.unwrap_or(HeaderValue::from_static(POLICY)));
     if open && path.starts_with("/api/") {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("link, datamine-edition, retry-after"));
+    }
+    if api {
+        // In headers, so that they come with tables and FASTA too.
+        headers.insert(header::LINK, HeaderValue::from_static("<https://creativecommons.org/licenses/by/4.0/>; rel=\"license\""));
+        headers.extend(HeaderValue::from_str(site.edition().name()).ok().map(|name| (header::HeaderName::from_static("datamine-edition"), name)));
     }
     if !open {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
@@ -309,6 +349,103 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, request
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     }
     response
+}
+
+/// Who sent a request to the API, if they are known or need not be, and whether it is one too many. None: the key they sent is not one.
+fn who_asks(site: &Site, headers: &HeaderMap) -> (Option<Caller>, bool) {
+    if let Some(person) = site.access.person(cookies(headers), now()) {
+        return (Some(Caller::Person(person.id)), false);
+    }
+    if let Some(sent) = headers.get(header::AUTHORIZATION) {
+        let sent = sent.to_str().unwrap_or("");
+        return match site.keys.check(sent) {
+            Pass::Yes(name) => (Some(Caller::Key(format!("server:{name}"))), false),
+            Pass::TooMany => (None, true),
+            Pass::No => match sent.split_once(' ').filter(|x| x.0.eq_ignore_ascii_case("bearer")).and_then(|x| site.account.whose(x.1.trim())) {
+                Some(person) if !site.by_key.allows(&person) => (None, true),
+                person => (person.map(Caller::Key), false),
+            },
+        };
+    }
+    // The site's own pages ask several questions each, and nginx has a limit for them.
+    let own_page = headers.get("sec-fetch-site").is_some_and(|v| v == "same-origin");
+    let too_many = matches!(site.access, Access::Open) && !own_page
+        && headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).is_some_and(|address| !site.by_address.allows(&network(address)));
+    (Some(Caller::Nobody), too_many)
+}
+
+/// An address as limits count it. One household has a whole /64 of IPv6 addresses.
+fn network(address: &str) -> String {
+    match address.trim().parse::<std::net::Ipv6Addr>() {
+        Ok(a) => a.segments()[..4].iter().map(|s| format!("{s:x}")).collect::<Vec<_>>().join(":"),
+        Err(_) => address.trim().to_owned(),
+    }
+}
+
+/// Runs background jobs one after another, until the site is gone.
+fn work_on_jobs(site: &Weak<Site>, woken: &mpsc::Receiver<()>, runtime: &tokio::runtime::Handle) {
+    loop {
+        {
+            let Some(site) = site.upgrade() else { return };
+            let _ = site.account.tidy(now());
+            while let Ok(Some(job)) = site.account.next() {
+                let turn = std::cell::RefCell::new(None);
+                let rest = || {
+                    turn.replace(None);
+                    turn.replace(runtime.block_on(site.turns.acquire()).ok());
+                    if site.account.is_wanted(&job.id) { Ok(()) } else { Err(Refusal::Bad("It was removed.".into())) }
+                };
+                let result = jobs::run(&site.account, &site.edition(), &job, &rest);
+                let _ = site.account.finish(&job.id, result, now());
+            }
+        }
+        if woken.recv_timeout(Duration::from_secs(3600)) == Err(mpsc::RecvTimeoutError::Disconnected) {
+            return;
+        }
+    }
+}
+
+async fn start_job(State(site): State<Shared>, Extension(who): Extension<Caller>, body: Bytes) -> Response {
+    // The request is read as the job will read it, so that a mistake is told now and not in an hour.
+    let checked = body.clone();
+    let response = answer(site.clone(), move |s| {
+        let task = api::task(&checked)?;
+        s.edition().can_narrow(task.narrow())?;
+        Ok(Answer::Json(task.kind().into()))
+    }).await;
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    saved(site, move |s| {
+        let ask: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+        s.account.add_job(&who, ask["kind"].as_str().unwrap_or(""), &ask, now())
+    }).await
+}
+
+async fn job_results(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, request: Request) -> Response {
+    let (file, name) = match tokio::task::spawn_blocking(move || site.account.results(&who, &id)).await {
+        Ok(Ok(found)) => found,
+        Ok(Err(why)) => return refused(why),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    };
+    match ServeFile::new_with_mime(file, &"application/gzip".parse().expect("a type")).try_call(request).await {
+        Ok(mut response) => {
+            response.headers_mut().extend(HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).ok().map(|v| (header::CONTENT_DISPOSITION, v)));
+            response.into_response()
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
+async fn job_credits(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>) -> Response {
+    let job = match site.account.job(&who, &id).and_then(|job| site.account.results(&who, &id).map(|_| job)) {
+        Ok(job) => job,
+        Err(why) => return refused(why),
+    };
+    answer(site, move |s| {
+        let studies = std::fs::read(s.account.file(&id, "credits")).ok().and_then(|t| serde_json::from_slice::<Vec<serde_json::Value>>(&t).ok());
+        api::credited(job["edition"].as_str().unwrap_or(""), &studies.ok_or_else(|| Refusal::Missing("the credits of this job are gone".into()))?, &q)
+    }).await
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {

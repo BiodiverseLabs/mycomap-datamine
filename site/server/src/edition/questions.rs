@@ -26,7 +26,7 @@ pub struct Wide {
 }
 
 /// Text without capitals and accents, so that "quebec" finds Québec.
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
     text.trim().to_lowercase().chars().map(|c| match c {
         'á' | 'à' | 'â' | 'ä' | 'ã' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',
@@ -96,7 +96,7 @@ impl Edition {
     }
 
     /// Refuses a place that is nowhere in the catalog, so that a misspelled one doesn't read as "nothing found there".
-    fn known_place(&self, only: &[(&str, &str)]) -> Result<(), Refusal> {
+    pub(super) fn known_place(&self, only: &[(&str, &str)]) -> Result<(), Refusal> {
         for (name, wanted) in only.iter().filter(|x| ["country", "state"].contains(&x.0)) {
             let (wanted, field) = (fold(wanted), if *name == "country" { "countries" } else { "places" });
             let listed = self.studies.iter().any(|s| s[field].as_array().is_some_and(|a| a.iter().any(|p| p.as_str().is_some_and(|p| fold(p) == wanted))));
