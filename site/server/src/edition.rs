@@ -1,10 +1,11 @@
-//! One edition: a folder that site/edition/build.py made and that never changes. Every answer comes from it.
+//! One edition: a folder that site/edition/build.py made and that never changes. Every answer comes from it, and from the specimens that
+//! changed on MycoMap.org since it was made (`News`).
 
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
 use its_search::adjusted::Adjusted;
-use its_search::search::{search, search_adjusted, search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
-use its_search::segment::{self, Parts, Segment};
+use its_search::search::{search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
+use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
 use memmap2::Mmap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -12,7 +13,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod distances;
 pub mod questions;
@@ -50,8 +51,30 @@ const TYPE: i64 = 2;
 const FUNGARIUM: i64 = 4;
 /// Validated, unflagged and named to a genus: the records whose names are counted.
 const NAMED: i64 = 8;
+/// A specimen sequence of the edition that no record has any more.
+const GONE: i64 = 128;
 
+/// An edition with the specimens as they are now. The larger part is shared by all that follow each other as specimens change.
 pub struct Edition {
+    base: Arc<Base>,
+    /// By region: the edition's own specimen sequences, then those of the records that changed since.
+    vouchers: [Parts<Mmap>; 2],
+    /// All marks of the records behind each voucher sequence, by region, part and place in the part.
+    marks: [Vec<Vec<u8>>; 2],
+    /// The folder with the records that changed since, and when MycoMap.org was asked for them.
+    news: Option<(PathBuf, String)>,
+    connections: Mutex<Vec<Connection>>,
+}
+
+impl std::ops::Deref for Edition {
+    type Target = Base;
+    fn deref(&self) -> &Base {
+        &self.base
+    }
+}
+
+/// What stays the same for as long as the edition is switched on.
+pub struct Base {
     pub folder: PathBuf,
     pub manifest: Value,
     /// Every study in the catalog, as pages/studies.json lists them, and how many of its samples had their sequences counted.
@@ -59,9 +82,7 @@ pub struct Edition {
     /// Each study's own control samples, from pages/controls.json. Null in an edition made without them.
     controls: Value,
     flanks: Flanks,
-    // By region.
-    vouchers: [Segment<Mmap>; 2],
-    samples: [Parts<Mmap>; 2],
+    samples: [Parts<Mmap>; 2], // by region
     sampled: Vec<Sample>, // by number
     /// The studies, the states and countries, and what was sampled, that the samples point at.
     studied: Vec<String>,
@@ -75,9 +96,6 @@ pub struct Edition {
     by_study: bool,
     /// Whether the edition says which sequences are probably one-base machine errors.
     pub flags_errors: bool,
-    /// All marks of the records behind each voucher sequence, by region and number.
-    marks: [Vec<u8>; 2],
-    connections: Mutex<Vec<Connection>>,
     /// How many samples had their reads of each region counted, and how many studies those are from.
     checked: [(usize, usize); 2],
     /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
@@ -208,20 +226,19 @@ impl Edition {
             let more = (1..).map(|i| format!("samples.{region}.{i}.seg")).take_while(|f| manifest["files"].get(f).is_some());
             Ok(Parts(std::iter::once(format!("samples.{region}.seg")).chain(more).map(open).collect::<Result<_, _>>()?))
         };
-        let vouchers = [open("vouchers.ITS1.seg".into())?, open("vouchers.ITS2.seg".into())?];
+        let vouchers = [Parts(vec![open("vouchers.ITS1.seg".into())?]), Parts(vec![open("vouchers.ITS2.seg".into())?])];
         let samples = [parts("ITS1")?, parts("ITS2")?];
         let studies = match read_json(folder.join("pages/studies.json"))? {
             Value::Array(list) => list,
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
-        let mut edition = Edition {
+        let mut edition = Edition { marks: [0, 1].map(|r: usize| vec![vec![0; vouchers[r].0[0].len]]), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
-            marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
             names: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
-        };
+        }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);
         edition.with(|db| {
@@ -248,29 +265,85 @@ impl Edition {
         if gaps {
             return Err("the samples are not numbered from 0 without gaps".into());
         }
-        edition.sampled = sampled;
-        (edition.studied, edition.places, edition.materials) = (studied.list, places.list, materials.list);
-        edition.values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
-        edition.by_study = edition.with(|db| db.prepare("select 1 from sqlite_master where name = 'studied'")?.exists([]))?;
-        edition.flags_errors = edition.with(|db| db.prepare("select 1 from sqlite_master where name = 'likely_error'")?.exists([]))?;
+        fn base(edition: &mut Edition) -> &mut Base {
+            Arc::get_mut(&mut edition.base).expect("nothing shares it yet")
+        }
+        base(&mut edition).sampled = sampled;
+        (base(&mut edition).studied, base(&mut edition).places, base(&mut edition).materials) = (studied.list, places.list, materials.list);
+        base(&mut edition).values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
+        let has = |table: &str| edition.with(|db| db.prepare("select 1 from sqlite_master where name = ?")?.exists([table]));
+        let (by_study, flags_errors) = (has("studied")?, has("likely_error")?);
+        (base(&mut edition).by_study, base(&mut edition).flags_errors) = (by_study, flags_errors);
         let pilot = if edition.folder.join("pages/pilot.json").exists() { read_json(edition.folder.join("pages/pilot.json"))? } else { Value::Null };
-        edition.out_of = [0, 1].map(|r| edition.count_checked(r, &pilot));
-        edition.checked = [0, 1].map(|r| {
+        let out_of = [0, 1].map(|r| edition.count_checked(r, &pilot));
+        let checked = [0, 1].map(|r| {
             let mut could = Tally::new(&edition);
             edition.sampled.iter().filter(|s| s.reads[r] > 0).for_each(|s| could.add(s));
             (could.samples, could.studies())
         });
+        (base(&mut edition).out_of, base(&mut edition).checked) = (out_of, checked);
         let searched: HashMap<String, i64> = edition.with(|db| db.prepare("select study, count(*) from sample group by study")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
         for s in &mut studies {
             let n = s["id"].as_str().and_then(|id| searched.get(id)).copied().unwrap_or(0);
             s["samples_searched"] = n.into();
         }
-        edition.studies = studies;
-        let marks: Vec<(usize, usize, u8)> = edition.with(|db| db.prepare("select region, number, marks from marks")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())?;
-        for (region, number, m) in marks {
-            *edition.marks[region - 1].get_mut(number).ok_or("the marks name a sequence that is not in the segment")? = m;
-        }
+        base(&mut edition).studies = studies;
+        edition.read_marks("marks")?;
         Ok(edition)
+    }
+
+    fn read_marks(&mut self, table: &str) -> Result<(), Failure> {
+        let marks: Vec<(usize, usize, u8)> = self.with(|db| db.prepare(&format!("select region, number, marks from {table}"))?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())?;
+        for (region, number, m) in marks {
+            *self.marks[region - 1].get_mut(number / MAX_SEQUENCES).and_then(|part| part.get_mut(number % MAX_SEQUENCES)).ok_or("the marks name a sequence that is not in the segment")? = m;
+        }
+        Ok(())
+    }
+
+    /// The same edition with the specimens that changed since it was made: a folder that site/edition/follow_changes.py wrote. The folder has to
+    /// stay until nothing asks this one any more.
+    pub fn with_news(&self, folder: &Path) -> Result<Edition, Failure> {
+        let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
+        let about = read_json(folder.join("news.json"))?;
+        if about["edition"] != self.manifest["edition"] {
+            return Err(format!("it goes with edition {}", about["edition"]).into());
+        }
+        if !self.folder.join("specimens.sqlite").exists() {
+            return Err("this edition has no specimens.sqlite for it to go with".into());
+        }
+        let parts = |region: &str| -> Result<_, String> {
+            Ok(Parts([&self.folder, &folder].map(|f| segment::open_file(&f.join(format!("vouchers.{region}.seg")))).into_iter().collect::<Result<_, _>>()?))
+        };
+        let vouchers = [parts("ITS1")?, parts("ITS2")?];
+        let marks = [0, 1].map(|r: usize| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect());
+        let mut edition = Edition { base: self.base.clone(), vouchers, marks, news: Some((folder, about["read"].as_str().unwrap_or("").to_owned())), connections: Mutex::new(Vec::new()) };
+        edition.read_marks("own.marks")?;
+        edition.read_marks("news.marks")?;
+        Ok(edition)
+    }
+
+    /// When MycoMap.org was last found to have other specimens, if that was after the edition was made.
+    pub fn specimens_read(&self) -> Option<&str> {
+        self.news.as_ref().map(|n| n.1.as_str())
+    }
+
+    /// Whether any record behind a specimen sequence has one of these marks.
+    fn marked(&self, region: usize, number: usize, marks: i64) -> bool {
+        i64::from(self.marks[region][number / MAX_SEQUENCES][number % MAX_SEQUENCES]) & marks != 0
+    }
+
+    /// Specimen sequences near another one, by plain count of differences.
+    fn specimens_near(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Vec<Hit> {
+        let mut hits = search_parts(&self.vouchers[region], q, ends, limit, usize::MAX).hits;
+        hits.retain(|h| !self.marked(region, h.id, GONE));
+        hits
+    }
+
+    /// The same by adjusted identity.
+    fn specimens_close(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Vec<Close> {
+        let mut found = search_adjusted_parts(&self.vouchers[region], q, ends, limit);
+        found.retain(|c| !self.marked(region, c.hit.id, GONE));
+        found
     }
 
     pub fn name(&self) -> &str {
@@ -292,6 +365,17 @@ impl Edition {
                 let own = self.folder.join("specimens.sqlite");
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
+                }
+                if let Some((news, _)) = &self.news {
+                    db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
+                    // Each condition is on the table's own row, so that a question about one record or sequence still reads only that.
+                    db.execute_batch(&format!("pragma own.mmap_size = 4000000000;
+                        create temp view record as select * from own.record r where not exists (select 1 from news.hidden h where h.record = r.number) union all select * from news.record;
+                        create temp view link as select * from own.link l where not exists (select 1 from news.hidden h where h.record = l.record) union all select * from news.link;
+                        create temp view specimen_sequence as select * from own.sequence s where not exists (select 1 from news.marks m where m.region = s.region and m.number = s.number and m.marks = {GONE})
+                            union all select * from news.sequence;
+                        create temp view sequence as select * from specimen_sequence union all select * from main.sequence where collection = 1;"))?;
+                } else if own.exists() {
                     db.execute_batch("pragma own.mmap_size = 4000000000;
                         create temp view record as select * from own.record;
                         create temp view link as select * from own.link;
@@ -388,8 +472,7 @@ impl Edition {
     /// Reads a sequence of either collection into `out`.
     fn read(&self, region: usize, collection: usize, number: usize, out: &mut Vec<u8>) {
         if collection == VOUCHERS {
-            let segment = &self.vouchers[region];
-            segment.read(segment.class_of(number), number, out);
+            self.vouchers[region].read(number, out);
         } else {
             self.samples[region].read(number, out);
         }
@@ -398,7 +481,7 @@ impl Edition {
     fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Near {
         let (vouchers, mut samples) = std::thread::scope(|scope| {
             let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limit));
-            (search_adjusted(&self.vouchers[region], q, ends, limit), samples.join().expect("a search does not fail"))
+            (self.specimens_close(region, q, ends, limit), samples.join().expect("a search does not fail"))
         });
         samples.sort_by_cached_key(|c| (c.score.edits, c.hit.alignment.edits, c.hit.alignment.compatible, c.hit.open != 0, c.hit.id));
         let rest = samples.split_off(MOST_LISTED.min(samples.len())).into_iter().map(|c| (c.hit.id, c.score.edits)).collect();
@@ -664,11 +747,10 @@ impl Edition {
     /// The closest names on specimens without exactly these bases, and the closest type record, looking up to 20% away.
     /// `exact` holds the names of the specimens that do have them: a name is listed once, at its closest.
     fn near(&self, region: usize, bases: &[u8], open: u8, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
-        let segment = &self.vouchers[region];
         // Partial vouchers count too, so widen the search first; beyond 10% only complete ones are compared, one by one.
         let mut answer = (Vec::new(), Value::Null);
         for difference in [0.03, 0.1] {
-            let hits = search(segment, bases, open, difference).0.iter().map(|h| Neighbour::new(h.id, &h.alignment)).collect();
+            let hits = self.specimens_near(region, bases, open, difference).iter().map(|h| Neighbour::new(h.id, &h.alignment)).collect();
             answer = self.names_among(region, bases.len(), hits, exact)?;
             if answer.0.len() >= ENOUGH_NAMES && !answer.1.is_null() {
                 return Ok(answer);
@@ -677,7 +759,7 @@ impl Edition {
         if open != 0 {
             return Ok(answer);
         }
-        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
+        let holds = |id: usize, mark: i64| self.marked(region, id, mark);
         let widest = bases.len() / 5;
         if answer.0.len() < ENOUGH_NAMES {
             let far = self.names_among(region, bases.len(), self.far(region, bases, widest, |id| holds(id, NAMED)), exact)?.0;
@@ -694,7 +776,7 @@ impl Edition {
     /// The closest names in a list of voucher sequences, with how many specimens carry each at its closest, and the closest type record.
     fn names_among(&self, region: usize, length: usize, mut near: Vec<Neighbour>, exact: &HashSet<String>) -> Result<(Vec<Value>, Value), Refusal> {
         near.sort_by(|a, b| (a.edits * b.compared).cmp(&(b.edits * a.compared)).then(a.id.cmp(&b.id)));
-        let holds = |id: usize, mark: i64| i64::from(self.marks[region][id]) & mark != 0;
+        let holds = |id: usize, mark: i64| self.marked(region, id, mark);
         let (mut names, mut kind, mut kind_at): (Vec<Name>, _, _) = (Vec::new(), Value::Null, usize::MAX);
         for n in &near {
             // The last name found may still gain specimens at the same distance.
@@ -747,18 +829,19 @@ impl Edition {
 
     /// The closest complete voucher sequences up to `k` bases away, by comparing with every one that `wanted` picks.
     fn far(&self, region: usize, bases: &[u8], mut k: usize, wanted: impl Fn(usize) -> bool) -> Vec<Neighbour> {
-        let segment = &self.vouchers[region];
+        let segments = &self.vouchers[region].0;
         let (pattern, mut t) = (Pattern::new(bases), Vec::new());
         let mut best: Vec<(usize, usize)> = Vec::new();
         // Distances up to 31 are quick to measure, so go farther only when nothing is that close.
         let widest = k;
         k = k.min(31);
         loop {
-            for id in segment.complete_ids(bases.len() - k..bases.len() + k + 1) {
+            let lengths = bases.len() - k..bases.len() + k + 1;
+            for id in segments.iter().enumerate().flat_map(|(i, s)| s.complete_ids(lengths.clone()).map(move |id| segment::number(i, id))) {
                 if !wanted(id) {
                     continue;
                 }
-                segment.read(segment.class_of(id), id, &mut t);
+                self.read(region, VOUCHERS, id, &mut t);
                 if let Some(d) = pattern.distance(&t, k) {
                     best.push((id, d));
                     if best.len() >= 4 * MOST_FAR {
@@ -776,7 +859,7 @@ impl Edition {
         best.sort_by_key(|b| b.1);
         best.truncate(MOST_FAR);
         best.into_iter().filter_map(|(id, d)| {
-            segment.read(segment.class_of(id), id, &mut t);
+            self.read(region, VOUCHERS, id, &mut t);
             align(bases, 0, &t, 0, 0, d.max(1)).map(|a| Neighbour::new(id, &a))
         }).collect()
     }
@@ -1001,14 +1084,16 @@ impl Edition {
         })?;
         let (number, facts) = found.ok_or_else(|| Refusal::Missing("no specimen record in this edition has that ID".into()))?;
         let mut out = plain(&serde_json::from_str(&facts).expect("facts are JSON"));
-        let rows: Vec<(Vec<u8>, usize, u8, Option<usize>)> = self.with(|db| db.prepare_cached(
-            "select s.id, s.region, s.open_ends, (select p.number from main.sequence p where p.id = s.id and p.region = s.region and p.collection = 1)
-               from link l join specimen_sequence s on s.region = l.region and s.number = l.number where l.record = ? order by s.region")?
-            .query_map([number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;
-        let mut list = Vec::new();
-        for (id, region, open, at) in rows {
-            let samples = at.map_or(Ok(Vec::new()), |n| self.found_in(region - 1, n))?;
-            list.push(json!({"id": hex(&id), "region": REGIONS[region - 1], "complete": open == 0,
+        let mut held: Vec<(usize, usize)> = self.with(|db| db.prepare_cached("select region - 1, number from link where record = ?")?.query_map([number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        held.sort_unstable();
+        let (mut list, mut bases) = (Vec::new(), Vec::new());
+        for (region, number) in held {
+            self.read(region, VOUCHERS, number, &mut bases);
+            let id = identify(&dna::to_string(&bases));
+            let at: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1 order by open_ends limit 1")?
+                .query_row(params![&id[..], region + 1], |r| r.get(0)).optional())?;
+            let samples = at.map_or(Ok(Vec::new()), |n| self.found_in(region, n))?;
+            list.push(json!({"id": hex(&id), "region": REGIONS[region], "complete": self.vouchers[region].0[number / MAX_SEQUENCES].class_of(number % MAX_SEQUENCES).open == 0,
                 "studies": samples.iter().map(|s| &s.sample.study).collect::<HashSet<_>>().len(), "samples": samples.len()}));
         }
         out["sequences"] = list.into();
@@ -1094,9 +1179,11 @@ struct InSample<'a> {
 }
 
 fn records_of(db: &Connection, region: usize, number: usize) -> rusqlite::Result<Vec<Value>> {
-    let texts: Vec<String> = db.prepare_cached("select r.facts from link l join record r on r.number = l.record where l.region = ? and l.number = ? order by r.number")?
+    // Two questions, because SQLite would read whole tables to join the views that stand for them (`with`).
+    let numbers: Vec<i64> = db.prepare_cached("select record from link where region = ? and number = ? order by record")?
         .query_map(params![region + 1, number], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
-    Ok(texts.iter().map(|t| serde_json::from_str(t).expect("facts are JSON")).collect())
+    let mut one = db.prepare_cached("select facts from record where number = ?")?;
+    numbers.into_iter().map(|n| Ok(serde_json::from_str(one.query_row([n], |r| r.get_ref(0)?.as_str().map(str::to_owned).map_err(Into::into))?.as_str()).expect("facts are JSON"))).collect()
 }
 
 fn marks(record: &Value) -> i64 {

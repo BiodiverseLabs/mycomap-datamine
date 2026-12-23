@@ -74,6 +74,16 @@ def samples_with(con, samples):
         con.execute("insert into found select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*found)])
 
 
+def specimen_tables(con, path, vouchers):
+    """Writes TABLES to a new file, from what build.voucher_numbers left in `con`. Returns it, still open."""
+    db = sqlite3.connect(f"file:{path}", uri=True)  # a file attached to it can then be opened as one that never changes
+    wanted = re.findall(rf"^create (?:table|index) (?:\w+ on )?(?:{'|'.join(TABLES)}) .*;$", build.SCHEMA, re.M)
+    db.executescript("pragma journal_mode = off; pragma synchronous = off;" + "\n".join(wanted))
+    build.copy(con, db, "sequence", "select id, region, collection, number, open_ends from numbered order by all")
+    build.records(con, db, vouchers)
+    return db
+
+
 def specimens_of(edition, work):
     """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts."""
     vouchers = f"{edition}/vouchers"
@@ -84,11 +94,7 @@ def specimens_of(edition, work):
     build.voucher_numbers(con, work)
     if os.path.exists(f"{edition}/specimens.sqlite"):
         os.remove(f"{edition}/specimens.sqlite")
-    db = sqlite3.connect(f"{edition}/specimens.sqlite")
-    wanted = re.findall(rf"^create (?:table|index) (?:\w+ on )?(?:{'|'.join(TABLES)}) .*;$", build.SCHEMA, re.M)
-    db.executescript("pragma journal_mode = off; pragma synchronous = off;" + "\n".join(wanted))
-    build.copy(con, db, "sequence", "select id, region, collection, number, open_ends from numbered order by all")
-    build.records(con, db, vouchers)
+    db = specimen_tables(con, f"{edition}/specimens.sqlite", vouchers)
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in TABLES}
@@ -137,7 +143,7 @@ def update(old, editions, downloads_url=DOWNLOADS):
         replace(f"{work}/edition/vouchers/linked_observations.csv", lambda path: linked_observations(made, path))
         os.mkdir(f"{work}/search")
         counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search")
-        write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date)
+        write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"))
         os.rename(f"{work}/edition", target)
     return target
 

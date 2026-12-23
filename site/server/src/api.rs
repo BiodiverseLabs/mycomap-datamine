@@ -262,7 +262,7 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
 
 pub fn releases(e: &Edition) -> Answer {
     let m = &e.manifest;
-    Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"],
+    Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"], "specimens_read": e.specimens_read(),
         "note": "A preview from the samples searched so far. Not for citation: addresses and columns may still change."}))
 }
 

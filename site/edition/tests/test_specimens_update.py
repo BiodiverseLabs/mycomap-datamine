@@ -48,7 +48,7 @@ def night(folder, date, specimens, lose=()):
         return out.getvalue()
 
     named = [{"mm_id": f"MM{n}", "sequence_id": n, "name": name, "genus": name.split()[0], "on_validated_record": "yes" if good else "no", "in_reference_set": "yes" if good else "no",
-              "observation": seen, "validation": "verified" if good else "not_assessed", "in_blast_db": "yes"} for n, _, name, seen, good in specimens]
+              "observation": seen, "observation_url": seen.replace("inat:", "https://www.inaturalist.org/observations/"), "validation": "verified" if good else "not_assessed", "in_blast_db": "yes"} for n, _, name, seen, good in specimens]
     texts = {
         "mycomap-blast-fasta": "".join(f">lcl|MM{n} {name}\n{bases[:100]}\n{bases[100:]}\n" for n, bases, name, *_ in specimens),
         "mycomap-sequences": table(NAMES, named, "\t"),

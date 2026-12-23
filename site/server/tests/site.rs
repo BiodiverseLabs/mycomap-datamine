@@ -136,7 +136,7 @@ fn edition(name: &str) -> PathBuf {
     for (at, marks) in [(0, if name == "no-named-specimens" { 0 } else { 11 }), (1, 0)] {
         db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
     }
-    if name == "updated-specimens" {
+    if name.starts_with("updated-specimens") {
         // As site/edition/update_specimens.py leaves it: today's specimens in their own file, and older ones in the shared file.
         db.execute("attach ? as own", [folder.join("specimens.sqlite").to_str()]).unwrap();
         for t in ["sequence", "record", "marks", "link"] {
@@ -174,7 +174,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None) }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None), news: None }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -220,6 +220,78 @@ async fn specimens_updated_since_the_samples_were_counted_are_the_ones_shown() {
         assert_eq!(same(&a), same(&b), "{path}");
     }
     assert_eq!(json_of(&after, "/api/v1/vouchers/MM99/matches").await.0, 404, "a record that MycoMap.org no longer has is gone");
+}
+
+/// What site/edition/follow_changes.py writes after MM1 got another name, MM2 was taken down and MM200 came, for the edition "updated-specimens".
+fn news(changes: &Path, goes_with: &str) {
+    let (s, made) = (sequences(), changes.join(format!("made-{goes_with}")));
+    std::fs::create_dir_all(&made).unwrap();
+    let list = [(dna::parse(s.shared.as_bytes()).unwrap(), 0), (dna::parse(s.far.as_bytes()).unwrap(), 0)];
+    let (segment, numbers) = segment::build(&list, true).unwrap();
+    std::fs::write(made.join("vouchers.ITS2.seg"), segment).unwrap();
+    std::fs::write(made.join("vouchers.ITS1.seg"), segment::build(&[], true).unwrap().0).unwrap();
+    std::fs::write(made.join("news.json"), json!({"edition": goes_with, "read": "2026-01-02T00:00:00Z", "records": 3}).to_string()).unwrap();
+    let db = rusqlite::Connection::open(made.join("news.sqlite")).unwrap();
+    db.execute_batch("create table sequence (id blob, region int, collection int, number int, open_ends int); create table record (number int, id text, facts text);
+        create table marks (region int, number int, marks int); create table link (region int, number int, record int); create table hidden (record integer primary key);
+        insert into hidden values (0), (1);").unwrap();
+    let renamed = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella nova", "genus": "Psathyrella", "marks": 9});
+    let added = json!({"id": "MM200", "source": "mycomap", "name": "Psathyrella recens", "genus": "Psathyrella", "marks": 9});
+    for (n, facts, bases) in [(0, renamed, &s.shared), (1, added, &s.far)] {
+        let (number, record) = (segment::number(1, numbers[n] as usize) as u32, 4 + n as i64);
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![record, facts["id"].as_str(), facts.to_string()]).unwrap();
+        db.execute("insert into link values (2, ?, ?)", rusqlite::params![number, record]).unwrap();
+        db.execute("insert into marks values (2, ?, 9)", [number]).unwrap();
+        db.execute("insert into sequence values (?, 2, 0, ?, 0)", rusqlite::params![identify(bases).to_vec(), number]).unwrap();
+    }
+    // In the edition itself MM3 and the type are left with the first sequence, and nobody with MM2's.
+    let old = segment::build(&[(dna::parse(s.shared.as_bytes()).unwrap(), 0), (dna::parse(s.partial.as_bytes()).unwrap(), 2)], true).unwrap().1;
+    db.execute("insert into marks values (2, ?, 2), (2, ?, 128)", [old[0], old[1]]).unwrap();
+    let _ = std::fs::remove_file(changes.join("current"));
+    std::os::unix::fs::symlink(&made, changes.join("current")).unwrap();
+}
+
+#[tokio::test]
+async fn specimens_that_changed_since_the_edition_was_made_are_shown_without_a_restart() {
+    let folder = edition("updated-specimens-live");
+    let changes = folder.join("changes");
+    std::fs::create_dir_all(&changes).unwrap();
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let services = Services { news: Some(site::News { folder: changes.clone(), every: std::time::Duration::from_millis(20) }), ..alone() };
+    let app = site::router(Edition::open(&folder).unwrap(), services, access, Path::new(WEB)).unwrap();
+    let s = sequences();
+    let path = format!("/api/v1/sequences/{}", short(&s.shared));
+    let read = |v: &Value| v["specimens_read"].clone();
+    let names = |v: &Value| v.to_string().matches("Psathyrella nova").count();
+    let far = json!({"sequences": s.far, "difference": 0.0}).to_string();
+    let found = async |record: &str| json_of(&app, &format!("/api/v1/vouchers/{record}/matches")).await.0;
+    let search = async || ask(&app, "POST", "/api/v1/search", &far).await.2;
+
+    assert_eq!((read(&json_of(&app, "/healthz").await.1), names(&json_of(&app, &path).await.1)), (Value::Null, 0));
+    assert_eq!((found("MM2").await, found("MM200").await, search().await.contains("MM200")), (200, 404, false));
+
+    // Made for another edition, as in the minute after a new one is switched on.
+    news(&changes, "another-edition");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!((read(&json_of(&app, "/healthz").await.1), found("MM200").await), (Value::Null, 404));
+
+    news(&changes, "updated-specimens-live");
+    for _ in 0..100 {
+        if !read(&json_of(&app, "/healthz").await.1).is_null() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(read(&json_of(&app, "/healthz").await.1), "2026-01-02T00:00:00Z");
+    let shown = json_of(&app, &path).await.1.to_string();
+    assert!(shown.contains("Psathyrella nova") && !shown.contains("Psathyrella candolleana"), "the new name takes the old one's place: {shown}");
+    assert!(shown.contains("Psathyrella typica"), "records that did not change stay: {shown}");
+    assert_eq!((found("MM1").await, found("MM3").await, found("MM200").await), (200, 200, 200));
+    assert_eq!(found("MM2").await, 404, "a record that was taken down is gone");
+    assert!(search().await.contains("MM200"), "a new specimen is found by its bases");
+    let gone = async |path: &str, body: Value| ask_json(&app, &format!("/api/v1/{path}"), &body).await.2;
+    assert_eq!(gone("search", json!({"sequences": s.partial})).await["results"][0]["pieces"][1]["total"], 0, "bases that no record has any more match nothing");
+    assert_eq!(gone("tree-sequences", json!({"sequence": s.partial})).await["near"], 0, "and stay out of a tree");
 }
 
 #[tokio::test]
@@ -284,7 +356,7 @@ async fn every_page_opens_once_the_site_is_public() {
     let (status, _, body) = ask(&app, "GET", "/no-such-page", "").await;
     assert!(status == 404 && body.contains("<html"));
     assert_eq!(json_of(&app, "/api/v1/no-such-thing").await.0, 404);
-    assert_eq!(json_of(&app, "/healthz").await.1, json!({"ok": true, "edition": "open"}));
+    assert_eq!(json_of(&app, "/healthz").await.1, json!({"ok": true, "edition": "open", "specimens_read": null}));
 }
 
 #[tokio::test]

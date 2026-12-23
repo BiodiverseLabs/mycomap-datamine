@@ -60,7 +60,7 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -94,12 +94,38 @@ check "a refresh that fails is in the login banner" "! systemctl start datamine-
 if [ -n "${NIGHT:-}" ]; then
   echo "== daily specimens"
   docker cp -q -L "$NIGHT" "$box:/test/night"
+  run "python3 -c \"import json; p = '/test/night/list.json'; x = json.load(open(p)); x['latest']['sequenceChanges'] = {'after': '5'}; json.dump(x, open(p, 'w'))\""
   # It also asks MycoMap.org which observations are linked, through this network's proxy if BASE_IMAGE names one.
   run "chmod -R a+rX /test/night; mkdir -p /run/systemd/system/datamine-specimens.service.d
        printf '[Service]\nEnvironment=DATAMINE_DOWNLOADS=file:///test/night/list.json\n' > /run/systemd/system/datamine-specimens.service.d/test.conf
        env | grep -iE '^(https_proxy|ssl_cert_file)=' | sed 's/^/Environment=/' >> /run/systemd/system/datamine-specimens.service.d/test.conf; systemctl daemon-reload"
   check "newer specimens become a new edition" "systemctl start datamine-specimens && curl -fsS http://127.0.0.1:5200/healthz | grep -qF -- -specimens && ! ls -A /srv/datamine/editions | grep '^[.]'"
   check "and the same files are not used twice" "systemctl start datamine-specimens && journalctl -u datamine-specimens | grep 'is up to date'"
+
+  echo "== specimens that changed since the edition was made"
+  # A MycoMap.org that lists one new specimen to whoever has the key.
+  run "cat > /test/changes.py <<'PY'
+import http.server, json
+class MycoMap(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        known, first = self.headers.get('X-DataMine-Key') == 'k' * 40, 'after=5&' in self.path
+        x = {'id': 99999999, 'removed': False, 'changed_at': '2099-01-01T00:00:00Z', 'name': 'Testus novus', 'genus': 'Testus', 'family': None, 'order': None, 'flags': [], 'genbank_accession': None,
+             'observation': 'inat:1', 'record_number': None, 'validation': 'verified', 'on_validated_record': True, 'in_reference_set': True, 'in_blast_db': True, 'scientific_name': 'Testus novus', 'state': 'Ohio',
+             'country': 'US', 'latitude': 40.0, 'longitude': -83.0, 'coordinates_obscured': False, 'observed_on': '2026-01-01', 'fungarium_specimen': False, 'bases': open('/test/bases').read().strip()}
+        self.send_response(200 if known else 401); self.end_headers()
+        self.wfile.write(json.dumps({'changes': [x] if first else [], 'next': '6', 'more': False}).encode())
+    def log_message(self, *a): pass
+http.server.HTTPServer(('127.0.0.1', 5298), MycoMap).serve_forever()
+PY
+/srv/datamine/python/bin/python -c \"import duckdb; print(duckdb.sql(\\\"select sequence from '/srv/datamine/editions/$name/vouchers/voucher_sequences.parquet' where region = 'full ITS' limit 1\\\").fetchall()[0][0])\" > /test/bases
+systemctl stop datamine-changes.timer; systemd-run --unit=test-changes python3 /test/changes.py; sleep 1
+mkdir -p /run/systemd/system/datamine-changes.service.d; printf '[Service]\nEnvironment=DATAMINE_MYCOMAP=http://127.0.0.1:5298\n' > /run/systemd/system/datamine-changes.service.d/test.conf; systemctl daemon-reload"
+  check "without a key nothing is asked" 'systemctl start datamine-changes && [ ! -e /srv/datamine/changes/state.sqlite ]'
+  run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=wrong/' /etc/datamine/datamine.env"
+  check "a key that MycoMap.org refuses is in the login banner" '! systemctl start datamine-changes; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-changes failing"'
+  run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=$(printf 'k%.0s' $(seq 40))/' /etc/datamine/datamine.env"
+  check "a new specimen is on the site without a restart" 'pid=$(systemctl show -p MainPID --value datamine); systemctl start datamine-changes && sleep 12 && curl -fsS http://127.0.0.1:5200/healthz | grep -q "specimens_read\":\"20" && runuser -u datamine -- grep -qa "Testus novus" /srv/datamine/changes/current/news.sqlite && [ "$(systemctl show -p MainPID --value datamine)" = "$pid" ] && ! /usr/local/lib/datamine/alert.sh --summary | grep changes'
+  check "the key is in no log and no file of that account" '! journalctl | grep -qF kkkkkkkkkkkkkkkkkkkk && ! grep -rqF kkkkkkkkkkkkkkkkkkkk /srv/datamine/changes'
   check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 fi
 

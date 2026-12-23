@@ -59,7 +59,7 @@ import prepare_vouchers  # noqa: E402
 FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-22.tsv")
 REGIONS = {"ITS1": 1, "ITS2": 2}
 VOUCHERS, SAMPLES = 0, 1
-LISTED = "read_csv('{}', header = false, delim = '\t', quote = '', columns = {})"
+LISTED = "read_csv('{}', auto_detect = false, header = false, delim = '\t', quote = '', columns = {})"
 PART = 1 << 26  # the most sequences one segment can hold (MAX_SEQUENCES in search/src/segment.rs)
 SEGMENT = 1 << 24  # the most this script puts in one
 # NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).

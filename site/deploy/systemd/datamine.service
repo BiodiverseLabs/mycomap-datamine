@@ -10,6 +10,7 @@ ConditionPathExists=/srv/datamine/current
 [Service]
 User=datamine
 Environment=DATAMINE_LIBRARY=/srv/datamine/library/works.json
+Environment=DATAMINE_CHANGES=/srv/datamine/changes
 Environment=DATAMINE_SEARCHES=/var/lib/datamine-searches/searches.sqlite
 StateDirectory=datamine-searches
 StateDirectoryMode=0700
