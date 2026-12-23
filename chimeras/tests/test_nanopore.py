@@ -69,5 +69,12 @@ def test_fused_consensus_is_not_used_as_a_parent():
     assert o.without_fused([(A, 40), (B, 30), (FUSED, 25)])[1] == []
 
 
+def test_many_fused_sequences_do_not_hide_the_real_parents():
+    crowd = [(A[:i] + B[i - 10:], 20) for i in range(222, 280, 6)]
+    rare = (A[:251] + B[241:], 5)
+    parents, fused = o.without_fused(crowd + [(A, 100), (B, 90), rare])
+    assert sorted(parents) == sorted([(A, 100), (B, 90)]) and rare in fused
+
+
 def test_nothing_in_nothing_out():
     assert o.consensus([]) == []

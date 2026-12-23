@@ -60,7 +60,27 @@ Tested on MycoMap Run 122, a mushroom run whose typical ITS read has 0.7% errors
 
 Limits: a version one base apart is kept only if about 20% of its group carries it (8% if two or more differences go together), and
 differences in the length of single-base runs of 4 or more are ignored. Joins between close relatives, under 10 edits, are not
-called. Soil and runs with more errors have not been tested with known chimeras.
+called.
+
+Tested on 11 public runs of soil, bark and deadwood from 9 studies in 8 countries, with made-up chimeras (two real reads of different
+sequences, never used to build the consensus, joined at the matching place) and 12,000 reads or fewer behind the consensus:
+
+| Typical read error | Runs | Made-up chimeras suspected | Real reads suspected when their own sequence was missing from the list |
+| --- | --- | --- | --- |
+| under 2% | 9 | 12,236 of 12,759 (96%) | 72 of 12,507 (0.6%) |
+| about 4% | 2 | 2,124 of 2,901 (73%) | 225 of 3,000 (7.5%) |
+| about 8% | 1 more | not testable: no consensus could be built | |
+
+The chimeras counted are at least 15 edits from both parents. Of 741 closer ones, 2 were suspected.
+
+- **Against PacBio:** in two soil samples also read by PacBio, 559 of 659 Nanopore consensus sequences were in the PacBio reads base
+  for base, and 133 of the 135 with 20 or more reads were there at least twice.
+- **Signs that the suspects are real chimeras:** 128 of 1,681 kept consensus sequences also turned up in another of these studies, but only 1 of 216
+  suspected ones, which looks like a false alarm (12 edits, just over the limit of 10). In the 9 better runs, 127 of 189
+  joins fell in 5.8S, about a third of the length.
+- **It varies by study:** from 0.1% to 22% of a run's own reads were suspected.
+- **Errors near 5%:** a mock community of 5 strains gave 33 consensus sequences, so consensus sequences from such runs can't be
+  trusted base for base. Only reads under 3% error were used to build them.
 
 ## Run it
 
