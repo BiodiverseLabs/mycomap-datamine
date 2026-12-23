@@ -10,7 +10,7 @@ what each column means.
 | Reads | `reads`, `read_quality`, `pairs`, `run_reports` | Written once per run, never changed. Everything below can be rebuilt from here without downloading again, except some error scores where `read_quality` is not kept |
 | Evidence | `placements`, `observations` | One set per run and flank list. Rebuilt when the boundary rules improve |
 | Inferred | `consensus`, `consensus_reads`, `consensus_runs`, `consensus_support` | Nanopore only. Built from the evidence, never added to it. See Nanopore below |
-| Shared | `occurrences`, `neighbours`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `consensus_chimeras`, `consensus_chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
+| Shared | `occurrences`, `neighbours`, `likely_errors`, `sequence_study`, `sequences`, `partial_links`, `voucher_matches`, `flags`, `chimera_candidates`, `read_shapes`, `chimera_results`, `consensus_chimeras`, `consensus_chimera_results`, `effort` | Built from the evidence, one segment per study, then merged into dated releases |
 | Context | catalog, `papers`, `study_papers`, `recovered_values`, `study_status` | The archive's value and each paper's value sit side by side |
 
 ## Rules
@@ -103,6 +103,23 @@ Checked 2026-12-23. Not being in the other platform's reads is no proof of an er
   83% of the others. Of 1,197 ITS1 and ITS2 sequences in two or more of seven Nanopore studies, 483 were flagged.
 - Time: 2 to 6 minutes on one core per run of up to 60,000 reads.
 
+## The second count
+
+Machine errors one base from a common sequence recur in many studies, so they look replicated. `likely_errors.py` lists every complete
+ITS1 or ITS2 sequence that has another one base away (changed, missing or extra) with at least 200 times its copies, both summed over all
+ordinary samples. Show two counts side by side: the raw one, and one without the sequences in `likely_errors`. The project's owner chose this
+on 2026-12-23. Nothing is removed or hidden by default, because some flagged sequences are real close relatives.
+
+- **Why all studies together:** judged run by run, a single stray copy passes wherever the common sequence is itself thin. So runs that
+  hold only the common sequence count too.
+- **Make it again whenever the totals change.** A new study can flag or clear a sequence anywhere.
+- **What it misses:** errors of two or more bases, sequences jumping between samples, chimeras, and sequences with an `N`.
+- **Checked on the first tenth of North America** (2026-12-23, with the pilot's runs, 310,522 common sequences): 33,011,157 sequences flagged.
+  Of 4,604,184 ITS1 and 2,580,994 ITS2 sequences in two or more studies, 1,029,056 and 701,837 are not flagged. For 170,682 sequences,
+  the flags and totals were compared with a separate calculation: all agreed except 15, and the eight opened all had an `N`.
+- **What the rule costs:** of sequences in two or more studies, 1.6% of known one-base errors and 90.7% of specimen matches stay unflagged.
+- **Time and size:** 17 minutes on 16 cores and 32 GB of memory (AWS c7g.4xlarge), 6.6 GB of memory at most, 3 GB of working files and a
+  1.1 GB result, for 22 GB of observations. All of North America should take about ten times as long and as much disk.
 ## Run it
 
 Python 3.11+, `duckdb` and `numpy`. Join pairs first with `vsearch --fastq_mergepairs`, keeping both unjoined files.
@@ -116,6 +133,7 @@ python match_partials.py links.parquet --observations 'out/*.observations.parque
 python totals.py segments shared --observations 'out/*.observations.parquet' --runs runs.csv && python totals.py build shared sequences.parquet
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
+python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
 python -m pytest tests
 ```
 
@@ -148,6 +166,8 @@ Three things are missing from the shared tables, to be added with the first new 
   Place and habitat are still looked up by BioSample, so in those studies they may be wrong for some samples.
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is
   not listed, the role is unknown. Never use the BioSample's role alone, because some hold samples and controls together.
+- Never let DuckDB's `hash()` stand for a sequence. It gives the same number to many pairs of similar sequences: 8,659,429 distinct
+  sequences of the pilot became 8,652,441. `md5_number_lower()` had no clash there, and IDs use SHA-256.
 - Parquet has no 128-bit integer. DuckDB writes `HUGEINT` as `DOUBLE` and silently loses digits, so keys are `UUID`.
 - Some archive runs hold many samples pooled together but are listed as one. `find_pooled.py` finds them from the barcodes left
   in the saved reads. It found 6 of the 318 pilot runs, all from studies with one to three runs. Until a barcode list names the
