@@ -36,6 +36,8 @@ up a whole server in a container and uses it.
 - **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
   67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
   same time. A search lines up only the 1,000 matches it lists, and counts the others.
+  Fewer files are faster: 2 million sequences in 8 files instead of 1 took 11 to 14 instead of 3 to 4 ms for a typical search, so raise
+  `--segment-size` on a machine with the memory for it.
 - **A search answer counts samples and doesn't name them.** The page asks for a match's samples when someone opens it. With the pilot's 252
   samples copied to 299,880, a search for the commonest species took 1.0 to 1.7 seconds and its answer was under 1 MB.
 - **The build keeps the public sequences on disk,** so there can be more of them than fit in memory. With 8 million
