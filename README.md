@@ -3,6 +3,7 @@ Open, searchable catalog of public fungal ITS sequence data.
 
 The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS runs, starting with North America.
 
+- [`loci/`](loci/README.md): counting what exists for the other fungal loci, from 18S and 28S to TEF1 and RPB2.
 - [`papers/`](papers/README.md): linking each study to the papers behind it.
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
 - [`controls/`](controls/README.md): each study's labelled blanks and mock communities, and what was found in them.
