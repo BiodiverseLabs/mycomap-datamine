@@ -39,6 +39,12 @@ def test_consensus_removes_read_errors():
     assert [n for _, n in got] == [40, 20]
 
 
+def test_consensus_can_list_its_reads():
+    reads = [read(A) for _ in range(20)] + [read(B) for _ in range(10)] + [dna(500)]
+    got = dict(o.consensus(reads, members=True))
+    assert got == {A: list(range(20)), B: list(range(20, 30))}
+
+
 def test_one_base_apart_stays_two_sequences():
     twin = swap(A, 100)
     assert {s for s, _ in o.consensus([read(A) for _ in range(40)] + [read(twin) for _ in range(20)])} == {A, twin}

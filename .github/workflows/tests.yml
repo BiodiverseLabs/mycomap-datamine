@@ -22,6 +22,13 @@ jobs:
           /tmp/site/bin/ruff check --select F site
           /tmp/site/bin/python -m pytest -q site/edition/tests
       - run: for f in site/deploy/*.sh; do bash -n "$f"; done
+  sequences:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: pip install --user --break-system-packages -r chimeras/requirements.txt
+      - run: python3 -m pytest -q sequences/tests
+      - run: python3 -m pytest -q -W ignore chimeras/tests/test_nanopore.py
   site:
     runs-on: ubuntu-24.04
     defaults:
