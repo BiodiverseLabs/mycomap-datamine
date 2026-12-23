@@ -1243,19 +1243,33 @@ async fn a_name_gives_its_specimens_and_where_its_own_sequences_turned_up() {
     assert!(!text.to_string().contains("\"map\"") && !text.to_string().contains("latitude"), "places are states, never spots");
 }
 
+/// Asks for the widespread sequences, again for as long as the site says it is still working them out.
+async fn widespread(app: &Router, path: &str) -> (u16, Value) {
+    for _ in 0..1000 {
+        let (status, headers, body) = ask(app, "GET", path, "").await;
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        if status != 503 {
+            return (status, answer);
+        }
+        assert!(answer["error"]["code"] == "starting" && headers.contains_key("retry-after"), "{answer}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the list was never ready");
+}
+
 #[tokio::test]
 async fn a_widespread_sequence_is_listed_only_if_no_named_specimen_is_near() {
-    let (_, named) = json_of(&site("widespread", "open"), "/api/v1/widespread").await;
+    let (_, named) = widespread(&site("widespread", "open"), "/api/v1/widespread").await;
     assert_eq!(named["total"], 0, "{named}");
     let app = with_names("no-named-specimens");
-    let (status, found) = json_of(&app, "/api/v1/widespread").await;
+    let (status, found) = widespread(&app, "/api/v1/widespread").await;
     let one = &found["sequences"][0];
     assert_eq!((status, &found["total"], &one["id"], &one["samples"], &one["studies"]), (200, &json!(1), &json!(hex(&identify(&sequences().shared))), &json!(3), &json!(2)), "{found}");
     assert_eq!((&one["negative_controls"], &one["samples_there"]), (&json!(1), &Value::Null));
-    let (_, there) = json_of(&app, "/api/v1/widespread?state=Indiana").await;
+    let (_, there) = widespread(&app, "/api/v1/widespread?state=Indiana").await;
     assert_eq!((&there["total"], &there["sequences"][0]["samples_there"]), (&json!(1), &json!(1)));
-    assert_eq!(json_of(&app, "/api/v1/widespread?region=ITS1").await.1["total"], 0);
-    assert_eq!(json_of(&app, "/api/v1/widespread?limit=1000").await.0, 400);
+    assert_eq!(widespread(&app, "/api/v1/widespread?region=ITS1").await.1["total"], 0);
+    assert_eq!(widespread(&app, "/api/v1/widespread?limit=1000").await.0, 400);
 }
 
 #[tokio::test]

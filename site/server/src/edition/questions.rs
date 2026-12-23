@@ -277,6 +277,11 @@ impl Edition {
         })
     }
 
+    /// Whether that has been worked out. Until then a question about them would wait for it.
+    pub fn knows_without_specimen(&self) -> bool {
+        self.wide.get().is_some()
+    }
+
     /// The first of them, or of those found in a place, with the closest name.
     pub fn widespread(&self, region: Option<usize>, only: &[(&str, &str)], limit: usize) -> Result<Value, Refusal> {
         self.known_place(only)?;

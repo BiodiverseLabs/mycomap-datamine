@@ -174,7 +174,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition, &q))))
         .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition, &q))))
         .route("/names/{name}", get(|State(s): State<Shared>, InPath(name): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::name(&s.edition, &name, &q))))
-        .route("/widespread", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::widespread(&s.edition, &q))))
+        .route("/widespread", get(widespread))
         .route("/methods", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| s.methods(&q))))
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition, &q))))
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition, &s.library, &id))))
@@ -295,6 +295,16 @@ async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal
         Ok(Err(Refusal::Several(ids))) => (StatusCode::CONFLICT, axum::Json(json!({"error": {"code": "several", "message": "Several sequences start with that ID. Use more of it.", "ids": ids}}))).into_response(),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }
+}
+
+/// Refused until the list is ready: waiting for it would take the turns that everyone else's searches need.
+async fn widespread(State(site): State<Shared>, InQuery(q): InQuery<Query>) -> Response {
+    if site.edition.knows_without_specimen() {
+        return answer(site, move |s| api::widespread(&s.edition, &q)).await;
+    }
+    let mut wait = error(StatusCode::SERVICE_UNAVAILABLE, "starting", "DataMine has just started and is still working this list out. Try again in a minute.");
+    wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("30"));
+    wait
 }
 
 /// Starts a MycoBLAST search, or says how far it is. It never waits for the search, so it needs no turn.
