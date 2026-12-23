@@ -6,8 +6,9 @@ CATALOG_DIR holds runs.parquet and sample_units.parquet (../catalog), TERMS_DIR 
 (../terms). Only ready runs are listed.
 
 sample is the catalog's sample_unit, not the BioSample: some studies filed all their samples under one BioSample. sample_from
-says how it was found, and is 'record' where the submitter registered the sample; the rest are best estimates. biosample is
-kept to look up place and habitat. A run that repeats the data of another listed run is left out, so its reads count once.
+says how it was found: 'record' is the BioSample as registered, 'registered again' joins BioSamples made for repeat sequencing
+of one sample, and the rest are best estimates from names. biosample is kept to look up place and habitat. A run that repeats
+the data of another listed run is left out, so its reads count once.
 """
 import argparse
 
