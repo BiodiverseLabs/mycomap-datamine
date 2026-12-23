@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -159,7 +159,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), trees: Trees::from_env(|_| None).0, keys: Keys::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -662,6 +662,56 @@ async fn pretend_mycomap() -> (String, Heard) {
     (address, heard)
 }
 
+#[tokio::test]
+async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_else() {
+    let file = std::env::temp_dir().join(format!("datamine-test-{}-searches.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let open = || Services { searches: Searches::open(&file).unwrap(), ..alone() };
+    let (app, [ada, ben, _]) = signed_in_to("links", open());
+    let search = json!({"sequences": ">mine\nACGT", "settings": {"view": "classic", "merge": {"on": true, "at": 98.9}}});
+    let (status, made) = as_person(&app, &ada, "POST", "/api/v1/searches", &search.to_string()).await;
+    assert_eq!(status, 200, "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 16);
+    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &search.to_string()).await.1["id"], id, "the same search has one link");
+    let other = json!({"sequences": ">mine\nACGT", "settings": {"view": "modern"}});
+    assert_ne!(as_person(&app, &ada, "POST", "/api/v1/searches", &other.to_string()).await.1["id"], id, "other settings are another link");
+
+    // After a restart with a newer edition, for someone else.
+    let (app, [_, ben, _]) = signed_in_to("links-later", open());
+    let (status, found) = as_person(&app, &ben, "GET", &format!("/api/v1/searches/{id}"), "").await;
+    assert_eq!((status, &found["sequences"], &found["settings"]), (200, &search["sequences"], &search["settings"]));
+    assert_eq!((&found["edition"], &found["current_edition"]), (&json!("links"), &json!("links-later")));
+    assert!(found["made"].as_i64().unwrap() > 1_700_000_000 && found.get("person").is_none(), "who made it is not told");
+    assert_eq!(as_person(&app, &ben, "GET", "/api/v1/searches/AAAAAAAAAAAAAAAA", "").await.0, 404);
+
+    assert_eq!(ask(&app, "GET", &format!("/api/v1/searches/{id}"), "").await.0, 401);
+    assert_eq!(ask(&app, "POST", "/api/v1/searches", &search.to_string()).await.0, 401);
+    let (status, headers, _) = ask(&app, "GET", &format!("/search/{id}"), "").await;
+    assert_eq!((status, headers["location"].to_str().unwrap()), (302, format!("/signin?to=/search/{id}").as_str()), "signing in leads back to the link");
+
+    for (why, wrong) in [("nothing", json!({"sequences": " ", "settings": {}})), ("no settings", json!({"sequences": "ACGT"})), ("long settings", json!({"sequences": "ACGT", "settings": {"a": "x".repeat(5000)}})),
+        ("too many", json!({"sequences": ">a\nACGT\n".repeat(101), "settings": {}}))] {
+        assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &wrong.to_string()).await.0, 400, "{why}");
+    }
+    for i in 0..199 {
+        Searches::open(&file).unwrap().save(Some("2"), json!({"sequences": "ACGT", "settings": {"i": i}}).to_string().as_bytes(), "e", now()).map_err(|e| e.2).unwrap();
+    }
+    let one = |i: i32| json!({"sequences": "ACGTA", "settings": {"i": i}}).to_string();
+    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 200th of the day");
+    assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(2)).await.0, 429);
+}
+
+#[tokio::test]
+async fn without_a_file_for_them_links_are_off_and_the_search_still_works() {
+    let (app, [ada, _, _]) = signed_in("no-links", no_mycoblast());
+    let (status, why) = as_person(&app, &ada, "POST", "/api/v1/searches", r#"{"sequences": "ACGT", "settings": {}}"#).await;
+    assert_eq!((status, &why["error"]["code"]), (503, &json!("not_set_up")));
+    let (none, alert) = Searches::from_env(|_| Some("/no/such/folder/searches.sqlite".into()));
+    assert!(alert.unwrap().contains("DATAMINE_SEARCHES") && none.find("x", "e").is_err());
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/search", &json!({"sequences": sequences().shared}).to_string()).await.0, 200);
+}
+
 async fn blast(app: &Router, cookie: &str, bases: &str, database: &str) -> (u16, Value) {
     let request = Request::builder().method("POST").uri("/api/v1/mycoblast").header("cookie", cookie).body(Body::from(json!({"bases": bases, "database": database}).to_string())).unwrap();
     let r = app.clone().oneshot(request).await.unwrap();
@@ -954,8 +1004,8 @@ async fn pretend_dikarya() -> (String, Heard) {
     (address, heard)
 }
 
-async fn as_person(app: &Router, cookie: &str, method: &str, path: &str, body: String) -> (u16, Value) {
-    let request = Request::builder().method(method).uri(path).header("cookie", cookie).body(Body::from(body)).unwrap();
+async fn as_person(app: &Router, cookie: &str, method: &str, path: &str, body: impl Into<String>) -> (u16, Value) {
+    let request = Request::builder().method(method).uri(path).header("cookie", cookie).body(Body::from(body.into())).unwrap();
     let r = app.clone().oneshot(request).await.unwrap();
     let status = r.status().as_u16();
     (status, serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap())
