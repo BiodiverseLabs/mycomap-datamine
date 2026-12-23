@@ -35,6 +35,8 @@ up a whole server in a container and uses it.
   paper it doesn't hold opens at its publisher.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
+- **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
+  DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
   `DATAMINE_MYCOBLAST_KEY` and the person's MycoMap.org account number, and reads the matches back (`server/src/mycoblast.rs`). GenBank is
   searched only for the GenBank tab. The search runs under that person's own account and is in their MycoBLAST history, titled "DataMine

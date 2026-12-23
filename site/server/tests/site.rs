@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, library::Library, mycoblast::MycoBlast, site};
+use datamine_server::{auth::{now, Access}, edition::{identify, Edition}, library::Library, mycoblast::MycoBlast, site, species::Species};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -114,13 +114,18 @@ fn edition(name: &str) -> PathBuf {
     folder
 }
 
+/// A mycomap.org that doesn't answer.
+fn nowhere() -> Species {
+    Species::new("http://127.0.0.1:9")
+}
+
 fn no_mycoblast() -> MycoBlast {
     MycoBlast::from_env(|_| None)
 }
 
 fn site(name: &str, access: &str) -> Router {
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| access.to_owned()));
-    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), access, Path::new(WEB)).unwrap()
+    site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap()
 }
 
 async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
@@ -200,7 +205,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         }
     }
     std::fs::copy(Path::new(WEB).join("layout.html"), web.join("layout.html")).unwrap();
-    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
+    let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), Library::default(), no_mycoblast(), nowhere(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
     let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
 
     let before = start("assets-before");
@@ -262,7 +267,7 @@ async fn papers_that_library_holds_link_there_and_a_missing_or_damaged_file_brea
     let folder = edition("library");
     let file = folder.join("works.json");
     let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
-    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), no_mycoblast(), access, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&folder).unwrap(), Library::new(Some(file.clone())), no_mycoblast(), nowhere(), access, Path::new(WEB)).unwrap();
     let address = format!("/api/v1/sequences/{}", short(&sequences().shared));
     let numbers = || async {
         let (status, page) = json_of(&app, &address).await;
@@ -366,7 +371,7 @@ fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
         let done = access.callback(start.cookies[0].split(';').next().unwrap(), &token, now);
         done.cookies.last().unwrap().split(';').next().unwrap().to_owned()
     });
-    (site::router(Edition::open(&edition(name)).unwrap(), Library::default(), mycoblast, access, Path::new(WEB)).unwrap(), cookies)
+    (site::router(Edition::open(&edition(name)).unwrap(), Library::default(), mycoblast, nowhere(), access, Path::new(WEB)).unwrap(), cookies)
 }
 
 /// What the pretend mycomap.org was asked: "<path> for:<the person, if the key came with it> <body>".
@@ -519,6 +524,48 @@ async fn mycoblast_needs_a_key_a_person_and_a_fair_request() {
     let (status, answer) = blast(&app, &ada, &good, "mycomap").await;
     assert_eq!((status, &answer["error"]["code"]), (503, &json!("not_set_up")));
     let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into()));
-    let app = site::router(Edition::open(&edition("blast-open")).unwrap(), Library::default(), mycoblast(&address, "good"), open, Path::new(WEB)).unwrap();
+    let app = site::router(Edition::open(&edition("blast-open")).unwrap(), Library::default(), mycoblast(&address, "good"), nowhere(), open, Path::new(WEB)).unwrap();
     assert_eq!(blast(&app, "", &good, "mycomap").await.0, 403, "a site open to everyone does not lend its key to everyone");
+}
+
+#[tokio::test]
+async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_nothing_else() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let log = log.clone();
+        async move {
+            let path = request.uri().to_string();
+            log.lock().unwrap().push(path.clone());
+            let answer = match path.as_str() {
+                "/api/species/Russula%20mariae/stats" => json!({"totalObservations": 157, "uniqueStates": 21, "uniqueContributors": 55}),
+                "/api/species/Russula%20mariae/lineage" => json!({"lineage": null, "authority": "Peck"}),
+                "/api/species/Russula%20mariae/dna-name-check" => json!({"status": "ok", "computedAt": "2026-12-21T06:40:52Z", "result": {"records": 144,
+                    "metric1": {"key": "held", "type": null, "held": [{"status": "lectotype", "institution": "NY", "catalog": "1", "filedAs": "x"}], "cannotSeparateFrom": []},
+                    "metric2": {"key": "separates", "gap": 16.3, "nearestSpecies": {"name": "Russula sp. 'IN01'", "d": 0.02}, "shares": []}, "leads": {"list": [{"observationId": "5"}]}}}),
+                "/api/species/Russula%20nova/stats" => json!({"totalObservations": 0, "uniqueStates": 0, "uniqueContributors": 0}),
+                "/api/species/Russula%20nova/dna-name-check" => json!({"status": "none", "name": "Russula nova"}),
+                _ => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "{}".to_owned()),
+            };
+            (axum::http::StatusCode::OK, answer.to_string())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (open, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&edition("species")).unwrap(), Library::default(), no_mycoblast(), Species::new(&address), open, Path::new(WEB)).unwrap();
+
+    for _ in 0..2 {
+        let (status, found) = json_of(&app, "/api/v1/species/Russula%20mariae").await;
+        assert_eq!((status, &found["totals"], &found["author"]), (200, &json!({"records": 157, "states": 21, "contributors": 55}), &json!("Peck")));
+        assert_eq!(found["name_check"]["type"]["held"], json!({"status": "lectotype", "institution": "NY", "catalog": "1"}));
+        assert_eq!(found["name_check"]["marker"], json!({"verdict": "separates", "gap": 16.3, "nearest": "Russula sp. 'IN01'", "shares_with": null}));
+        assert!(!found.to_string().contains("observationId"), "only what the page says is passed on");
+    }
+    assert_eq!(asked.lock().unwrap().len(), 3, "the second look comes from memory");
+
+    let (status, found) = json_of(&app, "/api/v1/species/Russula%20nova").await;
+    assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null})), "no records and a failed part are left out");
+    assert_eq!(json_of(&app, "/api/v1/species/..%2Fadmin").await.0, 400);
 }

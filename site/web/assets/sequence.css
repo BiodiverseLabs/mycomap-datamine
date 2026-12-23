@@ -66,7 +66,21 @@ section{padding-block:clamp(36px,4.6vw,64px)}
 .chk b{font-weight:600}
 .chk small{grid-column:2}
 /* closest specimens: one list, the main name large, the rest one line each */
-.lead{padding-bottom:26px}
+.lead{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px clamp(28px,5vw,72px);align-items:start;padding-bottom:34px}
+.lead #author{display:block;margin-top:6px;font:400 18px/1.3 ui-sans-serif,system-ui,sans-serif;letter-spacing:0;color:var(--dim)}
+#species{background:var(--cream);border-top:3px solid var(--green);border-radius:0 0 10px 10px;padding:16px 20px 20px}
+#species dl{display:flex;flex-wrap:wrap;gap:8px 26px;margin:12px 0 0}
+#species dl div{display:flex;flex-direction:column}
+#species dt{font-size:14px;color:var(--dim)}
+#species dd{margin:0;font:600 24px/1.1 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--deep);font-variant-numeric:tabular-nums}
+#species li{position:relative;padding:12px 0 0 20px;font-size:15px}
+#species li::before{content:'';position:absolute;left:0;top:18px;width:10px;height:10px;border-radius:50%;background:#a39486}
+#species .good::before{background:var(--deep)}
+#species .care::before{background:#c07a2c}
+#species li small{display:block;line-height:1.45}
+#species ul+small{display:block;margin-top:12px}
+#species .btn{margin-top:16px}
+@media(max-width:860px){.lead{grid-template-columns:minmax(0,1fr)}}
 .lead .nm{font:600 clamp(32px,4.6vw,58px)/1.08 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--head);letter-spacing:-.01em;overflow-wrap:anywhere}
 .lead .nm a,.nx .nm a{color:inherit;text-decoration:none}
 .lead .nm a:hover,.nx .nm a:hover{text-decoration:underline}

@@ -6,3 +6,4 @@ pub mod edition;
 pub mod library;
 pub mod mycoblast;
 pub mod site;
+pub mod species;

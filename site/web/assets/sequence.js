@@ -146,6 +146,37 @@ function drawVouchers() {
 /** Where the specimens of a name with exactly these bases were collected, most first. */
 const placesOf = name => tally(named.filter(v => v.name === name).map(v => v.state || v.country).filter(Boolean));
 const stranger = (name, order) => `${E(name.split(' ')[0])} is in a different order, ${E(order)}. This is probably DNA from another fungus on the same specimen${/^Hypomyces\b/.test(name) ? ', such as the mushroom it grew on' : ''}.`;
+const speciesPage = name => `https://mycomap.org/species/${encodeURIComponent(name).replaceAll("'", '%27')}`;
+/** MycoMap.org's DNA name check in a few words: is the name used as its type defines it, and can ITS tell the species apart? Each is [look, headline, more]. */
+function typeVerdict({ verdict, status, nearest, held, cannot_separate_from: alike }) {
+  const kind = /\b(\w*-?type)\b/i.exec(status || '')?.[1].toLowerCase() || 'type', heldAs = /\b(\w*-?type)\b/i.exec(held?.status || '')?.[1].toLowerCase() || 'type';
+  return { anchored: ['good', 'Applied as its type defines it', `The ${kind}’s sequence is within the species’ own variation.`],
+    inconclusive: ['care', 'Type matches, but ITS can’t confirm it', alike?.length ? `ITS can’t tell it from ${and(alike.map(styled))}.` : ''],
+    edge: ['care', 'Type at the edge of MycoMap’s records', 'Some of the records may be another species.'],
+    elsewhere: ['care', 'Type points to another name', nearest ? `The ${kind}’s sequence is nearer ${styled(nearest)}.` : ''],
+    held: ['', 'Type known, not sequenced', held ? `${/^[aeiou]/.test(heldAs) ? 'An' : 'A'} ${E(heldAs)} is held at ${E([held.institution, held.catalog].filter(Boolean).join(' '))}, but no sequence of it is public.` : 'No sequence of it is public.'],
+    provisional: ['', 'Provisional name', 'A code for a species not described yet, so it has no type.'],
+    noType: ['', 'No type found', ''] }[verdict];
+}
+function markerVerdict({ verdict, gap, nearest, shares_with: shares }) {
+  const other = nearest ? `The nearest other species, ${styled(nearest)}, is ` : '', times = gap ? `${gap.toFixed(1)} times` : '';
+  return { separates: ['good', 'ITS separates it', other && times && `${other}${times} the species’ own variation away.`],
+    narrow: ['care', 'ITS separates it, narrowly', other && times && `${other}only ${times} the species’ own variation away.`],
+    doesNotSeparate: ['care', 'ITS doesn’t separate it', nearest ? `${styled(nearest)} is within the species’ own variation.` : ''],
+    split: ['care', 'Possibly more than one species', 'Its records fall into two groups.'],
+    shares: ['care', 'Shares its ITS with another name', shares ? `Records of ${styled(shares)} are within this species’ variation.` : ''],
+    noOtherSpecies: ['', 'Nothing to compare it with', 'No other species of the genus has DNA records on MycoMap yet.'] }[verdict];
+}
+/** Adds what MycoMap.org knows about the main name. The link to its page is there without it. */
+async function aboutSpecies() {
+  const box = $('species');
+  if (!box) return;
+  const { totals, author, name_check: check } = await json(`/api/v1/species/${encodeURIComponent(box.dataset.name)}`).catch(() => ({}));
+  if (author) $('author').textContent = ` ${author}`;
+  const verdicts = check ? [typeVerdict(check.type), markerVerdict(check.marker)].filter(Boolean) : [];
+  box.querySelector('div').innerHTML = (totals ? `<dl>${[[totals.records, 'record', 'records'], [totals.states, 'state or province', 'states and provinces'], [totals.contributors, 'contributor', 'contributors']].map(([n, one, more]) => `<div><dd>${F(n)}</dd><dt>${n === 1 ? one : more}</dt></div>`).join('')}</dl>` : '')
+    + (verdicts.length ? `<ul>${verdicts.map(([look, title, more]) => `<li class="${look}"><b>${title}</b>${more ? `<small>${more}</small>` : ''}</li>`).join('')}</ul><small>DNA name check, from ${many(check.records, 'DNA-validated record')} on MycoMap.</small>` : '');
+}
 /** The type record as a line of the list. */
 function typeLine(v) {
   const same = exact.some(x => x.id === v.id), about = [capital((v.type_category || 'type').toLowerCase()), v.state || (v.country || '').split(',')[0].replace(/^USA: /, ''), /\d{4}/.exec(v.collected || '')?.[0]].filter(Boolean).join(', ');
@@ -169,7 +200,7 @@ function specimenBand() {
     ...(s.nearest_type ? [typeLine(s.nearest_type)] : []),
   ].sort((a, b) => !!b.exact - !!a.exact || (a.differences / (a.compared || 1)) - (b.differences / (b.compared || 1)) || !!b.kind - !!a.kind);
   return `<section id="specimens"><div class="in"><h2 style="margin-bottom:22px;font-size:22px">Closest specimens</h2>
-${lead ? `<div class="lead"><p class="nm">${link(lead.url, styled(lead.name))}</p><p class="how${lead.soft ? ' soft' : ''}">${lead.how}</p><p class="m">${groupsOf(lead.of) ? `${groupsOf(lead.of)}. ` : ''}${lead.places.length ? `Collected in ${placeList(lead.places, lead.more)}. ` : ''}${lead.soft ? `${shorter(first)} A neighbor, not a name for this sequence.` : ''}</p></div>` : `<p class="how">No named specimen is within 20% of this ${region}.</p>`}
+${lead ? `<div class="lead"><div><p class="nm"><a href="${speciesPage(lead.name)}">${styled(lead.name)}</a><small id="author"></small></p><p class="how${lead.soft ? ' soft' : ''}">${lead.how}</p><p class="m">${groupsOf(lead.of) ? `${groupsOf(lead.of)}. ` : ''}${lead.places.length ? `Collected in ${placeList(lead.places, lead.more)}. ` : ''}${lead.soft ? `${shorter(first)} A neighbor, not a name for this sequence.` : ''}</p></div><aside id="species" data-name="${E(lead.name)}"><h3>${lead.name.includes(' ') ? 'This species' : 'This name'} on MycoMap</h3><div></div><a class="btn" href="${speciesPage(lead.name)}">Open its page on MycoMap.org</a></aside></div>` : `<p class="how">No named specimen is within 20% of this ${region}.</p>`}
 ${!names.length && exact.length ? `<p class="warn" style="margin-bottom:22px">${many(exact.length, 'record')} ${exact.length === 1 ? 'has' : 'have'} exactly this ${region}, but none has a confirmed name.</p>` : ''}
 ${lines.length ? `<h3 style="margin-bottom:10px">${main ? 'Other names, closest first' : 'Next closest names'}</h3><ul class="nx">${lines.map(line).join('')}</ul>${names.length > 13 ? `<p class="note">${many(names.length - 13, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Each name is compared by its nearest specimen. The percentage is the share of compared bases that are the same. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
 ${flagged.length ? `<p class="note">${many(flagged.length, 'other record')} with these bases ${flagged.length === 1 ? 'is' : 'are'} flagged as a contaminant or as the wrong sequence, and left out here.</p>` : ''}
@@ -263,6 +294,7 @@ function draw() {
   $('top').innerHTML = hero() + jump() + (some ? whereBand() + evidenceBand() : '') + specimenBand() + (some ? studiesBand() + samplesBand() : '') + lastBand();
   zoomMap($('map'));
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
+  aboutSpecies();
   if (some) { redraw(); drawStudies(); listen(); } else drawMap();
   for (const box of document.querySelectorAll('[data-hide]')) box.onchange = () => $('map').classList.toggle(box.dataset.hide, !box.checked);
   $('map').onclick = pick;
