@@ -102,7 +102,7 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into found values (2, ?, ?, 100)", [samples[0], n]).unwrap();
     }
     db.execute("insert into found values (2, ?, 0, 2)", [samples[1]]).unwrap();
-    db.execute("insert into studied select (select min(number) from sample t where t.study = s.study), sum(reads), region, f.number, count(*) from found f join sample s on s.number = f.sample group by s.study, region, f.number", []).unwrap();
+    db.execute("insert into studied select (select min(number) from sample t where t.study = s.study), sum(reads), region, f.number, count(*), f.number = ? from found f join sample s on s.number = f.sample group by s.study, region, f.number", [samples[1]]).unwrap();
     db.execute("insert into summary values (2, ?, 3, 2, 300, 1, 0), (2, ?, 1, 1, 2, 0, 0)", [samples[0], samples[1]]).unwrap();
     for (id, dois) in [("SRP1", vec!["10.1/held", "10.1/not-held"]), ("SRP2", vec![])] {
         let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
@@ -410,6 +410,45 @@ async fn a_page_gets_all_samples_by_column_and_the_rest_of_one_when_asked() {
     assert_eq!(json_of(&app, "/api/v1/checked?region=ITS1").await.1["spots"], json!([]));
     assert_eq!(json_of(&app, "/api/v1/checked").await.0, 400);
     assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["checked_against"], json!({"negative_controls": 7, "mock_communities": 8}));
+}
+
+#[tokio::test]
+async fn a_likely_machine_error_is_flagged_everywhere_and_left_out_only_when_asked() {
+    let (folder, s) = (edition("likely-errors"), sequences());
+    let (common, error) = (identify(&s.shared), identify(&s.neighbour));
+    let build = include_str!("../../edition/build.py");
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch(build.split("LIKELY_ERRORS = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    db.execute("insert into likely_error select 2, number, 2, ?, 900 from sequence where id = ? and collection = 1", [common[..16].to_vec(), error.to_vec()]).unwrap();
+    std::fs::write(folder.join("pages/pilot.json"), json!({"bins": {"ITS2": [[1, 1, 5]]}, "unflagged": {"ITS2": [[1, 1, 4]]}, "samples": []}).to_string()).unwrap();
+    let app = site_at(&folder, "open");
+    let id = |s: &[u8]| s.iter().map(|b| format!("{b:02x}")).collect::<String>();
+
+    let page = json_of(&app, &format!("/api/v1/sequences/{}", id(&error))).await.1;
+    assert_eq!(page["checks"]["likely_error"], json!({"reads": 2, "neighbour": id(&common[..16]), "neighbour_reads": 900}));
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", id(&common[..16]))).await.1["checks"]["likely_error"], false, "the link to the common sequence works, and it is not flagged");
+
+    let found: Value = serde_json::from_str(&ask(&app, "POST", "/api/v1/search", &json!({"sequences": s.shared}).to_string()).await.2).unwrap();
+    let flags: Vec<_> = found["results"][0]["pieces"].as_array().unwrap().iter().flat_map(|p| p["matches"].as_array().unwrap()).map(|m| (m["id"].as_str().unwrap().to_owned(), m["likely_error"].clone())).collect();
+    assert!(flags.contains(&(id(&error), json!(true))) && flags.contains(&(id(&common), json!(false))), "both are listed, and only one is flagged: {flags:?}");
+
+    let list = |options: &'static str| { let app = app.clone(); async move { json_of(&app, &format!("/api/v1/studies/SRP1/sequences{options}")).await } };
+    let all = list("").await.1;
+    assert_eq!((&all["total"], &all["sequences"][0]["likely_error"], &all["sequences"][1]["likely_error"]), (&json!(2), &json!(false), &json!(true)), "nothing is hidden unless asked");
+    let kept = list("?likely_errors=hide").await.1;
+    assert_eq!((&kept["total"], &kept["sequences"][0]["id"]), (&json!(1), &json!(id(&common))));
+    assert_eq!(list("?likely_errors=yes").await.0, 400);
+    assert_eq!(json_of(&app, "/api/v1/checked?region=ITS2").await.1["unflagged_by_studies"], json!([[1, 1, 4]]));
+}
+
+#[tokio::test]
+async fn an_edition_without_flags_does_not_say_that_a_sequence_is_fine() {
+    let app = site("no-flags", "open");
+    let page = json_of(&app, "/api/v1/studies/SRP1/sequences").await.1;
+    assert_eq!(page["sequences"][0]["likely_error"], Value::Null);
+    let id = page["sequences"][0]["id"].as_str().unwrap();
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{id}")).await.1["checks"]["likely_error"], Value::Null);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?likely_errors=hide").await.0, 400);
 }
 
 #[tokio::test]

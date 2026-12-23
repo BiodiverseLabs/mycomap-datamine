@@ -68,6 +68,8 @@ pub struct Edition {
     out_of: [Value; 2],
     /// Whether the edition lists each study's sequences in a table of their own, as those made since 2026-12-23 do.
     by_study: bool,
+    /// Whether the edition says which sequences are probably one-base machine errors.
+    pub flags_errors: bool,
     /// All marks of the records behind each voucher sequence, by region and number.
     marks: [Vec<u8>; 2],
     connections: Mutex<Vec<Connection>>,
@@ -196,7 +198,7 @@ impl Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             marks: [vec![0; vouchers[0].len], vec![0; vouchers[1].len]],
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
+            folder, manifest, studies: Vec::new(), vouchers, samples, sampled: Vec::new(), studied: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, connections: Mutex::new(Vec::new()), checked: [(0, 0); 2],
         };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);
@@ -228,6 +230,7 @@ impl Edition {
         (edition.studied, edition.places, edition.materials) = (studied.list, places.list, materials.list);
         edition.values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
         edition.by_study = edition.with(|db| db.prepare("select 1 from sqlite_master where name = 'studied'")?.exists([]))?;
+        edition.flags_errors = edition.with(|db| db.prepare("select 1 from sqlite_master where name = 'likely_error'")?.exists([]))?;
         let pilot = if edition.folder.join("pages/pilot.json").exists() { read_json(edition.folder.join("pages/pilot.json"))? } else { Value::Null };
         edition.out_of = [0, 1].map(|r| edition.count_checked(r, &pilot));
         edition.checked = [0, 1].map(|r| {
@@ -316,6 +319,7 @@ impl Edition {
         }
         let of = |field: usize, at: Option<u32>| at.map_or(&Value::Null, |i| &self.values[field][i as usize]);
         json!({"region": REGIONS[region], "negative_controls": pilot["negatives"], "mock_communities": pilot["mocks"], "found_by_studies": pilot["bins"][REGIONS[region]],
+            "unflagged_by_studies": pilot["unflagged"][REGIONS[region]],
             "spots": spots.iter().map(|([m, g, h], n)| json!([of(map, *m), of(group, *g), of(habitat, *h), n])).collect::<Vec<_>>()})
     }
 
@@ -469,7 +473,7 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": a.edits, "ambiguous": a.compatible, "compared": a.span(),
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, at[SAMPLES])? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
@@ -539,12 +543,30 @@ impl Edition {
             "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": studies.len(), "reads": reads},
             "checks": {
                 "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
+                "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
                 "chimera": Value::Null, "known_contaminant": Value::Null,
             },
             "samples": first, "studies": studies,
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
         }))
+    }
+
+    /// Whether a public sequence is probably a one-base machine error: false, or its copies and the far commoner sequence one base away.
+    /// Null when the edition can't say, as for a sequence that is in no public sample.
+    fn likely_error(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
+        let Some(number) = number.filter(|_| self.flags_errors) else { return Ok(Value::Null) };
+        let found = self.with(|db| db.prepare_cached("select copies, neighbour, neighbour_copies from likely_error where region = ? and number = ?")?
+            .query_row(params![region + 1, number], |r| Ok(json!({"reads": r.get::<_, i64>(0)?, "neighbour": hex(&r.get::<_, Vec<u8>>(1)?), "neighbour_reads": r.get::<_, i64>(2)?}))).optional())?;
+        Ok(found.unwrap_or(Value::Bool(false)))
+    }
+
+    /// The same for a list, as yes, no or null.
+    fn flagged(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
+        Ok(match self.likely_error(region, number)? {
+            Value::Object(_) => true.into(),
+            other => other,
+        })
     }
 
     /// The closest names on specimens without exactly these bases, and the closest type record, looking up to 20% away.
@@ -816,9 +838,14 @@ impl Edition {
 
     /// Some of the repeated sequences found in a study's samples, those with the most reads there first, and how many there are in all.
     /// Each is (region, number, samples there, reads there).
-    pub fn found_in_study(&self, study: &str, region: Option<usize>, offset: usize, limit: usize) -> Result<(usize, Vec<StudyRow>), Refusal> {
+    pub fn found_in_study(&self, study: &str, region: Option<usize>, unflagged: bool, offset: usize, limit: usize) -> Result<(usize, Vec<StudyRow>), Refusal> {
         let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
         let from = region.map_or(0, |r| r + 1);
+        if unflagged && !self.flags_errors {
+            return Err(Refusal::Bad("this edition does not say which sequences are likely errors".into()));
+        }
+        // Only an edition with flags has the column that `unflagged` asks for.
+        let only = if unflagged { "and likely_error = 0" } else { "" };
         if !self.by_study {
             let rows: Vec<StudyRow> = self.with(|db| db.prepare_cached("select region - 1, number, count(*), sum(reads) from found where sample in (select number from sample where study = ?) and ? in (0, region)
                     group by region, number order by sum(reads) desc, region, number")?
@@ -828,8 +855,8 @@ impl Edition {
         // The table names a study by its first sample.
         let Some(first) = self.sampled.iter().position(|s| self.studied[s.study] == study) else { return Ok((0, Vec::new())) };
         Ok(self.with(|db| {
-            let total = db.prepare_cached("select count(*) from studied where study = ? and ? in (0, region)")?.query_row(params![first, from], |r| r.get(0))?;
-            let rows = db.prepare_cached("select region - 1, number, samples, reads from studied where study = ? and ? in (0, region) order by reads desc, region, number limit ? offset ?")?
+            let total = db.prepare_cached(&format!("select count(*) from studied where study = ? and ? in (0, region) {only}"))?.query_row(params![first, from], |r| r.get(0))?;
+            let rows = db.prepare_cached(&format!("select region - 1, number, samples, reads from studied where study = ? and ? in (0, region) {only} order by reads desc, region, number limit ? offset ?"))?
                 .query_map(params![first, from, limit, offset], row)?.collect::<rusqlite::Result<_>>()?;
             Ok((total, rows))
         })?)
@@ -844,6 +871,9 @@ impl Edition {
             .query_row(params![region + 1, number], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?])))?;
         let vouchers: Vec<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 0 and open_ends = 0")?
             .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
+        // A sequence cut short is never checked for this.
+        let whole = self.with(|db| db.prepare_cached("select 1 from sequence where id = ? and region = ? and collection = 1 and open_ends = 0")?.exists(params![&id[..], region + 1]))?;
+        let likely_error = if whole { self.flagged(region, Some(number))? } else { Value::Null };
         let mut names: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for n in vouchers {
             for r in self.with(|db| records_of(db, region, n))? {
@@ -854,7 +884,7 @@ impl Edition {
         }
         let most = names.iter().max_by_key(|n| (n.1.len(), std::cmp::Reverse(n.0)));
         Ok(json!({"id": hex(&id), "region": REGIONS[region], "length": bases.len(), "samples_here": samples, "reads_here": reads, "samples": all_samples, "studies": all_studies,
-            "negative_controls": negatives, "mock_communities": mocks,
+            "negative_controls": negatives, "mock_communities": mocks, "likely_error": likely_error,
             "specimen_name": most.map(|n| n.0), "specimens": names.values().flatten().collect::<HashSet<_>>().len()}))
     }
 

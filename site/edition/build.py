@@ -12,6 +12,8 @@
 --places     places.json, genera.json and accumulation.json, the data behind the Places page
 --counted    instead of --observations and --runs: a folder that public.py made from them
 --controls   control_samples.parquet and control_sequences.parquet (controls/). Then --terms needs run_roles.parquet too
+--likely-errors   the table from sequences/likely_errors.py, made from the same runs. Then every whole sequence says whether it is
+             probably a one-base machine error, and the pages show a second count without those
 --memory     how much memory DuckDB may use, such as 8GB (else most of the machine's). What does not fit waits in OUT.work, which is deleted at the end
 --segment-size   the most sequences in one search file. Building one takes about 600 bytes of memory for each, 10 GB for the usual 16.8 million
 
@@ -71,13 +73,18 @@ create table sequence (id blob, region int, collection int, number int, open_end
 create table summary (region int, number int, samples int, studies int, reads int, negatives int, mocks int, primary key (region, number)) without rowid;
 create table found (region int, number int, sample int, reads int, primary key (region, number, sample)) without rowid;
 -- Each study's sequences, those with the most reads there first. A study is named by the number of its first sample.
-create table studied (study int, reads int, region int, number int, samples int, primary key (study, reads desc, region, number)) without rowid;
+create table studied (study int, reads int, region int, number int, samples int, likely_error int, primary key (study, reads desc, region, number)) without rowid;
 create table sample (number integer primary key, id text unique, run text, study text, facts text);
 create table study (id text primary key, facts text) without rowid;
 create table record (number integer primary key, id text unique, facts text);
 create table marks (region int, number int, marks int, primary key (region, number)) without rowid;
 create table link (region int, number int, record int, primary key (region, number, record)) without rowid;
 create index link_record on link (record);
+"""
+
+# Only in an edition made with --likely-errors: the sequences that are probably one-base machine errors, and the commoner one each is a base from.
+LIKELY_ERRORS = """
+create table likely_error (region int, number int, copies int, neighbour blob, neighbour_copies int, primary key (region, number)) without rowid;
 """
 
 
@@ -171,8 +178,16 @@ def samples_and_studies(con, db, a, work):
         from '{counted}/found/*.parquet' f join samples s on s.number = f.sample join keyed n using (key)""")
     copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
     con.execute("create table by_study as select region, number, study, count(*) as samples, sum(reads)::bigint as reads from found group by all")
-    copy(con, db, "studied", """select f.first, reads, region, number, samples from by_study
-        join (select study, min(number) as first from samples group by study) f using (study) order by f.first, reads desc, region, number""")
+    con.execute("create table likely_error (region int, number int, copies bigint, neighbour blob, neighbour_copies bigint)")
+    if a.likely_errors:
+        # The same 128 bits stand for a sequence in sequences/ and at the start of its ID here.
+        con.execute(f"""insert into likely_error select n.region, n.number, e.copies, unhex(replace(e.neighbour_key::varchar, '-', '')), e.neighbour_copies
+            from read_parquet('{a.likely_errors}') e join numbered n on n.region = right(e.region::varchar, 1)::int and substr(hex(n.id), 1, 32) = upper(replace(e.sequence_key::varchar, '-', ''))
+            where n.collection = {SAMPLES} and n.open_ends = 0""")
+        db.executescript(LIKELY_ERRORS)
+        copy(con, db, "likely_error", "select * from likely_error order by region, number")
+    copy(con, db, "studied", """select f.first, b.reads, region, number, b.samples, (e.copies is not null)::int from by_study b left join likely_error e using (region, number)
+        join (select study, min(number) as first from samples group by study) f using (study) order by f.first, b.reads desc, region, number""")
     con.execute("""create table summary as
         select region, number, sum(samples)::bigint as samples, count(*) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"""create table in_controls as
@@ -272,19 +287,28 @@ def home_genera(con, a, listed):
             "genera": {g: [voucher.get(g, {}), public.get(g, [])] for g in sorted(set(voucher) | set(public))}}
 
 
-def pilot_facts(con, listed, examples, counted):
+def pilot_facts(con, listed, examples, counted, likely_errors=None):
     """The samples whose sequences have been counted, for the maps and for "found in n of N"."""
-    bins = {}
+    def binned(counts):
+        return [[lo, hi, sum(n for k, n in counts.items() if lo <= k and (hi is None or k <= hi))] for lo, hi in BINS]
+
+    bins, unflagged = {}, {}
     with open(f"{counted}/bins.json") as f:
         found = json.load(f)
     held = f"select count(*) from runs where role = ? and run in (select run from '{counted}/totals.parquet')"
     for region in REGIONS:
         counts = {int(k): n for k, n in found[str(REGIONS[region])].items()}
-        bins[region] = [[lo, hi, sum(n for k, n in counts.items() if lo <= k and (hi is None or k <= hi))] for lo, hi in BINS]
+        bins[region] = binned(counts)
+        if likely_errors:
+            flagged = dict(con.execute("select studies, count(*) from summary join likely_error using (region, number) where region = ? group by 1", [REGIONS[region]]).fetchall())
+            # A flagged sequence that is not in the edition was found in one sample, so in one study.
+            everywhere = con.execute(f"select count(*) from read_parquet('{likely_errors}') where region::varchar = ?", [region]).fetchone()[0]
+            flagged[1] = flagged.get(1, 0) + everywhere - sum(flagged.values())
+            unflagged[region] = binned({k: n - flagged.get(k, 0) for k, n in counts.items()})
     # Never add up counts of samples or reads across the regions; these are two lists of different sequences.
     repeated = {region: con.execute("select count(*) from summary where region = ?", [r]).fetchone()[0] for region, r in REGIONS.items()}
     return {"runs": len(listed), "repeated": repeated, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
-            "studies": len({s["study"] for s in listed}), "bins": bins, "examples": examples,
+            "studies": len({s["study"] for s in listed}), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
             "negatives": con.execute(held, ["negative"]).fetchone()[0],
             "mocks": con.execute(held, ["mock"]).fetchone()[0]}
 
@@ -315,7 +339,7 @@ def main(a):
         if not of_example(db, x):
             sys.exit(f"example {x['id']} is not in this edition: choose another in examples.json")
     pages = f"{a.out}/pages"
-    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples, a.counted or f"{work}/s"))
+    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples, a.counted or f"{work}/s", a.likely_errors))
     catalog.dump(f"{pages}/names.json", home_genera(con, a, listed))
     shutil.copy(f"{HERE}/land.json", pages)
     for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):
@@ -346,6 +370,7 @@ if __name__ == "__main__":
     p.add_argument("--runs")
     p.add_argument("--counted")
     p.add_argument("--controls")
+    p.add_argument("--likely-errors")
     p.add_argument("--memory")
     p.add_argument("--segment-size", type=int, default=SEGMENT)
     a = p.parse_args()

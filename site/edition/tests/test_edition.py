@@ -298,3 +298,19 @@ def test_samples_that_share_a_biosample_are_counted_apart_and_controls_never_cou
     assert ask("select negatives, mocks from '@controls/*.parquet'") == [(1, 0)]
     assert json.loads((out / "bins.json").read_text()) == {"1": {"1": 1}, "2": {"1": 2}}
     assert ask("select run, reads from '@totals.parquet' where region = 2 order by 1") == [("R1", 4), ("R2", 2), ("R3", 3), ("R4", 3), ("R5", 9)]
+
+
+def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(tmp_path):
+    con = duckdb.connect()
+    con.execute("create table runs as select 'R1' as run, 'sample' as role")
+    con.execute(f"copy (select 'R1' as run) to '{tmp_path}/totals.parquet'")
+    (tmp_path / "bins.json").write_text(json.dumps({"1": {"1": 7}, "2": {"1": 100, "2": 10, "4": 3, "60": 1}}))
+    con.execute("create table summary as select * from (values (2, 0, 2), (2, 1, 4), (2, 2, 1), (2, 3, 60)) t(region, number, studies)")
+    # Number 2 is in two samples of one study. The fourth flag is on a sequence that only one sample holds, so the edition doesn't list it.
+    con.execute("create table likely_error as select * from (values (2, 0), (2, 1), (2, 2)) t(region, number)")
+    con.execute(f"copy (select unnest(['ITS2', 'ITS2', 'ITS2', 'ITS2', 'ITS1']) as region) to '{tmp_path}/flags.parquet'")
+    said = build.pilot_facts(con, [], [], tmp_path, f"{tmp_path}/flags.parquet")
+    assert said["bins"]["ITS2"] == [[1, 1, 100], [2, 2, 10], [3, 5, 3], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
+    assert said["unflagged"]["ITS2"] == [[1, 1, 98], [2, 2, 9], [3, 5, 2], [6, 10, 0], [11, 20, 0], [21, 50, 0], [51, None, 1]]
+    assert said["unflagged"]["ITS1"][0] == [1, 1, 6]
+    assert "unflagged" not in build.pilot_facts(con, [], [], tmp_path), "an edition without flags shows one count"

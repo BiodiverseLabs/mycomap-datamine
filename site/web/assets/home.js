@@ -168,11 +168,13 @@ $('f').addEventListener('submit', e => { e.preventDefault(); search(); });
 
 function histogram(region) {
   const bins = pilot.bins[region], total = bins.reduce((n, b) => n + b[2], 0), repeated = total - bins[0][2];
+  const kept = pilot.unflagged?.[region]; // the same without likely one-base errors, where the edition says which those are
   const percent = n => (100 * n / total).toFixed(n / total >= .001 ? 1 : n / total >= .0001 ? 2 : 4);
   press($('rg'), b => b.dataset.r === region);
-  $('hist').innerHTML = '<span class="h">Studies</span><span class="h">Share of sequences</span><span class="h">Sequences</span>' + bins.map(([from, to, n], i) =>
-    `<span>${from === to ? from : to === null ? `${from} or more` : `${from} to ${to}`}</span><i${i ? '' : ' class="one"'} style="width:${62 * n / total}%${n / total < .01 ? ';visibility:hidden' : ''}" data-s="${percent(n)}%"></i><span>${F(n)}</span>`).join('');
-  $('hn').textContent = `${F(repeated)} of ${F(total)} ${region} sequences, about 1 in ${Math.round(total / repeated)}, were seen in more than one study. From the ${F(pilot.runs)} ordinary samples searched so far, counted by exact match, with control samples left out. Some are errors that repeat, so seen again does not mean real.`;
+  $('hist').classList.toggle('both', !!kept);
+  $('hist').innerHTML = `<span class="h">Studies</span><span class="h">Share of sequences</span><span class="h">Sequences</span>${kept ? '<span class="h">Without likely errors</span>' : ''}` + bins.map(([from, to, n], i) =>
+    `<span>${from === to ? from : to === null ? `${from} or more` : `${from} to ${to}`}</span><i${i ? '' : ' class="one"'} style="width:${62 * n / total}%${n / total < .01 ? ';visibility:hidden' : ''}" data-s="${percent(n)}%"></i><span>${F(n)}</span>${kept ? `<span>${F(kept[i][2])}</span>` : ''}`).join('');
+  $('hn').textContent = `${F(repeated)} of ${F(total)} ${region} sequences, about 1 in ${Math.round(total / repeated)}, were observed in more than one study. ${kept ? `Without likely one-base machine errors, ${F(kept.slice(1).reduce((n, b) => n + b[2], 0))} were. A likely error has another sequence one base away with at least 200 times its reads, and some are real close relatives. ` : ''}From the ${F(pilot.runs)} ordinary samples searched so far, counted by exact match, with control samples left out. ${kept ? 'Other errors repeat too' : 'Some are errors that repeat'}, so seen again does not mean real.`;
 }
 
 // ---------------------------------------------------------------- the catalog

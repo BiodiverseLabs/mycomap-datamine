@@ -11,7 +11,7 @@ const json = path => fetch(path).then(async r => { const body = await r.json(); 
 const STATUS = { ready: 'Ready for processing', check: 'Still unclear', not: 'Likely another marker', other: 'Likely not fungal' };
 const PAGE = 25, KINDS = { negative: 'Negative control', positive: 'Mock community or other positive control' };
 
-let s, region = '', rows = [], total = 0, job = 0;
+let s, region = '', rows = [], total = 0, job = 0, hideErrors = false;
 
 const paper = p => `<a class="pap" href="${E(paperLink(p))}"><span class="t">${E(p.title)}</span><small>${E((p.authors || []).join(', '))}${p.author_count > (p.authors || []).length ? ` and ${many(p.author_count - p.authors.length, 'other')}` : ''}</small><small>${p.confirmed ? '' : 'Probable match, not confirmed. '}<i>${E(p.journal)}</i>${p.journal ? ', ' : ''}${E(p.year)}</small>${p.library_id ? '<span class="go l"><img src="/assets/library-logo.png" alt="">Library</span>' : '<span class="go">Publisher ↗</span>'}</a>`;
 /** A state opens on the Places map; a country, for samples that name no state, lists its studies. */
@@ -57,12 +57,12 @@ const own = q => [['negative', 'negative'], ['positive', 'positive or mock']].fi
   .map(([k, label]) => `${many(q[`own_${k}_reads`], 'read')} in ${F(q[`own_${k}_runs`])} ${label}`).join('<br>') || 'Not seen';
 const hasOwn = () => s.controls?.some(read);
 const outOf = (n, of) => n ? `${F(n)}${of ? ` of ${F(of)}` : ''}` : '–';
-const sequenceRow = q => `<tr><td><a href="/sequences/${q.id}?region=${q.region}">${short(q.id)}</a></td><td data-l="Region">${q.region}</td><td class="r" data-l="Reads here">${F(q.reads_here)}</td>
+const sequenceRow = q => `<tr><td><a href="/sequences/${q.id}?region=${q.region}">${short(q.id)}</a>${q.likely_error ? '<span class="tag">Likely error</span>' : ''}</td><td data-l="Region">${q.region}</td><td class="r" data-l="Reads here">${F(q.reads_here)}</td>
 <td class="r" data-l="Studies with it">${F(q.studies)}</td><td class="r" data-l="Samples with it">${F(q.samples)}</td>${hasOwn() ? `<td data-l="In this study’s controls">${own(q)}</td>` : ''}<td class="r" data-l="All negative controls with it">${outOf(q.negative_controls, s.checked_against.negative_controls)}</td><td class="r" data-l="All mock communities with it">${outOf(q.mock_communities, s.checked_against.mock_communities)}</td><td data-l="Specimens with the same bases">${q.specimen_name ? `${styled(q.specimen_name)}<small>${many(q.specimens, 'specimen')} in all</small>` : 'None'}</td></tr>`;
 
 /** Reads the next sequences of the list. `fresh` starts it again, for another region. */
 async function more(fresh) {
-  const mine = fresh ? ++job : job, path = `/api/v1/studies/${encodeURIComponent(s.id)}/sequences`, only = region ? `region=${region}&` : '';
+  const mine = fresh ? ++job : job, path = `/api/v1/studies/${encodeURIComponent(s.id)}/sequences`, only = `${region ? `region=${region}&` : ''}${hideErrors ? 'likely_errors=hide&' : ''}`;
   if (fresh) rows = [];
   $('more').disabled = true;
   const answer = await json(`${path}?${only}limit=${PAGE}&offset=${rows.length}`).catch(e => ({ failed: e.message }));
@@ -72,6 +72,10 @@ async function more(fresh) {
   rows.push(...answer.sequences); total = answer.total;
   $('list').innerHTML = rows.map(sequenceRow).join('');
   $('found').textContent = total ? `${many(total, 'sequence')}, those with the most reads first` : `No repeated ${region || 'ITS'} sequence was found in this study.`;
+  // An edition made without the flags answers null, and then there is nothing to hide.
+  if (rows.some(q => typeof q.likely_error === 'boolean')) $('errors').hidden = false;
+  $('errors').setAttribute('aria-pressed', hideErrors);
+  $('errornote').hidden = !hideErrors && !rows.some(q => q.likely_error);
   $('more').hidden = rows.length >= total;
   $('more').textContent = `Show ${F(Math.min(PAGE, total - rows.length))} more`;
   $('t').hidden = $('file').hidden = !total;
@@ -94,12 +98,14 @@ function draw() {
 <section id="papers" class="cream"><div class="in"><h2>Papers</h2>${s.papers.length ? `<div class="papers">${s.papers.map(paper).join('')}</div>` : `<p class="sub">${n ? 'No paper found yet. What we know comes from the archive.' : 'This page shows papers only for studies that have been searched so far.'}</p>`}
 ${s.sample_places.map(p => `<p class="note">${E(p.where)}${p.covers === 'study' ? '. Describes the whole study' : ''}. <small>From ${s.papers.some(q => q.doi === p.source) ? 'the paper' : 'GlobalFungi'}, in our words.</small></p>`).join('')}</div></section>
 ${n ? `<section id="sequences"><div class="in"><h2>Sequences found</h2><p class="sub">Only sequences also found in at least one other searched sample are listed. They have not been checked for chimeras or contamination yet.${s.checked_against.negative_controls ? ` The last columns say in how many of the ${F(s.checked_against.negative_controls)} negative controls searched (blanks) and ${F(s.checked_against.mock_communities)} mock communities (known mixtures made in a laboratory) each one also turned up, whichever study they belong to.` : ''}${hasOwn() ? ' “In this study’s controls” is about <a href="#controls">its own controls</a>, and counts only the first 10,000 reads of each.' : ''}</p>
-<div class="bar"><span id="regions" role="group" aria-label="ITS region" style="display:contents">${[['', 'Both regions'], ['ITS1', 'ITS1'], ['ITS2', 'ITS2']].map(([r, label]) => `<button type="button" class="chip" data-r="${r}">${label}</button>`).join('')}</span><a class="btn" id="file" download="${E(s.id)}-sequences.tsv" style="margin-inline-start:auto">Download</a></div>
+<div class="bar"><span id="regions" role="group" aria-label="ITS region" style="display:contents">${[['', 'Both regions'], ['ITS1', 'ITS1'], ['ITS2', 'ITS2']].map(([r, label]) => `<button type="button" class="chip" data-r="${r}">${label}</button>`).join('')}</span><button type="button" class="chip" id="errors" hidden>Hide likely errors</button><a class="btn" id="file" download="${E(s.id)}-sequences.tsv" style="margin-inline-start:auto">Download</a></div>
+<p class="note" id="errornote" hidden>“Likely error” means a sequence one base away has at least 200 times as many reads over all samples searched. Some are real close relatives.</p>
 <p id="found" role="status">Loading the sequences…</p><table class="stack" id="t" hidden><thead><tr><th>Sequence</th><th>Region</th><th class="r">Reads here</th><th class="r">Studies with it</th><th class="r">Samples with it</th>${hasOwn() ? '<th>In this study’s controls</th>' : ''}<th class="r">All negative controls</th><th class="r">All mock communities</th><th>Specimens with the same bases</th></tr></thead><tbody id="list"></tbody></table><button type="button" class="btn more" id="more" hidden></button></div></section>
 <section id="samples" class="cream"><div class="in"><h2>${n === 1 ? 'The sample searched' : 'Samples searched'}</h2><table class="stack"><thead><tr><th>Place</th><th>Collected</th><th>Sampled from</th><th class="r">ITS1 reads</th><th class="r">ITS2 reads</th><th>Archive</th></tr></thead><tbody>${s.searched.map(searchedRow).join('')}</tbody></table></div></section>` : ''}${controlList()}`;
   if ($('allcontrols')) $('allcontrols').onclick = e => { $('controlled').innerHTML = s.controls.map(controlRow).join(''); e.target.remove(); };
   if (!n) return;
   $('more').onclick = () => more(false);
+  $('errors').onclick = () => { hideErrors = !hideErrors; more(true); };
   $('regions').onclick = e => { const b = e.target.closest('button'); if (b) { region = b.dataset.r; more(true); } };
   more(true);
   if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
