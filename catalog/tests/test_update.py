@@ -117,3 +117,10 @@ def test_newest_first(tmp_path):
     assert update.newest_first(tmp_path / "todo.csv", tmp_path / "r.parquet", tmp_path / "calls.csv", 1, tmp_path / "next.csv") == (1, 1)
     assert (tmp_path / "next.csv").read_text().split() == ["run", "SRR2"]
     assert len((tmp_path / "todo.csv").read_text().split()) == 4  # the full list stays, to count what is left
+
+
+def test_calls_get_one_kind_of_line_ending(tmp_path):
+    calls = tmp_path / "calls.csv"
+    calls.write_bytes(b"run,status\nSRR1,ok\nSRR2,ok\r\n")
+    update.drop_retries(calls, tmp_path / "none.parquet", DAY)  # the first update has no earlier catalog
+    assert calls.read_bytes() == b"run,status\nSRR1,ok\nSRR2,ok\n"

@@ -170,17 +170,19 @@ def fetch_ena(raw, work, since, today):
 # ---------------------------------------------------------------- opening reads
 
 def drop_retries(calls, runs, today):
-    """Forget failed attempts on recent runs: reads can reach the public bucket after the metadata does."""
-    if not calls.exists() or not runs.exists():
+    """Forget failed attempts on recent runs: reads can reach the public bucket after the metadata does.
+
+    Always writes the file anew, with one kind of line ending, because DuckDB cannot read a mix of two."""
+    if not calls.exists():
         return
     recent = {r for (r,) in duckdb.execute("select run from read_parquet(?) where released >= ?",
-                                           [str(runs), today - dt.timedelta(days=RETRY_DAYS)]).fetchall()}
+                                           [str(runs), today - dt.timedelta(days=RETRY_DAYS)]).fetchall()} if runs.exists() else set()
     with calls.open(newline="") as fh:
         reader = csv.DictReader(fh)
         rows, names = list(reader), reader.fieldnames
     keep = [r for r in rows if r["status"] in ("ok", "bad accession") or r["run"] not in recent]
     with calls.open("w", newline="") as fh:
-        w = csv.DictWriter(fh, names)
+        w = csv.DictWriter(fh, names, lineterminator="\n")
         w.writeheader()
         w.writerows(keep)
 
