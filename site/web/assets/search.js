@@ -490,6 +490,8 @@ async function blast(one, db) {
 }
 
 const identityOf = m => m.adjusted ?? m.identity;
+/** Closest first: by adjusted identity, then BLAST's own, then by how much of the pasted sequence is lined up. */
+const closer = (a, b) => identityOf(b) - identityOf(a) || b.identity - a.identity || (b.to - b.from) - (a.to - a.from);
 /** Whether a name says which species it is: not "Cortinarius sp.", a family or "uncultured fungus". */
 const specific = name => /\s/.test(name) && !/\ssp\.?$/.test(name) && !/^uncultured/i.test(name);
 /** One entry for each name, closest first; among equals, the ones with more validated matches, a species name, then more matches. */
@@ -507,23 +509,28 @@ function groupsOf({ matches, address, complete }) {
   return { matches, modern: listOf(matches), address, complete };
 }
 
+/** Matches gathered by name, closest name first. */
+function byName(matches) {
+  const names = new Map();
+  for (const m of matches) {
+    const key = (m.name || '').toLowerCase();
+    names.set(key, [...(names.get(key) || []), m]);
+  }
+  return [...names.values()].map(rows => {
+    rows.sort(closer);
+    return { name: rows[0].name || '', rows, best: identityOf(rows[0]), validated: rows.filter(m => m.validation === 'validated').length };
+  }).sort((a, b) => b.best - a.best || b.validated - a.validated || specific(b.name) - specific(a.name) || !a.name - !b.name || b.rows.length - a.rows.length);
+}
+
 /** What the modern view keeps of a database's matches. The rule is for MycoMap's own records, and is the same as on mycomap.org. A match whose record could not be read stays. */
 function listOf(all) {
-  const out = { unvalidated: 0, nontarget: 0, wrong: 0 }, names = new Map();
+  const out = { unvalidated: 0, nontarget: 0, wrong: 0 };
   const matches = all.filter(m => {
     const why = m.db === 'mycomap' ? whyNot(m.flags, !m.validation || m.validation === 'validated') : '';
     if (why) out[why]++;
     return !why;
   });
-  for (const m of matches) {
-    const key = (m.name || '').toLowerCase();
-    names.set(key, [...(names.get(key) || []), m]);
-  }
-  const groups = [...names.values()].map(rows => {
-    rows.sort((a, b) => identityOf(b) - identityOf(a) || b.query.length - a.query.length);
-    return { name: rows[0].name || '', rows, best: identityOf(rows[0]), validated: rows.filter(m => m.validation === 'validated').length };
-  }).sort((a, b) => b.best - a.best || b.validated - a.validated || specific(b.name) - specific(a.name) || !a.name - !b.name || b.rows.length - a.rows.length);
-  return { groups, out, count: matches.length };
+  return { groups: byName(matches), out, count: matches.length };
 }
 
 const barOf = (m, height) => ({ from: m.from, to: m.to, marks: m.marks, close: identityOf(m) >= HIGH, height });
@@ -536,7 +543,7 @@ const VALIDATION = { validated: ['Yes', 'validated', 'v'], rejected: ['Rejected'
 function blastPanel(m, length) {
   const from = observed(m.observation), covered = m.to - m.from + 1;
   return `<div class="panel"><div class="wrap"><h3>${E(m.label)}</h3><p class="ref">${[m.title !== m.label && E(m.title), m.flags && `Flagged on MycoMap: ${E(m.flags)}`].filter(Boolean).join('<br>')}</p>
-<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.label)}</a>` : ''}${from ? `<a class="b" href="${E(from[1])}" target="_blank" rel="noopener">${E(from[0])}</a>` : ''}</div>
+<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.group || m.label)}</a>` : ''}${from ? `<a class="b" href="${E(from[1])}" target="_blank" rel="noopener">${E(from[0])}</a>` : ''}</div>
 ${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span>${covered < length ? `<span>Lined up over ${F(covered)} of your ${F(length)} bases</span>` : ''}</div></div></div>`;
 }
 
@@ -544,15 +551,15 @@ function blastRow(m, key, length, kid) {
   const when = (m.when || '').slice(0, 7);
   return line(key, {
     kind: kid ? 'kid' : '', name: kid ? E(m.label) : styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''),
-    note: [!kid && E(m.label), kid && m.type && 'Type', m.flags && 'Flagged', m.by && E(m.by)].filter(Boolean).join(' · ') || '&nbsp;',
+    note: [!kid && E(m.label), m.group && E(m.group), kid && m.type && 'Type', m.flags && 'Flagged', m.by && E(m.by)].filter(Boolean).join(' · ') || '&nbsp;',
     bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [squareOf(...placeParts(m.place))], where: [m.place || 'No place recorded'],
     first: [E(when) || '–', 'collected'], second: VALIDATION[m.validation] || ['–', 'validated'], held: { inside: () => blastPanel(m, length) },
   });
 }
 
-const blastTable = (matches, db, length) => plainTable([['Match'], ['Name'], ['Adjusted, %', 'n'], ['BLAST, %', 'n'], ['Bases lined up', 'n'], ['Found in'], ['Collected'], ...(db === 'mycomap' ? [['Validated']] : []), ['Flagged']], matches.map((m, i) => ({
+const blastTable = (matches, db, length) => plainTable([['Match'], ['Name'], ['Adjusted, %', 'n'], ['BLAST, %', 'n'], ['Bases lined up', 'n'], ['Found in'], ['Collected'], ...(db === 'mycomap' ? [['Validated']] : db === 'unite' ? [['Species hypothesis']] : []), ['Flagged']], matches.map((m, i) => ({
   key: `classic:${db}:${i}`, held: { inside: () => blastPanel(m, length) }, cells: [E(m.label), styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''), m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity),
-    `${F(m.to - m.from + 1)} of ${F(length)}`, E(m.place || ''), E((m.when || '').slice(0, 7)), ...(db === 'mycomap' ? [{ validated: 'Yes', rejected: 'Rejected', 'not assessed': 'No' }[m.validation] || ''] : []), E(m.flags || '')],
+    `${F(m.to - m.from + 1)} of ${F(length)}`, E(m.place || ''), E((m.when || '').slice(0, 7)), ...(db === 'mycomap' ? [{ validated: 'Yes', rejected: 'Rejected', 'not assessed': 'No' }[m.validation] || ''] : db === 'unite' ? [E(m.group || '')] : []), E(m.flags || '')],
 })));
 
 function blastGroup(g, key, length) {
@@ -600,8 +607,8 @@ function blastBox(state) {
   if (state.status !== 'done') return [null, ...{ running: ['Searching…', ''], failed: ['Not searched', 'Select to see why'], off: ['Not switched on yet', ''] }[state.status]];
   const { groups: [top], count } = state.modern;
   if (view === 'classic' && state.matches.length) {
-    const first = state.matches.reduce((a, b) => identityOf(b) > identityOf(a) ? b : a);
-    return [F(state.matches.length), styled(first.name || ''), `Closest is ${pct(identityOf(first))}%`];
+    const [first] = byName(state.matches);
+    return [F(state.matches.length), styled(first.name), `Closest is ${pct(first.best)}%`];
   }
   return top ? [F(count), styled(top.name), `Closest is ${pct(top.best)}%`] : state.matches.length ? ['0', 'No validated match', `${F(state.matches.length)} left out`] : ['0', 'No match', ''];
 }
