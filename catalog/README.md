@@ -125,5 +125,6 @@ A release holds the tables above and:
 | `sample_terms`, `run_roles`, `vocabulary.csv` | cleaned habitat, host and location, described in [`terms/`](../terms/README.md) |
 | `papers`, `study_papers`, `recovered_values`, `study_status` | the tables described in [`papers/`](../papers/README.md) |
 
-The release `catalog-ena-copy` is the workflow's own copy of ENA's records.
+North America is released as `catalog-DATE`, and everywhere else as `world-DATE`, without paper tables or sample terms so far. No run is in both.
+The releases `catalog-ena-copy` and `world-ena-copy` are the workflow's own copies of ENA's records.
 The data is under [CC BY 4.0](../DATA_LICENSE.md).

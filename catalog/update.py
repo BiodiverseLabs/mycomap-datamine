@@ -34,6 +34,7 @@ SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 OVERLAP_DAYS = 7       # ENA is asked again for the days before the last update,
 LATE_DAYS = 60         # and for everything released this recently, because it copies NCBI's records with a delay
 ROUNDS = 8             # most times to open runs of mixed groups and rebuild
+SMALL_ROUND = 50       # after opening fewer than this, leave the rest for next week instead of rebuilding again
 RETRY_DAYS = 60        # a new run whose reads could not be opened is tried again for this long
 MAX_WITHDRAWN = 0.02   # more than this share gone at once means a broken download, not withdrawals
 TABLES = ("runs", "samples", "studies", "unscreened", "sample_units")
@@ -224,7 +225,7 @@ def check(con, old_count):
         raise RuntimeError(f"{withdrawn} of {old_count} runs look withdrawn, which is too many to believe. Nothing was replaced.")
 
 
-def report(con, new, today, since, facts):
+def report(con, new, today, since, facts, name="Catalog"):
     one = lambda q: con.execute(q).fetchone()[0]
     con.execute(f"create or replace view st as from read_parquet('{new}/studies.parquet')")
     con.execute(f"create or replace view units as from read_parquet('{new}/sample_units.parquet')")
@@ -252,7 +253,7 @@ def report(con, new, today, since, facts):
         group by 1, 2 order by ready desc, runs desc""").fetchall()
     gone = con.execute("select study, reason, count(*) c from gone group by all order by c desc").fetchall()
     clean = lambda s: re.sub(r"[\s|]+", " ", s or "no title").strip()[:160]
-    lines = [f"# Catalog update, {today}", "",
+    lines = [f"# {name} update, {today}", "",
              f"Compared with the catalog of {since}." if since else "First catalog; nothing to compare with.", "",
              f"- Ready: {r['ready_runs']:,} runs of {r['ready_samples']:,} samples in {r['ready_studies']:,} studies",
              f"- Added: {r['added_runs']:,} runs, {r['added_ready_runs']:,} of them ready ({r['added_ready_samples']:,} samples); {r['new_studies']:,} new studies",
@@ -287,6 +288,7 @@ def main():
     p.add_argument("--open-jobs", type=int, default=40)
     p.add_argument("--max-open", type=int, default=5000, help="most runs to open one by one in one update")
     p.add_argument("--fastq-dump", default="fastq-dump")
+    p.add_argument("--name", default="Catalog", help="what the report calls this catalog")
     p.add_argument("--build-args", default="", help="more options for build.py")
     a = p.parse_args()
     state, work, out = a.state.resolve(), a.work.resolve(), a.work.resolve() / "out"
@@ -347,6 +349,8 @@ def main():
         second += n
         say(f"opened {second} runs of mixed groups")
         build("catalog")
+        if n < SMALL_ROUND:
+            break
     waiting = newest_first(out / "to_sort.csv", out / "runs.parquet", calls, 0, work / "next.csv")[1]
     facts.update(opened=first + second, waiting=waiting)
 
@@ -357,7 +361,7 @@ def main():
         con.execute(f"copy (select * from read_parquet('{out}/runs.parquet') limit 0) to '{old}'")
     compare(con, old, out / "runs.parquet", work / "seen", a.date)
     check(con, con.execute("select count(*) from o").fetchone()[0])
-    summary, text = report(con, out, a.date, since, facts)
+    summary, text = report(con, out, a.date, since, facts, a.name)
 
     changes = work / "changes"
     changes.mkdir(exist_ok=True)
