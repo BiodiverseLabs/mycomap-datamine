@@ -234,6 +234,7 @@ a.lk { display: inline-flex; align-items: center; }
 .under > td:first-child { padding-left: 32px !important; }
 .chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 6px; border-radius: 20px; background: #f0efed; color: var(--soft); font-weight: 600; line-height: 24px; cursor: help; }
 .chip path { fill: #fff; stroke: #6b7f3f; stroke-width: 1.8; stroke-linejoin: round; }
+.chip small { font-weight: 500; }
 .strong .chip { background: #e4efcd; color: #34490c; }
 .strong .chip path { fill: var(--chosen); stroke: none; }
 .strong .chip .stem { fill: #a3b57a; }

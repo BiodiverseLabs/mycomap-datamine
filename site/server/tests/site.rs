@@ -127,6 +127,12 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, r["id"].as_str(), r.to_string()]).unwrap();
         db.execute("insert into link values (2, ?, ?)", [vouchers[at], n]).unwrap();
     }
+    if name.starts_with("linked") {
+        // The same collection on Mushroom Observer, or somebody else's.
+        let twin = json!({"id": "MM5", "source": "mycomap", "name": "Psathyrella candolleana", "observation": "mo:7", "specimen": if name == "linked" { "MM1" } else { "" }, "marks": 9});
+        db.execute("insert into record values (4, 'MM5', ?)", [twin.to_string()]).unwrap();
+        db.execute("insert into link values (2, ?, 4)", [vouchers[0]]).unwrap();
+    }
     for (at, marks) in [(0, 11), (1, 0)] {
         db.execute("insert into marks values (2, ?, ?)", [vouchers[at], marks]).unwrap();
     }
@@ -145,7 +151,7 @@ fn edition(name: &str) -> PathBuf {
 
     let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
-    let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
+    let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
         "checks": [{"id": hex(&identify(&s.shared)[..16]), "samples": 3, "studies": 2}]});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
@@ -543,6 +549,14 @@ async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
     let (_, voucher) = json_of(&app, "/api/v1/vouchers/mm1/matches").await;
     assert_eq!((&voucher["sequences"][0]["samples"], &voucher["sequences"][0]["studies"]), (&json!(3), &json!(2)));
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM9/matches").await.0, 404);
+}
+
+#[tokio::test]
+async fn linked_records_of_one_specimen_count_once() {
+    for (name, specimens) in [("linked", 1), ("linked-to-nothing", 2)] {
+        let (_, found) = json_of(&site(name, "open"), "/api/v1/studies/SRP1/sequences").await;
+        assert_eq!(found["sequences"][0]["specimens"], specimens, "{name}");
+    }
 }
 
 #[tokio::test]

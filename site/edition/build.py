@@ -6,7 +6,8 @@
 --catalog    runs.parquet, studies.parquet and sample_units.parquet (catalog/, or a weekly release)
 --terms      sample_terms.parquet (terms/)
 --papers     papers.parquet and study_papers.parquet (papers/)
---vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads
+--vouchers   voucher_sequences.parquet and type_sequences.parquet, made from https://mycomap.org/data-downloads, and linked_observations.csv,
+             from linked_observations.py
 --leave-out  voucher records to leave out, one ID a line: suspected chimeras and reads on the wrong specimen
 --observations, --runs   the runs whose sequences have been counted (sequences/, and its run_list.py). List only runs that were read
 --places     places.json, genera.json and accumulation.json, the data behind the Places page
@@ -45,6 +46,7 @@ import public
 from geo import BOTTOM, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
+from specimens import specimens
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -58,10 +60,6 @@ PART = 1 << 26  # the most sequences one segment can hold (MAX_SEQUENCES in sear
 SEGMENT = 1 << 24  # the most this script puts in one
 # NAMED marks the records whose names the site counts: validated, unflagged and named to a genus (`pilot_core` in the voucher files).
 VALIDATED, TYPE, FUNGARIUM, NAMED = 1, 2, 4, 8
-# Observations are validated, not sequences: one validated sequence of an observation makes all of its sequences validated.
-# A sequence without an observation stands alone. This looks over all rows it is given, so give it every sequence.
-IS_VALIDATED = """bool_or(validation = 'verified' or on_validated_record = 'yes' and validation <> 'rejected')
-    over (partition by coalesce(nullif(observation, ''), mm_id))"""
 BINS = [(1, 1), (2, 2), (3, 5), (6, 10), (11, 20), (21, 50), (51, None)]
 MAPPED = "('submitter''s coordinates', 'recovered coordinates')"
 
@@ -244,15 +242,16 @@ def on_map(record):
 
 
 def records(con, db, a):
+    specimens(con, a.vouchers)
     con.execute(f"""create table records as
-        select row_number() over (order by id) - 1 as number, * from (
-        select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, {RECORD_URL} as url, record_number, observed_on as collected,
+        select row_number() over (order by id) - 1 as number, * replace (nullif(specimen, coalesce(nullif(observation, ''), id)) as specimen) from (
+        select mm_id as id, 'mycomap' as source, name, genus, family, "order", state, country, observation, specimen, {RECORD_URL} as url, record_number, observed_on as collected,
                genbank_accession as genbank, flags, latitude, longitude, coordinates_obscured = 'yes' as approximate, {VALIDATED} * validated::int + {TYPE} * is_type::int + {FUNGARIUM} * coalesce(fungarium_specimen = 'yes', false)::int + {NAMED} * pilot_core::int as marks
-          from (select *, {IS_VALIDATED} as validated from '{a.vouchers}/voucher_sequences.parquet') where mm_id in (select record from links)
+          from '{a.vouchers}/voucher_sequences.parquet' join specimens s on s.id = mm_id where mm_id in (select record from links)
         union all by name
-        select accession as id, 'genbank' as source, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
+        select accession as id, 'genbank' as source, specimen, organism as name, split_part(organism, ' ', 1) as genus, country_and_place as country, genbank_url as url,
                collection_date as collected, type_status, type_category, specimen_voucher, {TYPE} * (specimen_type_decision = 'Yes')::int as marks
-          from '{a.vouchers}/type_sequences.parquet' where accession in (select record from links))""")
+          from '{a.vouchers}/type_sequences.parquet' join specimens s on s.id = accession where accession in (select record from links))""")
     for r in rows(con, "select * from records order by number"):
         db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(on_map(r))))
     db.executemany("insert into link values (?, ?, ?)", ((REGIONS[g], n, r) for g, n, r in con.execute(

@@ -42,7 +42,7 @@ async function showExample(i, asked) {
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
   // A specimen with several reads counts once, as on the sequence's own page.
-  const specimens = [...new Map(s.vouchers.filter(v => v.name_counted && !v.flags).map(v => [v.observation || v.id, v])).values()], [first] = tally(specimens.map(v => v.name));
+  const specimens = [...new Map(s.vouchers.filter(v => v.name_counted && !v.flags).map(v => [v.specimen || v.observation || v.id, v])).values()], [first] = tally(specimens.map(v => v.name));
   $('res').innerHTML = [
     [many(c.samples, 'sample'), places ? `in ${many(places, 'state or province', 'states and provinces')}` : 'state or province not stated'],
     [E(group), c.samples > 1 ? `${held} of its ${c.samples} samples` : 'its only sample'],
