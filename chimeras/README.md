@@ -1,5 +1,7 @@
 # Chimera evidence
 
+The method explained with pictures: [datamine.mycomap.org/methods/chimeras](https://datamine.mycomap.org/methods/chimeras).
+
 A flag to show beside the raw counts. `flag_runs.py` runs it over finished runs and writes the three chimera tables. It records evidence about a sequence and never deletes it or lowers its count.
 
 | Step | Question | Needs |
