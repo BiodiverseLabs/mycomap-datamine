@@ -34,6 +34,9 @@ pub struct Segment<B> {
     pub unindexed: Vec<u32>,        // sequences with a block too ambiguous to index
     bases: usize,                   // where the packed bases start
     index: Option<Index>,
+    /// Asked to start loading a range of bytes that will be read soon. Does nothing unless set. Files larger than memory
+    /// need it: otherwise a search waits for one page after another.
+    pub hint: fn(&B, Range<usize>),
 }
 
 struct Index {
@@ -166,7 +169,7 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
         let ambiguous = (0..h[4]).map(|i| u(ambiguous_at + i * 8)).map(|v| ((v >> 32) as u32, (v >> 8) as u16, v as u8)).collect();
         let unindexed = (0..h[5]).map(|i| unindexed_at + i * 4)
             .map(|at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())).collect();
-        Ok(Segment { classes, len, complete, ambiguous, unindexed, bases, index, bytes })
+        Ok(Segment { classes, len, complete, ambiguous, unindexed, bases, index, hint: |_, _| {}, bytes })
     }
 
     pub fn has_index(&self) -> bool {
@@ -216,6 +219,29 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
             (s, c.open)
         }).collect();
         Ok(build(&all, true)?.0)
+    }
+
+    /// Starts loading what `seek` will read for these keys, first the directory and then the entries it points to.
+    pub fn expect(&self, keys: &[u64]) {
+        let Some(x) = &self.index else { return };
+        let slots = || keys.iter().map(|key| x.directory + (key >> (64 - x.bits)) as usize * 4);
+        slots().for_each(|at| (self.hint)(&self.bytes, at..at + 8));
+        for at in slots() {
+            let edge = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize;
+            self.expect_postings(edge(at)..edge(at + 4));
+        }
+    }
+
+    pub fn expect_postings(&self, at: Range<usize>) {
+        if let Some(x) = self.index.as_ref().filter(|_| !at.is_empty()) {
+            (self.hint)(&self.bytes, x.entries + at.start * x.width..x.entries + at.end * x.width);
+        }
+    }
+
+    pub fn expect_bases(&self, class: &Class, id: usize) {
+        let size = class.length.div_ceil(4);
+        let at = self.bases + class.offset + (id - class.ids.start) * size;
+        (self.hint)(&self.bytes, at..at + size);
     }
 
     /// Position of the first index entry that is not below `key`.

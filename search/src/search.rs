@@ -79,7 +79,10 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
     });
     let (pattern, mut t) = (Pattern::new(q), Vec::new());
     let mut class = s.class_of(found.first().copied().unwrap_or(0));
-    for id in found {
+    for (at, &id) in found.iter().enumerate() {
+        if at % AHEAD == 0 {
+            expect_all(s, found[at..].iter().take(AHEAD).copied());
+        }
         if !class.ids.contains(&id) {
             class = s.class_of(id);
         }
@@ -97,10 +100,24 @@ fn complete<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], words: &[Option<V
     }
 }
 
+/// Sequences to start loading together.
+const AHEAD: usize = 1024;
+
+fn expect_all<B: Deref<Target = [u8]>>(s: &Segment<B>, ids: impl Iterator<Item = usize>) {
+    let mut class = &s.classes[0];
+    for id in ids {
+        if !class.ids.contains(&id) {
+            class = s.class_of(id);
+        }
+        s.expect_bases(class, id);
+    }
+}
+
 /// Candidates from the k + 1 rarest blocks. None if there are too few blocks, or if a scan is cheaper.
 fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Option<Vec<u32>>], k: usize, ids: &Range<usize>, work: &mut Work) -> Option<Vec<usize>> {
     let blocks = blocks_in(length.saturating_sub(k)); // the blocks that every target in range has
     let mut costs: Vec<(usize, Vec<Range<usize>>)> = Vec::new();
+    let mut spelled = Vec::new();
     for b in 0..blocks {
         let near = (b * BLOCK).saturating_sub(k)..(b * BLOCK + k + 1).min(words.len());
         // A block that the query cannot spell out exactly is no use as proof.
@@ -109,6 +126,10 @@ fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Opti
         readings.sort_unstable();
         readings.dedup();
         work.lookups += readings.len();
+        spelled.push((b, readings));
+    }
+    s.expect(&spelled.iter().flat_map(|(b, r)| r.iter().map(|&w| entry(w, *b, ids.start))).collect::<Vec<_>>());
+    for (b, readings) in spelled {
         let ranges: Vec<_> = readings.iter().map(|&w| s.seek(entry(w, b, ids.start))..s.seek(entry(w, b, ids.end - 1) + 1)).collect();
         costs.push((ranges.iter().map(|r| r.len()).sum(), ranges));
     }
@@ -121,6 +142,7 @@ fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Opti
     if costs.iter().map(|c| c.0).sum::<usize>() > ids.len() / 20 + 1000 {
         return None;
     }
+    costs.iter().flat_map(|c| &c.1).for_each(|r| s.expect_postings(r.clone()));
     let mut found: Vec<usize> = costs.into_iter().flat_map(|c| c.1).flatten().map(|at| s.posting(at).1).collect();
     found.extend(s.unindexed.iter().map(|&id| id as usize).filter(|id| ids.contains(id)));
     found.sort_unstable();
@@ -163,6 +185,11 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
     if first == s.len || !s.has_index() {
         return;
     }
+    let keys: Vec<u64> = words.iter().flatten().flatten().map(|&w| entry(w, 0, 0)).collect();
+    s.expect(&keys);
+    for key in &keys {
+        s.expect_postings(s.seek(*key)..s.seek(key | ((1 << 32) - 1)));
+    }
     let mut shared: Vec<(usize, i64)> = Vec::new(); // sequence, and target position minus query position
     for (at, readings) in words.iter().enumerate() {
         for &w in readings.iter().flatten() {
@@ -181,7 +208,11 @@ fn partial<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, overruns]
     }
     shared.sort_unstable();
     let (n, mut t) = (q.len() as i64, Vec::new());
-    for group in shared.chunk_by(|a, b| a.0 == b.0) {
+    let groups: Vec<_> = shared.chunk_by(|a, b| a.0 == b.0).collect();
+    for (at, group) in groups.iter().enumerate() {
+        if at % AHEAD == 0 {
+            expect_all(s, groups[at..].iter().take(AHEAD).map(|g| g[0].0));
+        }
         let id = group[0].0;
         let class = s.class_of(id);
         let (m, open) = (class.length as i64, class.open | overruns);
