@@ -135,4 +135,9 @@ A release holds the tables above and:
 
 North America is released as `catalog-DATE`, and everywhere else as `world-DATE`, without paper tables or sample terms so far. No run is in both.
 The releases `catalog-ena-copy` and `world-ena-copy` are the workflow's own copies of ENA's records.
+
+The other fungal loci ([`loci/`](../loci/README.md)) have their own update, `update_loci.py`, as a third job in the same workflow. **It is
+switched off**: the scheduled run skips it. The comment `OTHER LOCI` in `.github/workflows/weekly-catalog.yml` says which line switches it on. It reads
+the ITS catalogs' newest releases and releases its own tables as `loci-DATE`, with `added_run_loci` and `gone_run_loci` for what changed.
+
 The data is under [CC BY 4.0](../DATA_LICENSE.md).

@@ -1,4 +1,5 @@
 # Every Monday: find new, changed and withdrawn runs, rebuild the catalog, publish it as a dated release.
+# The other fungal loci (loci/) are a third job, switched off: see OTHER LOCI below.
 # North America and the rest of the world are separate jobs with separate releases, so one can fail without the other.
 name: Weekly catalog
 on:
@@ -9,6 +10,10 @@ on:
       max_open:
         description: Most runs of mixed groups to open
         default: "5000"
+      other_loci:
+        description: Also update the other fungal loci
+        type: boolean
+        default: false
 concurrency: weekly-catalog
 permissions:
   contents: write  # releases
@@ -114,3 +119,63 @@ jobs:
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity
         run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-catalog.yml/enable"
+
+  # OTHER LOCI: off until it is switched on. To run it every week, replace the "if" line by: if: ${{ !cancelled() }}
+  # Until then it runs only when the workflow is started by hand with "Also update the other fungal loci" ticked.
+  loci:
+    name: Other loci
+    needs: update  # reads this week's ITS catalogs, or the last ones if that job failed
+    if: ${{ !cancelled() && inputs.other_loci == true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make room on the disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install tools
+        run: |
+          pip install --user --break-system-packages -r catalog/requirements.txt
+          mkdir "$RUNNER_TEMP/mamba"
+          curl -sSfL --retry 5 https://conda.anaconda.org/conda-forge/linux-64/micromamba-2.10.0-1.tar.bz2 | tar xj -C "$RUNNER_TEMP/mamba"
+          "$RUNNER_TEMP/mamba/bin/micromamba" create -yq -r "$RUNNER_TEMP/mamba" -n sra -c conda-forge -c bioconda sra-tools=3.4.1 vsearch=2.33.0
+          bin="$RUNNER_TEMP/mamba/envs/sra/bin"
+          echo "FASTQ_DUMP=$(ls "$bin"/fastq-dump-orig.* | head -1)" >> "$GITHUB_ENV"
+          echo "VSEARCH=$bin/vsearch" >> "$GITHUB_ENV"
+      - name: Get the last tables
+        run: |
+          mkdir state
+          newest() { gh release list --exclude-drafts --limit 200 --json tagName --jq '[.[].tagName | select(test("^'"$1"'-[0-9]{4}-"))] | sort | last // ""'; }
+          for t in catalog world; do
+            last=$(newest $t)
+            [ -n "$last" ] || { echo "There is no $t release yet, and the other loci need it"; exit 1; }
+            gh release download "$last" --dir "its-$t" --pattern runs.parquet --pattern unscreened.parquet
+          done
+          last=$(newest loci)
+          if [ -n "$last" ]; then
+            gh release download "$last" --dir state
+            gunzip -f state/calls.csv.gz
+            rm -f state/DATA_LICENSE.md
+          else
+            gunzip -c seed/loci_calls.csv.gz > state/calls.csv
+          fi
+          gunzip -c seed/loci_references.fa.gz > loci.fa
+          # The world's copy is the newer one: the two ITS jobs run one after the other. Without a copy, ENA is asked for everything.
+          gh release download world-ena-copy --pattern ena.tar --output - | tar x -C state raw || rm -rf state/raw
+      - name: Update
+        run: >-
+          python3 catalog/update_loci.py --state state --work work --its-catalog its-catalog its-world
+          --references loci.fa --fastq-dump "$FASTQ_DUMP" --vsearch "$VSEARCH"
+      - name: Publish
+        run: |
+          printf '\n## License\n\nData: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit MycoMap DataMine and the original studies; see DATA_LICENSE.md.\n' >> state/changes.md
+          cat state/changes.md >> "$GITHUB_STEP_SUMMARY"
+          today=$(python3 -c 'import json; print(json.load(open("state/update_loci.json"))["date"])')
+          gzip -f state/calls.csv
+          gh release delete "loci-$today" --yes --cleanup-tag 2> /dev/null || true
+          gh release create "loci-$today" state/*.parquet state/*.csv state/calls.csv.gz state/*.json state/changes.md DATA_LICENSE.md \
+            --title "Other fungal loci, $today" --notes-file state/changes.md --latest=false
