@@ -316,7 +316,7 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!((302..=303).contains(&status), "{page} answered {status}");
         assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
@@ -344,7 +344,7 @@ async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() 
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
