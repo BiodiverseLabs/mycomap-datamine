@@ -79,6 +79,7 @@ impl Assets {
             Some("css") => "text/css; charset=utf-8",
             Some("js") => "text/javascript; charset=utf-8",
             Some("png") => "image/png",
+            Some("jpg") => "image/jpeg",
             Some("woff2") => "font/woff2",
             _ => "text/plain; charset=utf-8",
         };
