@@ -303,7 +303,7 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
     assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
     assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
     let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
-    assert_eq!(script("embed.html"), script("search.html"), "both pages run search.js, which needs the same files");
+    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", ""), "both pages run search.js, which needs the same files, apart from the tree and MycoMap.org's tables");
     for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
@@ -375,7 +375,7 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
         std::fs::copy(Path::new(WEB).join(f), web.join(f)).unwrap();
     }
     let start = |name: &str| site::router(Edition::open(&edition(name)).unwrap(), alone(), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".into())).0, &web).unwrap();
-    let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/home.css")).expect("the page names its version of home.css").to_owned();
+    let address = |page: &str| page.split('"').find(|t| t.starts_with("/assets/") && t.ends_with("/page-home.css")).expect("the page names its version of its styles").to_owned();
 
     let before = start("assets-before");
     let old = address(&ask(&before, "GET", "/", "").await.2);
@@ -384,16 +384,23 @@ async fn a_page_only_runs_with_the_styles_and_scripts_made_for_it() {
     let page = ask(&after, "GET", "/", "").await.2;
     let new = address(&page);
     assert_ne!(old, new, "a changed file has a new address");
-    let version = new.trim_end_matches("home.css");
+    let version = new.trim_end_matches("page-home.css");
     for link in page.split('"').filter(|t| t.starts_with("/assets/")) {
         assert!(link.starts_with(version), "{link} could come from an old copy");
         assert_eq!(ask(&after, "GET", link, "").await.0, 200, "{link}");
     }
 
     let (status, headers, body) = ask(&after, "GET", &new, "").await;
-    assert_eq!((status, body.as_str(), headers["content-type"].to_str().unwrap()), (200, "body{color:red}", "text/css; charset=utf-8"));
+    assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "text/css; charset=utf-8"));
+    assert!(body.contains("@font-face") && body.contains("body{color:red}"), "the shared styles and the page's own");
     assert_eq!(headers["cache-control"], "public, max-age=31536000, immutable");
-    assert_ne!(ask(&before, "GET", &old, "").await.2, "body{color:red}", "the old program keeps its own files while a deploy replaces them");
+    assert!(!ask(&before, "GET", &old, "").await.2.contains("body{color:red}"), "the old program keeps its own files while a deploy replaces them");
+    let (_, _, embed) = ask(&after, "GET", "/embed/search", "").await;
+    assert_eq!((embed.matches("<script").count(), embed.matches("rel=\"stylesheet\"").count()), (1, 1), "a page loads one script and one style sheet of its own");
+    let script = embed.split('"').find(|t| t.ends_with("/page-embed.js")).unwrap();
+    let script = ask(&after, "GET", script, "").await.2;
+    let at = |f: &str| script.find(&std::fs::read_to_string(web.join("assets").join(f)).unwrap()).unwrap_or_else(|| panic!("{f} is in it"));
+    assert!(at("examples.js") < at("live.js") && at("live.js") < at("search.js"), "in the order the page names them");
     for stale in [old.as_str(), "/assets/home.css"] {
         assert_eq!(ask(&after, "GET", stale, "").await.1["cache-control"], "no-store", "{stale}");
     }

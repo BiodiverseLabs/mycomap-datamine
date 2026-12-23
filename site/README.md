@@ -7,7 +7,7 @@ data. It starts as a preview that needs a MycoMap account to open.
 | --- | --- |
 | `edition/` | Python that makes an edition: a numbered folder with everything the site reads, never changed once made |
 | `server/` | One Rust program that serves the pages, the search and the API from an edition. The search itself is [`../search`](../search/README.md) |
-| `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build |
+| `web/` | The pages: plain HTML, CSS and JavaScript, with nothing to build. The server joins the styles and the scripts that a page names into one file each when it starts |
 | `deploy/` | The server: setup, deploys, editions, the weekly catalog and daily specimens, the daily request to Library, checks |
 
 ## Run it here
