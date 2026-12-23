@@ -5,7 +5,8 @@
   python totals.py add  DIR OUT.parquet --observations ... --runs ... --study S     # add or replace a study
   python totals.py drop DIR OUT.parquet --study S                                   # withdraw a study
 
-runs.csv comes from run_list.py. It has columns run, sample, study, control_role, and optionally platform and center. Only complete sequences are counted here;
+runs.csv comes from run_list.py. It has columns run, sample, study, control_role, and optionally platform, center and study_group.
+Studies are counted by study_group, because some studies were deposited again under another number. Only complete sequences are counted here;
 match_partials.py handles the rest. A study's segment is DIR/occurrences/study=S and DIR/sequence_study/study=S.
 add and drop sum again only the sequences of that study, and must give the same table as build.
 """
@@ -16,24 +17,22 @@ from pathlib import Path
 
 import duckdb
 
+from common import read_runs
+
 KEY = "substr(sha256(sequence), 1, 32)::uuid"
 SUMS = """select sequence_key, region, sum(copies) filter (control_role = 'sample') full_copies,
     count(distinct sample) filter (control_role = 'sample') full_samples,
-    count(distinct study) filter (control_role = 'sample') full_studies,
+    count(distinct study_group) filter (control_role = 'sample') full_studies,
     count(distinct platform) filter (control_role = 'sample') full_platforms,
     count(distinct center) filter (control_role = 'sample') full_centers,
     sum(copies) filter (control_role in ('mock', 'negative')) control_copies,
-    count(distinct study) filter (control_role in ('mock', 'negative')) control_studies
+    count(distinct study_group) filter (control_role in ('mock', 'negative')) control_studies
     from {source} group by all"""
 
 
 def segments(con, directory, observations, runs, studies=None):
-    con.execute("create or replace table run_info as select * from read_csv(?, all_varchar = true)", [str(runs)])
-    have = {r[0] for r in con.execute("describe run_info").fetchall()}
-    for column in ("platform", "center"):
-        if column not in have:
-            con.execute(f"alter table run_info add column {column} varchar")
-    con.execute("""create or replace table part as select o.sequence, o.region::varchar region, i.sample, i.study,
+    read_runs(con, runs)
+    con.execute("""create or replace table part as select o.sequence, o.region::varchar region, i.sample, i.study, i.study_group,
         coalesce(i.control_role, 'sample') control_role, i.platform, i.center, sum(o.copies - o.copies_mate)::bigint copies,
         count(distinct o.run)::int runs
         from read_parquet(?) o join run_info i using (run)

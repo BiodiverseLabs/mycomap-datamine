@@ -83,6 +83,7 @@ create table occurrences (      -- where each complete sequence was found. sampl
                                 -- finer than a BioSample. totals.py writes one sealed segment per study, and
                                 -- sequence_study and sequences are counted from it
   sequence_key uuid not null, region region not null, sample varchar not null, study varchar not null,
+  study_group varchar not null,       -- the same for studies that deposited the same data again. Every count of studies counts this
   control_role varchar not null, platform varchar, center varchar, copies bigint, runs integer);
 
 create table neighbours (       -- the commonest sequence one base away (changed, missing or extra) in the same run, when it is commoner. From neighbours.py
