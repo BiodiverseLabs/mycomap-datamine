@@ -75,6 +75,9 @@ MycoMap specimens. AWS c7g.4xlarge held to four cores, each search using four th
   Asking for all the pages of a step at once made it 14 ms.
 - Common species set the slow end. A sequence drawn from those found in two or more samples has 2,600 matches within 3% (median) among
   the 68.5 million, and 49,000 at the 95th percentile. Those take 6 and 118 ms in memory.
+- Many of a common species' public sequences are cut short. Their differences are now counted 64 diagonals at a time (`Pattern::overlap`) and only the closest are lined up.
+  On the website's first tenth of North America (21.6 million sequences, 2 cores, 6.6 GB), a search with 191,600 matches within 3% went from 6-10 s to 0.7 s, and the slowest of
+  72 public sequences from 2.2 to 0.5 s. A pasted sequence with ambiguity codes is still lined up with every match, and can take 6 s.
 - Of the sequences, 6.9 million ITS2 and 8.8 million ITS1 were in two or more samples. From an eighth of the studies to all of them, that
   number grew in step with the number of studies, or a little faster lately.
 
