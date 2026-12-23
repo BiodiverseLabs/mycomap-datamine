@@ -25,3 +25,10 @@ def test_example_on_the_website(capsys):
     mock.example(mock.read_mock(), mock.read_members())
     said = capsys.readouterr().out
     assert "join between bases 95 and 110, 8 differences from the nearer parent, in 32 datasets" in said
+    page = (Path(__file__).parents[2] / "site/web/pages/chimeras.html").read_text()
+    lines = said.split("\n")
+    left, right, chimera = lines[1], lines[3], lines[5]
+    differ = [i for i in range(147) if left[i] != right[i]]
+    for sequence in (left, right, chimera):
+        cells = "".join(sequence[i] for i in differ)
+        assert any("".join(c.split("<")[0] for c in row.split('">')[1:])[:len(cells)] == cells for row in page.split('class="cells">')[1:])
