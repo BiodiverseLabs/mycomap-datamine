@@ -2,6 +2,7 @@
 //! take many pages of a list.
 
 use super::*;
+use serde_json::Map;
 use std::collections::BTreeSet;
 
 /// What the totals of some samples are listed by, beside their settings and studies.
@@ -153,7 +154,7 @@ impl Edition {
                 let s = &self.sampled[*n];
                 let c = counts.entry(self.field(field, s)).or_default();
                 c.samples += 1;
-                c.studies.insert(s.study);
+                c.studies.insert(self.group[s.study]);
             }
             by.insert(field.into(), largest_first(counts, |v| self.text_of(field, *v)));
         }
@@ -161,11 +162,11 @@ impl Edition {
         for n in &fit {
             let c = set.entry(settings.1[*n]).or_default();
             c.samples += 1;
-            c.studies.insert(self.sampled[*n].study);
+            c.studies.insert(self.group[self.sampled[*n].study]);
             *studies.entry(self.sampled[*n].study).or_default() += 1;
         }
         by.insert("setting".into(), largest_first(set, |v| v.map_or(Value::Null, |v| settings.0[v as usize].clone().into())));
-        let total = studies.len();
+        let total = self.count_studies(studies.keys().copied());
         let mut studies: Vec<_> = studies.into_iter().collect();
         studies.sort_by_key(|s| (std::cmp::Reverse(s.1), &self.studied[s.0]));
         by.insert("study".into(), studies.iter().take(MOST_STUDIES).map(|(s, n)| {
@@ -176,10 +177,41 @@ impl Edition {
             "note": "Samples searched so far; cataloged counts every sample found, searched or not. A name of null means not stated. Lists hold the largest entries."}))
     }
 
+    fn listed_names(&self) -> &Value {
+        self.names.get_or_init(|| read_json(self.folder.join("pages/names.json")).unwrap_or(Value::Null))
+    }
+
+    /// The names and the totals that the home page loads. The files behind them grow with the samples, so what the page does not need at once
+    /// stays here: `home_genus` gives one genus's sequences, and the samples become the spots on the map where any were checked.
+    pub fn home(&self) -> &[String; 2] {
+        self.home.get_or_init(|| {
+            let listed = self.listed_names();
+            let genera: Map<String, Value> = listed["genera"].as_object().into_iter().flatten().map(|(g, of)| (g.clone(), json!([of[0]]))).collect();
+            let names = json!({"places": listed["places"], "names": listed["names"], "samples": listed["samples"], "genera": genera});
+            let mut totals = read_json(self.folder.join("pages/pilot.json")).unwrap_or(Value::Null);
+            if let Some(totals) = totals.as_object_mut() {
+                totals.remove("samples");
+                let map = SAMPLE_FIELDS.iter().position(|x| *x == "map").expect("it is a field");
+                let checked: Map<String, Value> = REGIONS.iter().enumerate().map(|(r, region)| {
+                    let with: Vec<_> = self.sampled.iter().filter(|s| s.reads[r] > 0).collect();
+                    let spots: BTreeSet<u32> = with.iter().filter_map(|s| s.fields[map]).collect();
+                    (region.to_string(), json!({"samples": with.len(), "spots": spots.iter().map(|v| &self.values[map][*v as usize]).collect::<Vec<_>>()}))
+                }).collect();
+                totals.insert("checked".into(), checked.into());
+            }
+            [names.to_string(), totals.to_string()]
+        })
+    }
+
+    /// The public sequences identical to a specimen of one genus only: ID, region, how many studies have it, and the spots of its samples.
+    pub fn home_genus(&self, genus: &str) -> Result<Value, Refusal> {
+        self.listed_names()["genera"].get(genus).map(|of| of[1].clone()).ok_or_else(|| Refusal::Missing(format!("no named specimen here is of the genus {genus:?}")))
+    }
+
     /// What specimens with a genus or species name say, and where the sequences that only they carry were found.
     pub fn about_name(&self, name: &str, only: &[(&str, &str)]) -> Result<Value, Refusal> {
         self.known_place(only)?;
-        let names = self.names.get_or_init(|| read_json(self.folder.join("pages/names.json")).unwrap_or(Value::Null));
+        let names = self.listed_names();
         let text = name.split_whitespace().collect::<Vec<_>>().join(" ").replace(['’', '‘'], "'").replace(['“', '”'], "\"");
         let text = tidy(&text);
         let missing = || Refusal::Missing(format!("no named specimen from the USA, Canada or Mexico is called {text:?} in this edition. Names are a genus or a species, spelled as on MycoMap"));
@@ -243,7 +275,7 @@ impl Edition {
             if there.is_empty() {
                 continue;
             }
-            let studies = there.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+            let studies = self.count_studies(there.iter().map(|n| self.sampled[*n].study));
             sequences.push((studies, there.len(), hex(&id), region));
             let called = if let Some(s) = species { vec![s.to_owned()] } else { species_among(named()?) };
             under.entry(called).or_default().extend(&there);
@@ -260,13 +292,13 @@ impl Edition {
             for s in holding.iter().map(|n| &self.sampled[*n]) {
                 let c = counts.entry(self.field(field, s)).or_default();
                 c.samples += 1;
-                c.studies.insert(s.study);
+                c.studies.insert(self.group[s.study]);
             }
             largest_first(counts, |v| self.text_of(field, *v))
         };
         let specimens_there: HashMap<&str, i64> = by_name.iter().copied().collect();
         let mut under: Vec<_> = under.into_iter().filter(|u| !u.0.is_empty()).map(|(names, samples)| {
-            let studies = samples.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+            let studies = self.count_studies(samples.iter().map(|n| self.sampled[*n].study));
             (samples.len(), studies, names)
         }).collect();
         under.sort_by(|a, b| (b.0, b.1, &a.2).cmp(&(a.0, a.1, &b.2)));
@@ -277,7 +309,7 @@ impl Edition {
             "by_place": by_place.iter().map(|(p, n)| json!([places[*p][0], places[*p][1], n])).collect::<Vec<_>>(),
             "sequences": {"total": sequences.len(), "shared_with_other_names": shared,
                 "list": sequences.iter().take(MOST_OF_NAME).map(|(studies, samples, id, region)| json!({"id": id, "region": REGIONS[*region], "samples": samples, "studies": studies})).collect::<Vec<_>>()},
-            "found": {"samples": found.samples, "studies": found.studies(), "searched": {"samples": could.samples, "studies": could.studies()},
+            "found": {"samples": found.samples, "studies": found.studies(self), "searched": {"samples": could.samples, "studies": could.studies(self)},
                 "places": most_first(&found.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&found.materials).into_iter().map(|(m, n)| json!([self.materials[m], n])).collect::<Vec<_>>(),
                 "by_study": studies.into_iter().map(|(s, n)| json!([self.studied[s], n])).collect::<Vec<_>>(),
@@ -294,7 +326,7 @@ impl Edition {
     /// For each genus, the public samples that hold a sequence only its specimens carry. Worked out once, because it reads every such sequence.
     pub fn by_genus(&self) -> &[(String, Vec<u32>)] {
         self.genera.get_or_init(|| {
-            let names = self.names.get_or_init(|| read_json(self.folder.join("pages/names.json")).unwrap_or(Value::Null));
+            let names = self.listed_names();
             names["genera"].as_object().into_iter().flatten().filter_map(|(genus, entry)| {
                 let mut held: Vec<u32> = Vec::new();
                 for listed in entry[1].as_array().into_iter().flatten() {
@@ -320,11 +352,11 @@ impl Edition {
         let fits: HashSet<usize> = self.fitting(only).into_iter().collect();
         let mut list: Vec<_> = self.by_genus().iter().filter_map(|(genus, held)| {
             let there: Vec<usize> = held.iter().map(|n| *n as usize).filter(|n| fits.contains(n)).collect();
-            let studies = there.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+            let studies = self.count_studies(there.iter().map(|n| self.sampled[*n].study));
             (!there.is_empty()).then_some((genus, there.len(), studies))
         }).collect();
         list.sort_by_key(|x| (std::cmp::Reverse((x.1, x.2)), x.0));
-        let studies = fits.iter().map(|n| self.sampled[*n].study).collect::<HashSet<_>>().len();
+        let studies = self.count_studies(fits.iter().map(|n| self.sampled[*n].study));
         Ok(json!({"edition": self.name(), "searched": {"samples": fits.len(), "studies": studies}, "total": list.len(),
             "genera": list.iter().take(limit).map(|(genus, samples, studies)| json!({"name": genus, "samples": samples, "studies": studies})).collect::<Vec<_>>(),
             "note": "The public samples that hold, base for base, a sequence that only this genus's named specimens carry. The specimens are MycoMap's from the USA, Canada and Mexico, mostly mushrooms, so molds, yeasts and other fungi few people collect are missing or too low. It is not a list of the most common fungi."}))

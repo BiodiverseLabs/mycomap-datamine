@@ -85,7 +85,7 @@ def refresh(old, editions, releases_url=RELEASES):
             sys.exit(f"the catalog of {date} has {after:,} ready studies, down from {before:,}: look at it before using it")
         link(old, f"{work}/edition")
         place_catalog(f"{work}/made", f"{work}/edition")
-        write_manifest(f"{work}/edition", date, manifest["counts"], manifest["checks"], date, manifest.get("specimens"), manifest.get("changes_after"))
+        write_manifest(f"{work}/edition", date, manifest["counts"], manifest["checks"], date, manifest.get("specimens"), manifest.get("changes_after"), old)
         os.rename(f"{work}/edition", target)
     return target
 

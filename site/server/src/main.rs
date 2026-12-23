@@ -1,5 +1,6 @@
 //! datamine-server serve EDITION WEB [ADDRESS]    serves the site, on 127.0.0.1:5200 unless told otherwise
-//! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong
+//! datamine-server check EDITION                  checks an edition before it is switched on; fails if anything is wrong. Files that are
+//!                                                hard links to those of DATAMINE_CHECKED, an edition that passed before, are not read again
 
 use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site, species::Species, trees::Trees};
 use std::{path::Path, time::Duration};
@@ -10,7 +11,8 @@ async fn main() -> Result<(), Failure> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["check", folder] => {
             let edition = Edition::open(Path::new(folder))?;
-            edition.check()?;
+            let checked = std::env::var_os("DATAMINE_CHECKED").filter(|c| !c.is_empty());
+            edition.check(checked.as_deref().map(Path::new))?;
             println!("edition {} is complete and answers its test questions", edition.name());
         }
         ["serve", folder, web, ref rest @ ..] if rest.len() < 2 => {

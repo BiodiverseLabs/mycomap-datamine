@@ -41,7 +41,8 @@ fi
 
 if [ -e "$root/current" ]; then
   echo "== checking it reads the edition in use"
-  runuser -u datamine -- "$release/datamine-server" check "$root/current/"
+  # Its files were read through when it was switched on. A setting, not an argument, because an older program may be the one going in.
+  DATAMINE_CHECKED="$root/current/" runuser -u datamine -- "$release/datamine-server" check "$root/current/"
 fi
 before="$(readlink "$root/release" || true)"
 switch "$root/release" "$release"
