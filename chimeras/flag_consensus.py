@@ -13,7 +13,6 @@ import os
 from multiprocessing import get_context
 from pathlib import Path
 
-os.environ.setdefault("NUMBA_NUM_THREADS", "1")
 import duckdb
 import evidence
 import nanopore

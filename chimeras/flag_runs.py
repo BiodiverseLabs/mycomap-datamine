@@ -13,7 +13,6 @@ import sys
 from multiprocessing import get_context
 from pathlib import Path
 
-os.environ.setdefault("NUMBA_NUM_THREADS", "1")
 sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parents[1] / "sequences")]
 import duckdb
 import evidence as e
