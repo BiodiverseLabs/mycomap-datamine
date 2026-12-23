@@ -94,8 +94,8 @@ need clean reads.
 Checked 2026-12-23. Not being in the other platform's reads is no proof of an error, since different molecules were read.
 
 - Two soils and a mock community also read by PacBio (ERP189832, typical error 1.3-1.9%): strong consensus sequences were in the PacBio
-  reads base for base in 1,060 of 1,138 (ITS1), 796 of 846 (ITS2) and 890 of 974 (whole ITS). Weak ones: 161 of 245, 100 of 170 and
-  409 of 625.
+  reads base for base in 1,066 of 1,147 (ITS1), 927 of 1,007 (ITS2) and 884 of 965 (whole ITS). Weak ones: 164 of 255, 110 of 227 and
+  415 of 621. Cut with `flanks-2026-12-23.tsv`. The two points below used the list before it.
 - Runs over 4% error, forced through against Illumina ITS2 of the same samples. Soil from another lab (SRP711601, two runs): 209 of 354
   strong ones matched, and 77 of 90 when only reads under 1% error were used. A run at 5% (ERP164252): 17 of 55. So the limit
   stays, and a stricter read limit may rescue some of these runs later.
@@ -142,7 +142,8 @@ Three things are missing from the shared tables, to be added with the first new 
 - A catalog date on the first of a month may mean only that month, or that year. Take dates and their precision from `sample_terms`.
 - Count real samples, not BioSamples. In 161 of 2,286 ready studies all samples were filed under one or a few BioSamples. `run_list.py`
   makes the `runs.csv` that the counting code reads, using the catalog's `sample_units`. It also leaves out runs that repeat
-  another run's data. A real sample found from library names is a best estimate; for a strict choice keep `sample_from`
+  another run's data. Some studies were deposited again under another number, so "found in 2 studies" means 2 values of
+  `study_group`, never of `study`. A real sample found from library names is a best estimate; for a strict choice keep `sample_from`
   'record' and 'registered again', where one sample can span several BioSamples.
   Place and habitat are still looked up by BioSample, so in those studies they may be wrong for some samples.
 - A run's control role comes from `run_roles`, else from `sample_role` in `sample_terms`. Where that says `mixed` and the run is

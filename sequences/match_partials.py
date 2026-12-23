@@ -14,7 +14,7 @@ from collections import Counter
 
 import duckdb
 
-from common import sequence_key, write_table
+from common import read_runs, sequence_key, write_table
 from write_run import SCHEMA, load
 
 LEVEL = "2 samples"
@@ -57,13 +57,13 @@ def main():
     a = p.parse_args()
     con = duckdb.connect()
     con.execute(SCHEMA)
-    con.execute("create table run_info as select run, sample, study, control_role from read_csv(?, all_varchar = true)", [a.runs])
+    read_runs(con, a.runs)
     con.execute("create table seen as select * from read_parquet(?)", [a.observations])
     unknown = con.execute("select count(distinct run) from seen where run not in (select run from run_info)").fetchall()[0][0]
     if unknown:
         raise SystemExit(f"{unknown} runs are missing from {a.runs}")
     con.execute("""create table o as select region::varchar region, sequence, left_edge::varchar l, right_edge::varchar r,
-        copies - copies_mate n, sample, study from seen join run_info using (run)
+        copies - copies_mate n, sample, study_group study from seen join run_info using (run)
         where control_role is null or control_role not in ('mock', 'negative')""")
     complete = {}
     for region, *row in con.execute("""select region, sequence, count(distinct sample), count(distinct study) from o

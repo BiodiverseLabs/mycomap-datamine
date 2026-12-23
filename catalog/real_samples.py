@@ -153,9 +153,11 @@ def read_counts(rows, found):
         if run.startswith("ERR") and layout == "PAIRED" and out[run]:
             pairs.setdefault(study, []).append(run)
     for runs in pairs.values():
-        if len(runs) >= 5 and not any(out[r] % 2 for r in runs):  # all even: both mates were counted
+        odd = sum(out[r] % 2 for r in runs)
+        if len(runs) >= 5 and odd < 0.05 * len(runs):  # (nearly) all even: both mates were counted
             for r in runs:
-                out[r] //= 2
+                if out[r] % 2 == 0:  # an odd one lacks some mates
+                    out[r] //= 2
     return out
 
 

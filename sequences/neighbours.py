@@ -13,7 +13,7 @@ from collections import defaultdict
 
 import duckdb
 
-from common import sequence_key, write_table
+from common import read_runs, sequence_key, write_table
 from write_run import SCHEMA
 
 TIMES = 3
@@ -82,10 +82,10 @@ def make(observations, out):
 
 def flag(con, out, observations, near, runs, release, vouchers=None):
     con.execute(SCHEMA)
-    con.execute("create table run_info as select * from read_csv(?, all_varchar = true)", [str(runs)])
+    read_runs(con, runs)
     known = f"select sequence_key from read_parquet('{vouchers}')" if vouchers else "select null::uuid where false"
     con.execute(f"""insert into flags
-        with seen as (select substr(sha256(sequence), 1, 32)::uuid sequence_key, region::varchar region, run, i.study,
+        with seen as (select substr(sha256(sequence), 1, 32)::uuid sequence_key, region::varchar region, run, i.study_group study,
                 i.platform = 'OXFORD_NANOPORE' nanopore
             from read_parquet('{observations}') o join run_info i using (run)
             where left_edge::varchar = 'closed' and right_edge::varchar = 'closed' and coalesce(i.control_role, 'sample') = 'sample'

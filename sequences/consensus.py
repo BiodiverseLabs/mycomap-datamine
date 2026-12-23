@@ -18,7 +18,7 @@ import edlib
 import numpy as np
 
 import boundaries
-from common import reverse_complement, sequence_key, write_table
+from common import read_runs, reverse_complement, sequence_key, write_table
 from derive import region_errors
 from write_run import SCHEMA
 
@@ -94,6 +94,9 @@ def make(run, directory, flanks_path, workers=1, most=MOST_READS):
     rules = f"{Path(flanks_path).stem}+{boundaries.RULES}"
     con = duckdb.connect()
     con.execute(SCHEMA)
+    cut_with = {r[0] for r in con.execute(f"select distinct rules from '{d / run}.observations.parquet'").fetchall()}
+    if cut_with - {rules}:
+        raise ValueError(f"{run} was cut with {', '.join(sorted(cut_with))}, not {rules}: run derive.py with this flank list first")
     reads = con.execute(f"""select read_no, sequence, copies, ee_mean from '{d / run}.reads.parquet'
         where kind::varchar in ('joined', 'single')""").fetchall()
     path = d / f"{run}.read_quality.parquet"
@@ -124,12 +127,12 @@ def make(run, directory, flanks_path, workers=1, most=MOST_READS):
 
 def support(con, out, consensus, observations, runs):
     """One row per consensus sequence and region. Experimental runs are left out, and so are mocks and negatives."""
-    con.execute("create or replace table run_info as select * from read_csv(?, all_varchar = true)", [str(runs)])
+    read_runs(con, runs)
     con.execute(f"""create or replace table consensus_support as
-        with c as (select c.*, i.sample, i.study from read_parquet('{consensus}') c join run_info i using (run)
+        with c as (select c.*, i.sample, i.study_group study from read_parquet('{consensus}') c join run_info i using (run)
                    join read_parquet('{str(consensus).replace('.consensus.parquet', '.consensus_run.parquet')}') r using (run, region)
                    where r.status = 'built' and coalesce(i.control_role, 'sample') = 'sample'),
-        e as (select distinct o.region::varchar region, substr(sha256(o.sequence), 1, 32)::uuid sequence_key, i.study
+        e as (select distinct o.region::varchar region, substr(sha256(o.sequence), 1, 32)::uuid sequence_key, i.study_group study
               from read_parquet('{observations}') o join run_info i using (run)
               where o.left_edge::varchar = 'closed' and o.right_edge::varchar = 'closed' and coalesce(i.control_role, 'sample') = 'sample')
         select c.sequence_key, c.region::varchar region, any_value(c.sequence) sequence, count(distinct c.sample)::int samples,
