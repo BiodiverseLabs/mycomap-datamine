@@ -206,8 +206,8 @@ pre { font: 13px/1.6 ui-monospace, Consolas, Menlo, monospace; white-space: pre-
 .idle .links { justify-content: center; }
 .idle .go { margin: 0; }
 /* MycoMap.org's own table, under the page's last line */
-.theirs { padding: 0 0 48px; }
-.theirs iframe { display: block; width: 100%; height: max(600px, calc(100vh - 7rem)); border: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: #fff; color-scheme: light; }
+.theirs { max-width: 1392px; margin: 0 auto; padding: 0 8px 48px; } /* the frame has 16px of its own on each side: with it, the table lines up with .wrap */
+.theirs iframe { display: block; width: 100%; height: max(600px, calc(100vh - 7rem)); border: 0; background: #fff; color-scheme: light; }
 .theirs[hidden], .theirs iframe[hidden] { display: none; }
 .theirs.waiting { height: 0; padding: 0; overflow: hidden; visibility: hidden; }
 main:has(+ .theirs:not([hidden], .waiting)) { padding-bottom: 12px; }

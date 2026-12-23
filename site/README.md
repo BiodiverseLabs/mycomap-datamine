@@ -60,7 +60,8 @@ up a whole server in a container and uses it.
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
 - **In the classic view, a finished MycoBLAST search shows MycoMap.org's own table** in a frame, `/embed/mycoblast/<job>?db=…` there
   (`web/assets/theirs.js`). If it doesn't say it is shown within 8 seconds, the page shows DataMine's table of the same matches, and doesn't
-  wait again until it is reloaded.
+  wait again until it is reloaded. The frame says how high its content is (`{ type: 'size', height }`) and is made that high, so that only the
+  page scrolls; until it says so, the frame is as high as the window and scrolls inside.
 - **ITS1 and ITS2 are combined through specimens.** When a pasted sequence holds both regions, the list opens with both: records that hold a
   listed ITS1 and a listed ITS2 make one line, compared over both. A public read holds one region, so a sequence that no listed record ties
   to the other region stands alone. The page does this (`join()` in `web/assets/search.js`); samples are added up by the server.
