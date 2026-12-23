@@ -11,7 +11,10 @@ fetch('/auth/me').then(r => r.json()).then(me => {
 }).catch(() => {});
 account.querySelector('button').onclick = async () => {
   const answer = await fetch('/auth/logout', { method: 'POST' }).catch(() => null);
-  if (answer?.ok || answer?.redirected) location.assign('/signin');
+  if (answer?.ok || answer?.redirected) {
+    try { sessionStorage.clear(); } catch { /* storage is blocked, so nothing was kept */ }
+    location.assign('/signin');
+  }
   else account.firstElementChild.textContent = 'Signing out did not work. Try again.';
 };
 }

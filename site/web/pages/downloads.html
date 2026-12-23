@@ -11,11 +11,11 @@ js:
 <tr><td><a href="/files/datamine-studies.csv" download>Study catalog (CSV)</a></td><td>Every screened study from the USA, Canada and Mexico: submitter, place, ITS region, platform, what was sampled, samples, reads and status.</td></tr>
 <tr><td><a href="/files/datamine-runs.csv.gz" download>All sequencing files (CSV, compressed)</a></td><td>Every sequencing file in those studies, with its sample, reads, place, date and status.</td></tr>
 <tr><td><a href="/files/preview-repeated_sequences.parquet" download>Repeated sequences (Parquet)</a></td><td>ITS1, ITS2 and whole-ITS sequences found in two or more of the pilot's samples, with their counts of reads, samples and studies.</td></tr>
-<tr><td><a href="/files/preview-repeated_counts.parquet" download>Counts by run (Parquet)</a></td><td>How many reads of each of those sequences each pilot run holds.</td></tr>
-<tr><td><a href="/files/preview-runs.csv" download>Pilot runs (CSV)</a></td><td>The pilot's runs, controls included, with place, habitat and platform.</td></tr>
+<tr><td><a href="/files/preview-repeated_counts.parquet" download>Counts by sample (Parquet)</a></td><td>How many reads of each of those sequences each of the pilot's sequencing files holds.</td></tr>
+<tr><td><a href="/files/preview-runs.csv" download>Pilot samples (CSV)</a></td><td>The pilot's 252 samples and 66 control samples, one sequencing file each, with place, habitat and platform.</td></tr>
 <tr><td><a href="/files/preview-credits.csv" download>Studies to credit (CSV)</a></td><td>Each study that supplied sequences, with its paper where one is known.</td></tr>
 <tr><td><a href="/files/preview-README.md" download>Notes on the pilot files</a></td><td>What each column means, the limits of the data, and an example query.</td></tr></tbody></table>
-<p class="note">The pilot's runs were picked for variety and are not a random sample of the archive. Repeated does not mean real: about half of the variants one base away from a true member of a mock community also turned up in two or more studies.</p>
+<p class="note">The pilot's samples were picked for variety and are not a random sample of the archive. Repeated does not mean real: about half of the variants one base away from a true member of a mock community also turned up in two or more studies.</p>
 
 <h2 id="api">API</h2>
 <p>The API answers the questions the pages ask, at <code>/api/v1</code>. Answers are JSON. Lists also come as a table with <code>format=tsv</code>. During the preview it works in a browser where you are signed in. Keys for scripts come with the public launch.</p>

@@ -7,8 +7,9 @@
      input    an <input> or <textarea>
      list     [[genus, count], ...]; the count is shown beside the genus (use null for none)
      onPick   called with the chosen genus, or with '' when it is cleared
-     options  {unit: 'sequences', active: text => boolean, max: 8, clear: true}
-              active says whether the text can be a genus at all (default: letters only) */
+     options  {unit: 'sequences', active: text => boolean, max: 8, clear: true, none: text => string}
+              active says whether the text can be a genus at all (default: letters only);
+              none is what the list says when no genus fits, a text or made from what was typed */
 (() => {
   const css = `.gb{position:relative}.gb-list{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);max-height:330px;overflow:auto;background:#fff;border:1px solid #d4c4b0;border-radius:10px;box-shadow:0 12px 30px #4a37282e;padding:4px 0;margin:0;list-style:none}
 .gb-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:8px 14px;font:15px/1.35 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#4a3728;cursor:pointer}
@@ -52,7 +53,7 @@
         if (c != null) s.append(Number(c).toLocaleString('en-US') + (o.unit ? ' ' + o.unit : '')); s.append(b); li.append(em, s);
         li.onmousedown = e => e.preventDefault(); li.onclick = () => pick(g); li.onmousemove = () => { if (at !== i) mark(i); }; ul.append(li);
       });
-      if (!rows.length) { const li = document.createElement('li'); li.className = 'gb-none'; li.textContent = o.none || 'No genus with that name here'; ul.append(li); }
+      if (!rows.length) { const li = document.createElement('li'); li.className = 'gb-none'; li.textContent = (typeof o.none === 'function' ? o.none(q) : o.none) || 'No genus with that name here'; ul.append(li); }
       at = -1; show(true);
     };
     const pick = g => { picked = g; input.value = g; x.hidden = !g; show(false); onPick(g); };
