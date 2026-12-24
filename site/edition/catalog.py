@@ -171,7 +171,8 @@ def main(tables, out, loci=None):
         "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
         "regions": {"all": of_region(None), **{g: of_region(g) for g in REGIONS}},
-        **({"loci": by_locus()} if loci else {}),
+        # The other loci come from a search of their own, which can be older than that of ITS.
+        **({"loci": by_locus(), "loci_date": one("select max(released) from r where len(list_filter(loci, lambda l: l <> 'ITS')) > 0")[0]} if loci else {}),
     })
 
     said_loci = ""

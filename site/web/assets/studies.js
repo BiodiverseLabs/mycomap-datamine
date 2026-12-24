@@ -22,10 +22,10 @@ let studies = [], area = null; // area: the studies of the dot that was chosen o
 json('/data/facts.json').then(f => {
   const by = Object.fromEntries(f.status.map(s => [s[0], s])), ready = by.ready, most = Math.max(...f.status.map(s => s[2]));
   const [coordinates, dates, states] = f.coordinates_dates_states, [sampled, habitat, host] = f.terms;
-  const day = new Date(`${f.date}T00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  const said = d => new Date(`${d}T00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }), day = said(f.date);
   loci = !!f.loci;
   if (loci) document.querySelector('h1').textContent = 'Where fungal sequencing data has been collected';
-  $('lede').textContent = `A catalog of public sequencing studies from the USA, Canada and Mexico that contain or are likely to contain fungal ${loci ? 'ITS, 18S, 28S or other barcode genes' : 'ITS'}. It covers the Sequence Read Archive's records up to ${day}. Only a small part of their samples has been searched so far.`;
+  $('lede').textContent = `A catalog of public sequencing studies from the USA, Canada and Mexico that contain or are likely to contain fungal ${loci ? 'ITS, 18S, 28S or other barcode genes' : 'ITS'}. It covers the Sequence Read Archive's records up to ${day}${f.loci_date && f.loci_date < f.date ? ` for ITS and ${said(f.loci_date)} for the other genes` : ''}. Only a small part of their samples has been searched so far.`;
   $('big').innerHTML = ['studies', 'samples ready for processing'].map((what, i) => `<li><b>${F(ready[i + 1])}</b>${what}</li>`).join('');
   $('cap').textContent = `Each dot is an area about 35 km across. ${100 - coordinates}% of the samples ready for processing have no coordinates and are not on the map. Hawaii is moved closer. An empty area means no mapped samples in this catalog, not an absence of fungi.`;
   $('check').innerHTML = `<b>We opened 400 random ready ${loci ? 'ITS ' : ''}sequencing files that had only been judged by their study. Of the 398 that could be read, 96% were ITS and 92% were clearly fungal.</b> That describes the catalog as a whole and does not guarantee any single sample.${loci ? ' The files for 18S, 28S and the other genes were screened the same way, by their labels and by reads we opened, but have not had this random check here.' : ''}`;

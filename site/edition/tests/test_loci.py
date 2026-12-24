@@ -140,6 +140,7 @@ def test_the_pages_say_what_is_its_and_what_is_not(made):
     # A is one sample of ITS and 18S, read in two runs.
     assert (count(facts["loci"]["all"]), count(facts["loci"]["ribosomal"]), count(facts["loci"]["other"])) == ((3, 6, 530), (3, 5, 430), (1, 1, 100))
     assert {k: count(v) for k, v in facts["loci"]["each"].items()} == {"ITS": (2, 2, 30), "18S": (3, 4, 400), "28S": (1, 1, 100), "TEF1": (1, 1, 100)}
+    assert facts["loci_date"] == "2020-01-01"
     studies = {s["id"]: s["loci"] for s in json.loads((made[0] / "pages/studies.json").read_text())}
     assert studies == {"S1": {"18S": 1, "ITS": 1}, "S2": {"18S": 1, "ITS": 1}, "S3": {"18S": 2, "28S": 1, "TEF1": 1}}
 
