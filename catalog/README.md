@@ -34,7 +34,7 @@ downloads and the same rules, and leaves out every run that the North America ca
 | `samples.parquet` | BioSample |
 | `studies.parquet` | study: title, abstract, counts, states, regions, share with coordinates and dates |
 | `unscreened.parquet` | study of environmental samples whose runs do not name ITS or fungi, with the result if a run was opened |
-| `to_open.csv` | run to open first: one per labelled group, five per unlabelled study |
+| `to_open.csv` | run to open first: one per labelled group, five per unlabelled study, and five where the study names ITS or fungi but its runs name another marker |
 | `to_sort.csv` | run marked `check each run`, to open next: up to 20 per group, then every run where those disagree |
 
 Some submitters file every sample of a study under one BioSample. `real_samples.py runs.parquet
@@ -60,16 +60,23 @@ submitters trim those ends off, so runs without them are also compared with the 
 
 `evidence` records the most specific place that names the marker. Library name and title come first,
 then sample fields, then the protocol, because sample fields are often shared by the 16S and ITS runs
-of one sample. If that place names only another marker, the run is left out.
+of one sample. If that place names only another marker, the run is left out, unless rule 2 or 8 applies.
+
+The name of the submitted file (`ena/file_names_*.tsv`) is used only where the labels fail: when they name another marker or
+none. In one large study 99% of 8,569 opened files named for ITS were fungal ITS. Over all studies whose labels had kept
+them out of the catalog it was 70% of 6,389, so these runs are opened as well.
 
 1. `1_run_names_its`
-2. `2_run_names_its_and_other_marker`
+2. `2_run_names_its_and_other_marker`, or the labels name another marker and the file name ITS
 3. `3_run_names_fungi`: fungi, but no marker
 4. `4_study_names_its`: only the study title or abstract says so, and it names no other marker
 5. `5_study_names_its_or_fungi_among_others`
 6. `6_only_the_reads_show_its`: no run says ITS, or all name another marker, but an opened run is fungal ITS
 7. `7_filed_as_another_strategy`: filed as WGS, RNA-Seq, OTHER and the like, but amplicon-sized (500 megabases or
-   less), environmental, and in a study that names ITS or fungi. About 6 in 10 such studies hold fungal ITS.
+   less), environmental, and in a study that names ITS or fungi, or a file named for ITS. About 6 in 10 such studies
+   hold fungal ITS.
+8. `8_reads_show_its_labels_another_marker`: an opened run is fungal ITS although its labels say 16S, 18S, COI or another
+   marker. The rest of its study's runs with such labels join it when a tenth or more of those opened are ITS.
 
 `status` says what to do next. A run's own reads decide when it has been opened (`own_read_call`).
 
@@ -90,7 +97,9 @@ of one sample. If that place names only another marker, the run is left out.
 - The motif check is conservative. Short reads that stop before 5.8S or LSU can be fungal and still be
   called "ITS, not clearly fungal" or "unclear".
 - Five opened runs cannot rule a mixed study out. Unscreened never means "not fungal".
-- Runs filed under a strategy other than AMPLICON are found only when their own labels name ITS, or by rule 7.
+- Runs labelled as another marker, in a study that mentions neither ITS nor fungi, are not opened. One of 672 such studies
+  held fungal ITS in the file opened (2026-12-23).
+- Runs filed under a strategy other than AMPLICON are found only when their own labels or file names say ITS, or by rule 7.
   Their titles and FASTQ links are missing, because only amplicon records are downloaded from ENA.
 - Places come from NCBI's country, then the submitter's text, then coordinates, then a place named in the
   study's title or abstract (`country_source`). The last is used only when the text names one country in
