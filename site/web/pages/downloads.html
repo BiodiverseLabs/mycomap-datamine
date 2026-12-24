@@ -23,9 +23,9 @@ js: downloads.js
 <h2 id="api">API</h2>
 <p>The API answers the questions the pages ask, at <code>https://datamine.mycomap.org/api/v1</code>. Answers are JSON. Lists, searches and credits also come as a table with <code>format=tsv</code>. There is a <a href="/api/v1/openapi.json">machine-readable description</a> (OpenAPI) for programs that write the requests for you.</p>
 <h3 id="keys">Keys</h3>
-<p>A script needs a key, which is free with a MycoMap account. It sends the key with each request, as <code>Authorization: Bearer dm_…</code>. All your keys together can send 120 requests a minute. A key only reads DataMine; it can't sign in as you or change anything on MycoMap. Keep it out of code that you share.</p>
-<div id="my-keys" class="own" hidden><form id="new-key"><label for="key-name">What is the key for?</label><div class="row"><input id="key-name" maxlength="60" required autocomplete="off" placeholder="My R script"><button class="btn" type="submit">Make a key</button></div></form>
-<p id="key-says" role="status"></p><ul id="key-list"></ul></div>
+<p>A script needs a key, which is free with a MycoMap account. <a href="https://mycomap.org/profile?tab=api-keys">Request a key on MycoMap.org</a>, under API Keys in your profile. An administrator approves each key before it works, and you can have up to 3.</p>
+<p>The script sends the key with each request, as <code>Authorization: Bearer dm_…</code>. All your keys together can send 120 requests a minute. A key only reads DataMine; it can't sign in as you or change anything on MycoMap. Keep it out of code that you share.</p>
+<p>Keys that were made on this page before go on working. You can see them and switch them off on MycoMap.org too.</p>
 <h3>Examples</h3>
 <p>Which studies have a sequence like yours in Michigan soil? This gives a table, with <code>my.fasta</code> holding up to 100 sequences.</p>
 <pre>jq -Rs '{sequences: ., state: "Michigan", material: "soil", format: "tsv"}' my.fasta |
