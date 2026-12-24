@@ -38,7 +38,7 @@ def quality(lat, basis, flag, state, country, habitat):
         if isinstance(flag, str) and flag and not (flag == "coordinates at sea" and habitat == "marine or coastal"):
             return "coordinates in doubt"
         return "submitter's coordinates" if basis == "sample record" else "recovered coordinates"
-    return "state only" if state else "country only" if country else None
+    return "state only" if isinstance(state, str) else "country only" if isinstance(country, str) else None   # an empty cell can be NaN, which counts as true
 
 
 def add_places(res, zipped, recovered=None):

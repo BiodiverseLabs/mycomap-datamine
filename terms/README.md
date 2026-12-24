@@ -12,6 +12,7 @@ pip install -r requirements.txt
 python fetch.py --runs runs.parquet --raw raw                 # about 5 minutes the first time for North America, longer for the world; asks only for new samples after that
 python clean.py --catalog catalog_dir --raw raw --out out \
     --recovered recovered_values.parquet --globalfungi GlobalFungi_6_sample_metadata.txt.gz --links samples.csv.gz   # last three optional
+python fill_globalfungi.py out/sample_terms.parquet filled.parquet --values globalfungi_samples.parquet --raw raw   # optional, see below
 python check.py out/sample_terms.parquet                      # compares with GlobalFungi
 python -m pytest tests
 ```
@@ -48,6 +49,19 @@ Columns of `sample_terms`:
 - `ecoregion` and `biome`: from the coordinates. Empty when the coordinates are in doubt. They describe the region, not the spot: a corn field in Iowa has a grassland biome.
 - `collected_from`, `collected_to`, `collected_precision` (day, month, year, range) and `collected_original`. Never more exact than the submitter was.
 - `terms_version`: which rules made the row.
+
+### Values filled from GlobalFungi
+
+`fill_globalfungi.py` takes the table made by [`recover/globalfungi.py`](../recover/README.md) and fills only what is empty: country, coordinates,
+collection date (years), habitat and material. The weekly update does not run it. Run it again after `clean.py` makes the table anew.
+
+- `globalfungi_filled` lists what was filled in a row, and `globalfungi_paper` is the DOI of the study that GlobalFungi read. Credit both.
+- `country_basis`, `coordinates_basis`, `collected_basis`, `habitat_basis` and `material_basis` say `GlobalFungi Release 6` for a filled value.
+  `country_basis` is `catalog` for the others. `region_group` is not changed.
+- `globalfungi_ph` is the pH that the study measured, never GlobalFungi's modelled value.
+- Not filled: coordinates of studies where GlobalFungi usually differs from the archive by more than 50 km, points in another country or at sea,
+  dates where the submitter wrote one that we cannot read, and values that differ among the samples registered under one BioSample.
+- To take all of it out again: `python fill_globalfungi.py filled.parquet out.parquet --remove`.
 
 ## How a term is chosen
 
