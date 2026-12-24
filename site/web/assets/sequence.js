@@ -386,7 +386,7 @@ function evidenceBand() {
   const flag = e === null || e === undefined ? '' : e ? check(LOOK, 'Likely a one-base machine error', `<a href="/sequences/${e.neighbour}?region=${s.region}">${short(e.neighbour)}</a>, one base away, has ${F(times)} times as many reads over all samples. It could still be a real close relative.`)
     : check(GOOD, 'Not flagged as a likely machine error', 'No sequence one base away has 200 times as many reads over all samples.');
   return `<section id="evidence" class="dark"><div class="in ev"><div><h2>${one ? 'One study so far' : `Found by ${F(c.studies)} separate studies`}</h2>
-<p class="sub">${one ? 'It stays on record, and gains support if another study finds the same sequence. Most sequences here have been seen by one study.' : `Only ${asMany < .001 ? `about ${Math.max(1, Math.round(asMany * 1e4))} in 10,000` : percent(asMany)} of the ${F(total)} ${s.region} sequences in this preview were found by ${bins[mine][0]} or more studies.`}</p>
+<p class="sub">${one ? 'It stays on record, and gains support if another study finds the same sequence. Most sequences here have been seen by one study.' : `Only ${asMany < .001 ? `about ${Math.max(1, Math.round(asMany * 1e4))} in 10,000` : percent(asMany)} of the ${F(total)} ${s.region} sequences here were found by ${bins[mine][0]} or more studies.`}</p>
 <div class="cols" role="img" aria-label="Share of all sequences by the number of studies that found them: ${bins.map(b => `${b[0]}${b[1] === null ? ' or more' : b[1] === b[0] ? '' : ` to ${b[1]}`}, ${share(b[2] / total)}`).join('; ')}">${bins.map((b, i) => `<div class="${i === mine ? 'me' : ''}"><span>${share(b[2] / total)}</span><i style="height:${b[2] ? Math.max(3, Math.round(170 * Math.log10(b[2]) / tallest)) : 0}px"></i><u>${b[0] === b[1] ? b[0] : b[1] === null ? `${b[0]}+` : `${b[0]}–${b[1]}`}</u></div>`).join('')}</div>
 <p class="sub" style="font-size:14px">Number of studies that found a sequence, and the share of all sequences that is. Column heights are on a log scale. This one is green.</p></div>
 <div><h3 style="margin-bottom:12px">Checks</h3><ul class="chk">
@@ -524,7 +524,7 @@ function pick(e) {
 
 function sorry(e) {
   $('top').innerHTML = `<div class="in wait"><h1 class="long">${e.code === 'several' ? 'Several sequences match' : e.code === 'not_found' ? 'No sequence with that ID' : 'This page did not load'}</h1>
-<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'The preview holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
+<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'DataMine holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
 ${(e.ids || []).map(id => `<p><a href="/sequences/${E(id)}">${E(typeof id === 'string' ? short(id) : '')}</a></p>`).join('')}<p><a href="/search">Search with your own sequence</a></p></div>`;
 }
 /** Corrects the specimens' names, validation, flags and places to what MycoMap.org has now, and draws the page again if anything differs. */

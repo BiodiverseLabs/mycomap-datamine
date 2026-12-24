@@ -1,0 +1,11 @@
+[Unit]
+Description=Send DataMine's copies to private storage once a day
+
+[Timer]
+# After datamine-backup, which starts by 08:45.
+OnCalendar=*-*-* 09:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

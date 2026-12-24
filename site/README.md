@@ -67,6 +67,12 @@ up a whole server in a container and uses it.
   (`web/assets/samples.js`). In the same test the commonest species' page opened in 2 seconds with 6 MB; sending every sample in full took 6 seconds and 64 MB.
   On a map of more than 2,000 samples, dots hidden under others of the same size and place are left out. The first step, 0.7 to 1.5 seconds, still grows with the samples.
 - **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
+- **Filters, sorting and page numbers on a study's page read columns,** the folder `studied/` of an edition: one file for each fact, with every study's rows together (`server/src/edition/lists.rs`).
+  SQLite would take seconds for a filter on a study with 9 million sequences. `edition/study_lists.py make` writes them from a finished edition, on a machine of its own, with the names that
+  [`../sequences/closest_names.py`](../sequences/README.md) found, and `add` makes a new edition with them, which the daily and weekly editions keep. They only fit the very `datamine.sqlite` they were made from. Without them the
+  page filters by region and likely errors. The page filters the samples itself, because it has them all.
+- **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels) from the catalog and the lists of counted runs and
+  confirmed copies. What no reason covers has not been collected yet; the program works that out from the catalog as it is now, so a weekly catalog needs no new count. If the reasons no longer add up, the page says nothing.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST, FungAI,
@@ -123,9 +129,13 @@ up a whole server in a container and uses it.
   file that `DATAMINE_FEEDBACK` names and then emails it to info@mycomap.org. While email is not set up or fails, messages wait and are tried again every 10 minutes. Limits: 10 an hour from one network, 300 a day in all, 50
   emails a day (the rest go the next day). A message from a program that fills in the field people don't see is kept with `spam` and not emailed. Only what someone typed and the page they
   were on is kept, never their network address or account. Messages have no end date: to remove one, delete its row.
-- **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
-  A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
+- **Members' API keys are managed on MycoMap.org,** like those of Atlas and Vision: people ask for them at `mycomap.org/profile?tab=api-keys` and administrators approve them. `server/src/members.rs` asks
+  MycoMap.org whether a key is good, with `DATAMINE_MYCOBLAST_KEY`, and gets its owner's account number. It keeps a yes for 60 seconds and a no for 10. While MycoMap.org can't be reached, a key that was good in the last 10
+  minutes goes on working. The two sides are described in `docs/datamine-keys.md` of MycoMap.org's code.
+  A key opens what the keys below open, for its owner: 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
   minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
+- **People made keys here until December 2026.** At its start the program sends their SHA-256s (`DATAMINE_ACCOUNT`) to MycoMap.org, until it takes them, and then checks them there and never here again. A key whose
+  owner has no account there stays here and goes on working. The table `carried` holds the ones that were taken. A program from before this change ignores that table, so it would accept a key again that was revoked on MycoMap.org.
 - **Background jobs make files** (`server/src/jobs.rs`): every sequence that fits some filters, or the matches of up to 2,000 sequences, with the studies to credit. One runs at a time, and it gives its turn
   back at every step, so people waiting for a search go first. It keeps the edition it started with. Someone can start 5 a day; results stay 30 days, up to 5 GB in all. A job that was running when the server
   stopped starts again once.
@@ -169,8 +179,8 @@ sudo bash site/deploy/setup-box.sh
 Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloudflare.com/ips/) only, and 22 for yourself.
 
 To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMap.org as `DATAMINE_API_KEY`, put the same key in
-`/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
-searches as any MycoMap member, so keep it on the two servers only.
+`/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. The same key
+checks members' API keys. Whoever holds it can start MycoBLAST searches as any MycoMap member, so keep it on the two servers only.
 
 To switch on FungAI, once MycoMap.org answers DataMine's questions: make two keys with `openssl rand -hex 32`. The first goes on both servers as
 `DATAMINE_FUNGAI_KEY`; whoever holds it can ask FungAI questions as any MycoMap member. The second lets FungAI read this API: it goes on MycoMap.org as
@@ -201,13 +211,23 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
+| Copy the saved searches, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |
+| Put a copy back (`searches`, `account` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
 | Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
 
+### Copies
+
+Saved searches, keys, the list of background jobs and feedback exist only on this server. They are copied once a day to `/var/lib/datamine-backups` and kept
+14 days, which the search page tells people. An hour later they are also sent to a private bucket on Amazon S3, which keeps them as long, for the day the
+server is lost. `offsite-setup.sh` makes the bucket and a key that can only add new files to it; how to run it is in its first lines. Try it with
+`sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in
+`/var/lib/datamine-backups` and put it back as above. The settings in `/etc/datamine/datamine.env` are not copied. The data itself can be installed again from its edition.
+
 ### When something fails
 
-The site is checked every 5 minutes and the refresh and the request to Library report on themselves. A failure is in the login banner and in
+The site is checked every 5 minutes, and the refresh, the request to Library and the daily copies report on themselves. A failure is in the login banner and in
 `journalctl -t datamine-alert` until it passes. Nothing about it is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
 missing.

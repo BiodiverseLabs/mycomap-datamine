@@ -2,12 +2,13 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -175,7 +176,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), feedback: Feedback::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -712,6 +713,105 @@ async fn a_study_lists_the_same_sequences_with_and_without_a_table_of_them() {
     assert_eq!(with, ask_all(site_at(&folder, "open")).await);
     let page: Value = serde_json::from_str(&with[2]).unwrap();
     assert_eq!((&page["total"], page["sequences"].as_array().unwrap().len(), &page["sequences"][0]["reads_here"]), (&json!(2), 1, &json!(2)));
+}
+
+/// Gives an edition the columns that site/edition/study_lists.py has the server make. `named` lists sequences with how alike they are, in tenths of a percent,
+/// and their place in `groups`, from 1.
+fn with_lists(folder: &Path, groups: Value, named: &[(&str, u16, u32)]) {
+    let names = folder.join("names-made");
+    std::fs::create_dir_all(&names).unwrap();
+    std::fs::write(names.join("names.json"), groups.to_string()).unwrap();
+    let mut rows: Vec<Vec<u8>> = named.iter().map(|(bases, alike, name)| [&identify(bases)[..16], &[2], &alike.to_le_bytes(), &name.to_le_bytes()].concat()).collect();
+    rows.sort();
+    std::fs::write(names.join("named.bin"), rows.concat()).unwrap();
+    Edition::open(folder).unwrap().write_lists(Some(&names), &folder.join("studied")).unwrap();
+}
+
+#[tokio::test]
+async fn a_study_s_sequences_are_the_same_from_columns_and_can_be_filtered_and_sorted() {
+    let (folder, s) = (edition("columns"), sequences());
+    let ask_all = |app: Router| async move {
+        let mut said = Vec::new();
+        for options in ["", "?limit=1", "?limit=1&offset=1", "?offset=9", "?region=ITS1", "?region=ITS2", "?limit=0"] {
+            said.push(json_of(&app, &format!("/api/v1/studies/SRP1/sequences{options}")).await.1);
+        }
+        said
+    };
+    let before = ask_all(site_at(&folder, "open")).await;
+    with_lists(&folder, json!([]), &[]);
+    assert_eq!(before, ask_all(site_at(&folder, "open")).await, "the columns say what the table says");
+    let app = site_at(&folder, "open");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["filters"], json!(["columns"]));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?q=Psathyrella").await.0, 400, "nobody looked for names, so none is not an answer");
+
+    std::fs::remove_dir_all(folder.join("studied")).unwrap();
+    with_lists(&folder, json!([["genbank", ["Psathyrella candolleana", "Psathyrella typica"]], ["nearest", ["Russula emetica"]]]), &[(&s.shared, 996, 1), (&s.neighbour, 971, 2), (&s.partial, 1000, 1)]);
+    let app = site_at(&folder, "open");
+    let ids = |options: &'static str| { let app = app.clone(); async move {
+        let (status, found) = json_of(&app, &format!("/api/v1/studies/SRP1/sequences{options}")).await;
+        assert_eq!(status, 200, "{options}: {found}");
+        let ids: Vec<String> = found["sequences"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(found["total"], ids.len(), "{options}");
+        ids
+    } };
+    let (common, rare) = (hex(&identify(&s.shared)), hex(&identify(&s.neighbour)));
+    let (both, first, second, none) = (vec![common.clone(), rare.clone()], vec![common.clone()], vec![rare.clone()], Vec::<String>::new());
+    let all = json_of(&app, "/api/v1/studies/SRP1/sequences").await.1;
+    assert_eq!((&all["sequences"][0]["closest_names"], &all["sequences"][0]["closest_identity"], &all["sequences"][0]["closest_source"]), (&json!(["Psathyrella candolleana", "Psathyrella typica"]), &json!(99.6), &json!("genbank")));
+    for (options, expected) in [
+        ("?q=psathyrella", &first), ("?q=typica", &first), ("?q=psath%20cand", &first), ("?q=candolleana%20typica", &none), ("?q=russula", &none), ("?q=russula&min_identity=95", &second), ("?q=russula&min_identity=97.2", &none),
+        ("?named=species", &first), ("?named=genbank", &first), ("?named=mycomap", &none), ("?named=nearest", &second), ("?named=none", &second), ("?min_identity=99.7", &none),
+        ("?min_reads_here=200", &first), ("?min_reads_here=201", &none), ("?min_samples_here=2", &first), ("?min_samples=3", &first), ("?min_studies=2", &first), ("?min_studies=1", &both),
+        ("?negative_controls=hide", &second), ("?own_controls=hide", &second), ("?mock_communities=hide", &both), ("?region=ITS1&named=species", &none),
+        ("?order=ascending", &vec![rare.clone(), common.clone()]), ("?sort=samples&order=ascending", &vec![rare.clone(), common.clone()]), ("?sort=studies", &both), ("?sort=samples_here", &both),
+        ("?sort=name", &both), ("?sort=name&order=descending", &vec![rare.clone(), common.clone()]),
+    ] {
+        assert_eq!(&ids(options).await, expected, "{options}");
+    }
+    let one = json_of(&app, &format!("/api/v1/studies/SRP1/sequences?q=DM%20{}", short(&s.neighbour))).await.1;
+    assert_eq!((&one["total"], &one["sequences"][0]["id"]), (&json!(1), &json!(rare)));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?q=0123456789ab").await.1["total"], 0);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?sort=samples&offset=1&limit=1").await.1["sequences"][0]["id"], json!(rare));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?sort=samples&offset=7").await.1["sequences"], json!([]));
+    for wrong in ["?sort=age", "?order=up", "?named=me", "?min_identity=12", "?own_controls=yes", "?min_reads=1"] {
+        assert_eq!(json_of(&app, &format!("/api/v1/studies/SRP1/sequences{wrong}")).await.0, 400, "{wrong}");
+    }
+    let tsv = ask(&app, "GET", "/api/v1/studies/SRP1/sequences?q=typica&format=tsv", "").await.2;
+    assert!(tsv.lines().nth(1).unwrap().ends_with("Psathyrella candolleana; Psathyrella typica\t99.6\tgenbank"), "{tsv}");
+    let names = json_of(&app, "/api/v1/studies/SRP1/names?q=psa").await.1;
+    assert_eq!((&names["total"], &names["names"]), (&json!(2), &json!([{"name": "Psathyrella", "rank": "genus", "sequences": 1}, {"name": "Psathyrella candolleana", "rank": "species", "sequences": 1}, {"name": "Psathyrella typica", "rank": "species", "sequences": 1}])));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/names?q=russula").await.1["total"], 0, "a nearest relative is no species found");
+}
+
+#[tokio::test]
+async fn lists_of_another_edition_are_left_out() {
+    let folder = edition("lists-of-another");
+    with_lists(&folder, json!([]), &[]);
+    let index = folder.join("studied/index.json");
+    let mut said: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    said["of"] = "another".into();
+    std::fs::write(&index, said.to_string()).unwrap();
+    let app = site_at(&folder, "open");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["filters"], json!([]));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences").await.1["total"], 2, "the page still has its plain list");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?min_studies=2").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_study_says_why_some_of_its_samples_cannot_be_searched() {
+    let folder = edition("not-searched");
+    assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/studies/SRP1").await.1["not_searched"], Value::Null, "an edition that doesn't know says nothing");
+    let mut studies: Value = serde_json::from_slice(&std::fs::read(folder.join("pages/studies.json")).unwrap()).unwrap();
+    (studies[0]["samples"], studies[1]["samples"]) = (9.into(), 1.into());
+    std::fs::write(folder.join("pages/studies.json"), studies.to_string()).unwrap();
+    let why = |said: Value| std::fs::write(folder.join("pages/not-searched.json"), said.to_string()).unwrap();
+    why(json!({"SRP1": {"copies": 3, "copied_from": [["SRP2", 3]], "negative": 1}}));
+    let app = site_at(&folder, "open");
+    // Nine samples, two of them searched: three copies, one control, and three that nobody has collected.
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["not_searched"], json!({"samples": 7, "copies": 3, "copied_from": [{"study": "SRP2", "samples": 3, "title": "Oak leaves"}], "repeats": 0, "negative": 1, "mock": 0, "unclear": 0, "waiting": 3}));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP2").await.1["not_searched"], Value::Null, "all are searched");
+    why(json!({"SRP1": {"copies": 8}}));
+    assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/studies/SRP1").await.1["not_searched"], Value::Null, "reasons that don't add up are not shown");
 }
 
 #[tokio::test]
@@ -1723,9 +1823,24 @@ async fn a_rating_of_an_answer_is_passed_on() {
 // ------------------------------------------------------------ keys, jobs, filters and credits
 
 fn account(name: &str) -> Services {
-    let folder = std::env::temp_dir().join(format!("datamine-test-{}-account-{name}", std::process::id()));
+    let folder = account_folder(name);
     let _ = std::fs::remove_dir_all(&folder);
-    Services { account: Account::open(&folder).unwrap(), ..alone() }
+    drop(Account::open(&folder).unwrap());
+    // Keys that people made here, before they moved to mycomap.org.
+    let db = rusqlite::Connection::open(folder.join("account.sqlite")).unwrap();
+    for (key, person, name) in [("dm_ada", "1", "my script"), ("dm_ada2", "1", "my script"), ("dm_ben", "2", "bens script"), ("dm_gone", "9", "my script")] {
+        db.execute("insert into key values (?, ?, ?, ?, 1798070400)", [key, &hex(&Sha256::digest(key)), person, name]).unwrap();
+    }
+    account_again(name)
+}
+
+/// The same folder after a restart.
+fn account_again(name: &str) -> Services {
+    Services { account: Account::open(&account_folder(name)).unwrap(), ..alone() }
+}
+
+fn account_folder(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("datamine-test-{}-account-{name}", std::process::id()))
 }
 
 /// A request of a script: with a key, or with none.
@@ -1740,49 +1855,233 @@ async fn script(app: &Router, key: &str, method: &str, path: &str, body: Value) 
     (status, serde_json::from_slice(&body).unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned().into()))
 }
 
-async fn new_key(app: &Router, cookie: &str) -> (String, String) {
-    let (status, made) = as_person(app, cookie, "POST", "/api/v1/keys", r#"{"name": "my script"}"#).await;
-    assert_eq!(status, 200, "{made}");
-    (made["id"].as_str().unwrap().to_owned(), made["key"].as_str().unwrap().to_owned())
+/// Whether a script's key opens the data.
+async fn opens(app: &Router, key: &str) -> u16 {
+    script(app, key, "GET", "/api/v1/releases", Value::Null).await.0
+}
+
+/// What a pretend mycomap.org says of each key, whom it has accounts for, and what it was asked. A status other than 200 is all it answers with.
+struct Org {
+    status: u16,
+    keys: HashMap<String, Value>,
+    people: Vec<&'static str>,
+    /// A name of a key that it can't read.
+    refuses: &'static str,
+    heard: Vec<(String, Value)>,
+}
+
+type Shared = Arc<Mutex<Org>>;
+
+fn good(person: &str) -> Value {
+    json!({"active": true, "service": "datamine", "keyId": "1", "tier": "standard", "userId": person})
+}
+
+async fn pretend_org() -> (String, Shared) {
+    let org = Arc::new(Mutex::new(Org { status: 200, keys: HashMap::new(), people: vec!["1", "2"], refuses: "", heard: Vec::new() }));
+    let shared = org.clone();
+    let app = Router::new().fallback(move |request: Request<Body>| {
+        let org = shared.clone();
+        async move {
+            let (path, allowed) = (request.uri().to_string(), request.headers().get("authorization").is_some_and(|v| v == "Bearer secret"));
+            let body: Value = serde_json::from_slice(&request.into_body().collect().await.unwrap().to_bytes()).unwrap();
+            let mut org = org.lock().unwrap();
+            org.heard.push((path.clone(), body.clone()));
+            let (status, answer) = match path.as_str() {
+                _ if org.status != 200 => (org.status, json!({"error": "no"})),
+                _ if !allowed => (401, json!({"error": "unauthorized"})),
+                "/api/service-keys/introspect" => (200, org.keys.get(&hex(&Sha256::digest(body["key"].as_str().unwrap()))).cloned().unwrap_or(json!({"active": false, "reason": "unknown"}))),
+                "/api/service-keys/carry-over" if body["keys"].as_array().unwrap().iter().any(|k| k["name"] == org.refuses) => (400, json!({"error": "keys[0].name"})),
+                "/api/service-keys/carry-over" => {
+                    let (mut carried, mut already, mut strangers) = (0, 0, Vec::new());
+                    for k in body["keys"].as_array().unwrap() {
+                        let (hash, person) = (k["hash"].as_str().unwrap(), k["person"].as_str().unwrap());
+                        if !org.people.contains(&person) {
+                            strangers.push(person.to_owned());
+                        } else if org.keys.contains_key(hash) {
+                            already += 1;
+                        } else {
+                            carried += 1;
+                            org.keys.insert(hash.to_owned(), good(person));
+                        }
+                    }
+                    (200, json!({"carried": carried, "already": already, "noAccount": strangers}))
+                }
+                _ => (404, json!({})),
+            };
+            (axum::http::StatusCode::from_u16(status).unwrap(), answer.to_string())
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, org)
+}
+
+const MS: fn(u64) -> Duration = Duration::from_millis;
+
+fn members(address: &str, good: u64, without: u64) -> Members {
+    Members::new(address, Some("secret".into()), Times { good: MS(good), bad: MS(20), without: MS(without), again: MS(20) })
+}
+
+fn asked(org: &Shared, path: &str) -> usize {
+    org.lock().unwrap().heard.iter().filter(|(p, _)| p.ends_with(path)).count()
+}
+
+/// Waits for something that another thread does.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(MS(10)).await;
+    }
+    panic!("it never happened: {what}");
 }
 
 #[tokio::test]
-async fn a_person_makes_a_key_that_reads_the_data_until_it_is_removed() {
-    let (app, [ada, bob, _]) = signed_in_to("own-keys", account("own-keys"));
-    let (id, key) = new_key(&app, &ada).await;
-    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 200);
-    let list = as_person(&app, &ada, "GET", "/api/v1/keys", "").await.1;
-    assert_eq!((&list["keys"][0]["name"], list.to_string().contains(&key)), (&json!("my script"), false), "a key is shown once");
-    assert_eq!(as_person(&app, &bob, "GET", "/api/v1/keys", "").await.1["keys"], json!([]));
-
-    // It stands for reading only: no person's searches elsewhere, no other keys, no pages.
-    for (method, path) in [("POST", "/api/v1/tree"), ("GET", "/api/v1/keys"), ("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/x")] {
-        assert_eq!(script(&app, &key, method, path, Value::Null).await.0, if path.ends_with("tree") { 503 } else { 403 }, "{method} {path}");
+async fn a_members_key_reads_the_data_and_nothing_that_needs_a_person() {
+    let (address, org) = pretend_org().await;
+    org.lock().unwrap().keys.insert(hex(&Sha256::digest("dm_new")), good("1"));
+    let (app, [ada, ..]) = signed_in_to("member-key", Services { members: members(&address, 60_000, 60_000), ..account("member-key") });
+    assert_eq!(opens(&app, "dm_new").await, 200);
+    assert_eq!(script(&app, "dm_new", "POST", "/api/v1/tree", Value::Null).await.0, 503);
+    assert_eq!(script(&app, "dm_new", "GET", "/data/studies.json", Value::Null).await.0, 401);
+    // Its jobs are the person's own, as their account number says.
+    let job = script(&app, "dm_new", "POST", "/api/v1/jobs", json!({"kind": "sequences", "region": "ITS2"})).await;
+    assert_eq!(job.0, 200, "{}", job.1);
+    assert_eq!(as_person(&app, &ada, "GET", "/api/v1/jobs", "").await.1["jobs"][0]["id"], job.1["id"]);
+    // Keys are not made here any more.
+    for (method, path) in [("GET", "/api/v1/keys"), ("POST", "/api/v1/keys"), ("DELETE", "/api/v1/keys/x")] {
+        assert_eq!(as_person(&app, &ada, method, path, r#"{"name": "x"}"#).await.0, 404, "{method} {path}");
     }
-    assert_eq!(script(&app, &key, "GET", "/data/studies.json", Value::Null).await.0, 401);
+    assert!(!org.lock().unwrap().heard.iter().any(|(_, body)| body.to_string().contains("secret")), "the secret goes in the header only");
+}
 
-    assert_eq!(as_person(&app, &bob, "DELETE", &format!("/api/v1/keys/{id}"), "").await.0, 404, "nobody else's key");
-    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 200);
-    assert_eq!(as_person(&app, &ada, "DELETE", &format!("/api/v1/keys/{id}"), "").await.0, 200);
-    assert_eq!(script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.0, 401);
-
-    for _ in 0..5 {
-        new_key(&app, &ada).await;
+#[tokio::test]
+async fn a_key_that_is_not_good_is_refused_with_the_reason() {
+    let (address, org) = pretend_org().await;
+    let (app, _) = signed_in_to("bad-keys", Services { members: members(&address, 60_000, 60_000), ..alone() });
+    for (reason, words) in [("pending", "waiting for approval"), ("disabled", "switched off"), ("revoked", "revoked"), ("account_inactive", "closed"), ("wrong_service", "another MycoMap site"), ("unknown", "not known"), ("new-reason", "not known")] {
+        org.lock().unwrap().keys.insert(hex(&Sha256::digest(format!("dm_{reason}"))), json!({"active": false, "reason": reason}));
+        let (status, said) = script(&app, &format!("dm_{reason}"), "GET", "/api/v1/releases", Value::Null).await;
+        assert!(status == 401 && said["error"]["code"] == "bad_key" && said["error"]["message"].as_str().unwrap().contains(words), "{reason}: {said}");
     }
-    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/keys", r#"{"name": "one more"}"#).await.0, 409);
-    assert_eq!(as_person(&app, &bob, "POST", "/api/v1/keys", "{}").await.0, 400, "a key needs a name");
-    assert_eq!(ask(&app, "POST", "/api/v1/keys", "{}").await.0, 401);
+    // What can't be a member's key is never sent there.
+    let before = asked(&org, "introspect");
+    for key in ["atlas_x", "x", "dm_\u{7f}", &format!("dm_{}", "x".repeat(100))] {
+        if key.bytes().all(|c| c.is_ascii_graphic()) {
+            assert_eq!(opens(&app, key).await, 401, "{key}");
+        }
+    }
+    assert_eq!(asked(&org, "introspect"), before);
+    // A key that is approved a moment later works soon.
+    org.lock().unwrap().keys.insert(hex(&Sha256::digest("dm_pending")), good("2"));
+    tokio::time::sleep(MS(30)).await;
+    assert_eq!(opens(&app, "dm_pending").await, 200);
+}
+
+#[tokio::test]
+async fn a_key_that_is_switched_off_stops_when_the_answer_is_old() {
+    let (address, org) = pretend_org().await;
+    let hash = hex(&Sha256::digest("dm_a"));
+    org.lock().unwrap().keys.insert(hash.clone(), good("1"));
+    let (app, _) = signed_in_to("key-off", Services { members: members(&address, 400, 60_000), ..alone() });
+    let many: Vec<_> = (0..20).map(|_| {
+        let app = app.clone();
+        tokio::spawn(async move { opens(&app, "dm_a").await })
+    }).collect();
+    for one in many {
+        assert_eq!(one.await.unwrap(), 200);
+    }
+    assert_eq!(asked(&org, "introspect"), 1, "one question for requests that come together");
+    org.lock().unwrap().keys.insert(hash, json!({"active": false, "reason": "revoked"}));
+    assert_eq!(opens(&app, "dm_a").await, 200, "the answer is still young");
+    tokio::time::sleep(MS(450)).await;
+    assert_eq!(opens(&app, "dm_a").await, 401);
+}
+
+#[tokio::test]
+async fn while_mycomap_cannot_say_a_key_that_was_good_goes_on_for_a_while() {
+    let (address, org) = pretend_org().await;
+    org.lock().unwrap().keys.insert(hex(&Sha256::digest("dm_a")), good("1"));
+    let (app, _) = signed_in_to("org-down", Services { members: members(&address, 1, 700), ..alone() });
+    assert_eq!(opens(&app, "dm_a").await, 200);
+    // A wrong secret, a rush, a fault and a page of an older program are no verdict on a key.
+    for status in [401, 403, 404, 429, 500, 503] {
+        org.lock().unwrap().status = status;
+        tokio::time::sleep(MS(30)).await;
+        assert_eq!((opens(&app, "dm_a").await, opens(&app, &format!("dm_new{status}")).await), (200, 503), "{status}");
+    }
+    tokio::time::sleep(MS(700)).await;
+    assert_eq!(opens(&app, "dm_a").await, 503, "not for ever");
+    org.lock().unwrap().status = 200;
+    tokio::time::sleep(MS(30)).await;
+    assert_eq!(opens(&app, "dm_a").await, 200);
+}
+
+#[tokio::test]
+async fn made_up_keys_are_asked_about_only_so_often() {
+    let (address, org) = pretend_org().await;
+    let (app, _) = signed_in_to("made-up", Services { members: members(&address, 60_000, 60_000), ..alone() });
+    for i in 0..40 {
+        assert_eq!(opens(&app, &format!("dm_{i}")).await, if i < 30 { 401 } else { 429 }, "{i}");
+    }
+    assert_eq!(asked(&org, "introspect"), 30);
+}
+
+#[tokio::test]
+async fn keys_that_were_made_here_go_to_mycomap_once_and_are_checked_there() {
+    let (address, org) = pretend_org().await;
+    org.lock().unwrap().status = 503;
+    let services = |members: Members, again: bool| Services { members, ..if again { account_again("carried") } else { account("carried") } };
+    let (app, _) = signed_in_to("carried", services(members(&address, 1, 1), false));
+    until("it was tried twice", || asked(&org, "carry-over") >= 2).await;
+    for key in ["dm_ada", "dm_ada2", "dm_ben", "dm_gone"] {
+        assert_eq!(opens(&app, key).await, 200, "{key} works while mycomap.org has not taken it");
+    }
+    assert_eq!(asked(&org, "introspect"), 0);
+    org.lock().unwrap().status = 200;
+    until("they were taken", || org.lock().unwrap().keys.len() == 3).await;
+    let sent = org.lock().unwrap().heard.iter().rfind(|(p, _)| p.ends_with("carry-over")).unwrap().1["keys"][0].clone();
+    assert_eq!(sent, json!({"hash": hex(&Sha256::digest("dm_ada")), "person": "1", "name": "my script", "made": "2026-12-24T00:00:00Z"}));
+    tokio::time::sleep(MS(50)).await;
+    // Person 9 has no account there. Their key stays here and works.
+    for key in ["dm_ada", "dm_ada2", "dm_ben", "dm_gone"] {
+        assert_eq!(opens(&app, key).await, 200, "{key}");
+    }
+    let of_gone = || org.lock().unwrap().heard.iter().filter(|(_, b)| b["key"] == "dm_gone").count();
+    assert_eq!((asked(&org, "introspect"), of_gone()), (3, 0));
+
+    // Switched off there, it stops here, also after a restart, which sends only the one that was not taken.
+    org.lock().unwrap().keys.insert(hex(&Sha256::digest("dm_ada")), json!({"active": false, "reason": "revoked"}));
+    tokio::time::sleep(MS(30)).await;
+    assert_eq!((opens(&app, "dm_ada").await, opens(&app, "dm_ada2").await), (401, 200));
+    let before = asked(&org, "carry-over");
+    let (app, _) = signed_in_to("carried-again", services(members(&address, 1, 1), true));
+    until("it was sent again", || asked(&org, "carry-over") > before).await;
+    assert_eq!(org.lock().unwrap().heard.iter().rfind(|(p, _)| p.ends_with("carry-over")).unwrap().1["keys"].as_array().unwrap().len(), 1);
+    assert_eq!((opens(&app, "dm_ada").await, opens(&app, "dm_ben").await, opens(&app, "dm_gone").await), (401, 200, 200));
+}
+
+#[tokio::test]
+async fn a_key_that_mycomap_cannot_read_does_not_hold_up_the_others() {
+    let (address, org) = pretend_org().await;
+    org.lock().unwrap().refuses = "bens script";
+    let (app, _) = signed_in_to("one-bad", Services { members: members(&address, 60_000, 60_000), ..account("one-bad") });
+    until("the others were taken", || org.lock().unwrap().keys.len() == 2).await;
+    for key in ["dm_ada", "dm_ada2", "dm_ben"] {
+        assert_eq!(opens(&app, key).await, 200, "{key}");
+    }
 }
 
 #[tokio::test]
 async fn one_persons_keys_share_a_limit() {
-    let (app, [ada, bob, _]) = signed_in_to("key-limit", account("key-limit"));
-    let (one, two, other) = (new_key(&app, &ada).await.1, new_key(&app, &ada).await.1, new_key(&app, &bob).await.1);
+    let (app, [ada, ..]) = signed_in_to("key-limit", account("key-limit"));
     for i in 0..120 {
-        assert_eq!(script(&app, if i % 2 == 0 { &one } else { &two }, "GET", "/api/v1/releases", Value::Null).await.0, 200, "{i}");
+        assert_eq!(opens(&app, if i % 2 == 0 { "dm_ada" } else { "dm_ada2" }).await, 200, "{i}");
     }
-    assert_eq!(script(&app, &one, "GET", "/api/v1/releases", Value::Null).await.0, 429);
-    assert_eq!(script(&app, &other, "GET", "/api/v1/releases", Value::Null).await.0, 200);
+    assert_eq!(opens(&app, "dm_ada").await, 429);
+    assert_eq!(opens(&app, "dm_ben").await, 200);
     assert_eq!(as_person(&app, &ada, "GET", "/api/v1/releases", "").await.0, 200, "the pages still work");
 }
 
@@ -1879,8 +2178,8 @@ async fn credits_name_the_studies_and_papers_behind_an_answer() {
 
 #[tokio::test]
 async fn a_release_lists_its_files_with_checksums_and_a_key_can_download_them() {
-    let (app, [ada, ..]) = signed_in_to("release-files", account("release-files"));
-    let key = new_key(&app, &ada).await.1;
+    let (app, _) = signed_in_to("release-files", account("release-files"));
+    let key = "dm_ada".to_owned();
     let release = script(&app, &key, "GET", "/api/v1/releases", Value::Null).await.1;
     let file = &release["files"][0];
     assert_eq!((&file["name"], &file["url"], release["files"].as_array().unwrap().len()), (&json!("datamine-studies.csv"), &json!("/api/v1/files/datamine-studies.csv"), 1));
@@ -1917,8 +2216,8 @@ async fn results(app: &Router, key: &str, job: &Value) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_lists_every_sequence_that_fits() {
-    let (app, [ada, bob, _]) = signed_in_to("crowded-jobs", account("jobs"));
-    let (key, other) = (new_key(&app, &ada).await.1, new_key(&app, &bob).await.1);
+    let (app, [ada, ..]) = signed_in_to("crowded-jobs", account("jobs"));
+    let (key, other) = ("dm_ada".to_owned(), "dm_ben".to_owned());
     let s = sequences();
     let job = finished_job(&app, &key, json!({"kind": "sequences", "state": "Ohio"})).await;
     assert_eq!((&job["state"], &job["rows"], &job["edition"], &job["request"]["state"]), (&json!("done"), &json!(1), &json!("crowded-jobs"), &json!("Ohio")), "{job}");
@@ -1987,8 +2286,8 @@ async fn likely_errors_stay_out_of_a_search_and_a_job_when_asked() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_searches_more_sequences_than_one_request_does() {
-    let (app, [ada, ..]) = signed_in_to("search-job", account("search-job"));
-    let key = new_key(&app, &ada).await.1;
+    let (app, _) = signed_in_to("search-job", account("search-job"));
+    let key = "dm_ada".to_owned();
     let s = sequences();
     let many: String = (0..150).map(|i| format!(">q{i}\n{}\n", if i == 149 { s.shared.clone() } else { bases(1000 + i, 200) })).collect();
     assert_eq!(script(&app, &key, "POST", "/api/v1/search", json!({"sequences": many})).await.0, 400);
@@ -2003,16 +2302,16 @@ async fn a_job_searches_more_sequences_than_one_request_does() {
 }
 
 #[tokio::test]
-async fn without_a_folder_for_them_keys_and_jobs_are_off_and_the_rest_works() {
+async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
     let (app, [ada, ..]) = signed_in_to("no-account", alone());
-    for (method, path) in [("GET", "/api/v1/keys"), ("POST", "/api/v1/keys"), ("GET", "/api/v1/jobs")] {
-        assert_eq!(as_person(&app, &ada, method, path, "{}").await.0, 503, "{method} {path}");
+    for method in ["POST", "GET"] {
+        assert_eq!(as_person(&app, &ada, method, "/api/v1/jobs", r#"{"kind": "sequences", "region": "ITS2"}"#).await.0, 503, "{method}");
     }
     assert_eq!(as_person(&app, &ada, "GET", "/api/v1/releases", "").await.0, 200);
 }
 
 /// The addresses that are for the site's own pages, and may change with them.
-const PAGES_OWN: [&str; 14] = ["/feedback", "/keys", "/keys/{id}", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+const PAGES_OWN: [&str; 12] = ["/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {
@@ -2229,7 +2528,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
-        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
+        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
     expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
     assert_eq!(open, expected, "only open: {:?}, only expected: {:?}", open.difference(&expected).collect::<Vec<_>>(), expected.difference(&open).collect::<Vec<_>>());

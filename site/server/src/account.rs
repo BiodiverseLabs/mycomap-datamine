@@ -1,7 +1,6 @@
-//! What people keep here: the keys they make for their scripts, and their background jobs.
+//! What people keep here: their background jobs, and the API keys they made here before those moved to mycomap.org.
 //!
-//! A key is shown once, when it is made. Only its SHA-256 is kept, so nobody can read it from this server. It opens what the keys in
-//! DATAMINE_API_KEYS open, the reading part of the API, and stands for the MycoMap account of the person who made it.
+//! Only a key's SHA-256 was kept, so nobody can read it from this server. `members.rs` sends them to mycomap.org, and checks every newer one there.
 
 use crate::edition::Failure;
 use crate::trees::Refused;
@@ -15,8 +14,6 @@ use std::sync::mpsc::Sender;
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-const MOST_KEYS: i64 = 5;
-const LONGEST_NAME: usize = 60;
 /// Background jobs someone starts in a day, how long results are kept, and most bytes of results in all.
 pub const JOBS_A_DAY: i64 = 5;
 pub const KEEP_DAYS: i64 = 30;
@@ -90,7 +87,7 @@ pub struct Done {
 struct Store {
     db: Mutex<Connection>,
     folder: PathBuf,
-    /// Whose key each hash is, so that a request never waits for the disk.
+    /// Whose key each hash is, for keys that were made here and are not on mycomap.org. In memory, so that a request never waits for the disk.
     keys: RwLock<HashMap<String, String>>,
     /// Tells the worker that there is something to do.
     wake: OnceLock<Sender<()>>,
@@ -110,7 +107,7 @@ fn random<const N: usize>() -> String {
     URL_SAFE_NO_PAD.encode(random)
 }
 
-fn hash(key: &str) -> String {
+pub fn hash(key: &str) -> String {
     Sha256::digest(key).iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -150,17 +147,18 @@ impl Account {
         let db = Connection::open(folder.join("account.sqlite"))?;
         db.execute_batch("pragma journal_mode = wal;
             create table if not exists key (id text primary key, hash text not null unique, person text not null, name text not null, made integer not null);
+            create table if not exists carried (hash text primary key);
             create table if not exists job (number integer primary key autoincrement, id text not null unique, owner text not null, made integer not null, kind text not null, ask text not null,
                 state text not null, tries integer not null default 0, message text, rows integer not null default 0, bytes integer not null default 0, edition text, specimens_read text, finished integer);
             create index if not exists job_owner on job (owner, made);")?;
         db.execute("update job set state = case when tries < ?1 then 'waiting' else 'failed' end, message = 'The server stopped twice while this was running.', finished = made where state = 'running'", [MOST_TRIES])?;
-        let keys = db.prepare("select hash, person from key")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let keys = db.prepare("select hash, person from key where hash not in (select hash from carried)")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(Account(Some(Store { db: Mutex::new(db), folder: folder.to_owned(), keys: RwLock::new(keys), wake: OnceLock::new() })))
     }
 
     /// Reads `DATAMINE_ACCOUNT`, the folder for them. A folder that can't be used switches keys and jobs off and nothing else.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> (Account, Option<String>) {
-        match get("DATAMINE_ACCOUNT").filter(|f| !f.is_empty()).map(|f| Self::open(Path::new(&f)).map_err(|e| format!("DATAMINE_ACCOUNT: {f} can't be used, so there are no keys of people's own and no background jobs: {e}"))) {
+        match get("DATAMINE_ACCOUNT").filter(|f| !f.is_empty()).map(|f| Self::open(Path::new(&f)).map_err(|e| format!("DATAMINE_ACCOUNT: {f} can't be used, so there are no background jobs, and keys that people made here don't work: {e}"))) {
             None => (Account::default(), None),
             Some(Ok(open)) => (open, None),
             Some(Err(why)) => (Account::default(), Some(why)),
@@ -172,7 +170,7 @@ impl Account {
     }
 
     fn store(&self) -> Result<&Store, Refused> {
-        self.0.as_ref().ok_or_else(|| Refused(503, "not_set_up", "Keys and background jobs are not switched on here yet.".into()))
+        self.0.as_ref().ok_or_else(|| Refused(503, "not_set_up", "Background jobs are not switched on here yet.".into()))
     }
 
     fn db(&self) -> Result<MutexGuard<'_, Connection>, Refused> {
@@ -181,59 +179,42 @@ impl Account {
 
     // ------------------------------------------------------------ keys
 
-    /// Whose key this is.
+    /// Whose key this is, if it was made here and is not on mycomap.org.
     pub fn whose(&self, key: &str) -> Option<String> {
         self.0.as_ref()?.keys.read().expect("no thread stops while holding it").get(&hash(key)).cloned()
     }
 
-    fn person(caller: &Caller) -> Result<&str, Refused> {
-        match caller {
-            Caller::Person(id) => Ok(id),
-            _ => Err(Refused(403, "sign_in_needed", "Keys are made and removed in a browser where you are signed in, at /downloads#keys.".into())),
+    /// The keys that were made here and are not on mycomap.org, as it wants to be told of them.
+    pub fn keys_made_here(&self) -> Result<Vec<Value>, String> {
+        if !self.is_on() {
+            return Ok(Vec::new());
         }
+        self.db().map_err(|e| e.2)?.prepare("select hash, person, name, strftime('%Y-%m-%dT%H:%M:%SZ', made, 'unixepoch') from key where hash not in (select hash from carried) order by made, rowid").and_then(|mut q| {
+            q.query_map([], |r| Ok(json!({"hash": r.get::<_, String>(0)?, "person": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "made": r.get::<_, String>(3)?})))?.collect()
+        }).map_err(|e| e.to_string())
     }
 
-    pub fn make_key(&self, caller: &Caller, body: &[u8], now: i64) -> Result<Value, Refused> {
-        let store = self.store()?;
-        let person = Self::person(caller)?;
-        let ask: Value = serde_json::from_slice(body).unwrap_or_default();
-        let name: String = ask["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).collect();
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > LONGEST_NAME {
-            return Err(Refused(400, "bad_request", format!("Give the key a name of up to {LONGEST_NAME} letters, such as the script it is for.")));
-        }
-        let db = self.db()?;
-        if db.query_row("select count(*) from key where person = ?", [person], |r| r.get::<_, i64>(0)).map_err(broken)? >= MOST_KEYS {
-            return Err(Refused(409, "too_many", format!("You have {MOST_KEYS} keys, the most there can be. Remove one first.")));
-        }
-        let (id, key) = (random::<9>(), format!("dm_{}", random::<32>()));
-        db.execute("insert into key values (?, ?, ?, ?, ?)", params![id, hash(&key), person, name, now]).map_err(broken)?;
-        store.keys.write().expect("no thread stops while holding it").insert(hash(&key), person.to_owned());
-        Ok(json!({"id": id, "name": name, "key": key}))
-    }
-
-    pub fn keys(&self, caller: &Caller) -> Result<Value, Refused> {
-        let db = self.db()?;
-        let list: Vec<Value> = db.prepare("select id, name, strftime('%Y-%m-%dT%H:%M:%SZ', made, 'unixepoch') from key where person = ? order by made, rowid").and_then(|mut q| {
-            q.query_map([Self::person(caller).unwrap_or("")], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "made": r.get::<_, String>(2)?})))?.collect()
-        }).map_err(broken)?;
-        Self::person(caller)?;
-        Ok(json!({"keys": list, "most": MOST_KEYS}))
-    }
-
-    pub fn remove_key(&self, caller: &Caller, id: &str) -> Result<Value, Refused> {
-        let store = self.store()?;
-        let person = Self::person(caller)?;
-        let removed: Option<String> = self.db()?.query_row("delete from key where id = ? and person = ? returning hash", params![id, person], |r| r.get(0)).optional().map_err(broken)?;
-        let hash = removed.ok_or_else(|| Refused(404, "not_found", "You have no such key.".into()))?;
-        store.keys.write().expect("no thread stops while holding it").remove(&hash);
-        Ok(json!({"removed": id}))
+    /// mycomap.org has these now, so they are never read from here again. All or none.
+    pub fn keys_are_there(&self, hashes: &[&str]) -> Result<(), String> {
+        let store = self.store().map_err(|e| e.2)?;
+        let mut db = self.db().map_err(|e| e.2)?;
+        let write = |db: &mut Connection| -> rusqlite::Result<()> {
+            let all = db.transaction()?;
+            for hash in hashes {
+                all.execute("insert or ignore into carried values (?)", [hash])?;
+            }
+            all.commit()
+        };
+        write(&mut db).map_err(|e| e.to_string())?;
+        let mut keys = store.keys.write().expect("no thread stops while holding it");
+        hashes.iter().for_each(|hash| { keys.remove(*hash); });
+        Ok(())
     }
 
     // ------------------------------------------------------------ jobs
 
     fn owner(caller: &Caller) -> Result<&str, Refused> {
-        caller.owner().ok_or_else(|| Refused(401, "key_needed", "Background jobs need a key. Make one at /downloads#keys, and send it as Authorization: Bearer …".into()))
+        caller.owner().ok_or_else(|| Refused(401, "key_needed", "Background jobs need a key. How to get one is at /downloads#keys. Send it as Authorization: Bearer …".into()))
     }
 
     /// Keeps a job for the worker. Its request was checked already.

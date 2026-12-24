@@ -739,7 +739,7 @@
       const s = d.n.setting,
         l = d.n.loc;
       $('lp').textContent =
-        `${F(d.n.mapped)} of ${F(d.n.samples)} samples are on the map. ${F(d.n.notstated)} of those do not say what was sampled, or name something without a map of its own, so they count toward no material. The rest are left off because:`;
+        `${F(d.n.mapped)} of ${F(d.n.samples)} samples are on the map. ${F(d.n.notstated)} of those do not say what was sampled, or name something without a map of its own, so they count toward no material. Runs that repeat another run's reads are not counted here, so the total is lower than the catalog's. The rest are left off because:`;
       $('lo').innerHTML = [
         ['No coordinates given', l['none given']],
         [

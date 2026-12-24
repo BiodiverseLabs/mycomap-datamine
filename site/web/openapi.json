@@ -633,7 +633,7 @@
   "/studies/{id}/sequences": {
    "get": {
     "operationId": "studySequences",
-    "summary": "The repeated sequences found in one study, those with the most reads first.",
+    "summary": "The repeated sequences found in one study that fit the filters, those with the most reads first.",
     "parameters": [
      {
       "name": "id",
@@ -660,6 +660,140 @@
       }
      },
      {
+      "name": "q",
+      "in": "query",
+      "description": "A species, genus or sequence ID. Every word has to begin a word of one of the closest names. Names count from 99.2% alike, unless named or min_identity says otherwise.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "named",
+      "in": "query",
+      "description": "What the closest name comes from: species (any of the first three), a MycoMap specimen, a GenBank type or UNITE, each 99.2% alike or more; nearest, a relative 95 to 99.2% alike; or none, no species name.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "species",
+        "mycomap",
+        "genbank",
+        "unite",
+        "nearest",
+        "none"
+       ]
+      }
+     },
+     {
+      "name": "min_identity",
+      "in": "query",
+      "description": "Least identity to the closest reference, in percent.",
+      "schema": {
+       "type": "number",
+       "minimum": 90,
+       "maximum": 100
+      }
+     },
+     {
+      "name": "min_reads_here",
+      "in": "query",
+      "description": "Least reads in this study.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     {
+      "name": "min_samples_here",
+      "in": "query",
+      "description": "Least samples of this study that hold it.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     {
+      "name": "min_samples",
+      "in": "query",
+      "description": "Least samples that hold it, in any study.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     {
+      "name": "min_studies",
+      "in": "query",
+      "description": "Least studies that hold it.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      }
+     },
+     {
+      "name": "negative_controls",
+      "in": "query",
+      "description": "hide leaves out sequences that any negative control held.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "show",
+        "hide"
+       ]
+      }
+     },
+     {
+      "name": "own_controls",
+      "in": "query",
+      "description": "hide leaves out sequences that this study's own negative controls held, in the first 10,000 reads of each.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "show",
+        "hide"
+       ]
+      }
+     },
+     {
+      "name": "mock_communities",
+      "in": "query",
+      "description": "hide leaves out sequences that any mock community held.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "show",
+        "hide"
+       ]
+      }
+     },
+     {
+      "name": "sort",
+      "in": "query",
+      "description": "What to sort by.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "reads_here",
+        "samples_here",
+        "samples",
+        "studies",
+        "name"
+       ],
+       "default": "reads_here"
+      }
+     },
+     {
+      "name": "order",
+      "in": "query",
+      "description": "Names go from A to Z and numbers from the largest, unless this says otherwise.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "ascending",
+        "descending"
+       ]
+      }
+     },
+     {
       "$ref": "#/components/parameters/limit"
      },
      {
@@ -681,7 +815,7 @@
     ],
     "responses": {
      "200": {
-      "description": "The repeated sequences found in one study, those with the most reads first.",
+      "description": "The repeated sequences found in one study that fit the filters, those with the most reads first.",
       "content": {
        "application/json": {
         "schema": {
@@ -691,6 +825,57 @@
        "text/tab-separated-values": {
         "schema": {
          "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/studies/{id}/names": {
+   "get": {
+    "operationId": "studyNames",
+    "summary": "The species names that the sequences found in one study are closest to, those of the most sequences first, after up to three genera that fit.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "Such as SRP459830.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "q",
+      "in": "query",
+      "description": "The beginning of a name, or of each of its words.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Most species names in the answer.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 5000,
+       "default": 20
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The species names that the sequences found in one study are closest to, those of the most sequences first, after up to three genera that fit.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
         }
        }
       }
@@ -1303,7 +1488,7 @@
    "key": {
     "type": "http",
     "scheme": "bearer",
-    "description": "A key from https://datamine.mycomap.org/downloads#keys"
+    "description": "A key from https://mycomap.org/profile?tab=api-keys"
    }
   },
   "responses": {

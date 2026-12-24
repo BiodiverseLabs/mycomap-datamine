@@ -1,4 +1,4 @@
-"""Institution names as people write them. The archive holds most of them in capitals only."""
+"""Names as people write them: institutions, which the archive holds mostly in capitals, and species."""
 import re
 
 KEEP = set("""USDA UNAM INRS ARS A&M UC US USGS MPG USACE U.S. IPN A.C. UF ERDC MSU KSU IRBV SUNY CSIC ETH NYU NASA FPL OSU IFAS UTHSC LLC UNC IRDA JMF AAFC A&T INRA CRREL
@@ -24,3 +24,12 @@ def center(name):
             return w.lower()
         return re.sub(r"(?<![A-Za-zÀ-ÿ'’])[^\W\d_]", lambda c: c[0].upper(), w.lower())
     return re.sub(r"[^\s,()/;-]+", word, name).replace("Mcmaster", "McMaster").replace("Mcgill", "McGill")
+
+
+def plain(species):
+    """A species name without its authors, and with one way to write a subspecies: "claricolor Fr." is "claricolor". Provisional names stay as they are.
+
+    Takes the name with or without its genus."""
+    if "'" not in species and "sensu" not in species:
+        species = re.sub(r"(?<=[a-zë]) (\(?[A-ZÀ-Ý]|&).*$", "", species)
+    return re.sub(r" ssp\. ", " subsp. ", species)
