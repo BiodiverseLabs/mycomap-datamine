@@ -18,7 +18,7 @@ export ENA=https://www.ebi.ac.uk/ena/portal/api/search RAW BUCKET
 ena() {
   [ -s "$1" ] && return 0
   local try count
-  for try in 1 2 3 4; do
+  for try in 1 2 3 4 5 6; do
     count=$(curl -sSf -m 300 "${ENA%search}count" -d "result=$2" --data-urlencode "query=$3" | tail -1) || count=
     if [[ $count =~ ^[0-9]+$ ]] && curl -sSf -m 1500 --compressed "$ENA" -d "result=$2" --data-urlencode "query=$3" -d "fields=$4" \
         -d format=tsv -d limit=0 -o "$1.part" && head -1 "$1.part" | grep -q accession &&
@@ -26,7 +26,7 @@ ena() {
       case $1 in *.gz) gzip -c "$1.part" > "$1.tmp" && mv "$1.tmp" "$1" && rm "$1.part" ;; *) mv "$1.part" "$1" ;; esac
       return 0
     fi
-    sleep $((try * 10))
+    sleep $((try * 20))
   done
   echo "FAILED $1" >&2
   return 1
