@@ -1967,6 +1967,11 @@ async fn likely_errors_stay_out_of_a_search_and_a_job_when_asked() {
     let access = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned())).0;
     let app = site::router(Edition::open(&folder).unwrap(), Services { keys, ..account("errors-hidden") }, access, Path::new(WEB)).unwrap();
     assert_eq!(counts(&narrowed(&app, json!({"likely_errors": "hide"})).await.1), [(3, 2, 3)]);
+    let chart = async |errors: &str| {
+        let (_, _, a) = ask_json(&app, "/api/v1/distances", &json!({"sequence": sequences().shared, "region": "ITS2", "likely_errors": errors})).await;
+        a["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).sum::<u64>()
+    };
+    assert_eq!(chart("show").await, chart("hide").await + 1, "and out of the distance chart");
     for (narrow, shown, hidden) in [(json!({}), 2, 1), (json!({"state": "Indiana"}), 2, 1), (json!({"study": "SRP1"}), 2, 1)] {
         for (errors, rows) in [("show", shown), ("hide", hidden)] {
             let mut body = json!({"kind": "sequences", "likely_errors": errors});
