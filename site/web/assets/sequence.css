@@ -10,7 +10,7 @@ main p{margin:0}small{font-size:14px;color:var(--dim)}main ul{list-style:none;ma
 .kind{color:var(--dim);font-size:15px;margin-bottom:8px}
 .say{font-size:18px;color:var(--dim);margin-top:14px;max-width:44ch}
 .facts{margin-top:clamp(18px,2.4vw,30px);border-top:3px solid var(--green)}
-.facts a{display:grid;grid-template-columns:minmax(0,8em) minmax(0,1fr);gap:4px 16px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);text-decoration:none;color:var(--dim);font-size:15px;line-height:1.4}
+.facts a{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr);gap:4px 16px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);text-decoration:none;color:var(--dim);font-size:15px;line-height:1.4}
 .facts b{font:600 clamp(28px,3vw,38px)/1.05 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--deep);font-variant-numeric:tabular-nums}
 .facts b.soft{color:var(--head)}
 .facts .less b{font-size:19px;color:var(--dim)}
