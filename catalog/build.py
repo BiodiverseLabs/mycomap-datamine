@@ -36,6 +36,13 @@ def load(con, raw, world):
     con.execute(f"""create or replace table fungal_taxon as
         select run_accession acc from read_csv('{raw}/ena/fungal_taxa.tsv', delim='\t', header=true, quote='',
         all_varchar=true)""")
+    # Runs whose submitted file is named for ITS and for no other marker, whatever the labels say.
+    con.execute("create or replace table named_its (acc varchar)")
+    if list((raw / "ena").glob("file_names_*.tsv")):
+        con.execute(f"""insert into named_its select distinct run_accession from (
+            select run_accession, concat_ws(' | ', run_alias, regexp_replace(submitted_ftp, '[^;]*/', '', 'g'), '') names
+            from read_csv('{raw}/ena/file_names_*.tsv', delim='\t', header=true, quote='', escape='', all_varchar=true))
+            where is_its(names) and not is_other_marker(names)""")
     con.execute(f"""create or replace table ncbi_country as
         select geo_loc_name_country_calc country, mode(geo_loc_name_country_continent_calc) region
         from read_parquet('{raw}/ncbi/*') group by 1""")
@@ -57,7 +64,7 @@ def load(con, raw, world):
         where organism is distinct from '{SARS2}' and consent = 'public'
           and (geo_loc_name_country_continent_calc {'<>' if world else '='} 'North America'
                or coalesce(geo_loc_name_country_calc, 'uncalculated') = 'uncalculated')
-          and (assay_type = 'AMPLICON' or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
+          and (assay_type = 'AMPLICON' or acc in (from named_its) or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
                    if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | ')))
                or (mbases <= 500 and regexp_matches(coalesce(organism, ''), '(?i)metagenom')
@@ -123,11 +130,13 @@ def evidence(con):
                -- a sample named for ITS under a title that names another marker, often a copied title
                when r_other and lvl = 0 and is_its(concat(sample_name, ' |')) and not is_other_marker(sample_name)
                  then '2_run_names_its_and_other_marker'
+               when r_other and acc in (from named_its) then '2_run_names_its_and_other_marker'
                when r_other then 'x_run_names_other_marker'
                when st_not_marker then 'x_not_a_marker_study'
                when other_strategy then '7_filed_as_another_strategy'
                when run_fungal then '3_run_names_fungi'
                when st_its and not st_other then '4_study_names_its'
+               when acc in (from named_its) then '1_run_names_its'
                when st_its or st_fungal then '5_study_names_its_or_fungi_among_others'
                else 'u_unscreened' end evidence,
           ['library name or title', 'sample marker field or name', 'library protocol', 'other sample field'][lvl + 1] evidence_field,
@@ -172,13 +181,22 @@ def load_calls(con, path):
 def catalog(con, raw, out, calls, world):
     out.mkdir(parents=True, exist_ok=True)
     load_calls(con, calls)
+    # Runs labelled as another marker whose reads are fungal ITS, and the rest of their study when a tenth or more of
+    # its opened runs are. Below that, it is mostly a stray negative control among true 16S runs.
+    con.execute("""create or replace table mislabelled as
+        select acc from ev where evidence = 'x_run_names_other_marker' and (
+          acc in (select run from calls where call in ('fungal ITS', 'some fungal ITS'))
+          or sra_study in (select sra_study from group_calls where evidence = 'x_run_names_other_marker'
+            and any_fungal_its and its_share >= 0.1))""")
     # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
     con.execute("""create or replace view ev_all as
         select e.* replace (case when evidence = 'u_unscreened' and sra_study in
             (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
-          then '6_only_the_reads_show_its' else evidence end as evidence)
+          then '6_only_the_reads_show_its' when acc in (from mislabelled) then '8_reads_show_its_labels_another_marker'
+          else evidence end as evidence)
         from ev e where evidence[1] in ('1', '2', '3', '4', '5', '7') or (evidence = 'u_unscreened' and sra_study in
           (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
+          or acc in (from mislabelled)
           -- unlabelled runs with no country are placed too, so that they can be opened
           or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
             and may_hold_its)""")
@@ -208,12 +226,13 @@ def catalog(con, raw, out, calls, world):
           mbases, mbytes sra_mb, list_sum([try_cast(x as bigint) for x in string_split(fastq_bytes, ';')]) fastq_bytes, fastq_ftp,
           releasedate released, center_name, library_name, sample_name, experiment_title, protocol, target_gene
         from located l join run_geo g using (acc) left join group_calls c on c.sra_study = l.sra_study
-          and c.evidence = replace(l.evidence, '6_only_the_reads_show_its', 'u_unscreened')
+          and c.evidence = case l.evidence[1] when '6' then 'u_unscreened' when '8' then 'x_run_names_other_marker' else l.evidence end
           left join (select * from calls where status = 'ok') o on o.run = l.acc
         where {'true' if world else 'g.country is not null'} and l.evidence <> 'u_unscreened'""")
     in_scope = f"coalesce(g.country, country_ncbi) in {CORE}"
     if world:  # a run with no usable country is in run_geo unless North America has it
         in_scope = "(g.acc is not null or coalesce(country_ncbi, 'uncalculated') <> 'uncalculated')"
+    near = f"coalesce(country_ncbi, 'uncalculated') in {CORE + ('uncalculated',)}" if not world else "true"
     con.execute(f"""create or replace view u as
         select e.*, coalesce(g.country, country_ncbi) country from ev e left join run_geo g using (acc)
         where evidence = 'u_unscreened' and {in_scope}
@@ -265,14 +284,17 @@ def catalog(con, raw, out, calls, world):
           sum(mbytes) sra_mb, any_value(c.opened_runs) opened_runs, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
         from u left join group_calls c using (sra_study, evidence) group by 1""")
     # Runs to open first, middling files where there are any: one per study and evidence group, and
-    # five where nothing is labelled, because such a study may still mix 16S and ITS runs.
+    # five where nothing is labelled, because such a study may still mix 16S and ITS runs. Also five where
+    # every label names another marker but the study names ITS or fungi: about 1 such study in 25 holds fungal ITS.
     con.execute(f"""create or replace table to_open as
-        with r as (select run, study, evidence, sra_mb from runs where evidence[1] <> '6'
-                   union all select acc, sra_study, evidence, mbytes from u),
+        with r as (select run, study, evidence, sra_mb from runs where evidence[1] not in ('6', '8')
+                   union all select acc, sra_study, evidence, mbytes from u
+                   union all select acc, sra_study, evidence, mbytes from ev where evidence = 'x_run_names_other_marker'
+                     and (st_its or st_fungal) and {near}),
         k as (select *, sra_mb between 1 and 40 good from r where sra_mb between 1 and 300)
         select run, study, evidence, sra_mb from k
         qualify row_number() over (partition by study, evidence order by good desc, if(good, hash(run), sra_mb))
-          <= if(evidence = 'u_unscreened', 5, 1)""")
+          <= if(evidence[1] in ('u', 'x'), 5, 1)""")
     # Every study's first run comes before any second one, so a part-finished screen still covers them all.
     con.execute(f"""copy (select * from to_open order by row_number() over (partition by study, evidence order by hash(run)),
         evidence = 'u_unscreened', hash(run)) to '{out}/to_open.csv' (header)""")
