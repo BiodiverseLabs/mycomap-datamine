@@ -1,14 +1,4 @@
 /* The Tree tab of the search page: tree.js */
-@media (min-width: 901px) {
-  .dbs { grid-template-columns: minmax(184px, 1.25fr) minmax(0, 1fr) repeat(5, minmax(0, 1fr)); }
-  .dbs > span + span { grid-column: auto; padding-left: 2px; }
-  .dbs > span + span + span { grid-column: 3 / -1; }
-}
-/* Seven boxes side by side are narrow here. A count that doesn't fit beside its name goes below it. */
-@media (min-width: 901px) and (max-width: 1150px) {
-  .db { padding-inline: 10px; }
-  .db:not(.first) .h { flex-wrap: wrap; gap: 0 6px; }
-}
 .treetools label { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
 .treetools select { min-width: 0; color: var(--ink); font-size: 14px; }
 .treekey { margin: 6px 0 0; }
