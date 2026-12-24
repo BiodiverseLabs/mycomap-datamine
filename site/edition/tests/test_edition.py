@@ -125,6 +125,20 @@ def test_raw_data_is_the_size_of_the_ready_files_each_counted_once(tmp_path):
     assert {k: tb for k, _, _, tb in facts["status"]} == {"ready": 3.0, "check": 0.0, "other": 0.0}
 
 
+def test_data_deposited_twice_is_listed_with_its_study_and_left_out_of_the_totals(tmp_path, monkeypatch):
+    row = "('{0}', '{1}', 'P', '{0}', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(*x) for x in (("C1", "SRP2"), ("C2", "SRP2"), ("C3", "SRP2"))) + "\n  ) t(")
+    units = UNITS.replace("  ) t(", ", ('C1', 'C1', null, 7), ('C2', 'C2', 'C1', 7), ('C3', 'C3', null, 9)\n  ) t(")
+    # C1 is a copy of SRR1, and C2 repeats C1. What C3 copies isn't ready, so C3 is the only one of its data.
+    (tmp_path / "copies.csv").write_text("run,copy_of\nC1,SRR1\nC3,SRR2\n")
+    monkeypatch.setattr(catalog, "COPIES", str(tmp_path / "copies.csv"))
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
+    facts = json.loads((tmp_path / "out/facts.json").read_text())
+    assert [facts["regions"]["all"][k] for k in ("studies", "samples", "reads")] == [2, 2, 16] and facts["states"] == [["USA", "Indiana", 2]] and facts["raw_bytes"] == 21 * 1048576
+    assert facts["status"][0][:3] == ["ready", 2, 2]
+    assert {s["id"]: s["samples"] for s in json.loads((tmp_path / "out/studies.json").read_text())} == {"SRP1": 1, "SRP2": 3}
+
+
 def test_each_source_has_its_own_totals_and_a_run_without_one_is_from_the_sra(tmp_path):
     row = "('N{0}', 'NEON-1', 'P', 'N{0}', 'ready', 'USA, Canada, Mexico', 'ITS1', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', null, 7)"
     more = RUNS.replace("  ) t(", "".join(", " + row.format(n) for n in (1, 2)) + "\n  ) t(")
