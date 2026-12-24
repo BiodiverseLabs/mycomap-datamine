@@ -313,6 +313,15 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
 }
 
 #[tokio::test]
+async fn every_page_says_that_the_site_is_in_beta_also_when_it_is_open_to_all() {
+    let app = site("beta", "open");
+    for page in ["/", "/search", "/downloads"] {
+        let (_, _, body) = ask(&app, "GET", page, "").await;
+        assert!(body.contains("<div class=\"preview\"><p class=\"wide\"><b>Beta.</b>"), "{page}");
+    }
+}
+
+#[tokio::test]
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
@@ -338,6 +347,25 @@ async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() 
         assert_eq!(ask(&app, "GET", open, "").await.0, 200, "{open}");
     }
     assert!(ask(&app, "GET", "/robots.txt", "").await.2.contains("Disallow: /\n"));
+}
+
+#[tokio::test]
+async fn a_shared_link_shows_its_picture_without_signing_in() {
+    let app = site("shared", "signin");
+    for shared in ["/", "/?fbclid=abc", "/studies/SRP1"] {
+        let to = ask(&app, "GET", shared, "").await.1["location"].to_str().unwrap().to_owned();
+        let (status, _, page) = ask(&app, "GET", &to, "").await;
+        assert_eq!(status, 200, "{shared}");
+        let tag = |name: &str| page.split(&format!("property=\"{name}\" content=\"")).nth(1).unwrap_or_else(|| panic!("{shared} has no {name}")).split('"').next().unwrap().to_owned();
+        assert!(!tag("og:title").is_empty() && !tag("og:description").contains("{{"));
+        let picture = tag("og:image");
+        let (status, headers, body) = ask(&app, "GET", picture.strip_prefix("https://datamine.mycomap.org").expect("a full address"), "").await;
+        assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "image/jpeg"), "{picture}");
+        assert!(headers["cache-control"].to_str().unwrap().contains("immutable") && !body.is_empty(), "{picture} is not the current version");
+    }
+    let robots = ask(&app, "GET", "/robots.txt", "").await.2;
+    let (previews, others) = robots.split_once("User-agent: *").unwrap();
+    assert!(previews.contains("facebookexternalhit") && previews.contains("Allow: /\n") && others.contains("Disallow: /\n"));
 }
 
 #[tokio::test]
@@ -638,6 +666,27 @@ async fn an_edition_without_flags_does_not_say_that_a_sequence_is_fine() {
     let id = page["sequences"][0]["id"].as_str().unwrap();
     assert_eq!(json_of(&app, &format!("/api/v1/sequences/{id}")).await.1["checks"]["likely_error"], Value::Null);
     assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?likely_errors=hide").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_sequence_says_where_it_stands_out_and_its_predicted_lifestyle_only_when_the_edition_knows() {
+    let (folder, s) = (edition("ecology"), sequences());
+    let build = include_str!("../../edition/ecology.py");
+    let db = rusqlite::Connection::open(folder.join("ecology.sqlite")).unwrap();
+    db.execute_batch(build.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    db.execute_batch("insert into ecology_sampled values (2, 'material', 0, 'leaf', 90), (2, 'material', 1, 'soil', 600), (2, 'habitat', 0, 'forest', 200), (1, 'material', 0, 'leaf', 5)").unwrap();
+    let predicted = json!({"identity": 98.5, "through_group": false, "genus": "Fusarium", "lifestyle": "plant pathogen", "fungaltraits": ["plant_pathogen"], "funguild": []});
+    let facts = json!({"studies": 8, "material": [[7, 1.0], [0, 3.0]], "habitat": null, "stands_out": {"leaf": "within"}, "predicted": predicted}).to_string();
+    db.execute("insert into ecology values (2, ?, ?)", rusqlite::params![identify(&s.shared)[..16].to_vec(), facts]).unwrap();
+    let app = site_at(&folder, "open");
+    let page = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.shared))).await.1;
+    assert_eq!(page["ecology"], json!({"studies": 8, "habitat": null, "may_not_be_a_fungus": null, "predicted": predicted, "material": [
+        {"name": "leaf", "studies": 7, "studies_sampled": 90, "usual": 1.0, "stands_out": "within"}, {"name": "soil", "studies": 0, "studies_sampled": 600, "usual": 3.0, "stands_out": null}]}));
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&s.neighbour))).await.1["ecology"], Value::Null, "too few studies found it");
+    assert_eq!(json_of(&site("no-ecology", "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await.1["ecology"], Value::Null, "an older edition still works");
+    std::fs::write(folder.join("ecology.sqlite"), "not a database, as after a copy that stopped half way").unwrap();
+    let (status, page) = json_of(&site_at(&folder, "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await;
+    assert_eq!((status, &page["ecology"], &page["counts"]["samples"]), (200, &Value::Null, &json!(3)), "a broken file takes away only its own section");
 }
 
 #[tokio::test]

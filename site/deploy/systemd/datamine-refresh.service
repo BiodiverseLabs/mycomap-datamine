@@ -12,4 +12,4 @@ Type=oneshot
 ExecStart=/usr/local/lib/datamine/refresh.sh
 ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
 TimeoutStartSec=1h
-MemoryMax=4G
+MemoryMax=10G

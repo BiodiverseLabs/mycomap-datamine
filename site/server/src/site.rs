@@ -73,6 +73,12 @@ const WAIT: Duration = Duration::from_secs(30);
 const LARGEST_REQUEST: usize = 1 << 20;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
+/// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
+/// A visitor who has not signed in is sent to the sign-in page, so in the preview that page's tags are the ones they read.
+const SHARE_TEXT: &str = "See where a fungal ITS sequence has been found, in public sequencing studies and on MycoMap specimens.";
+/// The programs that fetch a link to show its picture. They may ask in the preview too, and get only the sign-in page.
+const LINK_PREVIEWS: &str = "User-agent: facebookexternalhit\nUser-agent: Facebot\nUser-agent: Twitterbot\nUser-agent: LinkedInBot\nUser-agent: Slackbot-LinkExpanding\nUser-agent: Discordbot\nAllow: /\n\n";
+
 /// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
 /// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
 /// They are read once at the start, because a deploy replaces the folder while the old program still runs.
@@ -145,7 +151,7 @@ fn said<'a>(head: &'a str, name: &str) -> &'a str {
 
 /// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
 /// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
+fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
@@ -159,7 +165,8 @@ fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_b
         let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
             .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
-            .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
+            .replace("{{version}}", &assets.version).replace("{{share-text}}", SHARE_TEXT)
+            .replace("{{edition}}", edition);
         pages.insert(name.into_owned(), html);
     }
     Ok(pages)
@@ -202,9 +209,8 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
     let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
-    let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(web)?;
-    let pages = read_pages(web, &assets, edition.name(), preview, access.issuer())?;
+    let pages = read_pages(web, &assets, edition.name(), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
@@ -285,7 +291,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
-            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
+            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n".to_owned() } else { format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /\n") }
         }))
         .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition().name(), "specimens_read": s.edition().specimens_read()})) }))
         .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))

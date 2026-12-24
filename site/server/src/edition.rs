@@ -4,7 +4,7 @@
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
 use its_search::adjusted::Adjusted;
-use its_search::search::{search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
+use its_search::search::{in_parts, search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
 use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
 use memmap2::Mmap;
@@ -102,6 +102,8 @@ pub struct Base {
     by_study: bool,
     /// Whether the edition says which sequences are probably one-base machine errors.
     pub flags_errors: bool,
+    /// Whether it says where sequences stand out (site/edition/ecology.py).
+    pub has_ecology: bool,
     /// How many samples had their reads of each region counted, and how many studies those are from.
     checked: [(usize, usize); 2],
     /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
@@ -221,6 +223,14 @@ struct Name {
     places: Vec<String>,
 }
 
+/// Whether ecology.sqlite can be opened and has its tables.
+fn readable(file: &Path) -> rusqlite::Result<()> {
+    let db = Connection::open_with_flags(format!("file:{}?immutable=1", file.display()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
+    db.prepare("select region, id, facts from ecology limit 1")?.exists([])?;
+    db.prepare("select region, kind, position, class, studies from ecology_sampled limit 1")?.exists([])?;
+    Ok(())
+}
+
 impl Edition {
     pub fn open(folder: &Path) -> Result<Edition, Failure> {
         // The real folder, so that switching the "current" link never mixes two editions in one process.
@@ -242,10 +252,18 @@ impl Edition {
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
+        // An extra: a file that is missing or can't be read only leaves its section out of the sequence page.
+        let has_ecology = folder.join("ecology.sqlite").exists() && match readable(&folder.join("ecology.sqlite")) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("ecology.sqlite is left out: {e}");
+                false
+            }
+        };
         let mut edition = Edition { marks: [0, 1].map(|r: usize| vec![vec![0; vouchers[r].0[0].len]]), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, checked: [(0, 0); 2],
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -380,6 +398,9 @@ impl Edition {
                 let own = self.folder.join("specimens.sqlite");
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
+                }
+                if self.has_ecology {
+                    db.execute("attach ? as eco", [format!("file:{}?immutable=1", self.folder.join("ecology.sqlite").display())])?;
                 }
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
@@ -767,6 +788,7 @@ impl Edition {
                 "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
                 "chimera": Value::Null, "known_contaminant": Value::Null,
             },
+            "ecology": if open == 0 && in_samples.is_some() { self.ecology(region, &id) } else { Value::Null },
             "samples": first, "studies": studies,
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
@@ -780,6 +802,37 @@ impl Edition {
         let found = self.with(|db| db.prepare_cached("select copies, neighbour, neighbour_copies from likely_error where region = ? and number = ?")?
             .query_row(params![region + 1, number], |r| Ok(json!({"reads": r.get::<_, i64>(0)?, "neighbour": hex(&r.get::<_, Vec<u8>>(1)?), "neighbour_reads": r.get::<_, i64>(2)?}))).optional())?;
         Ok(found.unwrap_or(Value::Bool(false)))
+    }
+
+    /// Where a public sequence stands out, and apart from that the lifestyle predicted from its closest relatives (site/edition/ecology.py).
+    /// Null when the edition can't say, as for a sequence that fewer than five studies found. The page works without it, so a failure is only noted.
+    fn ecology(&self, region: usize, id: &[u8; 32]) -> Value {
+        if !self.has_ecology {
+            return Value::Null;
+        }
+        let found = self.with(|db| {
+            let facts: Option<String> = db.prepare_cached("select facts from eco.ecology where region = ? and id = ?")?.query_row(params![region + 1, &id[..16]], |r| r.get(0)).optional()?;
+            let sampled: Vec<(String, String, i64)> = db.prepare_cached("select kind, class, studies from eco.ecology_sampled where region = ? order by kind, position")?
+                .query_map([region + 1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
+            Ok((facts, sampled))
+        });
+        let (facts, sampled) = match found {
+            Ok((Some(facts), sampled)) => (serde_json::from_str::<Value>(&facts).unwrap_or(Value::Null), sampled),
+            Ok((None, _)) => return Value::Null,
+            Err(e) => {
+                eprintln!("ecology.sqlite: {e}");
+                return Value::Null;
+            }
+        };
+        if facts.is_null() {
+            return Value::Null;
+        }
+        let of = |kind: &str| -> Value {
+            let Some(counts) = facts[kind].as_array() else { return Value::Null };
+            sampled.iter().filter(|s| s.0 == kind).zip(counts)
+                .map(|((_, class, studies), n)| json!({"name": class, "studies": n[0], "studies_sampled": studies, "usual": n[1], "stands_out": facts["stands_out"][class]})).collect()
+        };
+        json!({"studies": facts["studies"], "material": of("material"), "habitat": of("habitat"), "may_not_be_a_fungus": facts["may_not_be_a_fungus"], "predicted": facts["predicted"]})
     }
 
     /// The same for a list, as yes, no or null.
@@ -914,24 +967,38 @@ impl Edition {
     fn similar(&self, region: usize, bases: &[u8], open: u8, id: &[u8; 32], samples: &[InSample]) -> Result<(Value, usize), Refusal> {
         let hits = search_parts(&self.samples[region], bases, open, 3.0 / bases.len() as f64, usize::MAX).hits;
         let here: HashMap<usize, i64> = samples.iter().map(|s| (s.number, s.reads)).collect();
-        let (mut list, mut apart, mut errors) = (Vec::new(), BTreeMap::from([(1, 0), (2, 0), (3, 0)]), HashSet::new());
-        let mut t = Vec::new();
-        for h in hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)) {
-            *apart.get_mut(&h.alignment.edits).unwrap() += 1;
-            if h.alignment.edits == 1 {
+        let near: Vec<&Hit> = hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)).collect();
+        // A widespread sequence has tens of thousands, and each takes a look at the database.
+        let looked_up = in_parts(&near, 500, |part| {
+            let (mut list, mut errors, mut t) = (Vec::new(), HashSet::new(), Vec::new());
+            for h in part.iter().filter(|h| h.alignment.edits == 1) {
                 errors.extend(self.samples_with(region, h.id)?.iter().filter(|s| here.get(&s.0).is_some_and(|n| s.1 >= 10 * n)).map(|s| s.0));
             }
-            let (studies, in_samples): (usize, usize) = self.with(|db| db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?
-                .query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?))))?;
-            self.samples[region].read(h.id, &mut t);
-            let other = identify(&dna::to_string(&t));
-            if other != *id {
-                list.push((studies, in_samples, h.alignment.edits, other));
-            }
+            self.with(|db| {
+                let mut one = db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?;
+                for h in part {
+                    let (studies, in_samples): (usize, usize) = one.query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    list.push((studies, in_samples, h.alignment.edits, h.id));
+                }
+                Ok(())
+            })?;
+            let mut list: Vec<_> = list.into_iter().map(|(studies, in_samples, edits, number)| {
+                self.samples[region].read(number, &mut t);
+                (studies, in_samples, edits, identify(&dna::to_string(&t)))
+            }).collect();
+            list.retain(|x| x.3 != *id);
+            Ok::<_, Refusal>((list, errors))
+        });
+        let (mut list, mut errors) = (Vec::new(), HashSet::new());
+        for part in looked_up {
+            let (some, wrong) = part?;
+            list.extend(some);
+            errors.extend(wrong);
         }
+        let apart = |edits: usize| near.iter().filter(|h| h.alignment.edits == edits).count();
         list.sort_by_key(|x| (std::cmp::Reverse(x.0), x.2, x.3));
         let nearest: Vec<Value> = list.iter().take(6).map(|(studies, samples, edits, id)| json!({"id": hex(id), "differences": edits, "samples": samples, "studies": studies})).collect();
-        Ok((json!({"by_differences": {"1": apart[&1], "2": apart[&2], "3": apart[&3]}, "most_widespread": nearest}), errors.len()))
+        Ok((json!({"by_differences": {"1": apart(1), "2": apart(2), "3": apart(3)}, "most_widespread": nearest}), errors.len()))
     }
 
     /// The numbers of the samples a sequence was found in, and its reads in each.

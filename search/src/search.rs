@@ -9,7 +9,7 @@
 //! That can miss a match whose overlap has nearly as many edits as whole blocks.
 
 use crate::adjusted::{adjust, Adjusted};
-use crate::align::{align, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use crate::align::{align, align_to, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,7 +106,7 @@ pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], 
         part.iter().map(|&(edits, id)| {
             let class = s.class_of(id);
             s.read(class, id, &mut t);
-            let alignment = align(q, 0, &t, 0, 0, edits).expect("the band holds this alignment");
+            let alignment = align_to(q, 0, &t, 0, 0, (edits + q.len().abs_diff(t.len())) / 2, (edits, q.len(), t.len()));
             Hit { id, open: 0, length: class.length, alignment }
         }).collect::<Vec<_>>()
     }).into_iter().flatten());
@@ -117,7 +117,7 @@ pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], 
         part.iter().map(|c| {
             let class = s.class_of(c.id);
             s.read(class, c.id, &mut t);
-            let alignment = align(q, free_ends(q_open, class.open), &t, class.open | overruns, c.center, c.k).expect("the band holds this alignment");
+            let alignment = align_to(q, free_ends(q_open, class.open), &t, class.open | overruns, c.center, c.k, (c.edits, c.ends.0, c.ends.1));
             Hit { id: c.id, open: class.open, length: class.length, alignment }
         }).collect::<Vec<_>>()
     }).into_iter().flatten());
@@ -219,7 +219,7 @@ fn complete<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], words: &[O
 }
 
 /// Does the work on slices of the list, in the same order, on as many threads as there are cores. Each gets at least `fewest`. A browser has one.
-fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+pub fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
     let cores = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
     let threads = cores.min(list.len() / fewest);
     if threads < 2 {
@@ -351,6 +351,7 @@ impl Filter {
 /// A match with an open end, or of a query with one, that is not lined up yet, and the band that holds its alignment.
 struct CutShort {
     edits: usize,
+    ends: (usize, usize), // in the query and in the match
     id: usize,
     center: i64,
     k: usize,
@@ -447,7 +448,7 @@ fn compare_shared<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, ov
             for &(center, k) in &bands {
                 let Some(end) = pattern.overlap(q_open, packed, class.length, open, center, k) else { continue };
                 match reaches(end, limit) {
-                    Some(true) => near.push(CutShort { edits: end.0, id, center, k }),
+                    Some(true) => near.push(CutShort { edits: end.0, ends: (end.1, end.2), id, center, k }),
                     Some(false) => {}
                     None => unsure = true,
                 }

@@ -43,7 +43,7 @@ const FILTERS = [['place', 'Place', place], ['material', 'Sampled from', r => ca
   ['paper', 'Paper', r => held(r.study) ? 'In MycoMap Library' : sure(r.study) ? 'At the publisher' : papers(r.study).length ? 'Probable paper' : 'None found yet']];
 const textOf = r => r.text ??= [place(r), r.material, r.material_group, r.habitat, r.host, r.host_common_name, r.study,
   study[r.study]?.title, study[r.study]?.center, ...papers(r.study).flatMap(p => [p.title, ...p.authors])].join(' ').toLowerCase();
-const passes = (r, but) => FILTERS.every(([k, , value]) => k === but || !filter[k] || value(r) === filter[k]) && (!filter.group || groupOf(r) === filter.group)
+const passes = (r, but) => FILTERS.every(([k, , value]) => k === but || !filter[k] || value(r) === filter[k]) && (!filter.group || sampledOf(r) === filter.group)
   && words.split(/\s+/).every(w => textOf(r).includes(w) || said.get(w)?.has(r.i));
 
 // A sample's accessions, ecoregion and the submitter's own words come with the first samples, and for the others when they are needed.
@@ -96,6 +96,80 @@ function drawBars(id, key, column, value) {
   const list = tally(s.samples.map(value)).filter(x => x[0] !== NONE).sort((a, b) => few(a) - few(b) || share(b) - share(a)).slice(0, 8), most = Math.max(...list.map(share));
   $(id).innerHTML = list.map(x => `<button type="button" class="hb${few(x) ? ' few' : ''}" data-k="${key}" data-v="${E(x[0])}" aria-pressed="${filter[key] === x[0]}"><span>${E(x[0])}</span><span><i style="width:${100 * share(x) / most}%"></i></span><span><b>${percent(share(x))}</b> · ${F(x[1])} of ${F(all.get(x[0]))}</span></button>`).join('')
     || '<p class="none">Not stated for these samples.</p>';
+}
+
+// ---------------------------------------------------------------- where its DNA turns up more than usual, and its predicted lifestyle
+
+// The classes that were compared (site/edition/ecology.py): the name on the chart, and the words for it in a sentence.
+const CLASSES = { air: ['Air', 'air'], 'dead wood': ['Dead wood', 'dead wood'], 'flower, fruit or seed': ['Flowers, fruit, seeds', 'flowers, fruit or seeds'], leaf: ['Leaves', 'leaves'], litter: ['Leaf litter', 'leaf litter'],
+  root: ['Roots', 'roots'], soil: ['Soil', 'soil'], 'stem or bark': ['Stems and bark', 'stems or bark'], desert: ['Desert', 'deserts'], farmland: ['Farmland', 'farmland'], forest: ['Forest', 'forests'], freshwater: ['Freshwater', 'fresh water'],
+  grassland: ['Grassland', 'grasslands'], 'marine or coastal': ['Marine or coastal', 'marine or coastal places'], shrubland: ['Shrubland', 'shrublands'], 'tundra or alpine': ['Tundra or alpine', 'tundra or alpine places'],
+  'urban or garden': ['Urban or garden', 'towns or gardens'], wetland: ['Wetland', 'wetlands'], 'woodland or savanna': ['Woodland or savanna', 'woodlands or savannas'] };
+const labelOf = c => CLASSES[c]?.[0] || capital(c), spoken = c => CLASSES[c]?.[1] || c;
+// What was sampled, where its class has another name.
+const CLASS_OF = { 'rhizosphere soil': 'soil', 'root and soil': 'soil', flower: 'flower, fruit or seed', fruit: 'flower, fruit or seed', seed: 'flower, fruit or seed', pollen: 'flower, fruit or seed', wood: 'dead wood' };
+/** What the rows of the first chart, and its filter, call the thing a sample was taken from. */
+const sampledOf = r => s.ecology ? labelOf(CLASS_OF[r.material] || r.material || r.material_group) || NONE : groupOf(r);
+// How far each pattern was tested, the best first.
+const TESTED = { within: 'The same pattern shows inside single studies', across_only: 'Across studies only, not yet testable inside one', mixed: 'Mixed when tested inside single studies' };
+const LEAST = 10; // a class that fewer studies sampled is left out, unless the sequence stands out there
+const ratio = x => (x.studies + 1) / (x.usual + 1), shareOf = x => x.studies / x.studies_sampled, usualOf = x => Math.min(1, x.usual / x.studies_sampled);
+const best = (a, b) => Object.keys(TESTED).indexOf(a.stands_out) - Object.keys(TESTED).indexOf(b.stands_out) || ratio(b) - ratio(a);
+/** The rows of one chart: where the sequence stands out, and the others from the most sampled down. Nothing stands out for what may not be a fungus. */
+function rowsOf(kind) {
+  const all = s.ecology[kind] || [], out = x => x.stands_out && !s.ecology.may_not_be_a_fungus;
+  return [all.filter(out).sort(best), all.filter(x => !out(x) && x.studies_sampled >= LEAST).sort((a, b) => b.studies_sampled - a.studies_sampled)];
+}
+let unfolded = {};
+/** Each row is the share of the studies that found the sequence, with a line at the usual share. Both charts have one scale, so that their bars can be compared. */
+function drawEcology() {
+  const kinds = [['groups', 'group', 'material'], ['habitats', 'habitat', 'habitat']], rows = kinds.map(k => rowsOf(k[2]));
+  const top = 100 * Math.max(0, ...rows.flat(2).flatMap(x => [shareOf(x), usualOf(x)])), most = [10, 20, 40, 60, 80].find(v => v >= top) || 100;
+  const here = { group: new Set(s.samples.map(sampledOf)), habitat: new Set(s.samples.map(habitatOf)) };
+  kinds.forEach(([id, key, kind], i) => {
+    const [out, others] = rows[i], some = out.length ? 3 : 5;
+    const row = x => {
+      const value = key === 'group' ? labelOf(x.name) : capital(x.name), on = out.includes(x);
+      return `<button type="button" class="hb eb${on ? ' on' : ''}" data-k="${key}" data-v="${E(value)}" aria-pressed="${filter[key] === value}"${here[key].has(value) ? '' : ' disabled'} title="${percent(shareOf(x))} of the studies that sampled ${E(spoken(x.name))} found it. About ${percent(usualOf(x))} would be usual."><span>${on ? `<b>${E(labelOf(x.name))}</b><small>${TESTED[x.stands_out]}</small>` : E(labelOf(x.name))}</span>
+<span class="t"><i style="width:${100 * shareOf(x) / most * 100}%"></i><u style="left:${100 * usualOf(x) / most * 100}%"></u></span><span>${on ? `<b>${percent(shareOf(x))}</b><br>` : ''}${F(x.studies)} of ${F(x.studies_sampled)}</span></button>`;
+    };
+    $(id).innerHTML = !out.length && !others.length ? '<p class="none">Not stated for these samples.</p>'
+      : `<div class="hb ax" aria-hidden="true"><span></span><span>${[0, most / 2, most].map(v => `<em style="left:${100 * v / most}%">${v}%</em>`).join('')}</span><span></span></div>${[...out, ...others.slice(0, unfolded[id] ? undefined : some)].map(row).join('')}
+${others.length > some ? `<button type="button" class="btn more" data-unfold="${id}" aria-expanded="${!!unfolded[id]}">${unfolded[id] ? 'Show fewer' : `Show all ${out.length + others.length}`}</button>` : ''}`;
+  });
+}
+// FungalTraits' own words, shortened to the broad lifestyle.
+const plainWords = t => t.replace(/_/g, ' ');
+const broad = t => t === 'mycoparasite' ? 'parasite of fungi or lichens' : /saprotroph/.test(t) ? 'saprotroph' : /pathogen/.test(t) ? 'plant pathogen' : plainWords(t);
+/** The lifestyle in a few words: one, both when the databases disagree, or that the genus has several. */
+function lifestyle(p) {
+  const first = p.fungaltraits.length ? broad(p.fungaltraits[0]) : '', guilds = p.funguild.map(plainWords);
+  if (p.genus && unique([first, ...guilds]).length > 2) return `Several lifestyles known in <i>${E(p.genus)}</i>`;
+  return E(capital(first && guilds.length && !guilds.includes(first) ? `${first} or ${guilds.join(' or ')}` : p.lifestyle));
+}
+function lifestyleBand() {
+  const p = s.ecology.predicted;
+  if (!p || s.ecology.may_not_be_a_fungus) return '';
+  const near = p.through_group ? `The ${s.region} at the center of its group, at least 97% like this one,` : `Its ${s.region}`, alike = p.identity === 100 ? 'is identical to' : `is ${p.identity}% similar to`;
+  const say = p.lifestyle && p.genus ? `${near} ${alike} reference records of <i>${E(p.genus)}</i>. This is what the genus is known for, not something measured in these samples.`
+    : p.lifestyle ? `${near} ${alike} reference records of more than one genus, and those genera share this lifestyle. It is not something measured in these samples.`
+      : p.genus ? `${near} ${alike} reference records of <i>${E(p.genus)}</i>, but neither database gives that genus one clear lifestyle.`
+        : `${!p.identity ? 'No reference record is close to it.' : p.identity < 90 ? `${near} is only ${p.identity}% similar to the closest reference record.` : `${near} ${alike} ${p.identity === 100 ? 'a' : 'the closest'} reference record, but its closest records don’t agree on a lifestyle.`} Where it turns up is the best clue so far.`;
+  const source = (name, list) => `<div class="src"><b>${name}</b><span>${E(capital(plainWords(list[0] || ''))) || 'Nothing listed'}</span>${list.length > 1 ? `<small>Also: ${E(list.slice(1).map(plainWords).join(', '))}</small>` : ''}</div>`;
+  return `<section id="lifestyle" class="cream"><div class="in pred"><div><p class="kick">Predicted from its closest relatives</p><p class="big">${p.lifestyle ? lifestyle(p) : 'No reliable prediction'}</p><p class="sub">${say}</p></div>
+${p.lifestyle && p.genus ? `<div>${source('FungalTraits', p.fungaltraits)}${source('FUNGuild', p.funguild)}</div>` : ''}</div></section>`;
+}
+// The groups that a sequence was closer to than to any fungus.
+const OTHERS = { alveolate: 'the alveolates, a group of single-celled organisms,', rhizarian: 'the rhizarians, a group of single-celled organisms,', plant: 'plants', 'green plant': 'plants and green algae', 'green alga': 'green algae', 'red alga': 'red algae', amoeba: 'amoebas', animal: 'animals', stramenopile: 'the stramenopiles, a group that includes brown algae and water molds,' };
+function ecologyBand() {
+  const e = s.ecology, strange = e.may_not_be_a_fungus, out = [...rowsOf('material')[0], ...rowsOf('habitat')[0]].sort(best), [first, ...more] = out;
+  const say = first ? `<b>${F(first.studies)} of ${F(first.studies_sampled)}</b> studies that sampled ${spoken(first.name)} found it. For a sequence this widespread, about ${F(Math.round(first.usual))} would be usual.${more.length ? ` It also stands out in ${and(more.map(x => spoken(x.name)))}.` : ''}`
+    : `${many(s.counts.studies, 'study', 'studies')} found it, and no material or habitat stands out from the rest.`;
+  return `${strange ? `<div class="notfungus"><div class="in"><p>This may not be a fungus</p><span>It is closer to ${OTHERS[strange] || 'another kind of organism'} than to any fungus we compared it with. We show where its DNA was found, but draw no ecology from it.</span></div></div>` : ''}
+<section id="where"><div class="in"><p class="kick">Where its DNA turns up</p>${strange ? '' : `<h2 class="find1">${first ? `Stands out in <em>${spoken(first.name)}</em>` : s.counts.studies >= 100 ? 'Widespread, with no clear pattern' : 'No clear pattern yet'}</h2><p class="why">${say}</p><p class="sub">This is where its DNA was found. It doesn’t prove that it lives or feeds there.${out.some(x => x.name === 'air') ? ' DNA in air is mostly from spores, which can come from far away.' : ''}</p>`}
+<p class="note"><span class="key"><i${first ? '' : ' class="soft"'}></i>Share of studies that found it</span><span class="key"><u></u>Usual share for a sequence this widespread</span></p>
+<div class="two"><div><h3>What was sampled</h3><div id="groups"></div></div><div><h3>Habitat</h3><div id="habitats"></div></div></div>
+<p class="note">Select a row to filter the map and the sample list. Counts are studies in North America, without water, animal, food and indoor samples. The usual share comes from sequences that about as many studies found, allowing for region and primers (what was sampled) or for what was sampled and primers (habitat). Primers are known for fewer than a third of the studies. A green row has at least 3 times the usual odds, in 5 or more studies. Habitat is often described for a whole study.</p></div></section>${lifestyleBand()}`;
 }
 function drawFilters() {
   $('fil').innerHTML = FILTERS.map(([k, title, value]) => {
@@ -152,13 +226,13 @@ function remember() {
   history.replaceState(null, '', `${location.pathname}${view.size ? `?${view}` : ''}${location.hash}`);
 }
 function recall() {
-  const view = new URLSearchParams(location.search), values = { group: groupOf, ...Object.fromEntries(FILTERS.map(f => [f[0], f[2]])) };
+  const view = new URLSearchParams(location.search), values = { group: sampledOf, ...Object.fromEntries(FILTERS.map(f => [f[0], f[2]])) };
   for (const k of NAMES) if (s.samples.some(r => values[k](r) === view.get(k))) filter[k] = view.get(k);
   words = ($('q').value = view.get('q') || '').trim().toLowerCase();
   if ([...$('sort').options].some(o => o.value === view.get('sort'))) $('sort').value = view.get('sort');
   if (KINDS.some(k => k[0] === view.get('papers') && s.studies.some(x => k[2](x.id)))) kind = view.get('papers');
 }
-const redraw = () => { drawBars('groups', 'group', 1, groupOf); drawBars('habitats', 'habitat', 2, habitatOf); drawFilters(); drawSamples(); drawMap(); };
+const redraw = () => { if (s.ecology) drawEcology(); else { drawBars('groups', 'group', 1, groupOf); drawBars('habitats', 'habitat', 2, habitatOf); } drawFilters(); drawSamples(); drawMap(); };
 
 // ---------------------------------------------------------------- studies and papers
 
@@ -295,7 +369,7 @@ function hero() {
 <p id="spot" aria-live="polite">${c.samples && mapped ? 'Select a dot or a diamond to see what it is. Larger dots hold a larger share of the reads.' : c.samples ? 'Select a green dot to see its sample. Larger dots hold a larger share of the reads.' : mapped ? 'Select a diamond to see its specimen.' : 'The map shows the samples checked so far. They are a small part of the public data.'}${hidden.length ? ` Not on the map: ${and(hidden)}, without a usable location in the USA, Canada or Mexico.` : ''}</p></div></div>
 <figure><svg id="map" viewBox="110 10 770 770" role="group" aria-describedby="spot" aria-label="Map of the samples checked in the USA, Canada and Mexico, with those holding this sequence filled in, and of the specimens with exactly these bases"></svg></figure></div></div>`;
 }
-const jump = () => `<nav class="jump" aria-label="On this page"><div class="in">${[...(s.counts.samples ? [['where', 'Where'], ['evidence', 'Evidence']] : []), ['specimens', 'Closest specimens'], ...(s.counts.samples ? [['studies', 'Studies and papers'], ['samples', 'Samples']] : []), ['similar', 'Similar sequences'], ['use', 'Use this data']].map(([to, label]) => `<a href="#${to}">${label}</a>`).join('')}</div></nav>`;
+const jump = () => `<nav class="jump" aria-label="On this page"><div class="in">${[...(s.counts.samples ? [['where', 'Where'], ...(s.ecology?.predicted && !s.ecology.may_not_be_a_fungus ? [['lifestyle', 'Lifestyle']] : []), ['evidence', 'Evidence']] : []), ['specimens', 'Closest specimens'], ...(s.counts.samples ? [['studies', 'Studies and papers'], ['samples', 'Samples']] : []), ['similar', 'Similar sequences'], ['use', 'Use this data']].map(([to, label]) => `<a href="#${to}">${label}</a>`).join('')}</div></nav>`;
 
 const whereBand = () => `<section id="where"><div class="in"><div class="top"><div><h2>${s.counts.studies === 1 ? 'Where it turned up' : 'Where it turns up most'}</h2><p class="sub">The share of checked samples of each kind that have this sequence. Select a row to filter the map and the sample list. Gray bars rest on fewer than 20 samples.</p></div></div><div class="two"><div><h3 style="margin-bottom:10px">What was sampled</h3><div id="groups"></div></div><div><h3 style="margin-bottom:10px">Habitat</h3><div id="habitats"></div></div></div></div></section>`;
 
@@ -365,7 +439,7 @@ function draw() {
   listed = names.length ? named = exact.filter(v => v.name_counted) : exact;
   document.title = `${short(s.id)} | MycoMap DataMine`;
   const some = s.counts.samples > 0;
-  $('top').innerHTML = hero() + jump() + (some ? whereBand() + evidenceBand() : '') + specimenBand() + (some ? studiesBand() + samplesBand() : '') + lastBand();
+  $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + specimenBand() + (some ? studiesBand() + samplesBand() : '') + lastBand();
   zoomMap($('map'));
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
   aboutSpecies();
@@ -381,7 +455,9 @@ const toHash = () => { if (location.hash) document.getElementById(location.hash.
 function listen() {
   const change = (key, value) => { filter[key] = value; samplesShown = 12; redraw(); remember(); };
   $('where').onclick = e => {
-    const b = e.target.closest('.hb');
+    const fold = e.target.closest('[data-unfold]')?.dataset.unfold;
+    if (fold) { unfolded[fold] = !unfolded[fold]; drawEcology(); document.querySelector(`[data-unfold="${fold}"]`).focus({ preventScroll: true }); return; }
+    const b = e.target.closest('button.hb');
     if (!b) return;
     const { k, v } = b.dataset;
     change(k, filter[k] === v ? '' : v);
