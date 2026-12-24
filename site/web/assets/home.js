@@ -204,7 +204,7 @@ function country(facts, name) {
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what, more = '') => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>${more}`; };
 /** The two lines under a total, each with its loci on mouseover, focus or tap. A line: its name, its number, the numbers behind it as [name, number], a note. */
-const split = (name, lines, most = Math.max(...lines.map(l => l[1]))) => `<div class="split">${lines.map(([label, n, each, note], i) => `<div class="ln ${i ? 'l-other' : 'l-its'}"><button type="button" aria-describedby="tip-${name}${i}"><span>${label}</span><span>${short3(n)}</span></button><i style="width:${n ? Math.max(1, 100 * n / most) : 0}%"></i><div class="tip" role="tooltip" id="tip-${name}${i}">${
+const split = (name, lines, most = Math.max(...lines.map(l => Number(l[1]) || 0))) => `<div class="split">${lines.map(([label, n, each, note], i) => `<div class="ln ${i ? 'l-other' : 'l-its'}"><button type="button" aria-describedby="tip-${name}${i}"><span>${label}</span><span>${short3(n)}</span></button><i style="width:${Number(n) ? Math.max(1, 100 * n / most) : 0}%"></i><div class="tip" role="tooltip" id="tip-${name}${i}">${
   each.map(([l, m]) => `<span><span>${E(l)}</span><b>${short3(m)}</b></span>`).join('')}<em>${note}</em></div></div>`).join('')}</div>`;
 const short3 = n => typeof n === 'string' ? n : n >= 1e6 ? brief(n) : F(n);
 const RIBOSOMAL = ['ITS', '18S', '28S'];
@@ -226,7 +226,7 @@ function asvs({ complete, repeated, bins, fungal }) {
   const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
   $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal')
     + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>${split('asvs', [['ITS-LSU-SSU', sum(complete, ITS) + likely('18S') + likely('28S'), [['ITS', sum(complete, ITS)], ['SSU (18S), likely fungal', likely('18S')], ['LSU (28S), likely fungal', likely('28S')]],
-      'Distinct sequences in each region, in two or more samples. Not species. SSU and LSU reads also hold animals, plants and protists, so only those nearest to a named fungus are counted.'], ['Other loci', 'later', [], 'Not cut into sequences yet.']], sum(complete, ITS))}`
+      'Distinct sequences in each region, in two or more samples. Not species. SSU and LSU reads also hold animals, plants and protists, so only those nearest to a named fungus are counted.'], ['Other loci', 'later', [], 'Not cut into sequences yet.']])}`
     : `<div class="two">${complete ? one(sum(complete, ITS), 'in two or more samples', which) + one(sum(all, ITS), 'total with singletons', which)
       : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
 }

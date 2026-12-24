@@ -14,6 +14,7 @@ const STATUS = {
   other: ['Likely not fungal', '#b3a493', 'ITS of plants, coral algae, parasites or oomycetes. Kept on record, not processed as fungi.'],
 };
 
+let loci = false; // whether the catalog holds more than ITS
 let studies = [], area = null; // area: the studies of the dot that was chosen on the map and their samples there, if one was
 
 // ---------------------------------------------------------------- what the catalog holds
@@ -22,13 +23,15 @@ json('/data/facts.json').then(f => {
   const by = Object.fromEntries(f.status.map(s => [s[0], s])), ready = by.ready, most = Math.max(...f.status.map(s => s[2]));
   const [coordinates, dates, states] = f.coordinates_dates_states, [sampled, habitat, host] = f.terms;
   const day = new Date(`${f.date}T00:00Z`).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-  $('lede').textContent = `A catalog of public sequencing studies from the USA, Canada and Mexico that contain or are likely to contain fungal ITS. It covers the Sequence Read Archive's records up to ${day}. Only a small part of their samples has been searched so far.`;
+  loci = !!f.loci;
+  if (loci) document.querySelector('h1').textContent = 'Where fungal sequencing data has been collected';
+  $('lede').textContent = `A catalog of public sequencing studies from the USA, Canada and Mexico that contain or are likely to contain fungal ${loci ? 'ITS, 18S, 28S or other barcode genes' : 'ITS'}. It covers the Sequence Read Archive's records up to ${day}. Only a small part of their samples has been searched so far.`;
   $('big').innerHTML = ['studies', 'samples ready for processing'].map((what, i) => `<li><b>${F(ready[i + 1])}</b>${what}</li>`).join('');
   $('cap').textContent = `Each dot is an area about 35 km across. ${100 - coordinates}% of the samples ready for processing have no coordinates and are not on the map. Hawaii is moved closer. An empty area means no mapped samples in this catalog, not an absence of fungi.`;
-  $('check').innerHTML = '<b>We opened 400 random ready sequencing files that had only been judged by their study. Of the 398 that could be read, 96% were ITS and 92% were clearly fungal.</b> That describes the catalog as a whole and does not guarantee any single sample.';
+  $('check').innerHTML = `<b>We opened 400 random ready ${loci ? 'ITS ' : ''}sequencing files that had only been judged by their study. Of the 398 that could be read, 96% were ITS and 92% were clearly fungal.</b> That describes the catalog as a whole and does not guarantee any single sample.${loci ? ' The files for 18S, 28S and the other genes were screened the same way, by their labels and by reads we opened, but have not had this random check here.' : ''}`;
   $('status').innerHTML = Object.entries(STATUS).filter(([k]) => by[k]).map(([k, [label, color, why]]) =>
     `<div class="row"><div><strong>${label}</strong><br><span>${F(by[k][2])} samples in ${F(by[k][1])} studies, ${by[k][3]} TB</span></div><div><div class="bar" style="width:${100 * by[k][2] / most}%;background:${color}"></div><span>${why}</span></div></div>`).join('');
-  $('defs').innerHTML = `Bars compare the number of samples. One study can have samples under several statuses, so the study counts do not add up. <b>Study:</b> one submitted project. <b>Samples:</b> counted from the sequencing files where a submitter filed many samples under one record. Repeat sequencing of one sample is counted once. <b>Reads:</b> rounded, one for each pair, with files that were deposited twice counted once. A plus sign means the archive gives no count for some files. <b>Submitter:</b> as named in the archive. <b>Region:</b> the part of ITS seen in the opened reads. <b>Released:</b> the year the first data became public, not the year of collection. <b>Sampled from, habitat and host:</b> our consistent terms for the submitters' descriptions. ${sampled}% of the samples ready for processing have a term for what was sampled, ${habitat}% for habitat and ${host}% for a host, which many samples such as soil do not have. Of the same samples, ${coordinates}% have coordinates, ${dates}% have a collection date and ${states}% have a state or province.`;
+  $('defs').innerHTML = `Bars compare the number of samples. One study can have samples under several statuses, so the study counts do not add up. <b>Study:</b> one submitted project. <b>Samples:</b> counted from the sequencing files where a submitter filed many samples under one record. Repeat sequencing of one sample is counted once. <b>Reads:</b> rounded, one for each pair, with files that were deposited twice counted once. A plus sign means the archive gives no count for some files. <b>Submitter:</b> as named in the archive. ${loci ? '<b>Locus:</b> the genes sequenced, with the samples of each. A sample with several loci counts once in the study’s samples and once under each locus. ' : ''}<b>Region:</b> the part of ITS seen in the opened reads. <b>Released:</b> the year the first data became public, not the year of collection. <b>Sampled from, habitat and host:</b> our consistent terms for the submitters' descriptions. ${sampled}% of the samples ready for processing have a term for what was sampled, ${habitat}% for habitat and ${host}% for a host, which many samples such as soil do not have. Of the same samples, ${coordinates}% have coordinates, ${dates}% have a collection date and ${states}% have a state or province.`;
 }).catch(() => { $('lede').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 
 // ---------------------------------------------------------------- the map
@@ -64,7 +67,7 @@ Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots
   const tip = Object.assign(document.createElement('div'), { id: 'tip', hidden: true }), number = new Map([...circles].map((c, i) => [c, i]));
   document.body.append(tip);
   const about = ([i, here]) => {
-    const s = studies[i], what = [s.region || 'region not read', s.platforms.join(', '), [...s.sampled.slice(0, 2), ...s.habitats.slice(0, 2)].join(', ')].filter(Boolean).join(' · ');
+    const s = studies[i], what = [s.loci ? Object.keys(s.loci).map(LOCI.name).join(', ') : s.region || 'region not read', s.platforms.join(', '), [...s.sampled.slice(0, 2), ...s.habitats.slice(0, 2)].join(', ')].filter(Boolean).join(' · ');
     const title = s.title || s.id, all = here === s.samples;
     return `<div><strong>${E(title.length > 110 ? `${title.slice(0, 108)}…` : title)}</strong>${E([s.center, s.released].filter(Boolean).join(', '))}<br>${E(what)}<br>${
       all ? many(here, 'sample') : `${F(here)} of its ${many(s.samples, 'sample')} here`}${s.reads === null ? '' : `, ${reads(s)} reads${all ? '' : ' in all'}`}</div>`;
@@ -90,12 +93,14 @@ Promise.all([json('/data/land.json'), json('/data/map.json')]).then(([land, dots
 let listed = [], shown = 100, sortBy = 'reads', direction = -1;
 let groups = null; // how many samples of each study share the same values; see groups() in site/edition/catalog.py
 /** Each filter: the control, the field it looks at, and its name in the address. */
-const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host'], ['rg', s => s.region ? s.region.split(', ') : [], 'region']];
-const CONTROLS = ['q', 's', 'sq', 'ct', ...FILTERS.map(f => f[0])], REGION = 5; // the place of the region in groups.values: a run can hold two
+const FILTERS = [['p', s => [...s.places, ...s.countries], 'place'], ['l', s => s.platforms, 'platform'], ['mg', s => s.sampled, 'sampled'], ['hb', s => s.habitats, 'habitat'], ['hg', s => s.hosts, 'host'], ['rg', s => s.region ? s.region.split(', ') : [], 'region'], ['lc', s => Object.keys(s.loci || {}), 'locus']];
+const CONTROLS = ['q', 's', 'sq', 'ct', ...FILTERS.map(f => f[0])], REGION = 5; // the place of the region in groups.values: a run can hold two. The loci come after it
+/** The loci of a study with the samples of each, the most common first. ITS also says which part was seen. */
+const chips = s => Object.entries(s.loci).sort((a, b) => b[1] - a[1]).map(([l, n]) => LOCI.chip(l, n) + (l === 'ITS' && s.region ? `<small class="part">${E(s.region)}</small>` : '')).join(' ') || '<small>Not settled</small>';
 const row = s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a>${s.searched ? ` <span class="in-search">${s.searched === s.samples ? '' : `${F(s.searched)} of ${F(s.samples)} `}searchable</span>` : ''}${s.center ? `<br><small class="by">${E(s.center)}</small>` : ''}<br><small><a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}" title="Opens the NCBI record">${E(s.id)} <span aria-hidden="true">↗</span></a>${s.bioproject ? ` · ${E(s.bioproject)}` : ''}</small>${
   s.sampled.length || s.habitats.length ? `<br><small>${E([s.sampled, s.habitats].map(x => x.slice(0, 3).join(', ') + (x.length > 3 ? ` and ${x.length - 3} more` : '')).filter(Boolean).join(' · '))}</small>` : ''}</td><td>${
   s.places.length > 3 ? `${E(s.places.slice(0, 3).join(', '))}<details class="more"><summary>and ${s.places.length - 3} more</summary>${E(s.places.slice(3).join(', '))}</details>` : E(s.places.join(', '))}</td>
-<td data-l="Region">${E(s.region || 'not read')}</td><td data-l="Platform">${E(s.platforms.join(', '))}</td><td class="r" data-l="Samples">${s.matching === null ? F(s.samples) : `<b>${F(s.matching)}</b><small> of ${F(s.samples)}</small>`}</td><td class="r" data-l="Reads">${reads(s)}</td><td class="r" data-l="Released">${s.released}</td></tr>`;
+<td data-l="${s.loci ? 'Loci' : 'Region'}">${s.loci ? chips(s) : E(s.region || 'not read')}</td><td data-l="Platform">${E(s.platforms.join(', '))}</td><td class="r" data-l="Samples">${s.matching === null ? F(s.samples) : `<b>${F(s.matching)}</b><small> of ${F(s.samples)}</small>`}</td><td class="r" data-l="Reads">${reads(s)}</td><td class="r" data-l="Released">${s.released}</td></tr>`;
 
 function draw() {
   $('t').tBodies[0].innerHTML = listed.slice(0, shown).map(row).join('');
@@ -173,9 +178,11 @@ Promise.all([json('/data/studies.json'), json('/api/v1/studies?searched=yes&limi
   for (const s of studies) s.words = `${s.title} ${s.id} ${s.bioproject} ${s.center || ''}`.toLowerCase();
   const from = new URLSearchParams(location.hash.slice(1));
   for (const [id, of, name] of FILTERS) {
-    $(id).insertAdjacentHTML('beforeend', [...new Set(studies.flatMap(of))].sort((a, b) => a.localeCompare(b)).map(x => `<option value="${E(x)}">${E(x === 'México' ? 'México (state)' : x)}</option>`).join(''));
+    $(id).insertAdjacentHTML('beforeend', [...new Set(studies.flatMap(of))].sort((a, b) => a.localeCompare(b)).map(x => `<option value="${E(x)}">${E(x === 'México' ? 'México (state)' : id === 'lc' ? LOCI.name(x) : x)}</option>`).join(''));
     if (from.get(name)) $(id).value = from.get(name);
   }
+  $('lc').hidden = !studies.some(s => s.loci); // an edition of ITS alone
+  if (!$('lc').hidden) $('t').tHead.querySelector('[data-k=region]').textContent = 'Loci and samples';
   if (from.get('q')) $('q').value = from.get('q');
   if (from.get('status')) $('s').value = from.get('status') === 'any' ? '' : from.get('status');
   if (from.get('searchable') === 'yes') $('sq').value = 'yes';
@@ -201,7 +208,7 @@ $('t').tHead.addEventListener('click', e => {
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 $('d1').onclick = () => {
-  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, 'Samples that match the filters': s => s.matching ?? s.samples, 'Samples searchable in DataMine': s => s.searched, 'Negative controls': s => s.negative_controls, 'Mock communities': s => s.mock_communities, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
+  const columns = { Study: s => s.title, Accession: s => s.id, BioProject: s => s.bioproject, Submitter: s => s.center, Where: s => s.places.join('; '), ...(studies[0]?.loci ? { 'Loci (samples)': s => Object.entries(s.loci).map(([l, n]) => `${l} ${n}`).join('; ') } : {}), 'ITS region': s => s.region, Platform: s => s.platforms.join('; '), 'Sampled from': s => s.sampled.join('; '), Habitat: s => s.habitats.join('; '), Host: s => s.hosts.join('; '), Samples: s => s.samples, 'Samples that match the filters': s => s.matching ?? s.samples, 'Samples searchable in DataMine': s => s.searched, 'Negative controls': s => s.negative_controls, 'Mock communities': s => s.mock_communities, Reads: s => s.reads, 'Reads incomplete': s => s.reads_partial || s.reads === null ? 'yes' : '', 'Percent with coordinates': s => s.coordinates, 'Percent with date': s => s.dated, Status: s => STATUS[s.status]?.[0], 'First released': s => s.released };
   const text = [Object.keys(columns), ...listed.map(s => Object.values(columns).map(of => of(s)))].map(r => r.map(cell).join()).join('\n');
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'datamine-studies-selected.csv' });
   a.click();

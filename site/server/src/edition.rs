@@ -4,6 +4,7 @@
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks, Piece, Placement};
 use its_search::adjusted::Adjusted;
+use its_search::adjusted::adjust;
 use its_search::search::{search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
 use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
@@ -584,16 +585,35 @@ impl Edition {
         }
     }
 
+    /// The public sequences near this one, and those too far down the list to be lined up, as differences and number.
+    /// In ITS, a long gap or a repeat can hide how close two sequences are, so all within 10% are lined up to find those within `limit`.
+    /// 18S and 28S vary so little that this would be much of a region. There, plain differences say which are within `limit`,
+    /// and only the closest `most` are lined up and scored.
+    fn samples_close(&self, region: usize, q: &[u8], ends: u8, limit: f64, most: usize) -> (Vec<Close>, Vec<(usize, usize)>) {
+        if region < ITS {
+            return (search_adjusted_parts(&self.samples[region], q, ends, limit), Vec::new());
+        }
+        let near = search_parts(&self.samples[region], q, ends, limit, most);
+        let mut t = Vec::new();
+        let close = near.hits.into_iter().map(|mut hit| {
+            self.read(region, SAMPLES, hit.id, &mut t);
+            let score = adjust(q, &t, &mut hit.alignment);
+            Close { hit, score }
+        }).collect();
+        (close, near.rest)
+    }
+
     fn find_in(&self, region: usize, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Near, Refusal> {
-        let (mut vouchers, mut samples) = std::thread::scope(|scope| {
-            let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limit));
+        let (mut vouchers, samples) = std::thread::scope(|scope| {
+            let samples = scope.spawn(|| self.samples_close(region, q, ends, limit, if only.is_some() { usize::MAX } else { MOST_LISTED }));
             (self.specimens_close(region, q, ends, limit), samples.join().expect("a search does not fail"))
         });
+        let (mut samples, far) = samples;
         if let Some(only) = only {
             self.keep_fitting(region, only, &mut vouchers, &mut samples)?;
         }
         samples.sort_by_cached_key(|c| (c.score.edits, c.hit.alignment.edits, c.hit.alignment.compatible, c.hit.open != 0, c.hit.id));
-        let rest = samples.split_off(MOST_LISTED.min(samples.len())).into_iter().map(|c| (c.hit.id, c.score.edits)).collect();
+        let rest = samples.split_off(MOST_LISTED.min(samples.len())).into_iter().map(|c| (c.hit.id, c.score.edits)).chain(far.into_iter().map(|(edits, id)| (id, edits))).collect();
         let found = |collection: usize| move |c: Close| Found { collection, hit: c.hit, score: c.score };
         Ok(Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest })
     }
@@ -1145,6 +1165,11 @@ impl Edition {
         }
         // The same in the answer for either region: the control samples that any sequence is checked against.
         study["checked_against"] = json!({"negative_controls": self.out_of[0]["negative_controls"], "mock_communities": self.out_of[0]["mock_communities"]});
+        if self.windows.is_some() {
+            // 18S and 28S were read from other samples, so each of their regions has its own controls.
+            study["checked_against"]["by_region"] = REGIONS.iter().zip(&self.out_of).filter(|(_, o)| o.is_object())
+                .map(|(r, o)| ((*r).to_owned(), json!({"negative_controls": o["negative_controls"], "mock_communities": o["mock_communities"]}))).collect::<serde_json::Map<_, _>>().into();
+        }
         study["edition"] = self.name().into();
         Ok(study)
     }
@@ -1209,7 +1234,7 @@ impl Edition {
         }
         let most = names.iter().max_by_key(|n| (n.1.len(), std::cmp::Reverse(n.0)));
         Ok(json!({"id": hex(&id), "region": REGIONS[region], "length": bases.len(), "samples_here": samples, "reads_here": reads, "samples": all_samples, "studies": all_studies,
-            "negative_controls": negatives, "mock_communities": mocks, "likely_error": likely_error,
+            "negative_controls": negatives, "mock_communities": mocks, "likely_error": likely_error, "fungal": self.fungal(region, Some(number))?,
             "specimen_name": most.map(|n| n.0), "specimens": names.values().flatten().collect::<HashSet<_>>().len()}))
     }
 

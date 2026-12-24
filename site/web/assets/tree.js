@@ -90,14 +90,14 @@ function treeTab({ ask, E, F, many, styled, short, redraw, isShown, bases }) {
 
   /** Called with every drawing: starts the tree when its time has come. */
   function start(one, chosen) {
-    if (!one.result?.pieces?.length || now(one) || ready && !ready.ready) return;
+    if (!one.result?.pieces?.some(p => LOCI.of(p.region) === 'ITS') || now(one) || ready && !ready.ready) return;
     if (chosen || ready?.every_search) build(one);
   }
 
   const regionOf = t => t.about.query.regions.map(r => r.region).join(' and ');
   /** Sequence, answer and note for the tab's box. */
   function box(one) {
-    if (!one.result?.pieces?.length) return [null, 'No ITS region', ''];
+    if (!one.result?.pieces?.some(p => LOCI.of(p.region) === 'ITS')) return [null, one.result?.pieces?.length ? 'ITS only so far' : 'No ITS region', ''];
     if (ready && !ready.ready) return [null, 'Not switched on yet', ''];
     const t = now(one);
     return !t ? [null, 'Not built', 'Select to build'] : t.status === 'running' ? [null, 'Building…', ''] : t.status === 'done' ? [F(t.about.sequences.length + 1), 'Ready', `${regionOf(t)} sequences`]
@@ -141,7 +141,7 @@ ${rows.join('')}${supports.filter(s => s.value >= SURE).map(s => `<text class="s
 
   const pick = (name, label, list) => `<label>${label} <select class="b" data-wish="${name}" id="tree-${name}">${list.map(([v, text]) => `<option value="${v}"${String(wish[name]) === String(v) ? ' selected' : ''}>${text}</option>`).join('')}</select></label>`;
   function tools(one, t) {
-    const regions = one.result.placed ? one.result.pieces.map(p => p.region) : [], in_ = t?.status === 'done' ? regionOf(t) : wish.region;
+    const regions = one.result.placed ? one.result.pieces.map(p => p.region).filter(x => LOCI.of(x) === 'ITS') : [], in_ = t?.status === 'done' ? regionOf(t) : wish.region;
     return `<div class="wrap tools treetools">${regions.length > 1 ? `<div class="sw" role="group" aria-label="Region">${regions.map(r => `<button type="button" data-tree-region="${r}" aria-pressed="${in_ === r}">${r}</button>`).join('')}</div>` : ''}
 ${pick('include', 'Show', [['all', 'Specimens and public samples'], ['specimens', 'Specimens only'], ['samples', 'Public samples only']])}
 ${wish.include === 'specimens' ? '' : pick('studies', 'Public sequences found in', [[1, '1 study or more'], [2, '2 studies or more'], [3, '3 studies or more'], [5, '5 studies or more']])}
@@ -151,7 +151,7 @@ ${pick('method', 'Run', [['fast', 'quick'], ['full', 'full, with bootstrap']])}<
 
   function panel(one) {
     const idle = (text, more = '') => `<div class="wrap idle"><p>${text}</p><div class="links">${more}</div></div>`;
-    if (!one.result?.pieces?.length) return idle('<b>There is no tree for this sequence.</b> It needs an ITS1 or ITS2.');
+    if (!one.result?.pieces?.some(p => LOCI.of(p.region) === 'ITS')) return idle('<b>There is no tree for this sequence.</b> Trees compare ITS1 or ITS2 only so far.');
     if (ready && !ready.ready) return idle('<b>Trees are not switched on here yet.</b>');
     const t = now(one), again = '<button type="button" class="b" data-tree-again>Try again</button>';
     if (!t || t.status === 'running') return `${tools(one, t)}${idle(`<b>Building the tree…</b> ${wish.method === 'full' ? 'A full run can take several minutes.' : 'A quick run usually takes under a minute.'} You can look at the other tabs while it runs.`)}`;

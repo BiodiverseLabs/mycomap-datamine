@@ -402,3 +402,7 @@ a.lk { display: inline-flex; align-items: center; }
 [data-shown-by] .sum { margin-left: 0; margin-right: 0; }
 [data-shown-by] main { padding-top: 12px; }
 [data-shown-by] .evidence { margin-top: 0; padding-top: 0; border-top: 0; }
+
+/* The regions of 18S and 28S. */
+.region[data-name^="18S"], .reg.l-18s { background: #cfe3ea; }
+.region[data-name^="28S"], .reg.l-28s { background: #f3dcc3; }

@@ -39,3 +39,4 @@ th button::after{content:'\2195';color:#a8998b}th[aria-sort] button{color:var(--
 #area{margin:0 0 12px}#area[hidden]{display:none}#area button{margin:0 0 0 8px;min-height:36px;padding:0 12px;font-size:14px}td .by{color:var(--ink)}
 #tip{position:fixed;z-index:20;width:min(400px,calc(100vw - 24px));padding:12px 14px;background:#fff;color:var(--dim);border:1px solid #d9cdbf;border-radius:10px;box-shadow:0 8px 28px #4a372833;font-size:13.5px;line-height:1.4;pointer-events:none}#tip[hidden]{display:none}
 #tip>b{color:var(--head);font-size:15px}#tip div{margin-top:8px;padding-top:8px;border-top:1px solid #eee5da}#tip strong{display:block;color:var(--head);font-weight:600}
+small.part{margin-right:6px}

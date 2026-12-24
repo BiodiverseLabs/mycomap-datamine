@@ -68,7 +68,11 @@ impl Edition {
         let own = identify(&dna::to_string(q));
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
         let (vouchers, samples) = std::thread::scope(|scope| {
-            let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limits.samples));
+            // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
+            let samples = scope.spawn(|| {
+                let (close, rest) = self.samples_close(region, q, ends, limits.samples, 0);
+                close.iter().map(|c| (c.score.edits, c.hit.id)).chain(rest).collect::<Vec<_>>()
+            });
             (self.specimens_close(region, q, ends, limits.vouchers), samples.join().expect("a search does not fail"))
         });
         for (edits, number, near) in vouchers.iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))) {
@@ -92,7 +96,7 @@ impl Edition {
         }
         let own = at.get(&own).copied();
         let mut errors = HashSet::new();
-        for (edits, number) in samples.iter().map(|c| (c.score.edits, c.hit.id)) {
+        for (edits, number) in samples {
             let i = known.get(&number).copied();
             if hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true {
                 errors.extend(i);
