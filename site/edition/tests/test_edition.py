@@ -1,3 +1,4 @@
+import argparse
 import csv
 import gzip
 import hashlib
@@ -404,3 +405,11 @@ def test_windows_of_other_genes_are_counted_as_regions_of_their_own(tmp_path):
     assert con.execute(f"select region, open_ends from '{tmp_path}/out/sequences/*.parquet' order by 1").fetchall() == [(2, 0), (4, 0)]
     assert con.execute(f"select region, sum(reads)::int from '{tmp_path}/out/totals.parquet' group by 1 order by 1").fetchall() == [(2, 4), (4, 6), (11, 2)]
     assert json.load(open(f"{tmp_path}/out/bins.json")) == {"1": {}, "2": {"2": 1}, "4": {"2": 1}, "11": {"1": 1}}
+
+
+def test_a_build_says_which_files_are_missing_before_it_starts(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "PREVIEW", [f"{tmp_path}/preview/README.md"])
+    given = {n: f"{tmp_path}/{n}" for n in ("out", "catalog", "terms", "places", "vouchers", "leave_out")}
+    with pytest.raises(SystemExit, match="preview/README.md.*places/genera.json.*terms/run_roles.parquet"):
+        build.main(argparse.Namespace(name="2026-01-01", **given))
+    assert not os.path.exists(given["out"]) and not os.path.exists(given["out"] + ".work"), "nothing was begun"
