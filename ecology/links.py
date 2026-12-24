@@ -15,30 +15,32 @@ WORK/ITS1/links_material.parquet gets a row a sequence, for those in 5 or more p
 within_no and within_mixed (bits, in the order of classes_material.csv), and for each class n_CLASS (studies) and x_CLASS (log2 of found + 1 over usual + 1).
 """
 import sys
+from collections import Counter
 
 import duckdb
 import numpy as np
 import pandas as pd
 from scipy.stats import binom
 
-from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, OUTDOOR_DUST, REGIONS, WRONG_TYPE, biomes, primers)
+from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, WRONG_HABITAT, WRONG_TYPE, biomes, primers)
 
 LEAST = 5            # studies that found it, to be compared and to be linked
 LEAST_READS = 1000   # in a sample
 FOLD, FALSE_DISCOVERY = 3, 0.05
 CHUNK = 4_000_000
+SPLITS = 10
 AGREES, MIXED, OPPOSES, TOO_FEW = 1, 0, -1, 2
 
 
 def classify(samples, kind):
     """Gives each sample its class and stratum, and drops the samples without one."""
-    s = samples[~samples.study.isin(WRONG_TYPE)]
+    s = samples[~samples.study.isin(WRONG_TYPE + NOT_FUNGAL)]
     s = s[~((s.material == "dust or surface") & ~s.study.isin(OUTDOOR_DUST)) & ~((s.material == "air") & s.study.isin(INDOOR_AIR))].copy()
     material, biome, primer = s.material.map(MATERIALS), biomes(s.biome), s.primers_found.map(primers)
     if kind == "material":
         s["class"], s["stratum"] = material, biome + "|" + primer
     elif kind == "habitat":
-        s["class"], s["stratum"] = s.habitat.where(~s.habitat.isin(NO_HABITAT)), material.fillna("x") + "|" + primer
+        s["class"], s["stratum"] = s.habitat.where(~s.habitat.isin(NO_HABITAT) & ~s.study.isin(WRONG_HABITAT)), material.fillna("x") + "|" + primer
     else:
         s["class"], s["stratum"] = s.host_family, material + "|" + biome
         s = s[material.isin(HOST_MATERIALS)].copy()
@@ -64,11 +66,24 @@ class Counts:
         self.unit_class = u["class"].map({c: i for i, c in enumerate(self.classes)}).values
         self.unit_stratum = u.stratum.map({c: i for i, c in enumerate(self.strata)}).values
         self.studies, self.unit_study = np.unique(u.study_group, return_inverse=True)
-        self.sampled = np.zeros((len(self.studies), len(self.classes)))
-        np.add.at(self.sampled, (self.unit_study, self.unit_class), u.samples.values)
-        con.register("sample_unit", s[["sid", "unit"]].astype(np.int32))
-        d = con.execute(f"select k, unit, count(*)::int as samples from read_parquet('{folder}/found.parquet') join sample_unit using (sid) group by all order by k, unit").fetchnumpy()
-        self.k, self.unit, self.samples = np.asarray(d["k"], np.int32), np.asarray(d["unit"], np.int32), np.asarray(d["samples"])
+        # A site is one study in one biome, the tropics apart. A cell is the part of a unit that is at one site.
+        s["biome_group"] = np.where(s.biome.fillna("").str.contains("Tropical"), "tropical ", "") + pd.Series(biomes(s.biome), s.index)
+        cells = s.groupby(["unit", "biome_group", "study_group"]).size().rename("samples").reset_index()
+        cells["cell"] = np.arange(len(cells))
+        sites = cells[["study_group", "biome_group"]].drop_duplicates().reset_index(drop=True)
+        self.site_study = np.searchsorted(self.studies, sites.study_group)
+        self.cell_site = cells.merge(sites.reset_index(names="site"), on=["study_group", "biome_group"]).sort_values("cell")["site"].values
+        self.cell_class = self.unit_class[cells.unit.values]
+        self.sampled = np.zeros((len(sites), len(self.classes)))
+        np.add.at(self.sampled, (self.cell_site, self.cell_class), cells.samples.values)
+        s = s.merge(cells.drop(columns="samples"), on=["unit", "biome_group", "study_group"])
+        con.register("sample_cell", s[["sid", "cell"]].astype(np.int32))
+        d = con.execute(f"select k, cell, count(*)::int as samples from read_parquet('{folder}/found.parquet') join sample_cell using (sid) group by all order by k, cell").fetchnumpy()
+        self.cell_k, self.cell, self.samples = np.asarray(d["k"], np.int32), np.asarray(d["cell"], np.int32), np.asarray(d["samples"])
+        unit = cells.unit.values[self.cell]
+        first = np.ones(len(unit), bool)
+        first[1:] = (self.cell_k[1:] != self.cell_k[:-1]) | (unit[1:] != unit[:-1])
+        self.k, self.unit = self.cell_k[first], unit[first].astype(np.int32)
 
 
 class Fit:
@@ -121,25 +136,30 @@ class Fit:
 
 def within(c, fit, wanted, studies=None):
     """Looks inside single studies that sampled a class and others: is the sequence in a larger share of that class's samples?
+    Samples are compared only inside one biome: a study of forests in Panama and grasslands in Minnesota says nothing about forest.
     wanted: which rows of fit to look at. studies: only in these."""
-    row = np.full(max(c.k.max(), fit.k.max()) + 1, -1)
+    row = np.full(max(c.cell_k.max(), fit.k.max()) + 1, -1)
     row[fit.k] = np.arange(len(fit.k))
-    use = row[c.k] >= 0
-    use[use] = wanted[row[c.k[use]]]
+    use = row[c.cell_k] >= 0
+    use[use] = wanted[row[c.cell_k[use]]]
     if studies is not None:
-        use &= studies[c.unit_study[c.unit]]
+        use &= studies[c.site_study[c.cell_site[c.cell]]]
     said = np.full(fit.found.shape, TOO_FEW, np.int8)
-    f = pd.DataFrame({"row": row[c.k[use]], "study": c.unit_study[c.unit[use]], "class": c.unit_class[c.unit[use]], "n": c.samples[use]})
-    f = f.groupby(["row", "study", "class"]).n.sum().reset_index()
-    all_ = f.groupby(["row", "study"]).n.sum().rename("all").reset_index()
-    rows, study, everywhere = all_["row"].values, all_.study.values, all_["all"].values
+    f = pd.DataFrame({"row": row[c.cell_k[use]], "site": c.cell_site[c.cell[use]], "class": c.cell_class[c.cell[use]], "n": c.samples[use]})
+    f = f.groupby(["row", "site", "class"]).n.sum().reset_index()
+    all_ = f.groupby(["row", "site"]).n.sum().rename("all").reset_index()
+    everywhere = c.sampled.sum(1)
     for x in range(len(c.classes)):
-        here = all_.merge(f[f["class"] == x][["row", "study", "n"]], on=["row", "study"], how="left").n.fillna(0).values
-        sampled = c.sampled[study, x]
-        others = c.sampled[study].sum(1) - sampled
-        both = (sampled >= 2) & (others >= 2)
-        higher = here / np.maximum(sampled, 1) > (everywhere - here) / np.maximum(others, 1)
-        up, n = np.bincount(rows[both], higher[both], len(fit.k)), np.bincount(rows[both], minlength=len(fit.k))
+        sampled, others = c.sampled[:, x], everywhere - c.sampled[:, x]
+        both = (sampled > 0) & (others > 0)
+        enough = [np.bincount(c.site_study, np.where(both, n, 0), len(c.studies)) >= 2 for n in (sampled, others)]
+        both &= (enough[0] & enough[1])[c.site_study]
+        d = all_[both[all_.site.values]].merge(f[f["class"] == x][["row", "site", "n"]], on=["row", "site"], how="left").fillna({"n": 0})
+        a, b, here, there = d.n.values, (d["all"] - d.n).values, sampled[d.site.values], others[d.site.values]
+        # One vote for each study: the difference in share, added up over its biomes (Mantel and Haenszel's weights).
+        votes = pd.DataFrame({"row": d.row.values, "study": c.site_study[d.site.values], "more": (a * there - b * here) / (here + there)})
+        votes = votes.groupby(["row", "study"]).more.sum().reset_index()
+        up, n = np.bincount(votes.row, votes.more > 1e-9, len(fit.k)), np.bincount(votes.row, minlength=len(fit.k))
         share = up / np.maximum(n, 1)
         agrees = (binom.sf(up - 1, np.maximum(n, 1), .5) < .13) & (share >= .75)
         said[:, x] = np.where(n < 3, TOO_FEW, np.where(agrees, AGREES, np.where(share <= .34, OPPOSES, MIXED)))
@@ -148,6 +168,10 @@ def within(c, fit, wanted, studies=None):
 
 def tally(said):
     return {name: int((said == value).sum()) for name, value in (("agrees", AGREES), ("mixed", MIXED), ("opposes", OPPOSES), ("too few studies", TOO_FEW))}
+
+
+def total(tallies):
+    return dict(sum((Counter(t) for t in tallies), Counter()))
 
 
 def unseen(c, seed):
@@ -185,9 +209,10 @@ def main(work, region, kind):
     con.register("table_", pd.DataFrame(out))
     con.execute(f"copy table_ to '{folder}/links_{kind}.parquet' (format parquet, compression zstd)")
     pd.DataFrame({"class": c.classes, "studies": [int(studies[name]) for name in c.classes]}).to_csv(f"{folder}/classes_{kind}.csv", index=False)
-    for seed in (0, 1):
-        links, dealt, by_class = unseen(c, seed)
-        print("  tested on unseen studies", links, "classes dealt out anew", dealt, by_class, flush=True)
+    # Which studies fall in which half matters a lot, so add up ten ways to split them.
+    tests = [unseen(c, seed) for seed in range(SPLITS)]
+    print("  tested on unseen studies", total(t[0] for t in tests), "classes dealt out anew", total(t[1] for t in tests))
+    print("  by class", {name: total(t[2].get(name, {}) for t in tests) for name in c.classes if any(name in t[2] for t in tests)}, flush=True)
 
 
 if __name__ == "__main__":

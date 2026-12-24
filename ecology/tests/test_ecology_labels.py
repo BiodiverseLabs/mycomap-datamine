@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -192,3 +193,21 @@ def test_tiers(bits, tier, weak):
     ("strain|isolation_source", "A1|soil", "Uncultured fungus ITS", None)])
 def test_where_a_specimen_was(subtype, subname, title, expected):
     assert specimens.source({"subtype": subtype, "subname": subname, "title": title, "organism": "Mycena"}) == expected
+
+
+@pytest.mark.parametrize("biome, said", [
+    # Three studies sampled forest and grassland side by side, and the sequence was in the forest: that speaks for the link.
+    (("Temperate Conifer Forests", "Temperate Conifer Forests"), links.AGREES),
+    # Their forests were in the tropics and their grasslands were not: the difference may be the climate, so they say nothing.
+    (("Tropical & Subtropical Moist Broadleaf Forests", "Temperate Conifer Forests"), links.TOO_FEW)])
+def test_samples_are_compared_inside_one_biome(tmp_path, biome, said):
+    rows = [(f"S{n}", habitat, place) for n in range(5) for habitat, place in zip(("forest", "grassland"), biome) for _ in range(4)]
+    s = pd.DataFrame([{"sid": i, "study_group": study, "study": study, "material": "soil", "habitat": habitat, "host_family": None, "biome": place, "primers_found": None}
+                      for i, (study, habitat, place) in enumerate(rows)])
+    found = pd.DataFrame([(1, i) for i, r in enumerate(rows) if r[1] == "forest"], columns=["k", "sid"]).astype("int32")  # noqa: F841
+    con = duckdb.connect()
+    con.execute(f"copy found to '{tmp_path}/found.parquet' (format parquet)")
+    c = links.Counts(con, tmp_path, s, "habitat")
+    fit = links.Fit(c)
+    assert fit.found.tolist() == [[5, 0]]
+    assert links.within(c, fit, np.array([True]))[0, c.classes.index("forest")] == said

@@ -55,12 +55,15 @@ python ../site/edition/ecology.py make OUT ecology.sqlite
 python ../site/edition/ecology.py add EDITION ecology.sqlite NEW_EDITION
 ```
 
-Before step 1, look at the new studies: `classes.py` lists studies whose sample type is wrong in the archive, and air studies that were indoors. New places bring
+Before step 3, look at the new studies: `classes.py` lists studies whose sample type is wrong in the archive, studies that are not about fungi, and air studies that were indoors. New places bring
 new ones. After step 3, compare the numbers that `links.py` prints with those below. If links hold up much less often on unseen studies, find out why before
 showing them.
 
-On 4 processors with 16 GB, `links.py` takes under a minute for each kind and `lifestyles.py predict` an estimated 10 to 15 minutes a region. `count.py` has only been run on
-test data in this form. Its first version, which counted the same way, ran on 16 processors with 32 GB and a disk large enough for a second copy of the observations.
+On 4 processors with 16 GB, `links.py` takes one or two minutes for each kind and `nonfungi.py mark` under two for each region. `lifestyles.py predict` keeps every match in memory: use a
+machine with 128 GB. For 1.74 million sequences, both regions at once took about 3 minutes on 64 processors (a c7g.16xlarge).
+
+`count.py` took 30 minutes for all of North America (260 files, 238 GB) on 16 processors with 32 GB (a c7g.4xlarge) and `--memory 22GB`. The disk needs room for the
+observations and about 100 GB more.
 
 ## How a link is made
 
@@ -69,7 +72,8 @@ What is usual comes from sequences that about as many studies found, and is work
 habitats. Without that, a sequence of one region or primer looks tied to whatever was sampled there. Primers are known only for the studies whose papers name
 them, 488 of 1,669 in December 2026, so that part is incomplete.
 
-Each link is then looked at inside single studies that sampled the class and something else.
+Each link is then looked at inside single studies that sampled the class and something else. Samples are compared only with others from the same biome: one study
+sampled forests in Panama and grasslands in the USA, and a sequence that is in only one of those may just need the climate.
 
 | Column | Inside single studies | On the site |
 | --- | --- | --- |
@@ -87,13 +91,13 @@ All of North America, December 2026:
 
 | Check | Result |
 | --- | --- |
-| Links found in half of the studies, tested inside single studies of the other half | Materials: 50% agree, 46% unclear, 4% opposite. Habitats: 43%, 50%, 7% |
-| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 55% agree, 32% by chance. Habitats: 72%, about 54% by chance |
+| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Materials: 46% agree, 47% unclear, 6% opposite. Habitats: 35%, 54%, 11%. With the classes dealt out at random: 8% and 7% agree |
+| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 53% agree, 31% by chance. Habitats: 72%, 53% by chance |
 | Lifestyle, species hidden from the reference | About 98% right |
 | Lifestyle, whole genus hidden | About 72 to 83% right, however close the match |
 | Known fungi marked as maybe not fungi, 1,200 for each region | None with their species hidden from the reference; 1 and 3 with their genus hidden |
 
-Weakest: air, which specimens can't confirm; wetland and tundra, which agreed least with specimens; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
+Weakest: habitats, more than materials; air, which specimens can't confirm; wetland and tundra, which agreed least with specimens; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
 
 ## Known limits
 
