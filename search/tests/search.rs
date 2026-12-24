@@ -1,4 +1,4 @@
-use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN, WIDEST};
 use its_search::search::{edits_allowed, search, search_closest, search_parts, within, OVERRUNS};
 use its_search::segment::{build, Parts, Segment};
 use its_search::{cut, dna};
@@ -47,12 +47,12 @@ fn plain_distance(q: &[u8], t: &[u8]) -> usize {
 #[test]
 fn three_ways_to_count_edits_agree() {
     let mut r = Random(1);
-    for _ in 0..4000 {
+    for _ in 0..8000 {
         let n = 1 + r.below(260);
         let q = r.bases(n);
-        let edits = r.below(14).min(n / 2);
+        let edits = r.below(45).min(n / 2);
         let t = r.edited(&q, edits, true);
-        let k = r.below(36);
+        let k = r.below(70); // one word, two words, and the table
         let expected = Some(plain_distance(&q, &t)).filter(|d| *d <= k);
         assert_eq!(distance(&q, &t, k), expected);
         assert_eq!(Pattern::new(&q).distance(&t, k), expected);
@@ -82,7 +82,7 @@ fn a_quick_overlap_ends_where_the_alignment_does() {
         if r.below(20) == 0 || t.len() < 10 { t = r.bases(10 + more); }
         let edits = r.below(7);
         let t = r.edited(&t, edits, false);
-        let k = r.below(32);
+        let k = r.below(WIDEST + 1);
         let center = [0, from.min(to) as i64 * -1, t.len() as i64 - n as i64][r.below(3)] + r.below(9) as i64 - 4;
         let (q_open, t_open) = (r.below(4) as u8, r.below(4) as u8);
         let slow = align(&q, q_open, &t, t_open, center, k).map(|a| (a.edits, a.q_end, a.t_end));

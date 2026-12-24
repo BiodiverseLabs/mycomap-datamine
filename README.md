@@ -5,6 +5,7 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 
 - [`loci/`](loci/README.md): counting what exists for the other fungal loci, from 18S and 28S to TEF1 and RPB2.
 - [`papers/`](papers/README.md): linking each study to the papers behind it.
+- [`recover/`](recover/README.md): finding the place of samples whose record does not give one, from papers and their authors.
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
 - [`controls/`](controls/README.md): each study's labelled blanks and mock communities, and what was found in them.
 - [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.

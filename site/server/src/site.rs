@@ -11,6 +11,7 @@ use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
+use crate::numbers::Numbers;
 use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
@@ -158,8 +159,8 @@ fn said<'a>(head: &'a str, name: &str) -> &'a str {
 }
 
 /// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
-/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
+/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---". Its `{{total:…}}` are the edition's (numbers.rs).
+fn read_pages(web: &Path, assets: &Assets, edition: &str, numbers: &Numbers, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
@@ -175,6 +176,7 @@ fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Res
             .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
             .replace("{{version}}", &assets.version).replace("{{share-text}}", SHARE_TEXT)
             .replace("{{edition}}", edition);
+        let html = numbers.fill(&html).map_err(|e| format!("{}: {e}", path.display()))?;
         pages.insert(name.into_owned(), html);
     }
     Ok(pages)
@@ -219,7 +221,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
     let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account, feedback } = services;
     let assets = Assets::read(web)?;
-    let pages = read_pages(web, &assets, edition.name(), access.issuer())?;
+    let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());

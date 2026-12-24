@@ -394,6 +394,12 @@ impl Edition {
         self.manifest["edition"].as_str().unwrap_or("")
     }
 
+    /// The specimen sequences whose names count: validated, unflagged and named to a genus.
+    pub fn named_specimen_sequences(&self) -> Option<i64> {
+        let count = "select count(*) from record where json_extract(facts, '$.source') = 'mycomap' and json_extract(facts, '$.marks') & ? > 0";
+        self.with(|db| db.query_row(count, [NAMED], |r| r.get(0))).ok()
+    }
+
     /// Runs `f` with a connection of its own, so that searches never wait for each other.
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let waiting = self.connections.lock().unwrap().pop();
