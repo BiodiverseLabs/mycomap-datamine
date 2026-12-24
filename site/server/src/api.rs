@@ -96,12 +96,13 @@ fn is(v: &Value, wanted: &str) -> bool {
     }
 }
 
-pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query) -> Result<Answer, Refusal> {
+/// `relatives`: whether to look for similar sequences too, as `Edition::sequence` says.
+pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query, relatives: bool) -> Result<Answer, Refusal> {
     known(q, &["region", "format"])?;
     if q.get("format").is_some_and(|f| f == "tsv") {
         return Ok(table(&SAMPLE_COLUMNS, &e.samples_of(id, region(q)?, 0, usize::MAX)?.1));
     }
-    let mut s = e.sequence(id, region(q)?)?;
+    let mut s = e.sequence(id, region(q)?, relatives && q.get("format").is_none_or(|f| f == "json"))?;
     library.link(&mut s["studies"]);
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(s)),
