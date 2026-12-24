@@ -333,7 +333,7 @@ pub fn releases(e: &Edition) -> Answer {
     }).collect();
     Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"], "specimens_read": e.specimens_read(),
         "license": LICENSE, "doi": null, "files": files,
-        "note": "A preview from the samples searched so far. Not for citation: addresses and columns may still change."}))
+        "note": "A beta, from the samples searched so far. Not for citation: addresses and columns may still change."}))
 }
 
 /// The sequences of a search: FASTA text, or a list of texts and {name, bases}.
