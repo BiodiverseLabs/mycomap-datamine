@@ -267,6 +267,7 @@ function why() {
     w.repeats && [w.repeats, `${w.repeats === 1 ? 'repeats' : 'repeat'} the reads of other samples in this study, which are counted once.`],
     controls && [controls, `${controls === 1 ? 'is a control, not a sample' : 'are controls, not samples'} of a place: ${held}.${s.controls?.length ? ' <a href="#controls">See its controls</a>' : ''}`],
     w.unclear && [w.unclear, `${are(w.unclear)} not clearly marked as a sample or a control.`],
+    w.unread && [w.unread, `${w.unread === 1 ? 'was' : 'were'} read for genes or regions that DataMine can’t compare yet.`],
     w.waiting && [w.waiting, `${w.waiting === 1 ? 'has' : 'have'} not been collected yet.`],
   ].filter(Boolean);
   return `<div class="why-not" id="why"><h2>${s.samples_searched ? `Why the other ${w.samples === 1 ? 'sample is' : `${F(w.samples)} are`} not searched here` : 'Why its samples are not searched here'}</h2><ul>${lines.map(([n, t]) => `<li><b>${F(n)}</b> <span>${t}</span></li>`).join('')}</ul></div>`;
