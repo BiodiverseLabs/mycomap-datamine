@@ -750,7 +750,7 @@ pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     if sequences.len() > 1 {
         return bad("distances are counted for one sequence at a time");
     }
-    Ok(Answer::Json(e.distances(&sequences.remove(0).1, region, share(&fields["difference"], 0.03)?, hide)?))
+    Ok(Answer::Json(e.distances(&sequences.remove(0).1, region, share(&fields["difference"], 0.03)?, hide, &Default::default())?))
 }
 
 /// Lists of up to `MOST_LISTED` sequence IDs by region, from a request that may have nothing else: the regions, and each sequence with its own.

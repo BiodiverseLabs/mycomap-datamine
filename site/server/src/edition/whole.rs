@@ -57,12 +57,13 @@ impl Edition {
         }
         // The button that hides likely errors is only there if a match is one.
         let errors = pieces.iter().any(|p| matches(p).iter().any(|m| m["likely_error"] == true));
+        let looked = distances::Looked::default();
         let (mut checked, mut distances) = (Map::new(), Map::new());
         for among in shown {
             let name = if let [one] = among[..] { REGIONS[one] } else { "both" };
             checked.insert(name.into(), self.together(&among, &[])?["checked"].take());
             for (what, hide) in [("show", false), ("hide", true)].into_iter().take(1 + usize::from(errors)) {
-                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, hide) {
+                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, hide, &looked) {
                     Ok(counted) => counted,
                     Err(Refusal::Bad(why) | Refusal::Missing(why)) => json!({"error": why}),
                     Err(other) => return Err(other),

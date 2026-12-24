@@ -36,7 +36,7 @@ frame.contentWindow.postMessage({ type: 'show', result: 'AbCdEfGh12345678', view
 | Message | When |
 | --- | --- |
 | `{ type: 'searching', difference }` | A search starts, also when the person changed "Show matches". What is on the page is no longer the saved result |
-| `{ type: 'saved', result: { id, made, edition, difference, sha256, bytes, packed_bytes } }` | Some seconds after `shown`: the new result is saved. `made` is in seconds since 1970 |
+| `{ type: 'saved', result: { id, made, edition, difference, sha256, bytes, packed_bytes } }` | The new result is saved. That takes longer than the search: usually under half a minute after `shown`, but allow two minutes. `made` is in seconds since 1970 |
 | `{ type: 'not-saved', message }` | It could not be saved. The matches are on the page all the same |
 
 ## The server
