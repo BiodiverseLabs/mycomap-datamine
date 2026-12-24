@@ -29,8 +29,8 @@ def test_a_tie_between_known_names_goes_to_the_one_with_more_specimens():
 
 def test_samples_that_may_hold_another_species_are_counted():
     groups = {1: (["A a", "A b", "A c"], {1, 2, 3}), 2: (["A a"], {3, 4})}
-    rows = list(place_names.species_of(groups, {}, {1: 2, 2: 0}, dict.fromkeys(range(5), "S"), {}))
-    assert rows == [["A a", 4, 1, 0, [], 2, ["A b", "A c"], 0]]
+    rows = list(place_names.species_of(groups, {}, {1: 2, 2: 0}, dict.fromkeys(range(5), "S"), {}, {1: 7, 2: 1}))
+    assert rows == [["A a", 4, 1, 0, 8, [], 2, ["A b", "A c"], 0]]
 
 
 def test_ties_that_one_name_explains_are_one_species():
@@ -50,11 +50,13 @@ def matched(tmp_path):
     made.mkdir()
     ids = [uuid.UUID(int=i) for i in range(1, 4)]
     con.execute(f"copy (select * from (values (1, 'M', ['Psathyrella candolleana']), (2, 'T', ['Psathyrella ammophila', 'Psathyrella b'])) t(g, tier, names)) to '{made}/groups.parquet'")
+    con.execute(f"""copy (select *, false as nonfungal from (values ('M', ['Psathyrella candolleana'], '{ids[0]}'::uuid, 1, 0, 200, 3, 2),
+        ('T', ['Psathyrella ammophila', 'Psathyrella b'], '{ids[1]}'::uuid, 2, 1, 200, 1, 1)) t(tier, names, k, region, edits, scored, samples, studies)) to '{made}/named.parquet'""")
     con.execute(f"copy (select * from (values (10, 'S1', 0), (11, 'S1', 0), (12, 'S2', 1)) t(number, study_group, place)) to '{made}/samples.parquet'")
     con.execute(f"copy (select * from (values (1, 10), (1, 11), (1, 12), (2, 10)) t(g, sample)) to '{made}/group_sample.parquet'")
     con.execute(f"""copy (select * from (values
-        (1, 0, [{{'k': '{ids[0]}'::uuid, 'region': 1, 'samples': 2, 'studies': 1, 'all': 2}}]), (1, 1, [{{'k': '{ids[0]}'::uuid, 'region': 1, 'samples': 1, 'studies': 1, 'all': 2}}]),
-        (2, 0, [{{'k': '{ids[1]}'::uuid, 'region': 2, 'samples': 1, 'studies': 1, 'all': 1}}])) t(g, place, top)) to '{made}/group_place.parquet'""")
+        (1, 0, 1, [{{'k': '{ids[0]}'::uuid, 'region': 1, 'samples': 2, 'studies': 1, 'all': 2}}]), (1, 1, 1, [{{'k': '{ids[0]}'::uuid, 'region': 1, 'samples': 1, 'studies': 1, 'all': 2}}]),
+        (2, 0, 1, [{{'k': '{ids[1]}'::uuid, 'region': 2, 'samples': 1, 'studies': 1, 'all': 1}}])) t(g, place, n, top)) to '{made}/group_place.parquet'""")
     con.execute(f"""copy (select 'Psathyrella' as genus, 0 as place, 5 as n, 2 as only_genus,
         [{{'k': '{ids[2]}'::uuid, 'region': 2, 'samples': 4, 'studies': 3, 'name': 'Psathyrella', 'pct': 99.5}}] as top) to '{made}/other_place.parquet'""")
     (tmp_path / "genera.json").write_text(json.dumps({"places": [["US", "Indiana", 9]], "genera": {"Psathyrella": {"b": [[0, 2]]}}}))
@@ -66,8 +68,8 @@ def test_what_the_page_reads(tmp_path):
     made, ids = matched(tmp_path)
     place_names.make(made, tmp_path / "genera.json", tmp_path / "places.json", tmp_path / "out")
     found = json.loads((tmp_path / "out/names/Ps.json").read_text())["Psathyrella"]
-    assert found["candolleana"] == [[-1, 3, 2, 0, [[ids[0].hex, 1, 2]]], [0, 2, 1, 0, [[ids[0].hex, 1, 1]]], [1, 1, 1, 0, [[ids[0].hex, 1, 1]]]]
-    assert found["b"] == [[-1, 1, 1, 1, [[ids[1].hex, 2, 1]], 1, ["Psathyrella ammophila"], 0], [0, 1, 1, 1, [[ids[1].hex, 2, 1]], 1, ["Psathyrella ammophila"], 0]]
+    assert found["candolleana"] == [[-1, 3, 2, 0, 1, [[ids[0].hex, 1, 2, 3, 100.0]]], [0, 2, 1, 0, 1, [[ids[0].hex, 1, 1, 2, 100.0]]], [1, 1, 1, 0, 1, [[ids[0].hex, 1, 1, 1, 100.0]]]]
+    assert found["b"] == [[-1, 1, 1, 1, 1, [[ids[1].hex, 2, 1, 1, 99.5]], 1, ["Psathyrella ammophila"], 0], [0, 1, 1, 1, 1, [[ids[1].hex, 2, 1, 1, 99.5]], 1, ["Psathyrella ammophila"], 0]]
     assert "ammophila" not in found
     assert json.loads((tmp_path / "out/others/Ps.json").read_text()) == {"Psathyrella": [[0, 5, 2, [[ids[2].hex, 2, 4, 3, "Psathyrella", 99.5]]]]}
     assert json.loads((tmp_path / "out/index.json").read_text())["genera"] == {"Psathyrella": 3}

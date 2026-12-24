@@ -3,7 +3,7 @@
     python place_names.py make MATCHED GENERA PLACES OUT       # the page's files, in the folder OUT
     python place_names.py add EDITION MATCHED PLACES NEW       # a new edition with them, in the folder NEW
 
-MATCHED  what sequences/closest_names.py made: samples, groups, group_sample, group_place and other_place (parquet)
+MATCHED  what sequences/closest_names.py made: named, samples, groups, group_sample, group_place and other_place (parquet)
 GENERA   genera.json, the species on MycoMap's sequenced specimens by state (the same file build.py takes)
 PLACES   places.json that closest_names.py used: [country, state] for each number
 
@@ -19,7 +19,7 @@ One species can be written in several ways ("claricolor Fr.", "ssp." and "subsp.
 
 OUT gets genera.json with those names, index.json (places, and every genus with how many samples hold it), and for the first two letters of a genus:
 
-    names/Ag.json   {genus: {name: [[place, samples, studies, source, [[sequence ID, region, studies there]],
+    names/Ag.json   {genus: {name: [[place, samples, studies, source, sequences, [[sequence ID, region, studies there, samples there, percent alike]],
                               samples that may be another species, [the other names equally close], how many more]]}}
     others/Ag.json  {genus: [[place, sequences, those at least 99.2% like a specimen named only to genus, [[ID, region, samples, studies, name, percent]]]]}
 
@@ -41,7 +41,7 @@ from refresh import link
 
 EVERYWHERE = -1
 SOURCES = "MTU"
-LISTED = 3  # sequences listed for a name
+LISTED = 10  # sequences listed for a name, at most (closest_names.py keeps three for each set of equally close names)
 COUNTRY = {"US": "USA", "CA": "Canada", "MX": "Mexico"}
 COMPARED = 2000  # sequences that `add` looks for in the edition
 
@@ -91,16 +91,16 @@ def share_out(groups, specimens):
     return given
 
 
-def species_of(groups, specimens, sources, study, top):
-    """[name, samples, studies, source, sequences] of one place. If some of its samples only hold sequences that are as close to other names,
+def species_of(groups, specimens, sources, study, top, count):
+    """[name, samples, studies, source, how many sequences, some of them] of one place. If some of its samples only hold sequences that are as close to other names,
     also how many samples, those names (the commonest three) and how many more there are."""
     of = defaultdict(list)
     for g, name in share_out(groups, specimens).items():
         of[name].append(g)
     for name, held in sorted(of.items()):
         samples = set().union(*(groups[g][1] for g in held))
-        sequences = sorted((x for g in held for x in top.get(g, [])), key=lambda x: (-x[2], x[0]))
-        row = [name, len(samples), len({study[s] for s in samples}), min(sources[g] for g in held), sequences[:LISTED]]
+        sequences = sorted((x for g in held for x in top.get(g, [])), key=lambda x: (-x[2], -x[3], x[0]))
+        row = [name, len(samples), len({study[s] for s in samples}), min(sources[g] for g in held), sum(count.get(g, 0) for g in held), sequences[:LISTED]]
         unsure = samples - set().union(*(groups[g][1] for g in held if len(groups[g][0]) == 1))
         if unsure:
             others = defaultdict(set)
@@ -144,18 +144,22 @@ def make(matched, genera, places, out):
         held[EVERYWHERE][g] = set(samples)
         for s in samples:
             held[place[s]][g].add(s)
-    top = defaultdict(lambda: defaultdict(list))
+    top, count = defaultdict(lambda: defaultdict(list)), defaultdict(dict)
     everywhere = defaultdict(dict)
-    for g, p, listed in con.execute(f"select g, place, top from '{matched}/group_place.parquet'").fetchall():
-        for x in listed:
-            sid = x["k"].hex
-            top[p][g].append([sid, x["region"], x["studies"]])
-            everywhere[g][sid] = [sid, x["region"], x["all"]]
-    top[EVERYWHERE] = {g: sorted(x.values(), key=lambda x: (-x[2], x[0]))[:LISTED] for g, x in everywhere.items()}
+    for g, p, n in con.execute(f"select g, place, n from '{matched}/group_place.parquet'").fetchall():
+        count[p][g] = n
+    count[EVERYWHERE] = dict(con.execute(f"select g, count(*) from '{matched}/named.parquet' join '{matched}/groups.parquet' using (tier, names) where not nonfungal group by g").fetchall())
+    for g, p, k, region, studies, samples, all_studies, all_samples, alike in con.execute(f"""
+            with listed as (select g, place, unnest(top) as x from '{matched}/group_place.parquet')
+            select g, place, x.k, x.region, x.studies, x.samples, n.studies, n.samples, floor(1000 - 1000.0 * n.edits / n.scored) / 10
+            from listed join '{matched}/named.parquet' n on n.k = x.k and n.region = x.region""").fetchall():
+        top[p][g].append([k.hex, region, studies, samples, float(alike)])
+        everywhere[g][k.hex, region] = [k.hex, region, all_studies, all_samples, float(alike)]
+    top[EVERYWHERE] = {g: sorted(x.values(), key=lambda x: (-x[2], -x[3], x[0]))[:LISTED] for g, x in everywhere.items()}
 
     found, samples_of = defaultdict(lambda: defaultdict(lambda: defaultdict(list))), {}
     for p in sorted(held):
-        for name, *row in species_of({g: (names[g], s) for g, s in held[p].items()}, specimens[p], sources, study, top[p]):
+        for name, *row in species_of({g: (names[g], s) for g, s in held[p].items()}, specimens[p], sources, study, top[p], count[p]):
             genus = name.split(" ")[0]
             found[genus[:2]][genus][name[len(genus) + 1:]].append([p, *row])
             if p == EVERYWHERE:
@@ -176,7 +180,7 @@ def held_by(edition, made):
     linked = set()
     for file in sorted(os.listdir(f"{made}/names")):
         with open(f"{made}/names/{file}") as f:
-            linked |= {(region, sid) for species in json.load(f).values() for rows in species.values() for row in rows for sid, region, _ in row[4]}
+            linked |= {(region, sid) for species in json.load(f).values() for rows in species.values() for row in rows for sid, region, *_ in row[5]}
     some = sorted(linked, key=lambda x: x[1])[:COMPARED]  # IDs are checksums, so the first ones are a random sample
     db = sqlite3.connect(f"file:{edition}/datamine.sqlite?mode=ro", uri=True)
     has = sum(db.execute("select 1 from sequence where id between ? and ? and region = ?", [(k := bytes.fromhex(sid)) + b"\0" * 16, k + b"\xff" * 16, region]).fetchone() is not None
