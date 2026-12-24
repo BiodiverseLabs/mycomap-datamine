@@ -6,6 +6,7 @@ import sys
 import uuid
 
 import duckdb
+import numpy as np
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,28 +15,32 @@ import place_names  # noqa: E402
 from layout import write_manifest  # noqa: E402
 
 
+def tied(some):
+    return {g: (names, np.array(samples)) for g, (names, samples) in some.items()}
+
+
 def test_a_tie_goes_to_a_name_known_from_the_place():
-    groups = {1: (["A a", "A b"], {1, 2}), 2: (["A c"], {3})}
-    assert place_names.share_out(groups, {"A b": 1}) == {1: "A b", 2: "A c"}
+    groups = {1: (["A a", "A b"], [1, 2]), 2: (["A c"], [3])}
+    assert place_names.share_out(tied(groups), {"A b": 1}) == {1: "A b", 2: "A c"}
 
 
 def test_a_tie_goes_to_a_name_that_other_dna_is_sure_of():
-    assert place_names.share_out({1: (["A a", "A b"], {1, 2}), 2: (["A b"], {3})}, {}) == {1: "A b", 2: "A b"}
+    assert place_names.share_out(tied({1: (["A a", "A b"], [1, 2]), 2: (["A b"], [3])}), {}) == {1: "A b", 2: "A b"}
 
 
 def test_a_tie_between_known_names_goes_to_the_one_with_more_specimens():
-    assert place_names.share_out({1: (["A a", "A b"], {1})}, {"A a": 1, "A b": 5}) == {1: "A b"}
+    assert place_names.share_out(tied({1: (["A a", "A b"], [1])}), {"A a": 1, "A b": 5}) == {1: "A b"}
 
 
 def test_samples_that_may_hold_another_species_are_counted():
-    groups = {1: (["A a", "A b", "A c"], {1, 2, 3}), 2: (["A a"], {3, 4})}
-    rows = list(place_names.species_of(groups, {}, {1: 2, 2: 0}, dict.fromkeys(range(5), "S"), {}, {1: 7, 2: 1}))
+    groups = {1: (["A a", "A b", "A c"], [1, 2, 3]), 2: (["A a"], [3, 4])}
+    rows = list(place_names.species_of(tied(groups), {}, {1: 2, 2: 0}, np.zeros(5), {}, {1: 7, 2: 1}))
     assert rows == [["A a", 4, 1, 0, 8, [], 2, ["A b", "A c"], 0]]
 
 
 def test_ties_that_one_name_explains_are_one_species():
-    groups = {1: (["A a", "A b"], {1}), 2: (["A b", "A c"], {2})}
-    assert set(place_names.share_out(groups, {}).values()) == {"A b"}
+    groups = {1: (["A a", "A b"], [1]), 2: (["A b", "A c"], [2])}
+    assert set(place_names.share_out(tied(groups), {}).values()) == {"A b"}
 
 
 def test_one_species_written_in_several_ways_is_one():
