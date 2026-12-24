@@ -21,7 +21,7 @@ named         each named sequence: key (its number in COUNTED), region, tier (M,
 groups        g, tier, names: sequences with the same closest names are one group
 samples       number, study_group, place
 group_sample  g, sample, reads, seqs
-group_place   g, place, n, top (the three sequences in the most studies)
+group_place   g, place, n, top (the ten sequences in the most studies)
 other         sequences in two or more studies without a name, 95% or more like some reference
 other_place   the same by genus and place (-1 is everywhere), where all the closest names agree on the genus
 """
@@ -121,7 +121,7 @@ class Names:
                 ("from named", "named"), ("from grp", "groups"), ("select number, study_group, place from sample where place is not null", "samples"),
                 ("select g, sample, sum(reads)::bigint as reads, sum(seqs)::int as seqs from group_sample group by all", "group_sample"),
                 ("""select g, place, count(*)::int as n, list({'k': k, 'region': region, 'samples': p.samples, 'studies': p.studies, 'all': m.studies}
-                    order by p.studies desc, p.samples desc, m.studies desc, k)[:3] as top from group_place p join member m using (g, key) group by all""", "group_place")):
+                    order by p.studies desc, p.samples desc, m.studies desc, k)[:10] as top from group_place p join member m using (g, key) group by all""", "group_place")):
             con.execute(f"copy ({query}) to '{out}/{name}.parquet' (compression zstd)")
 
     def others(self, out):

@@ -1,7 +1,7 @@
 """Species by state from DNA, named by their closest match, for "Species of a genus in a place" on the Places page.
 
     python place_names.py make MATCHED GENERA PLACES OUT       # the page's files, in the folder OUT
-    python place_names.py add EDITION MATCHED PLACES NEW       # a new edition with them, in the folder NEW
+    python place_names.py add EDITION OUT NEW                  # a new edition with them, in the folder NEW
 
 MATCHED  what sequences/closest_names.py made: named, samples, groups, group_sample, group_place and other_place (parquet)
 GENERA   genera.json, the species on MycoMap's sequenced specimens by state (the same file build.py takes)
@@ -43,7 +43,7 @@ from refresh import link
 
 EVERYWHERE = -1
 SOURCES = "MTU"
-LISTED = 10  # sequences listed for a name, at most (closest_names.py keeps three for each set of equally close names)
+LISTED = 10  # sequences listed for a name, at most
 COUNTRY = {"US": "USA", "CA": "Canada", "MX": "Mexico"}
 COMPARED = 2000  # sequences that `add` looks for in the edition
 
@@ -205,16 +205,18 @@ def held_by(edition, made):
     return len(some), has
 
 
-def add(edition, matched, places, target):
-    """Makes the new edition in the folder `target`, whose name is the edition's."""
+def add(edition, made, target):
+    """Makes the new edition in the folder `target`, whose name is the edition's, with the files that make() put in `made`."""
     if os.path.exists(target):
         sys.exit(f"{target} exists")
     edition, target = os.path.realpath(edition), os.path.abspath(target)
     with open(f"{edition}/manifest.json") as f:
         old = json.load(f)
+    with open(f"{edition}/pages/place-genera.json") as f, open(f"{made}/genera.json") as g:
+        if merged(json.load(f)) != json.load(g):
+            sys.exit("the lists were made from another genera.json than the edition has; nothing changed")
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".place-names-") as work:
-        make(matched, f"{edition}/pages/place-genera.json", places, f"{work}/made")
-        compared, has = held_by(edition, f"{work}/made")
+        compared, has = held_by(edition, made)
         if not compared or has < compared:
             sys.exit(f"of {compared} sequences the lists link to, the edition has only {has}: they were counted from other runs; nothing changed")
         new = f"{work}/edition"
@@ -222,15 +224,17 @@ def add(edition, matched, places, target):
         # Hard links to the old edition's files: take them away, never write into them.
         os.remove(f"{new}/pages/place-genera.json")
         shutil.rmtree(f"{new}/pages/place-names", ignore_errors=True)
-        os.rename(f"{work}/made/genera.json", f"{new}/pages/place-genera.json")
-        os.rename(f"{work}/made", f"{new}/pages/place-names")
+        shutil.copyfile(f"{made}/genera.json", f"{new}/pages/place-genera.json")
+        shutil.copytree(made, f"{new}/pages/place-names", ignore=shutil.ignore_patterns("genera.json"))
         write_manifest(new, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
         os.rename(new, target)
     print(f"made {target}; it has all {compared} sequences compared")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 6 and sys.argv[1] in ("make", "add"):
-        {"make": make, "add": add}[sys.argv[1]](*sys.argv[2:])
+    if len(sys.argv) == 6 and sys.argv[1] == "make":
+        make(*sys.argv[2:])
+    elif len(sys.argv) == 5 and sys.argv[1] == "add":
+        add(*sys.argv[2:])
     else:
         sys.exit(__doc__)

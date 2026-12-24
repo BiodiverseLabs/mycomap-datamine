@@ -82,7 +82,9 @@ def test_what_the_page_reads(tmp_path):
 
 @pytest.mark.parametrize("held", [2, 1])
 def test_a_new_edition_gets_the_lists_only_if_it_has_their_sequences(tmp_path, held):
-    made, ids = matched(tmp_path)
+    found, ids = matched(tmp_path)
+    made = tmp_path / "out"
+    place_names.make(found, tmp_path / "genera.json", tmp_path / "places.json", made)
     old, new = tmp_path / "2026-12-24", tmp_path / "2026-12-24-names"
     (old / "pages").mkdir(parents=True)
     was = (tmp_path / "genera.json").read_text()
@@ -95,14 +97,14 @@ def test_a_new_edition_gets_the_lists_only_if_it_has_their_sequences(tmp_path, h
     write_manifest(str(old), "2026-12-24", {}, [])
     if held < 2:
         with pytest.raises(SystemExit, match="other runs"):
-            place_names.add(old, made, tmp_path / "places.json", new)
+            place_names.add(old, made, new)
         assert not new.exists()
         return
-    place_names.add(old, made, tmp_path / "places.json", new)
+    place_names.add(old, made, new)
     said = json.loads((new / "manifest.json").read_text())
     assert said["edition"] == "2026-12-24-names" and {"pages/place-names/index.json", "pages/place-names/names/Ps.json", "pages/place-genera.json"} <= set(said["files"])
     assert (old / "pages/place-genera.json").read_text() == was and not (old / "pages/place-names").exists()
     # Again, from the edition that has them: its files are not written over.
     before = (new / "pages/place-names/index.json").stat().st_ino
-    place_names.add(new, made, tmp_path / "places.json", tmp_path / "again")
+    place_names.add(new, made, tmp_path / "again")
     assert (new / "pages/place-names/index.json").stat().st_ino == before != (tmp_path / "again/pages/place-names/index.json").stat().st_ino
