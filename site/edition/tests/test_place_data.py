@@ -51,3 +51,38 @@ def test_data_of_another_shape_is_refused(tmp_path, wrong, said):
     with pytest.raises(SystemExit, match=said):
         place_data.add(old, data(tmp_path, **wrong), tmp_path / "new")
     assert not (tmp_path / "new").exists()
+
+
+LEADS = {"places": [["Indiana", "USA"], ["Ohio", "USA"]], "paths": ["M0 0", "M1 1"], "leads": [[0, 1, 5, 2, 90, 1, 10, "Indiana", [], 0, 0, 2]]}
+STUDIES = {"studies": [["SRP1", "Soil"], ["SRP2", "Oak"]], "leads": [[0, 3, 1, 2]]}
+
+
+def with_leads(tmp_path, leads=LEADS, studies=STUDIES):
+    folder = data(tmp_path)
+    for name, value in (("leads.json", leads), ("lead-studies.json", studies)):
+        if value:
+            (folder / name).write_text(json.dumps(value))
+    return folder
+
+
+def test_the_leads_come_along_and_stay_when_the_next_data_has_none(tmp_path):
+    first, second = tmp_path / "2026-12-24-leads", tmp_path / "2026-12-25-places"
+    folder = with_leads(tmp_path)
+    place_data.add(edition(tmp_path), folder, first)
+    assert json.loads((first / "pages/leads.json").read_text()) == LEADS and "pages/lead-studies.json" in json.loads((first / "manifest.json").read_text())["files"]
+    for name in place_data.LEADS:
+        (folder / name).unlink()
+    place_data.add(first, folder, second)
+    assert json.loads((second / "pages/lead-studies.json").read_text()) == STUDIES
+
+
+@pytest.mark.parametrize("wrong, said", [
+    ({"studies": None}, "only one of"),
+    ({"studies": STUDIES | {"leads": [[0, 3]]}}, "not made together"),
+    ({"studies": STUDIES | {"leads": []}}, "not made together"),
+    ({"leads": LEADS | {"places": LEADS["places"][::-1]}}, "other states"),
+])
+def test_leads_that_do_not_fit_are_refused(tmp_path, wrong, said):
+    with pytest.raises(SystemExit, match=said):
+        place_data.add(edition(tmp_path), with_leads(tmp_path, **wrong), tmp_path / "new")
+    assert not (tmp_path / "new").exists()
