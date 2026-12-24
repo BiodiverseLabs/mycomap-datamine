@@ -183,7 +183,7 @@ function histogram(region) {
 
 // ---------------------------------------------------------------- the catalog
 
-const OTHERS = 'Elsewhere in North America';
+const OTHERS = 'Other countries and territories';
 function country(facts, name) {
   press($('seg'), b => b.dataset.c === name);
   const others = name === OTHERS, list = others ? facts.countries.map(c => [name, ...c]) : facts.states.filter(s => s[0] === name), most = list[0][2];
