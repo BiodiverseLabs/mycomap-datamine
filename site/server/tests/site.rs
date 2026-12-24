@@ -199,6 +199,13 @@ async fn ask(app: &Router, method: &str, path: &str, body: &str) -> (u16, axum::
     (status, headers, String::from_utf8_lossy(&body).into_owned())
 }
 
+async fn ask_as(app: &Router, cookie: &str, method: &str, path: &str, body: &str) -> (u16, axum::http::HeaderMap, String) {
+    let request = Request::builder().method(method).uri(path).header("cookie", cookie).body(Body::from(body.to_owned())).unwrap();
+    let r = app.clone().oneshot(request).await.unwrap();
+    let (status, headers) = (r.status().as_u16(), r.headers().clone());
+    (status, headers, String::from_utf8_lossy(&r.into_body().collect().await.unwrap().to_bytes()).into_owned())
+}
+
 async fn json_of(app: &Router, path: &str) -> (u16, Value) {
     let (status, _, body) = ask(app, "GET", path, "").await;
     (status, serde_json::from_str(&body).unwrap_or_else(|_| panic!("{path}: {body}")))
@@ -834,9 +841,14 @@ fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
 }
 
 fn signed_in_to(name: &str, services: Services) -> (Router, [String; 3]) {
+    signed_in_at(name, "signin", services)
+}
+
+fn signed_in_at(name: &str, access: &str, services: Services) -> (Router, [String; 3]) {
     let signer = SigningKey::from_bytes(&[7; 32]);
     let pem = signer.verifying_key().to_public_key_pem(LineEnding::LF).unwrap();
     let (access, alerts) = Access::from_env(|k| Some(match k {
+        "DATAMINE_ACCESS" => access.into(),
         "DATAMINE_PUBLIC_ORIGIN" => "https://datamine.mycomap.org".into(),
         "DATAMINE_SESSION_SECRET" => "s".repeat(40),
         "DATAMINE_BRIDGE_PUBLIC_KEY" => pem.clone(),
@@ -2168,5 +2180,112 @@ fn a_mailbox_is_complete_and_encrypted_or_not_used() {
     for (server, user, password) in [("smtp://example.org", "a@example.org", "secret"), ("", "a@example.org", ""), ("", "nobody", "secret")] {
         let alerts = of(server, user, password);
         assert!(alerts.len() == 1 && !alerts[0].contains("secret"), "{alerts:?}");
+    }
+}
+
+/// Whether an answer is a page or data, and not the way to the sign-in.
+fn opened(status: u16, headers: &axum::http::HeaderMap) -> bool {
+    status != 401 && !headers.get("location").is_some_and(|to| to.to_str().unwrap().starts_with("/signin"))
+}
+
+#[tokio::test]
+async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else() {
+    let (app, people) = signed_in_at("browse", "browse", alone());
+    // Every address the program has. One that is new must be added here, or stay closed.
+    let program = include_str!("../src/site.rs");
+    let (from, to) = (program.find("let v1 = Router::new()").unwrap(), program.find("let page = |name").unwrap());
+    let end = to + program[to..].find(".with_state(site)").unwrap();
+    let routes = |text: &str, before: &str| -> Vec<String> {
+        [".route(", ".nest_service("].iter().flat_map(|call| text.split(call).skip(1)).map(|r| if r.starts_with("EMBED") { "/embed/search".into() } else { format!("{before}{}", r.split('"').nth(1).unwrap()) }).collect()
+    };
+    let all = [routes(&program[from..to], "/api/v1"), routes(&program[to..end], ""), vec!["/no-such-page".into(), "/api/v1/no-such-address".into(), "/api/no".into()]].concat();
+    assert!(all.len() > 65 && all.iter().any(|r| r == "/api/v1/files") && all.iter().any(|r| r == "/files"), "{all:?}");
+    let id = short(&sequences().shared);
+    let mut open = std::collections::BTreeSet::new();
+    for route in &all {
+        let path = match route.as_str() {
+            "/files" | "/api/v1/files" => format!("{route}/datamine-studies.csv"),
+            "/data" => "/data/studies.json".into(),
+            "/assets/{*path}" => "/assets/base.css".into(),
+            r => r.replace("/sequences/{id}", &format!("/sequences/{id}")).replace("/studies/{id}", "/studies/SRP1").replace("/vouchers/{id}", "/vouchers/MM1").replace("{genus}", "Psathyrella").replace(['{', '}'], ""),
+        };
+        for method in ["GET", "HEAD", "POST", "DELETE"] {
+            let (status, headers, _) = ask(&app, method, &path, "{}").await;
+            if opened(status, &headers) && status != 405 {
+                open.insert(format!("{method} {route}"));
+            }
+            // With a session nothing is sent to the sign-in.
+            if method == "GET" && !path.starts_with("/auth/") {
+                let (status, headers, _) = ask_as(&app, &people[0], "GET", &path, "").await;
+                assert!(opened(status, &headers), "{path} is closed to someone who signed in");
+            }
+        }
+    }
+    let gets = ["/", "/places", "/studies", "/studies/{id}", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
+        "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
+        "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
+        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
+    let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
+    expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
+    assert_eq!(open, expected, "only open: {:?}, only expected: {:?}", open.difference(&expected).collect::<Vec<_>>(), expected.difference(&open).collect::<Vec<_>>());
+
+    for odd in ["//api/v1/search", "/API/v1/samples", "/%66iles/datamine-studies.csv", "/data/../files/datamine-studies.csv", "/data/%2e%2e/downloads/datamine-studies.csv", "/data/..%2fdownloads/datamine-studies.csv", "//files/datamine-studies.csv", "/files//datamine-studies.csv"] {
+        let (status, headers, body) = ask(&app, "GET", odd, "").await;
+        assert!(!(status == 200 && opened(status, &headers)) && !body.contains("title\n"), "{odd} answered {status}");
+    }
+}
+
+#[tokio::test]
+async fn visitors_see_a_sequence_without_its_relatives_and_are_told_how_to_see_them() {
+    let (app, people) = signed_in_at("browse-sequence", "browse", alone());
+    let path = format!("/api/v1/sequences/{}", short(&sequences().shared));
+    let (status, visitor) = json_of(&app, &path).await;
+    assert_eq!((status, &visitor["similar"], &visitor["checks"]["possible_copying_error"]), (200, &Value::Null, &Value::Null));
+    let member: Value = serde_json::from_str(&ask_as(&app, &people[0], "GET", &path, "").await.2).unwrap();
+    assert!(member["similar"]["by_differences"]["1"] == 1 && member["checks"]["possible_copying_error"].is_number());
+    assert_eq!((&visitor["counts"], &visitor["vouchers"]), (&member["counts"], &member["vouchers"]));
+    let me = |body: String| serde_json::from_str::<Value>(&body).unwrap();
+    let (out, inside) = (me(ask(&app, "GET", "/auth/me", "").await.2), me(ask_as(&app, &people[0], "GET", "/auth/me", "").await.2));
+    assert_eq!((&out["signed_in"], &out["can_sign_in"], &out["files"]), (&json!(false), &json!(true), &json!(false)));
+    assert_eq!((&inside["signed_in"], &inside["files"]), (&json!(true), &json!(true)));
+    let (_, headers, _) = ask(&app, "GET", "/files/datamine-studies.csv", "").await;
+    assert_eq!(headers["location"], "/signin?to=/files/datamine-studies.csv");
+}
+
+#[tokio::test]
+async fn search_engines_may_list_the_pages_but_never_a_saved_search() {
+    let (app, people) = signed_in_at("browse-listed", "browse", alone());
+    let id = short(&sequences().shared);
+    let hidden = |headers: &axum::http::HeaderMap| headers.get("x-robots-tag").is_some_and(|v| v.to_str().unwrap().contains("noindex"));
+    for page in ["/", "/places", "/studies", "/studies/SRP1", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/search"] {
+        let (status, headers, _) = ask(&app, "GET", page, "").await;
+        assert!(status == 200 && !hidden(&headers), "{page}");
+    }
+    for page in ["/search", "/search/abc", "/signin", "/signin?to=/search/abc", "/embed/search", &format!("/sequences/{id}"), "/api/v1/studies", "/files/datamine-studies.csv", "/data/studies.json"] {
+        assert!(hidden(&ask(&app, "GET", page, "").await.1) && hidden(&ask_as(&app, &people[0], "GET", page, "").await.1), "{page}");
+    }
+    assert!(hidden(&ask(&site("open-listed", "open"), "GET", "/search/abc", "").await.1), "nor when everything is open");
+    let robots = ask(&app, "GET", "/robots.txt", "").await.2;
+    let rules = robots.split_once("User-agent: *\n").unwrap().1;
+    assert!(rules.contains("Disallow: /sequences/\n") && rules.contains("Disallow: /files/\n") && !rules.contains("Disallow: /\n") && !rules.contains("/search"), "an engine must be able to read that a search is not to be listed: {rules}");
+}
+
+#[tokio::test]
+async fn visitors_have_a_limit_for_each_address() {
+    let (app, people) = signed_in_at("browse-limits", "browse", alone());
+    let from = |address: &'static str, own: bool, cookie: String| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder().uri("/api/v1/releases").header("x-forwarded-for", address).header("cookie", cookie);
+            if own { request = request.header("sec-fetch-site", "same-origin"); }
+            app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status().as_u16()
+        }
+    };
+    for (address, own, most) in [("1.1.1.1", false, 60), ("2.2.2.2", true, 240)] {
+        for _ in 0..most {
+            assert_eq!(from(address, own, String::new()).await, 200);
+        }
+        assert_eq!(from(address, own, String::new()).await, 429);
+        assert_eq!(from(address, own, people[0].clone()).await, 200, "someone who signed in is not held back by the others");
     }
 }

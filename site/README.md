@@ -63,6 +63,10 @@ up a whole server in a container and uses it.
 - **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
+- **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST, FungAI,
+  jobs, `/files` and every API address that no page needs. `for_visitors` in `server/src/site.rs` lists what opens, and a test tries every address signed out, so a new one stays closed until it
+  is added to both. Visitors have at most half of the turns (`visitors`), and a limit for each address: 240 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
+  list the pages, but not sequences, searches or files. Visitors see the edition's copy of specimen records, with the changes that `datamine-changes` brings, and not the live check.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
@@ -191,7 +195,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
-| Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
+| Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
