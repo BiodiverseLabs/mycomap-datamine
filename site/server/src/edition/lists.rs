@@ -3,12 +3,14 @@
 //!
 //! `studied/` of an edition holds, for the rows of the table `studied` in its order:
 //!
-//!     reads.u32  number.u32  region.u8  here.u16           reads and samples in the study, and which sequence it is
-//!     samples.u32  studies.u16                              how widespread it is
-//!     flags.u8                                              the constants below
-//!     name.u32  alike.u8                                    its closest names (1 is the first of names.json, 0 none), and how alike: tenths of a percent over 90
-//!     names.json                                            [[source, [name, ...]], ...], names that are equally close, in the order of the alphabet
-//!     index.json                                            where each study's rows start, and the checksum of the datamine.sqlite they were made from
+//! ```text
+//! reads.u32  number.u32  region.u8  here.u16           reads and samples in the study, and which sequence it is
+//! samples.u32  studies.u16                              how widespread it is
+//! flags.u8                                              the constants below
+//! name.u32  alike.u8                                    its closest names (1 is the first of names.json, 0 none), and how alike: tenths of a percent over 90
+//! names.json                                            [[source, [name, ...]], ...], names that are equally close, in the order of the alphabet
+//! index.json                                            where each study's rows start, and the checksum of the datamine.sqlite they were made from
+//! ```
 //!
 //! site/edition/study_lists.py makes the names and calls `write`.
 

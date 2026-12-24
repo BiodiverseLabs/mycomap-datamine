@@ -256,9 +256,9 @@ function why() {
   const others = w.copied_from.map(c => `${c.title ? `<a href="/studies/${encodeURIComponent(c.study)}" title="${E(c.title)}">${E(c.study)}</a>` : E(c.study)} (${F(c.samples)})`), are = n => n === 1 ? 'is' : 'are';
   const held = [w.negative && many(w.negative, 'negative control'), w.mock && many(w.mock, 'mock community', 'mock communities')].filter(Boolean).join(' and '), controls = w.negative + w.mock;
   const lines = [
-    w.copies && [w.copies, `${w.copies === 1 ? 'was' : 'were'} also deposited under other studies. The same reads are searched there and counted once: ${folded(others, 4)}.`],
+    w.copies && [w.copies, `${w.copies === 1 ? 'was' : 'were'} also deposited under other studies. The same reads are searched there and counted once: ${folded(others, 4)}`],
     w.repeats && [w.repeats, `${w.repeats === 1 ? 'repeats' : 'repeat'} the reads of other samples in this study, which are counted once.`],
-    controls && [controls, `${are(controls)} controls, not samples of a place: ${held}.${s.controls?.length ? ' <a href="#controls">See its controls</a>' : ''}`],
+    controls && [controls, `${controls === 1 ? 'is a control, not a sample' : 'are controls, not samples'} of a place: ${held}.${s.controls?.length ? ' <a href="#controls">See its controls</a>' : ''}`],
     w.unclear && [w.unclear, `${are(w.unclear)} not clearly marked as a sample or a control.`],
     w.waiting && [w.waiting, `${w.waiting === 1 ? 'has' : 'have'} not been collected yet.`],
   ].filter(Boolean);
