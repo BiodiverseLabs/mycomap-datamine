@@ -96,6 +96,8 @@ def register(con):
             f"create or replace macro {name}(s) as "
             f"regexp_matches(coalesce(s, ''), '{pattern.replace(chr(39), chr(39) * 2)}')"
         )
+    # A few submitters gave an email address as the name of their center.
+    con.execute("create or replace macro not_email(s) as case when not regexp_matches(s, '[^ @]@[^ @]+[.][A-Za-z]') then s end")
     # The ITS2 primer sits at the end of ITS1, so "ITS1F/ITS2" is an ITS1 amplicon.
     con.execute("""create or replace macro its_region(s) as case
         when _full(s) then 'ITS1-5.8S-ITS2'
