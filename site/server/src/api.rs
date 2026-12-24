@@ -594,7 +594,7 @@ pub fn credits_of(e: &Edition, q: &Query, body: &[u8]) -> Result<Answer, Refusal
 }
 
 /// The page of a study at the archive that keeps it, and the archive's name, as ARCHIVE in loci.js has them. Studies of NEON are named NEON- and its
-/// data product, and deposited datasets by the end of their DOI.
+/// data product, deposited datasets by the end of their DOI, and studies of Qiita by their number there.
 fn archive_page(study: &str) -> (String, &'static str) {
     if let Some(product) = study.strip_prefix("NEON-") {
         return (format!("https://data.neonscience.org/data-products/{product}"), "NEON data portal");
@@ -602,6 +602,8 @@ fn archive_page(study: &str) -> (String, &'static str) {
     match study.split_once('.') {
         Some(("dryad", id)) => (format!("https://doi.org/10.5061/dryad.{id}"), "Dryad"),
         Some(("zenodo", id)) => (format!("https://doi.org/10.5281/zenodo.{id}"), "Zenodo"),
+        Some(("figshare", id)) => (format!("https://doi.org/10.6084/m9.figshare.{id}"), "figshare"),
+        Some(("qiita", id)) => (format!("https://qiita.ucsd.edu/public/?study_id={id}"), "Qiita"),
         Some(("wyoming", id)) => (format!("https://doi.org/10.15786/{id}"), "University of Wyoming"),
         _ => (format!("https://www.ncbi.nlm.nih.gov/sra/?term={study}"), "NCBI Sequence Read Archive"),
     }
@@ -828,6 +830,8 @@ mod tests {
             ("NEON-DP1.10108.001", "https://data.neonscience.org/data-products/DP1.10108.001", "NEON data portal"),
             ("dryad.68k7g", "https://doi.org/10.5061/dryad.68k7g", "Dryad"),
             ("zenodo.3631861", "https://doi.org/10.5281/zenodo.3631861", "Zenodo"),
+            ("figshare.4981592", "https://doi.org/10.6084/m9.figshare.4981592", "figshare"),
+            ("qiita.10119", "https://qiita.ucsd.edu/public/?study_id=10119", "Qiita"),
             ("wyoming.za14-6p32", "https://doi.org/10.15786/za14-6p32", "University of Wyoming"),
         ] {
             assert_eq!(archive_page(study), (page.to_string(), name));
