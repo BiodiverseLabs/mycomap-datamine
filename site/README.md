@@ -41,6 +41,10 @@ up a whole server in a container and uses it.
 - **Measured ecology and predicted lifestyle stay apart.** `edition/ecology.py` puts both in a file of an edition's own, `ecology.sqlite`, for sequences found by five or more
   studies, and the sequence page then shows them in place of "Where it turns up most". `ecology.py add` makes a new edition with it, and the daily editions keep it. Without a readable file the page looks as before. Where a sequence stands out is
   counted from its samples. Its lifestyle is a prediction from the genus of its closest relatives, with FungalTraits 1.2 and FUNGuild each named. Say where DNA was found, never that a fungus lives there.
+- **The chimera flag hides nothing.** `../chimeras/flag_all.py` looks for sequences that two commoner ones of the same run could have been joined to make, and
+  `edition/chimeras.py` puts what it found in a file of an edition's own, `chimeras.sqlite`, with `add` as for the ecology. The server works out the label, because specimens clear a
+  sequence and they change daily. Counts, searches and lists stay the same. Make the file again whenever the public sequences are counted again: `add` refuses one from other runs. Without
+  a readable file the page says that chimeras were not checked.
 - **Closest names are not identifications.** "Species of a genus in a place" on the Places page counts the species on MycoMap's specimens, and adds those whose DNA is
   99.2% or more like a named reference: MycoMap's specimens first, then GenBank's types, then UNITE. The page shows which. One name is one species, and a sequence just as
   close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the

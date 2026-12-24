@@ -62,6 +62,25 @@ def link(old, new):
     shutil.copytree(old, new, copy_function=os.link, ignore=lambda folder, _: ["manifest.json"] if folder == old else [])
 
 
+def add_file(edition, file, target):
+    """Makes a new edition in the folder `target`, whose name is the edition's, with one file more or in place of the one of that name. It shares every
+    other file with the old one, which does not change."""
+    if os.path.exists(target):
+        sys.exit(f"{target} exists")
+    edition, target, name = os.path.realpath(edition), os.path.abspath(target), os.path.basename(file)
+    with open(f"{edition}/manifest.json") as f:
+        old = json.load(f)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".add-") as work:
+        made = f"{work}/edition"
+        link(edition, made)
+        if os.path.exists(f"{made}/{name}"):
+            os.remove(f"{made}/{name}")  # a hard link to the old edition's
+        shutil.copyfile(file, f"{made}/{name}")
+        os.chmod(f"{made}/{name}", 0o644)
+        write_manifest(made, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
+        os.rename(made, target)
+
+
 def refresh(old, editions, releases_url=RELEASES):
     old = os.path.realpath(old)
     with open(f"{old}/manifest.json") as f:
