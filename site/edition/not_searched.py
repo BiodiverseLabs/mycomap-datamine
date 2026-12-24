@@ -17,7 +17,7 @@ import sys
 import duckdb
 
 QUERY = """with recursive ready as (select run, study, study || ' ' || coalesce(sample_unit, run) as sample, repeat_of
-      from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where status = 'ready' and region_group like 'USA%' and study is not null),
+      from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where status = 'ready' and (region_group like 'USA%' or region_group = 'Rest of North America') and study is not null),
     direct as (select run, any_value(original) as original from (select run, repeat_of as original from ready where repeat_of is not null union all select run, copy_of from '{copies}') group by run),
     -- A copy of a copy leads to the run that was kept.
     chain as (select run, original, 1 as step from direct union all select c.run, d.original, step + 1 from chain c join direct d on d.run = c.original where step < 20),

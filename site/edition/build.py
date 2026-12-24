@@ -44,7 +44,7 @@ import sys
 import catalog
 import controls
 import public
-from geo import BOTTOM, LEFT, RIGHT, TOP, xy
+from geo import BOTTOM, LEFT, NORTH_AMERICA, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
 from specimens import specimens
@@ -238,10 +238,10 @@ def paper(p):
 def on_map(record):
     """A specimen's record with its spot on the map in place of its coordinates, which are the ones its source shows the public.
 
-    `approximate` marks a spot whose source keeps the true one private. Specimens from outside the map's three countries,
+    `approximate` marks a spot whose source keeps the true one private. Specimens from outside North America,
     and those whose coordinates fall off the map, have no spot."""
     lon, lat, approximate = record.pop("longitude", None), record.pop("latitude", None), record.pop("approximate", False)
-    if lon is not None and lat is not None and record.get("country") in ("US", "CA", "MX"):
+    if lon is not None and lat is not None and record.get("country") in NORTH_AMERICA:
         x, y = xy(lon, lat)
         if LEFT <= x <= RIGHT and TOP <= y <= BOTTOM:
             record["map"] = [x, y]

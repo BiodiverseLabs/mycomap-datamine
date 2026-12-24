@@ -4,7 +4,8 @@
  * `wheel: true` zooms with the mouse wheel, for a map in a window of its own. `moved` is called whenever the map has moved.
  */
 function zoomMap(svg, { keys = true, wheel = false, moved = () => {} } = {}) {
-  const MOST = 16, whole = svg.viewBox.baseVal, [left, top, width, height] = [whole.x, whole.y, whole.width, whole.height];
+  const MOST = 16, whole = svg.viewBox.baseVal;
+  let [left, top, width, height] = [whole.x, whole.y, whole.width, whole.height];
   let zoom = 1, x = left + width / 2, y = top + height / 2;
   const box = document.createElement('div'), pad = document.createElement('div');
   box.className = 'mapbox';
@@ -81,6 +82,8 @@ function zoomMap(svg, { keys = true, wheel = false, moved = () => {} } = {}) {
   draw();
   return {
     reset, get zoom() { return zoom; },
+    /** Shows this part of the plane as the whole map: the `view` of land.json, which editions from before 2027 don't have. */
+    frame(view) { if (view) { [left, top, width, height] = view; reset(); } },
     /** Moves the map only if the point is outside it. */
     show(px, py) {
       if (Math.abs(px - x) > width / zoom / 2.2 || Math.abs(py - y) > height / zoom / 2.2) { x = px; y = py; draw(); }

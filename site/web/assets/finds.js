@@ -3,6 +3,7 @@
 /** Returns what draws the summary and what opens the map. `showing` is told when the map opens and closes. The map waits for its answer before it opens. The search page hands over the small tools of its own that both use too. */
 function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE, showing }) {
   const MOST = 100; // entries written out for one spot
+  const view = land => land.view || [110, 10, 770, 770]; // older editions don't say what the map shows
   const box = Object.assign(document.createElement('dialog'), { className: 'finds' });
   box.setAttribute('aria-labelledby', 'finds-title');
   document.body.append(box);
@@ -69,10 +70,10 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     const off = [[samples, 'sample'], [specimens, 'specimen']].map(([list, one]) => [list.filter(x => !x.map).length, one]).filter(x => x[0]), hidden = specimens.some(x => x.map && x.approximate);
     const kinds = [['yes', samples.filter(x => x.map).length, 'public sample'], ['sp', specimens.filter(x => x.map).length, 'specimen']].filter(x => x[1]);
     box.innerHTML = `<div class="bar"><h2 id="finds-title">${E(title)}</h2>${kinds.map(([kind, n, one]) => `<label><input type="checkbox" data-kind="${kind}" checked><i class="${kind}"></i>${many(n, one)}</label>`).join('')}<button type="button" class="b" data-close>Close</button></div>
-<div class="sea">${spots.length ? `<svg viewBox="110 10 770 770" role="group" aria-label="Map of the USA, Canada and Mexico with every find"><path class="land" d="${land.paths.join('')}"/>${all.map(m => m.kind === 'yes' ? `<circle ${attributes(m)} cx="${m.x}" cy="${m.y}" r="${size(m.n)}"/>`
+<div class="sea">${spots.length ? `<svg viewBox="${view(land).join(' ')}" role="group" aria-label="Map of North America with every find"><path class="land" d="${land.paths.join('')}"/>${all.map(m => m.kind === 'yes' ? `<circle ${attributes(m)} cx="${m.x}" cy="${m.y}" r="${size(m.n)}"/>`
     : (r => `<path ${attributes(m)} d="M${m.x} ${m.y - r}l${r} ${r}l-${r} ${r}l-${r}-${r}z"/>`)(Number(size(m.n)) + 1)).join('')}</svg>` : '<p class="none">None of these finds has a spot on the map.</p>'}<div class="spot" hidden></div></div>
 <p class="under-map">${[spots.length && 'Point at a mark for its details, or select it to keep them open. Larger marks hold more finds. Zoom with the mouse wheel or the buttons, and drag to move. Links open in a new window.',
-      off.length && `Not on the map, because they have no exact place or are outside the USA, Canada and Mexico: ${off.map(([n, one]) => many(n, one)).join(' and ')}.`,
+      off.length && `Not on the map, because they have no exact place or are outside North America: ${off.map(([n, one]) => many(n, one)).join(' and ')}.`,
       hidden && 'Where a specimen’s exact place is private, its mark is at the approximate place its source shows.'].filter(Boolean).join(' ')}</p>`;
     if (!spots.length) return;
     zoomMap($in('svg'), { keys: false, wheel: true, moved: hide });
@@ -147,9 +148,10 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     const all = [...at.values()].sort((a, b) => b.n - a.n);
     if (!all.length) return '';
     const [left, right, top, bottom] = [Math.min(...all.map(m => m.x)), Math.max(...all.map(m => m.x)), Math.min(...all.map(m => m.y)), Math.max(...all.map(m => m.y))];
-    const side = Math.min(770, Math.max(260, right - left + 70, bottom - top + 110)), inside = (middle, from) => Math.min(Math.max(middle - side / 2, from), from + 770 - side);
-    const view = [inside((left + right) / 2, 110), inside((top + bottom) / 2, 10), side, side], scale = side / 420;
-    return `<button type="button" class="mini" data-finds aria-label="Open the full map of every find"><svg viewBox="${view.map(x => x.toFixed(1)).join(' ')}" aria-hidden="true"><path class="land" d="${land.paths.join('')}" style="stroke-width:${1.2 * scale}"/>${all.map(m => {
+    const [west, north, wide, high] = view(land);
+    const side = Math.min(wide, high, Math.max(260, right - left + 70, bottom - top + 110)), inside = (middle, from, all) => Math.min(Math.max(middle - side / 2, from), from + all - side);
+    const near = [inside((left + right) / 2, west, wide), inside((top + bottom) / 2, north, high), side, side], scale = side / 420;
+    return `<button type="button" class="mini" data-finds aria-label="Open the full map of every find"><svg viewBox="${near.map(x => x.toFixed(1)).join(' ')}" aria-hidden="true"><path class="land" d="${land.paths.join('')}" style="stroke-width:${1.2 * scale}"/>${all.map(m => {
       const r = scale * Math.min(12, 3.2 + 1.2 * Math.sqrt(m.n));
       return m.kind === 'yes' ? `<circle class="yes" cx="${m.x}" cy="${m.y}" r="${r.toFixed(1)}" style="stroke-width:${scale}"/>` : `<path class="sp" d="M${m.x} ${(m.y - r).toFixed(1)}l${r.toFixed(1)} ${r.toFixed(1)}l-${r.toFixed(1)} ${r.toFixed(1)}l-${r.toFixed(1)}-${r.toFixed(1)}z" style="stroke-width:${scale}"/>`;
     }).join('')}</svg><span class="b">${EXPAND}Open the full map</span><span class="marks">${samples.some(x => x.map) ? '<span><i class="yes"></i>Samples</span>' : ''}${specimens.some(x => x.map) ? '<span><i class="sp"></i>Specimens</span>' : ''}</span></button>`;
