@@ -217,8 +217,10 @@ message, because the newer one is still there: remove that folder, or wait for t
 ### Copies
 
 Saved searches, keys, the list of background jobs and feedback exist only on this server. They are copied once a day to `/var/lib/datamine-backups` and kept
-14 days, which the search page tells people. The copies are on the server's own disk: they help against a mistake or a damaged file, not when the server is
-lost. The settings in `/etc/datamine/datamine.env` are not copied. The data itself can be installed again from its edition.
+14 days, which the search page tells people. An hour later they are also sent to a private bucket on Amazon S3, which keeps them as long, for the day the
+server is lost. `offsite-setup.sh` makes the bucket and a key that can only add new files to it; how to run it is in its first lines. Try it with
+`sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in
+`/var/lib/datamine-backups` and put it back as above. The settings in `/etc/datamine/datamine.env` are not copied. The data itself can be installed again from its edition.
 
 ### When something fails
 
