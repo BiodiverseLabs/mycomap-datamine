@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import gaps
+import globalfungi
 import letters
 import propose
 import read_papers
@@ -103,6 +104,25 @@ def test_decide(reader):
     assert d({"institution_country": "China"})["status"] == "likely"
     assert d({"institution_country": "Germany"})["status"] == "hint"
     assert d(papers=[paper("China")], answer=Row(country="India", lat=21.0, lon=76.0))["country"] == "India"
+
+
+def test_globalfungi_place(reader):
+    s = pd.DataFrame(dict(study=["A", "A", "B"], country=["China"] * 3, latitude=[26.5] * 3, longitude=[101.2] * 3, doi=["10.1/x"] * 3, fills_country=[True] * 3))
+    gf = propose.from_globalfungi(s, {"A": 3, "B": 100})
+    assert list(gf) == ["A"]  # one sample in a hundred says nothing of the study
+    got = propose.decide(STUDY, {"institution_country": "Germany"}, [], None, reader, gf["A"])
+    assert (got["country"], got["lat"], got["found_in"]) == ("China", 26.5, "GlobalFungi")
+    assert propose.decide(STUDY, {}, [paper("India")], None, reader, gf["A"])["status"] == "check"
+
+
+def test_globalfungi_links():
+    runs = pd.DataFrame(dict(run=[f"R{i}" for i in range(8)], study=["A"] * 6 + ["B"] * 2, biosample=[f"X{i}" for i in range(8)], experiment=[f"E{i}" for i in range(8)],
+                             sample_name=[f"plot-{i}" for i in range(6)] + ["plot 1", "z"], library_name=[None] * 8, experiment_title=[None] * 8, country=["China"] * 8))
+    samples = pd.DataFrame(dict(study_id=[1] * 6, sample_id=list("abcdef"), sample_name_in_study=[f"Plot_{i}ITS" if i == 0 else f"Plot_{i}" for i in range(6)], country=["China"] * 6))
+    m = globalfungi.name_matches(runs, samples, set())
+    assert set(m[m.study == "A"].sample_id) == set("bcdef") and list(m[m.study == "B"].sample_id) == ["b"]
+    p = pd.DataFrame(dict(study_id=[1, 1, 2, 3], study=["A", "B", "C", "D"], n=[5, 1, 9, 9], total=[6, 6, 9, 9], rare=[1, 1, 0, 0], same_country=[1, 1, 1, 0], alike=[0, 0, 0.6, 0.6]))
+    assert globalfungi.link(p, {(1, "B")}).where(lambda x: x.notna(), None).tolist() == ["rare sample names", "number in the paper and sample names", "sample names and wording", None]
 
 
 def test_gaps_count_real_samples():
