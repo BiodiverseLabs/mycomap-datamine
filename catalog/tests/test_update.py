@@ -175,3 +175,42 @@ def test_a_run_with_a_file_named_for_its_is_kept_whatever_it_is_filed_as(tmp_pat
     (raw / "ena/file_names_1.tsv").write_text("run_accession\trun_alias\tsubmitted_ftp\nSRR1\tx\ta/s1_ITS2.fq.gz\n")
     update.reduce_file("k/two", raw, tmp_path, None)
     assert names("two") == {"SRR1", "SRR3"}
+
+
+def copy_of_ncbi(folder, runs):
+    """runs: {accession: release date}"""
+    con = duckdb.connect()
+    con.execute("""create table t (acc varchar, consent varchar default 'public', releasedate date, center_name varchar default 'me@lab.org',
+        attributes struct(k varchar, v varchar)[] default [{'k': 'pi_email_run', 'v': 'x'}, {'k': 'note', 'v': 'ask me@lab.org'}, {'k': 'host', 'v': 'oak'}])""")
+    con.executemany("insert into t (acc, releasedate) values (?, ?)", list(runs.items()))
+    folder.mkdir(parents=True, exist_ok=True)
+    con.execute(f"copy t to '{folder}/one' (format parquet)")
+
+
+def test_an_older_copy_of_ncbi_does_not_make_new_runs_look_withdrawn(tmp_path, monkeypatch):
+    monkeypatch.setattr(update, "COMMON_DAY", 2)
+    monkeypatch.setattr(update, "FIRST_ROWS", tmp_path / "none")
+    raw, today = tmp_path / "raw", dt.date.today()
+    day = lambda n: today - dt.timedelta(n)
+    held = lambda: {r for (r,) in duckdb.execute(f"select acc from read_parquet('{raw}/ncbi/*')").fetchall()}
+    (tmp_path / "seen").mkdir()
+    old = {"A1": day(20), "A2": day(20), "A3": day(20)}
+    copy_of_ncbi(raw / "ncbi", {**old, "B1": day(3), "B2": day(3)})
+    assert update.carry_over(raw, tmp_path) == day(3)
+    assert duckdb.execute(f"select distinct center_name, attributes from '{raw}/ncbi_recent.parquet'").fetchall() == [
+        (None, [{"k": "host", "v": "oak"}])]
+    # An older copy, with one stray later date. A3 was withdrawn: the copy covers its day and does not hold it.
+    copy_of_ncbi(raw / "ncbi", {"A1": day(20), "A2": day(20), "C1": day(1)})
+    for _ in range(2):  # and again the week after
+        assert update.carry_over(raw, tmp_path) == day(20)
+        assert held() == {"A1", "A2", "C1", "B1", "B2"}
+    assert {r for (r,) in duckdb.execute(f"select acc from read_parquet('{tmp_path}/seen/*')").fetchall()} == {"B1", "B2"}
+    # The copy catches up: B1 is in it, B2 has been withdrawn.
+    copy_of_ncbi(raw / "ncbi", {**old, "B1": day(3), "D1": day(3)})
+    assert update.carry_over(raw, tmp_path) == day(3)
+    assert held() == {*old, "B1", "D1", "C1"}  # C1 is still later than the copy reaches
+
+
+def test_notes_say_when_ncbi_is_behind():
+    assert update.late_copy("2026-12-28", DAY) == []
+    assert "2026-12-08" in update.late_copy("2026-12-08", DAY)[1]

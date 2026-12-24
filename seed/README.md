@@ -9,3 +9,6 @@ first paper tables (see `papers/`). Once a catalog release exists, updates start
 
 `its_references.fa.gz` holds NCBI's ITS sequences of named fungi, from type material (BioProject 177353, fetched 2026-12-23).
 `catalog/screen.py` compares runs with them when the conserved ends of ITS were trimmed off the reads.
+
+`ncbi_recent.parquet` holds NCBI's rows for runs released from 2026-12-08 to 2026-12-22, from its copy of 2026-12-22, because the copy of the next day
+left them out. The first update uses those that NCBI's copy does not reach (`carry_over` in `catalog/update.py`). Email addresses are taken out.
