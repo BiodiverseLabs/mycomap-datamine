@@ -205,7 +205,7 @@
         if (!n || (place && Q < 0)) return show(title, '<p>No such sequences so far.</p>');
         show(
           title,
-          `<p>${pl(n, 'sequence')} found in two or more studies ${n === 1 ? 'has' : 'have'} <i>${E(of)}</i> as the closest match and ${n === 1 ? 'is' : 'are'} not in the species count. ${only ? `${F(only)} match${only === 1 ? 'es' : ''} a specimen named only to genus. ` : ''}${n - only ? `${F(n - only)} ${n - only === 1 ? 'is' : 'are'} 95% to 99.2% like the closest name: ${n - only === 1 ? 'it' : 'they'} may be species without a name here, or variants of a named one.` : ''} One species can have many sequences, so this is not a number of species.</p>
+          `<p>${pl(n, 'sequence')} found in two or more studies ${n === 1 ? 'has' : 'have'} <i>${E(of)}</i> as the closest match and ${n === 1 ? 'is' : 'are'} not in the species count. ${only ? `${F(only)} match${only === 1 ? 'es' : ''} a specimen named only to genus. ` : ''}${n - only ? `${F(n - only)} ${n - only === 1 ? 'is' : 'are'} 95% to 99.2% like the closest name: ${n - only === 1 ? 'it may be a species' : 'they may be species'} without a name here, or variants of a named one.` : ''} One species can have many sequences, so this is not a number of species.</p>
 <table class="names"><thead><tr><th>${list.length < n ? 'Those in the most studies' : 'Sequence'}</th><th>Closest name</th><th class="r">Studies${place ? ' here' : ''}</th></tr></thead><tbody>${list.map(([id, region, samples, studies, name, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td>${named(name)}<small>${alike.toFixed(1)}% alike</small></td><td class="r">${F(studies)}</td></tr>`).join('')}</tbody></table>`,
         );
       })
