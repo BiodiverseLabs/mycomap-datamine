@@ -374,7 +374,7 @@ impl Edition {
                 let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
                 let path = self.folder.join("datamine.sqlite");
                 let db = Connection::open_with_flags(format!("file:{}?immutable=1", path.display()), flags)?;
-                db.execute_batch("pragma mmap_size = 1000000000000;")?;
+                db.execute_batch("pragma mmap_size = 4000000000;")?;
                 // The daily update keeps the specimens in a file of their own, so that the samples' far larger one is shared by the
                 // editions. What datamine.sqlite says about specimens is then out of date, and these views stand in front of it.
                 let own = self.folder.join("specimens.sqlite");
@@ -384,14 +384,14 @@ impl Edition {
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
                     // Each condition is on the table's own row, so that a question about one record or sequence still reads only that.
-                    db.execute_batch(&format!("pragma own.mmap_size = 1000000000000;
+                    db.execute_batch(&format!("pragma own.mmap_size = 4000000000;
                         create temp view record as select * from own.record r where not exists (select 1 from news.hidden h where h.record = r.number) union all select * from news.record;
                         create temp view link as select * from own.link l where not exists (select 1 from news.hidden h where h.record = l.record) union all select * from news.link;
                         create temp view specimen_sequence as select * from own.sequence s where not exists (select 1 from news.marks m where m.region = s.region and m.number = s.number and m.marks = {GONE})
                             union all select * from news.sequence;
                         create temp view sequence as select * from specimen_sequence union all select * from main.sequence where collection = 1;"))?;
                 } else if own.exists() {
-                    db.execute_batch("pragma own.mmap_size = 1000000000000;
+                    db.execute_batch("pragma own.mmap_size = 4000000000;
                         create temp view record as select * from own.record;
                         create temp view link as select * from own.link;
                         create temp view marks as select * from own.marks;
