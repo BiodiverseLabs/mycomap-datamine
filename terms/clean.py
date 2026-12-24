@@ -27,7 +27,7 @@ GF_MATERIAL = {"soil": "soil", "topsoil": "soil", "root": "root", "air": "air", 
 GF_HABITAT = {"forest": "forest", "cropland": "farmland", "grassland": "grassland", "desert": "desert", "shrubland": "shrubland", "tundra": "tundra or alpine", "woodland": "woodland or savanna",
               "wetland": "wetland", "mangrove": "wetland"}                # 'aquatic' and 'anthropogenic' cover several of our terms
 GF_CREDIT = "GlobalFungi Release 6"
-TERMS_VERSION = "2026-12-23.1"                                             # change whenever a rule or term changes
+TERMS_VERSION = "2026-12-24.1"                                             # change whenever a rule or term changes
 
 
 def load(con, catalog, raw):

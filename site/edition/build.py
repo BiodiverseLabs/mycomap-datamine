@@ -10,7 +10,7 @@
              from linked_observations.py
 --leave-out  voucher records to leave out, one ID a line: suspected chimeras and reads on the wrong specimen
 --observations, --runs   the runs whose sequences have been counted (sequences/, and its run_list.py). List only runs that were read
---places     places.json, genera.json and accumulation.json, the data behind the Places page
+--places     places.json, genera.json and accumulation.json, the data behind the Places page, and leads.json with lead-studies.json if there are any
 --counted    instead of --observations and --runs: a folder that public.py made from them
 --controls   control_samples.parquet and control_sequences.parquet (controls/). Then --terms needs run_roles.parquet too
 --likely-errors   the table from sequences/likely_errors.py, made from the same runs. Then every whole sequence says whether it is
@@ -388,6 +388,9 @@ def main(a):
     shutil.copy(f"{HERE}/land.json", pages)
     for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):
         shutil.copy(f"{a.places}/{source}", f"{pages}/{target}")
+    for name in ("leads.json", "lead-studies.json"):
+        if os.path.exists(f"{a.places}/{name}"):
+            shutil.copy(f"{a.places}/{name}", f"{pages}/{name}")
     for name, folder in (("runs", a.catalog), ("studies", a.catalog), ("sample_units", a.catalog), ("sample_terms", a.terms)):
         os.symlink(os.path.abspath(f"{folder}/{name}.parquet"), f"{work}/t/{name}.parquet")
     catalog.main(f"{work}/t", f"{work}/c")

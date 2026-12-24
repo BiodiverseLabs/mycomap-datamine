@@ -1,38 +1,41 @@
 title: Places
 section: places
 css: places.css
-js: map.js places.js
+js: suggest.js leads.js places.js
 ---
 <main>
 <div class="hero" id="top"><div class="in">
-<h1>Where people have looked for fungi</h1>
-<p class="lead"><span id="h"></span>Even the busiest places are undersampled, so not finding a fungus somewhere is a clue, never proof.</p>
-<div class="ctl"><label for="mat">What was sampled<select id="mat"></select></label>
-<label for="reg">ITS region<select id="reg"><option value="0">Either region</option><option value="1">ITS1</option><option value="2">ITS2</option></select></label>
-<label for="area">Area to describe<select id="area"><option value="50">Within 50 km</option><option value="100" selected>Within 100 km</option><option value="250">Within 250 km</option><option value="0">State or province</option></select></label></div>
-<div class="main"><figure><p class="hint">Pick any spot on the map to see what was sampled around it. Double-click to zoom in.</p><svg id="map" viewBox="90 10 800 780" role="application" tabindex="0" aria-label="Map of sampled sites in the USA, Canada and Mexico. Arrow keys move the picked spot, plus and minus zoom."></svg><div id="tip"></div><p id="brief"></p>
-<p class="small" style="margin:8px 0 0">Dots are drawn larger than the sites, so a crowded area is not a covered one. Hawaii is moved closer.</p></figure>
+<h1>Fungi found by DNA where nobody has a MycoMap specimen yet</h1>
+<p class="lead" id="lead">Loading the lists.</p>
+<div class="ctl" id="lead-choices"><div><span class="lb" id="look">Look up</span><div class="two-ways" role="group" aria-labelledby="look"><button type="button" class="pill" id="by-place" aria-pressed="true">A place</button><button type="button" class="pill" id="by-species" aria-pressed="false">A species</button></div></div>
+<div class="ac"><label for="lead-place">State or province</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="lead-place" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lead-place-l" autocomplete="off" spellcheck="false" placeholder="Start typing a place"><button type="button" class="x" aria-label="Clear state or province" hidden>×</button></div><ul id="lead-place-l" role="listbox" aria-label="State or province" hidden></ul></div>
+<div class="ac" hidden><label for="lead-species">Species</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="lead-species" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lead-species-l" autocomplete="off" spellcheck="false" placeholder="Start typing a name"><button type="button" class="x" aria-label="Clear species" hidden>×</button></div><ul id="lead-species-l" role="listbox" aria-label="Species" hidden></ul></div>
+<label for="evidence">Evidence<select id="evidence"><option value="2">Seen in 2 or more studies</option><option value="4">Seen in 4 or more studies</option><option value="1">One study is enough</option></select></label>
+<label for="gbif">Outside MycoMap<select id="gbif"><option value="">All leads</option><option value="new">No GBIF record there either</option><option value="seen">GBIF has a record there</option></select></label></div>
+<div class="main" id="lead-lists"><figure><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of the states and provinces, darker where there are more leads. The search box above picks a place too."></svg><p class="key" id="key"></p><p class="small" id="asof"></p></figure>
 <div class="card" id="card" aria-live="polite"></div></div></div></div>
 
-<section id="species"><div class="in"><h2>Species of a genus in a place</h2><p class="sub">Pick a genus and a state or province to see the species found there so far. For now the names come from MycoMap's sequenced specimens.</p>
+<section id="species"><div class="in"><h2>Species of a genus in a place</h2><p class="sub">Pick a genus and a state or province to see the species found there so far. Names come from MycoMap's sequenced specimens, and from the closest match of the DNA in public samples.</p>
 <div class="ctl" style="margin:20px 0 0"><div class="ac"><label for="genus">Genus</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="genus" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="genus-l" autocomplete="off" spellcheck="false" placeholder="Start typing a genus"><button type="button" class="x" aria-label="Clear genus">×</button></div><ul id="genus-l" role="listbox" aria-label="Genus" hidden></ul></div><div class="ac"><label for="place">State or province</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="place" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="place-l" autocomplete="off" spellcheck="false" placeholder="Anywhere in North America"><button type="button" class="x" aria-label="Clear state or province">×</button></div><ul id="place-l" role="listbox" aria-label="State or province" hidden></ul></div></div>
-<div class="gen"><div id="gr" aria-live="polite"></div><div class="next"><h3>With DataMine's names, later</h3><p id="gn"></p></div></div></div></section>
+<div class="gen"><div id="gr" aria-live="polite"></div><div class="next"><h3>How DNA gets a name</h3><div id="gn"></div></div></div></div></section>
 
-<section class="cream" id="biomes"><div class="in"><h2>Sampling by biome</h2><p class="sub" id="bs"></p><div id="bl" style="margin-top:22px"></div></div></section>
+<section class="cream" id="trust"><div class="in"><h2>More DNA evidence, more often backed by a specimen</h2><p class="sub">A test in the five places with the most MycoMap specimens: California, Michigan, Indiana, Pennsylvania and Washington. For each species found there by DNA, does MycoMap already have a specimen from that state, under that name or one with nearly the same DNA? Only species with 10 or more specimens overall are counted.</p><div id="test"></div><p class="small">The dark bars are what this page shows at first. Widespread species are both easier to find by DNA and easier to collect, so part of the rise comes from that. A missing specimen in the last group can still be a real find.</p></div></section>
+
+<section class="dark" id="rules"><div class="in"><h2>What counts as a lead</h2><ul class="rules cols">
+<li><b>A lead, not a record</b>The name is the closest match to the DNA. Someone still has to find the fungus and check it.</li>
+<li><b>The DNA</b>ITS1 or ITS2 that is 99.2% or more like a named record, in at least two samples from the place with five or more reads each. Sequences that are likely one-base errors are not used.</li>
+<li><b>Where the name comes from</b>MycoMap specimens first, then GenBank types, then UNITE. Names that fit the DNA equally well are shown together.</li>
+<li><b>No specimen there</b>MycoMap has none from the place under that name, and none under another name whose DNA is within 0.8%. Each published name was also looked up in GBIF, which holds herbarium specimens and iNaturalist observations. A GBIF record there supports the lead; it does not mean the same DNA. Temporary code names cannot be looked up, and GBIF records with an unclear state are missed.</li>
+<li><b>Left out</b>Species found only in air samples, since spores travel. GenBank and UNITE names whose DNA does not match the MycoMap specimens of that name, or that rest on one record unlike any other. Those checks are automatic, so some wrong names may remain. The genus lists above still count these disputed names, because a lead sends someone to look for one exact species. Reads that look carried over from another sample of the same study, and places whose coordinates are in doubt, are left out too.</li>
+<li><b>Which fungi</b>Mushrooms, crusts, puffballs, corals, jellies, cups and their relatives. Molds, yeasts and other groups are counted for each place but not listed.</li></ul></div></section>
+
+<section class="cream" id="biomes"><div class="in"><h2>Sampling by biome</h2><p class="sub" id="bs"></p><div class="ctl" style="margin:18px 0 0"><label for="mat">What was sampled<select id="mat"></select></label></div><div id="bl" style="margin-top:22px"></div></div></section>
 
 <section class="dark" id="curve"><div class="in"><h2>New ASVs keep turning up as samples are added</h2><p id="ct" style="max-width:66ch;margin:12px 0 20px"></p>
 <div class="ctl" style="margin:0 0 8px"><label for="cm">What was sampled<select id="cm"></select></label><label for="cg">Part of the ITS<select id="cg"><option>ITS2</option><option>ITS1</option></select></label></div>
 <svg id="cv" role="img" height="340"></svg><p id="ch" class="small" aria-hidden="true"></p><p id="cn" class="small" style="max-width:86ch"></p></div></section>
 
-<section class="cream" id="states"><div class="in"><h2>States and provinces</h2><p class="sub">Outdoor samples. Unlike the map, this counts samples that name a state but give no coordinates.</p>
+<section id="states"><div class="in"><h2>States and provinces</h2><p class="sub">Outdoor samples, whether or not they give coordinates. Pick a place to see what its DNA adds.</p>
 <div class="seg"><div id="cc" role="group" aria-label="Country" style="display:flex;flex-wrap:wrap;gap:8px"></div><label for="find" class="small">Find a state or province<input type="search" id="find" autocomplete="off"></label></div>
 <table class="stack"><thead><tr><th>Place</th><th class="r">Samples</th><th class="r" id="mh"></th><th class="r">Studies</th><th class="r">Sites with coordinates</th></tr></thead><tbody id="tb"></tbody></table><p class="small">These counts cover outdoor samples only. A link in the Studies column opens every study from that place, so its list can be longer.</p><p><button class="pill" id="more"></button></p></div></section>
-
-<section class="dark" id="rules"><div class="in"><h2>How to read the map</h2><div class="two"><ul class="rules">
-<li><b>One material at a time</b>Leaf samples say nothing about soil fungi from the same forest, so each material has its own map.</li>
-<li><b>Mapped sites</b>Samples whose coordinates agree to 0.01 degree, about 1 km, count as one site. A thousand samples from one field are still one site, so look at both numbers.</li>
-<li><b>Sampled is not the same as searched</b>The map shows samples in the catalog. The sequences of the newest ones have not been added yet.</li>
-<li id="right"><b>The right ITS region</b>A study that read only ITS1 cannot show an ITS2 sequence, so pick the region that matches yours.</li>
-<li><b>Why a fungus can be missed</b>Sites were chosen by each study, not at random. A fungus can live in a habitat or season nobody sampled, be too rare in the soil to be read, or not be picked up by a study's primers. Not detected is a clue, never proof of absence.</li></ul>
-<div><h3>Left off the map</h3><p id="lp" style="margin:8px 0 14px"></p><div id="lo"></div></div></div></div></section>
 </main>

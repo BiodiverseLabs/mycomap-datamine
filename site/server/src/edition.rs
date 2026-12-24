@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod distances;
+pub mod lists;
 pub mod narrow;
 pub mod questions;
 pub mod tree;
@@ -119,6 +120,10 @@ pub struct Base {
     pub flags_errors: bool,
     /// Whether it says where sequences stand out (site/edition/ecology.py).
     pub has_ecology: bool,
+    /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
+    lists: Option<lists::Lists>,
+    /// Why some of a study's samples are not searched, by study (site/edition/not_searched.py). Null in an edition made without it.
+    not_searched: Value,
     /// How many samples had their reads of each region counted, and how many studies those are from.
     checked: [(usize, usize); ALL],
     /// Whether the edition says which sequences of 18S and 28S are fungal.
@@ -297,10 +302,16 @@ impl Edition {
                 false
             }
         };
+        // The same goes for the lists: without them a study's sequences can only be filtered by region and likely errors.
+        let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
+            l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
+        });
+        let not_searched = folder.join("pages/not-searched.json");
+        let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -1223,11 +1234,21 @@ impl Edition {
         })?)
     }
 
+    /// What the catalog says of the study with this accession or BioProject.
+    fn in_catalog(&self, id: &str) -> Result<&Value, Refusal> {
+        let is = |v: &Value| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(id.trim()));
+        self.studies.iter().find(|s| is(&s["id"])).or_else(|| self.studies.iter().find(|s| is(&s["bioproject"])))
+            .ok_or_else(|| Refusal::Missing("no study in the catalog has that accession".into()))
+    }
+
+    /// The accession of that study.
+    pub fn study_id(&self, id: &str) -> Result<&str, Refusal> {
+        Ok(self.in_catalog(id)?["id"].as_str().unwrap_or(""))
+    }
+
     /// The study with this accession or BioProject, with its papers and the samples whose sequences have been counted.
     pub fn study(&self, id: &str) -> Result<Value, Refusal> {
-        let is = |v: &Value| v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(id.trim()));
-        let mut study = self.studies.iter().find(|s| is(&s["id"])).or_else(|| self.studies.iter().find(|s| is(&s["bioproject"])))
-            .ok_or_else(|| Refusal::Missing("no study in the catalog has that accession".into()))?.clone();
+        let mut study = self.in_catalog(id)?.clone();
         let id = study["id"].as_str().unwrap_or("").to_owned();
         let known: Option<String> = self.with(|db| db.prepare_cached("select facts from study where id = ?")?.query_row([&id], |r| r.get(0)).optional())?;
         let known: Value = known.map_or(Value::Null, |t| serde_json::from_str(&t).expect("facts are JSON"));
@@ -1246,8 +1267,37 @@ impl Edition {
             study["checked_against"]["by_region"] = REGIONS.iter().zip(&self.out_of).filter(|(_, o)| o.is_object())
                 .map(|(r, o)| ((*r).to_owned(), json!({"negative_controls": o["negative_controls"], "mock_communities": o["mock_communities"]}))).collect::<serde_json::Map<_, _>>().into();
         }
+        study["not_searched"] = self.why_not_searched(&study);
+        study["filters"] = match &self.lists {
+            Some(l) if l.has_names() => json!(["columns", "names"]),
+            Some(_) => json!(["columns"]),
+            None => json!([]),
+        };
         study["edition"] = self.name().into();
         Ok(study)
+    }
+
+    /// Why the samples that the catalog counts and nobody can search are left out. Null when the edition doesn't say, or when every sample is searched.
+    /// `waiting` is what no reason covers: samples that were not collected yet, also those a weekly catalog has added since.
+    fn why_not_searched(&self, study: &Value) -> Value {
+        let left = study["samples"].as_i64().unwrap_or(0) - study["samples_searched"].as_i64().unwrap_or(0);
+        if self.not_searched.is_null() || left <= 0 {
+            return Value::Null;
+        }
+        let known = &self.not_searched[study["id"].as_str().unwrap_or("")];
+        let mut why = json!({"samples": left, "copies": 0, "copied_from": [], "repeats": 0, "negative": 0, "mock": 0, "unclear": 0});
+        for (field, value) in known.as_object().into_iter().flatten() {
+            why[field] = value.clone();
+        }
+        let covered: i64 = ["copies", "repeats", "negative", "mock", "unclear"].iter().filter_map(|f| why[f].as_i64()).sum();
+        if covered > left {
+            return Value::Null; // the catalog has changed so much that the reasons no longer add up
+        }
+        why["waiting"] = (left - covered).into();
+        // A study that the catalog doesn't have, such as one from elsewhere, has no page here and so no title.
+        why["copied_from"] = why["copied_from"].as_array().into_iter().flatten()
+            .map(|c| json!({"study": c[0], "samples": c[1], "title": self.in_catalog(c[0].as_str().unwrap_or("")).map_or(&Value::Null, |s| &s["title"])})).collect();
+        why
     }
 
     /// Adds to a row of `found_row` the reads and runs of the study's own controls that held the sequence. Null if no such control was read.

@@ -1,7 +1,8 @@
 //! The API, version 1. The pages use these same addresses.
 
+use crate::edition::lists::{tenths, Order, Wanted, SOURCES, SPECIES};
 use crate::edition::narrow::Narrow;
-use crate::edition::{region_of, Edition, Refusal, REGIONS, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
+use crate::edition::{parse_id, region_of, Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, REGIONS, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
 use serde_json::{json, Value};
@@ -261,25 +262,78 @@ pub fn study(e: &Edition, library: &Library, id: &str) -> Result<Answer, Refusal
     Ok(Answer::Json(study[0].take()))
 }
 
-/// The repeated sequences found in one study. likely_errors=hide leaves out those that are probably one-base machine errors.
+const STUDY_OPTIONS: [&str; 17] = ["region", "likely_errors", "q", "named", "min_identity", "min_reads_here", "min_samples_here", "min_samples", "min_studies", "negative_controls", "own_controls",
+    "mock_communities", "sort", "order", "limit", "offset", "format"];
+
+/// The repeated sequences found in one study: a page of those that fit the filters. likely_errors=hide leaves out those that are probably one-base machine errors.
 pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
-    known(q, &["region", "likely_errors", "limit", "offset", "format"])?;
-    let (study, region) = (e.study(id)?, region(q)?);
-    let unflagged = match q.get("likely_errors").map(String::as_str).unwrap_or("show") {
-        "show" => false,
-        "hide" => true,
-        _ => return bad("likely_errors is show or hide"),
+    known(q, &STUDY_OPTIONS)?;
+    let (id, region) = (e.study_id(id)?, region(q)?);
+    let hide = |name: &str| match q.get(name).map(String::as_str) {
+        None | Some("show") => Ok(false),
+        Some("hide") => Ok(true),
+        _ => bad(format!("{name} is show or hide")),
     };
-    let id = study["id"].as_str().unwrap_or("");
-    let (offset, limit) = page(q)?;
-    let (total, rows) = e.found_in_study(id, region, unflagged, offset, limit)?;
-    let rows = rows.into_iter().map(|r| {
-        let mut row = e.found_row(r)?;
-        e.in_own_controls(id, &mut row);
-        Ok(row)
-    }).collect::<Result<Vec<_>, Refusal>>()?;
+    let least = |name: &str| number(q, name, 0, u32::MAX as usize).map(|n| n as u64);
+    // A page far down a list of millions costs no more than the first one.
+    let (offset, limit) = (number(q, "offset", 0, u32::MAX as usize)?, number(q, "limit", 100, MOST_ROWS)?);
+    let mut wanted = Wanted {
+        region, hide_errors: hide("likely_errors")?, hide: [hide("negative_controls")?, hide("own_controls")?, hide("mock_communities")?],
+        min_reads: least("min_reads_here")?, min_here: least("min_samples_here")?, min_samples: least("min_samples")?, min_studies: least("min_studies")?,
+        order: match q.get("sort").map(String::as_str) {
+            None | Some("reads_here") => Order::Reads,
+            Some("samples_here") => Order::Here,
+            Some("samples") => Order::Samples,
+            Some("studies") => Order::Studies,
+            Some("name") => Order::Name,
+            Some(_) => return bad("sort is reads_here, samples_here, samples, studies or name"),
+        },
+        upwards: match q.get("order").map(String::as_str) {
+            // Names go from A to Z, and numbers from the largest.
+            None => q.get("sort").is_some_and(|s| s == "name"),
+            Some("ascending") => true,
+            Some("descending") => false,
+            Some(_) => return bad("order is ascending or descending"),
+        },
+        named: match q.get("named").map(String::as_str) {
+            None => None,
+            Some(n) if n == "species" || n == "none" || SOURCES.contains(&n) => Some(n.to_owned()),
+            Some(_) => return bad(format!("named is species, none, {}", SOURCES.join(", "))),
+        },
+        alike: match q.get("min_identity") {
+            None => None,
+            Some(v) => Some(tenths(v).ok_or_else(|| Refusal::Bad("min_identity is a percentage from 90 to 100, such as 99.2".into()))?),
+        },
+        ..Wanted::everything()
+    };
+    if let Some(text) = q.get("q").map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        match parse_id(text) {
+            Some(id) => wanted.only = Some(e.numbers_of(&id)?),
+            None => {
+                wanted.name = Some(text.to_owned());
+                // A name is looked for among the species names, unless the question says how far to go.
+                if wanted.named.is_none() {
+                    wanted.alike = wanted.alike.or(Some(SPECIES));
+                }
+            }
+        }
+    }
+    let (total, mut rows) = if e.has_lists() || wanted.needs_columns() {
+        e.listed_in_study(id, &wanted, offset, limit)?
+    } else {
+        let (total, rows) = e.found_in_study(id, region, wanted.hide_errors, offset, limit)?;
+        (total, rows.into_iter().map(|r| e.found_row(r)).collect::<Result<Vec<_>, _>>()?)
+    };
+    rows.iter_mut().for_each(|row| e.in_own_controls(id, row));
     one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
-        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens"])
+        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens", "fungal", "closest_names", "closest_identity", "closest_source"])
+}
+
+/// The species names that the sequences found in one study are closest to, those of the most sequences first.
+pub fn study_names(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["q", "limit"])?;
+    let (total, names) = e.names_in_study(e.study_id(id)?, q.get("q").map_or("", String::as_str), number(q, "limit", 20, MOST_ROWS)?)?;
+    Ok(Answer::Json(json!({"edition": e.name(), "total": total, "names": names})))
 }
 
 pub fn releases(e: &Edition) -> Answer {
@@ -290,7 +344,7 @@ pub fn releases(e: &Edition) -> Answer {
     }).collect();
     Answer::Json(json!({"edition": m["edition"], "made": m["made"], "preview": true, "counts": m["counts"], "specimens_read": e.specimens_read(),
         "license": LICENSE, "doi": null, "files": files,
-        "note": "A preview from the samples searched so far. Not for citation: addresses and columns may still change."}))
+        "note": "A beta, from the samples searched so far. Not for citation: addresses and columns may still change."}))
 }
 
 /// The sequences of a search: FASTA text, or a list of texts and {name, bases}.

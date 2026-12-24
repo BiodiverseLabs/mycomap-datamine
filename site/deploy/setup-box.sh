@@ -11,6 +11,7 @@
 #   - /etc/datamine/datamine.env, with a session secret made here, readable only by root and datamine;
 #   - nginx's site, the systemd units and the scripts they run;
 #   - checks: a failed refresh or request to Library, or a site that stops answering, is in the journal and in the login banner (alert.sh);
+#   - a daily copy of saved searches, keys and feedback, kept two weeks on this disk (backup.py), and sent to private storage once that is set up (offsite.py);
 #   - optionally, a login for Claude that can read the logs and nothing else.
 # It does not start the site. README.md has the next steps.
 set -euo pipefail
@@ -70,18 +71,18 @@ rm -f /etc/nginx/sites-enabled/default
 install -d -m 700 /etc/ssl/datamine
 
 echo "== scripts, units and checks"
-for script in lib.sh deploy.sh edition.sh refresh.sh alert.sh uptime.sh; do
+for script in lib.sh deploy.sh edition.sh refresh.sh alert.sh uptime.sh backup.py offsite.py; do
   install -m 755 "$here/$script" "/usr/local/lib/datamine/$script"
 done
 for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer \
-  datamine-uptime.service datamine-uptime.timer datamine-alert@.service; do
+  datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@.service; do
   install -m 644 "$here/systemd/$unit" "/etc/systemd/system/$unit"
 done
 printf '#!/bin/sh\nexec /usr/local/lib/datamine/alert.sh --summary\n' > /etc/update-motd.d/90-datamine-health
 chmod 755 /etc/update-motd.d/90-datamine-health
 systemctl daemon-reload
 systemctl enable datamine.service >/dev/null
-systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-changes.timer datamine-library.timer datamine-uptime.timer >/dev/null
+systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-changes.timer datamine-library.timer datamine-uptime.timer datamine-backup.timer datamine-offsite.timer >/dev/null
 
 if [ -n "$CLAUDE_KEY" ]; then
   echo "== login for Claude, logs only"

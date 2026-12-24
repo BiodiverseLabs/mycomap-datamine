@@ -170,6 +170,7 @@ def add(edition, target, a):
         link(edition, made)
         for name in ("datamine.sqlite", "pages/pilot.json"):  # hard links to the old edition's
             os.remove(f"{made}/{name}")
+        shutil.rmtree(f"{made}/studied", ignore_errors=True)  # they belong to the old datamine.sqlite: make them again with study_lists.py
         shutil.copyfile(f"{edition}/datamine.sqlite", f"{made}/datamine.sqlite")
         shutil.copyfile(a.windows, f"{made}/windows.tsv")
         os.mkdir(f"{made}/loci")

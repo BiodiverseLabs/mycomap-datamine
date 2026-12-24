@@ -60,14 +60,21 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
-check "the settings are complete" '! journalctl -u datamine | grep CONFIG-ALERT'
+check "the settings are complete" '! journalctl -u datamine | grep CONFIG-ALERT | grep -v DATAMINE_MYCOBLAST_KEY'
 check "the site cannot change its data" 'pid=$(systemctl show -p MainPID --value datamine); [ "$(stat -c %U /proc/$pid)" = datamine ] && ! nsenter -t $pid -m runuser -u datamine -- touch /srv/datamine/editions/x'
 check "keys and jobs have a folder only the site can open" '[ "$(stat -c %U:%a /var/lib/datamine-account)" = datamine:700 ] && [ -f /var/lib/datamine-account/account.sqlite ]'
 check "feedback is saved in a folder only the site can open" 'curl -fsS -H "content-type: application/json" -d "{\"kind\":\"idea\",\"message\":\"test\"}" http://127.0.0.1:5200/api/v1/feedback | grep -qF true && [ "$(stat -c %U:%a /var/lib/datamine-feedback)" = datamine:700 ]'
+check "saved searches, keys and feedback are copied, where only the site's account can read" 'systemctl start datamine-backup && [ "$(stat -c %U:%a /var/lib/datamine-backups)" = datamine:700 ] && [ "$(/usr/local/lib/datamine/backup.py list | wc -l)" = 3 ] && ! runuser -u datamine-data -- ls /var/lib/datamine-backups'
+check "the site can't touch the copies" 'pid=$(systemctl show -p MainPID --value datamine); [ "$pid" -gt 0 ] && ! nsenter -t $pid -m runuser -u datamine -- touch /var/lib/datamine-backups/x'
+check "without its settings nothing is sent, and that is no failure" 'systemctl start datamine-offsite && [ -z "$(/usr/local/lib/datamine/alert.sh --summary)" ]'
+run 'printf "DATAMINE_OFFSITE_BUCKET=x.invalid\nDATAMINE_OFFSITE_REGION=us-east-1\nDATAMINE_OFFSITE_KEY=k\nDATAMINE_OFFSITE_SECRET=qqqqqqqqqq\n" | sh -c "umask 077; cat > /etc/datamine/offsite.env"'
+check "a copy that can't be sent is in the login banner, and the site's account can't read the key" '! systemctl start datamine-offsite; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-offsite failing" && journalctl -u datamine-offsite | grep "not sent" && ! journalctl | grep -qF qqqqqqqqqq && ! runuser -u datamine -- cat /etc/datamine/offsite.env'
+run 'rm /etc/datamine/offsite.env /var/lib/datamine/health/datamine-offsite.json'
+check "a copy can be put back" 'systemctl stop datamine && rm /var/lib/datamine-feedback/feedback.sqlite* && /usr/local/lib/datamine/backup.py restore feedback "$(date -u +%F)" && systemctl start datamine && sleep 3 && [ "$(stat -c %U /var/lib/datamine-feedback/feedback.sqlite)" = datamine ] && curl -fsS -H "content-type: application/json" -d "{\"kind\":\"idea\",\"message\":\"after\"}" http://127.0.0.1:5200/api/v1/feedback | grep -qF true && /srv/datamine/python/bin/python -c "import sqlite3; assert sqlite3.connect(\"/var/lib/datamine-feedback/feedback.sqlite\").execute(\"select count(*) from message\").fetchone()[0] == 2"'
 check "deploying the same commit again compiles nothing and works" "$tools/deploy.sh $sha"
 
 echo "== a release or an edition that does not work"

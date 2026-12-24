@@ -199,10 +199,23 @@ python totals.py segments shared --observations 'out/*.observations.parquet' --r
 python consensus.py support support.parquet --consensus 'out/*.consensus.parquet' --observations 'out/*.observations.parquet' --runs runs.csv
 python neighbours.py flag flags.parquet --observations 'out/*.observations.parquet' --neighbours 'out/*.neighbours.parquet' --runs runs.csv --release test
 python likely_errors.py likely_errors.parquet --observations 'packed/*.parquet' --runs runs.csv --release test --work /big/disk --memory 24GB
+python closest_names.py counted likely_errors.parquet references ../search/target/release/closest names      # the Places page's species
 python derive.py RUN out --flanks flanks-2026-12-23.tsv --ends ends-2026-12-23.tsv      # runs whose conserved ends were trimmed off
 python derive.py RUN out --flanks windows-2026-12-23b.tsv --out windows      # 18S and 28S runs
 python -m pytest tests
 ```
+
+## Closest names
+
+`closest_names.py` gives sequences in two or more samples the name of their closest reference, if they are 99.2% or more alike by adjusted identity, and
+counts the names by state and province. The project's owner chose the limit, the order of the references (MycoMap's specimens, GenBank's types, UNITE) and
+that only names to species and provisional names count, on 2026-12-24. This is an early stand-in for names from a tree.
+
+- **Plants and animals:** a reference with fungi only gives plant DNA the name of the nearest fungus. A named sequence as close to something that is no
+  fungus loses its name.
+- **Looking distance:** `closest` looks 4% away by plain count, and the website 10%. On 4,000 test sequences it found 2,915 of the 2,922 names.
+- **References:** made from MycoMap's downloads, GenBank's types and UNITE 2024, without the records whose name fits another order than their closest
+  relatives. They are not in this repository.
 
 ## Room for other data types
 

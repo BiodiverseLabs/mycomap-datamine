@@ -5,7 +5,7 @@ js: with-loci.js
 ---
 <main class="chim how"><p class="up"><a href="/methods">Methods</a></p><h1>How DataMine’s search works</h1>
 <p class="lead">Paste an ITS sequence, and DataMine finds the sequences it holds within the difference you choose, up to 5%. It compares the whole of ITS1 and the whole of ITS2, and leaves out the kinds of difference that sequencing often gets wrong. It is not BLAST, but it scores matches by the same rules as MycoBLAST.</p>
-<p class="draft"><b>This is a working draft.</b> The examples are real records, and the test results come from the preview’s data.</p>
+<p class="draft"><b>This is a working draft.</b> The examples are real records, and the test results come from DataMine’s data.</p>
 <h2>One search, step by step</h2>
 <p>The example is a 612-base read from a <i>Trametes versicolor</i> specimen, <a href="https://mycomap.org/sequences/936804">MM936804</a>. It is one of the examples on the <a href="/search">search page</a>, so you can follow along.</p>
 <ol class="checks"><li><h3>Find ITS1 and ITS2</h3><p>DataMine looks for the ends of the genes on either side, and cuts there. Primers can stay on, and a reversed read is turned around.</p>
