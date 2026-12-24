@@ -58,6 +58,8 @@ sys.path.insert(0, SEARCH)
 import prepare_vouchers  # noqa: E402
 
 FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-23.tsv")
+PREVIEW = [os.path.join(REPO, "preview", name) for name in ("README.md", "repeated_sequences.parquet", "repeated_counts.parquet", "runs.csv", "credits.csv")]
+VOUCHER_FILES = ("voucher_sequences.parquet", "type_sequences.parquet", "linked_observations.csv")
 REGIONS = {"ITS1": 1, "ITS2": 2}
 VOUCHERS, SAMPLES = 0, 1
 LISTED = "read_csv('{}', auto_detect = false, header = false, delim = '\t', quote = '', columns = {})"
@@ -294,7 +296,7 @@ def records(con, db, vouchers):
 def keep_vouchers(out, vouchers, leave_out):
     """Puts the specimen files in the edition, for update_specimens.py to start from. The site never serves this folder."""
     os.makedirs(f"{out}/vouchers")
-    for name in ("voucher_sequences.parquet", "type_sequences.parquet", "linked_observations.csv"):
+    for name in VOUCHER_FILES:
         shutil.copyfile(f"{vouchers}/{name}", f"{out}/vouchers/{name}")
     shutil.copyfile(leave_out, f"{out}/vouchers/leave_out.txt")
 
@@ -366,6 +368,11 @@ def of_example(db, x):
 def main(a):
     if os.path.exists(a.out):
         sys.exit(f"{a.out} exists. An edition is never changed: choose a new folder.")
+    # What the last steps read, looked for before hours of work.
+    read = [FLANKS, *PREVIEW, a.leave_out, *(f"{a.places}/{n}.json" for n in ("places", "genera", "accumulation")), *(f"{a.catalog}/{n}.parquet" for n in ("runs", "studies", "sample_units")),
+            *(f"{a.terms}/{n}.parquet" for n in ("sample_terms", "run_roles")), *(f"{a.vouchers}/{n}" for n in VOUCHER_FILES)]
+    if missing := [f for f in read if not os.path.exists(f)]:
+        sys.exit(f"missing: {', '.join(missing)}")
     work = a.out + ".work"
     shutil.rmtree(work, ignore_errors=True)
     for d in ("v", "s", "t"):
@@ -395,8 +402,8 @@ def main(a):
         os.symlink(os.path.abspath(f"{folder}/{name}.parquet"), f"{work}/t/{name}.parquet")
     catalog.main(f"{work}/t", f"{work}/c")
     place_catalog(f"{work}/c", a.out)
-    for name in ("README.md", "repeated_sequences.parquet", "repeated_counts.parquet", "runs.csv", "credits.csv"):
-        shutil.copy(f"{REPO}/preview/{name}", f"{a.out}/downloads/preview-{name}")
+    for path in PREVIEW:
+        shutil.copy(path, f"{a.out}/downloads/preview-{os.path.basename(path)}")
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("sequence", "summary", "found", "studied", "sample", "study", "record", "link")}
