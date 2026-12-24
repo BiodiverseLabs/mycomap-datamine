@@ -203,20 +203,8 @@ function country(facts, name) {
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
   $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. ${others ? `The samples come from ${list.length} other countries and territories, from Greenland to Panama.` : `Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`}`;
 }
-/** One of the panels under the search: a total, and what it counts. */
-const total = (name, n, what, more = '') => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>${more}`; };
-/** The two lines under a total, each with its loci on mouseover, focus or tap. A line: its name, its number, the numbers behind it as [name, number], a note. */
-const split = (name, lines, most = Math.max(...lines.map(l => Number(l[1]) || 0))) => `<div class="split">${lines.map(([label, n, each, note], i) => `<div class="ln ${i ? 'l-other' : 'l-its'}"><button type="button" aria-describedby="tip-${name}${i}"><span>${label}</span><span>${short3(n)}</span></button><i style="width:${Number(n) ? Math.max(1, 100 * n / most) : 0}%"></i><div class="tip" role="tooltip" id="tip-${name}${i}">${
-  each.map(([l, m]) => `<span><span>${E(l)}</span><b>${short3(m)}</b></span>`).join('')}<em>${note}</em></div></div>`).join('')}</div>`;
-const short3 = n => typeof n === 'string' ? n : n >= 1e6 ? brief(n) : F(n);
-const RIBOSOMAL = ['ITS', '18S', '28S'];
-/** Studies, samples or reads, in all and for each locus, where the catalog has more than ITS. */
-function lociOf(name, loci, field) {
-  if (!loci) return '';
-  const each = Object.entries(loci.each).map(([l, x]) => [l, x[field]]), line = of => each.filter(([l]) => RIBOSOMAL.includes(l) === of).map(([l, n]) => [LOCI.name(l), n]).filter(x => x[1]);
-  const why = field === 'reads' ? 'A file that holds several loci has its reads under each, and once in the total.' : `One ${field === 'studies' ? 'study' : 'sample'} can have several loci, so these add up to more than the total.`;
-  return split(name, [['ITS-LSU-SSU', loci.ribosomal[field], line(true), why], ['Other loci', loci.other[field], line(false).sort((a, b) => b[1] - a[1]), `${why} In the catalog only: their sequences can’t be searched yet.`]]);
-}
+/** One of the panels under the search: a total, and what it counts, for all loci together. */
+const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
 /** Three figures: 17.2M, 236M, 2.15B. */
 const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) if (n >= size * .9995) return `${Number((n / size).toPrecision(3))}${letter}`; return String(n); };
 // ---------------------------------------------------------------- where the data comes from
@@ -244,9 +232,8 @@ function asvs({ complete, repeated, bins, fungal }) {
   const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
   const which = 'complete ITS1 or ITS2 sequences', others = fungal ? Object.keys(fungal).filter(r => !LOCI.inside[r]) : [];
   const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
-  $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal')
-    + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>${split('asvs', [['ITS-LSU-SSU', sum(complete, ITS) + likely('18S') + likely('28S'), [['ITS', sum(complete, ITS)], ['SSU (18S), likely fungal', likely('18S')], ['LSU (28S), likely fungal', likely('28S')]],
-      'Distinct sequences in each region, in two or more samples. Not species. SSU and LSU reads also hold animals, plants and protists, so only those nearest to a named fungus are counted.'], ['Other loci', 'later', [], 'Not cut into sequences yet.']])}`
+  $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
+    + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>`
     : `<div class="two">${complete ? one(sum(complete, ITS), 'in two or more samples', which) + one(sum(all, ITS), 'total with singletons', which)
       : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
 }
@@ -258,10 +245,10 @@ function catalog(facts) {
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
   const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
-  total('studies', F(studies), 'found and screened in North America', lociOf('studies', loci, 'studies'));
-  total('samples', F(samples), 'in those studies', lociOf('samples', loci, 'samples'));
+  total('studies', F(studies), 'found and screened in North America');
+  total('samples', F(samples), 'in those studies');
   // An edition made before 2026-12-25 doesn't say how large the files are.
-  total('reads', rounded(reads), facts.raw_bytes ? `Represents ${terabytes(facts.raw_bytes)} of raw data` : 'in their public files', lociOf('reads', loci, 'reads'));
+  total('reads', rounded(reads), facts.raw_bytes ? `Represents ${terabytes(facts.raw_bytes)} of raw data` : 'in their public files');
   if (facts.raw_bytes) $('t-reads').querySelector('span').title = 'The size of the original files in the public archives. Data deposited twice counts once. Reads and raw data include those of control samples, which are not counted as samples.';
   regions = facts.regions;
   if (loci) {
