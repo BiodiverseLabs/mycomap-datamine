@@ -827,10 +827,12 @@ impl Edition {
         if facts.is_null() {
             return Value::Null;
         }
+        // For the few sequences that nearly every study found, the model expects more studies than sampled a rare class. No more than all of them can.
+        let usual = |n: &Value, sampled: i64| if n.as_f64().is_some_and(|n| n > sampled as f64) { json!(sampled as f64) } else { n.clone() };
         let of = |kind: &str| -> Value {
             let Some(counts) = facts[kind].as_array() else { return Value::Null };
             sampled.iter().filter(|s| s.0 == kind).zip(counts)
-                .map(|((_, class, studies), n)| json!({"name": class, "studies": n[0], "studies_sampled": studies, "usual": n[1], "stands_out": facts["stands_out"][class]})).collect()
+                .map(|((_, class, studies), n)| json!({"name": class, "studies": n[0], "studies_sampled": studies, "usual": usual(&n[1], *studies), "stands_out": facts["stands_out"][class]})).collect()
         };
         json!({"studies": facts["studies"], "material": of("material"), "habitat": of("habitat"), "may_not_be_a_fungus": facts["may_not_be_a_fungus"], "predicted": facts["predicted"]})
     }
