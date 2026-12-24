@@ -152,11 +152,16 @@ impl Access {
     }
 
     /// The nonce cookie is cleared whatever happens, so a nonce works once. A refusal is never a redirect.
+    /// Someone who is signed in already and comes back a second time (an old page of mycomap.org, the back button) goes on to the home page:
+    /// their token is not read, and their session stays as it was.
     pub fn callback(&self, cookies: &str, token: &str, now: i64) -> Reply {
         let Some(bridge) = self.bridge() else { return Reply::refuse(503, "Signing in is not set up on this server.") };
         let clear = set_cookie(NONCE_COOKIE, "", 0);
         let refuse = |message| Reply { status: 400, location: None, cookies: vec![clear.clone()], message };
         let Some(started) = cookie(cookies, NONCE_COOKIE).and_then(|c| bridge.unseal(c, "nonce", now)) else {
+            if self.person(cookies, now).is_some() {
+                return Reply { status: 302, location: Some("/".into()), cookies: vec![clear], message: "" };
+            }
             return refuse("This sign-in expired or was started in another browser. Please sign in again.");
         };
         let claims = match bridge.verify(token, started["n"].as_str().unwrap_or(""), now) {
@@ -331,6 +336,26 @@ mod tests {
             assert!(reply.location.is_none() && !reply.cookies.iter().any(|c| c.starts_with(SESSION_COOKIE)), "{case}");
         }
         assert_eq!(a.callback(&cookie, &good, 1010).status, 302);
+    }
+
+    #[test]
+    fn coming_back_twice_sends_a_signed_in_person_on_and_signs_nobody_in() {
+        let a = access();
+        let (cookie, nonce) = started(&a);
+        let good = token(claims(&nonce), &signer());
+        let session = kept(&a.callback(&cookie, &good, 1010), SESSION_COOKIE);
+        let someone_else = token({ let mut c = claims(&nonce); c["sub"] = "43".into(); c }, &signer());
+        for again in [&good, &someone_else, &String::new()] {
+            let reply = a.callback(&session, again, 1020);
+            assert_eq!((reply.status, reply.location.as_deref()), (302, Some("/")));
+            assert!(!reply.cookies.iter().any(|c| c.starts_with(SESSION_COOKIE)), "the session they have is not touched");
+        }
+        for nobody in [String::new(), session.replacen('.', "x.", 1), cookie.replace(NONCE_COOKIE, SESSION_COOKIE)] {
+            assert_eq!(a.callback(&nobody, &good, 1020).status, 400);
+        }
+        assert_eq!(a.callback(&session, &good, 1010 + SESSION_SECONDS).status, 400, "a session that ended");
+        let bad = token(claims(&nonce), &SigningKey::from_bytes(&[8; 32]));
+        assert_eq!(a.callback(&format!("{cookie}; {session}"), &bad, 1020).status, 400, "a sign-in that was started and fails is still refused");
     }
 
     #[test]
