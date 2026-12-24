@@ -37,9 +37,10 @@ from collections import defaultdict
 import duckdb
 import numpy as np
 
-from layout import write_manifest
-from names import plain
-from refresh import link
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+from layout import write_manifest  # noqa: E402
+from names import plain  # noqa: E402
+from refresh import link  # noqa: E402
 
 EVERYWHERE = -1
 SOURCES = "MTU"

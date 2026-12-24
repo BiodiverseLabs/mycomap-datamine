@@ -13,8 +13,10 @@ at both boundaries only in the runs taken out still counts as whole. Only whole 
 import argparse
 import json
 import os
+import sys
 
-import public
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
+import public  # noqa: E402
 
 
 def main(counted, listed, observations, new, memory=None):
