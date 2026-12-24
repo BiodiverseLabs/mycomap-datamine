@@ -2,8 +2,8 @@
 
     python update_loci.py --state state --work work --its-catalog CATALOG WORLD_CATALOG --references loci.fa
 
-Works as update.py does for ITS and shares its downloads. STATE holds ENA's records (raw/ena, raw/geo), calls.csv and the
-last tables. Nothing in STATE is replaced until the whole update has succeeded. The ITS catalogs should be this week's.
+Works as update.py does for ITS and shares its downloads. STATE holds ENA's records (raw/ena, raw/geo), calls.csv, NCBI's
+rows of the runs we know, and the last tables. Nothing in STATE is replaced until the whole update has succeeded. The ITS catalogs should be this week's.
 """
 import argparse
 import datetime as dt
@@ -114,6 +114,8 @@ def main():
         update.fetch_ena(raw, work, ena_since, a.date)
         stamp.write_text(f"{a.date}\n")
     say("ENA records are up to date")
+    if (state / "ncbi_kept_loci.parquet").exists():
+        shutil.copy(state / "ncbi_kept_loci.parquet", raw)
     reach = update.fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
     say("NCBI's bulk files are reduced")
     if (state / "calls.csv").exists() and not calls.exists():
@@ -124,7 +126,6 @@ def main():
                         "--from-step", step, "--its-catalog", *a.its_catalog, *([] if ask else ["--no-ask"])], check=True)
 
     find("load")
-    shutil.rmtree(raw / "ncbi")  # now in the database
     dates = work / "released.parquet"
     with duckdb.connect(str(db), read_only=True) as con:
         con.execute(f"copy (select run, releasedate::date released from ev) to '{dates}' (format parquet)")
@@ -160,7 +161,8 @@ def main():
         con.execute(f"insert into gone select e.* from read_parquet('{earlier}') e anti join n using (run, locus) anti join gone using (run, locus)")
     con.execute(f"copy (select * from gone order by noticed, run, locus) to '{out}/gone_run_loci.parquet' (compression zstd)")
 
-    for t in (*TABLES, "added_run_loci.parquet", "gone_run_loci.parquet"):
+    update.save_rows(raw, out / "run_loci.parquet", out / "ncbi_kept_loci.parquet")
+    for t in (*TABLES, "ncbi_kept_loci.parquet", "added_run_loci.parquet", "gone_run_loci.parquet"):
         shutil.copy(out / t, state)
     shutil.copy(calls, state)
     (state / "changes.md").write_text(text)
