@@ -235,7 +235,7 @@ def finish(con, rows, raw, out, ask=True):
     regions.pop("uncalculated", None)
     names = geo_world.Names(regions, [f["properties"] for f in json.loads((raw / "geo/admin1.geojson").read_text())["features"]])
     unit = real_samples.units([(r[0], r[1], r[2], r[3], r[4]) for r in held])
-    again = real_samples.repeats([(r[0], r[2], r[6], r[7]) for r in held])
+    again = real_samples.repeats([(r[0], r[2], r[6], r[7], False) for r in held])
     counts = {}
     if ask:
         missing = sorted({r[1] for r in held if r[1] and not r[6]})

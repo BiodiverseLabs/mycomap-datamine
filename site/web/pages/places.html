@@ -20,9 +20,9 @@ js: map.js places.js
 
 <section class="cream" id="biomes"><div class="in"><h2>Sampling by biome</h2><p class="sub" id="bs"></p><div id="bl" style="margin-top:22px"></div></div></section>
 
-<section class="dark" id="curve"><div class="in"><h2>More kinds of sequence appear as samples are added</h2><p id="ct" style="max-width:66ch;margin:12px 0 20px"></p><svg id="cv" role="img" height="300"></svg><p id="cn" class="small" style="max-width:86ch"></p></div></section>
-<section id="absence"><div class="in"><h2>Where a real sequence was detected, and where it was not</h2><p class="sub" id="as"></p><div class="seg" id="ex" role="group" aria-label="Example sequence"></div>
-<p id="es" class="small"></p><table class="stack"><thead><tr><th>Biome</th><th class="r">Soil sites searched</th><th class="r">Detected at</th><th class="r">Samples searched</th><th class="wh">Result</th></tr></thead><tbody id="ab"></tbody></table><p class="small" id="an"></p></div></section>
+<section class="dark" id="curve"><div class="in"><h2>New ASVs keep turning up as samples are added</h2><p id="ct" style="max-width:66ch;margin:12px 0 20px"></p>
+<div class="ctl" style="margin:0 0 8px"><label for="cm">What was sampled<select id="cm"></select></label><label for="cg">Part of the ITS<select id="cg"><option>ITS2</option><option>ITS1</option></select></label></div>
+<svg id="cv" role="img" height="340"></svg><p id="ch" class="small" aria-hidden="true"></p><p id="cn" class="small" style="max-width:86ch"></p></div></section>
 
 <section class="cream" id="states"><div class="in"><h2>States and provinces</h2><p class="sub">Outdoor samples. Unlike the map, this counts samples that name a state but give no coordinates.</p>
 <div class="seg"><div id="cc" role="group" aria-label="Country" style="display:flex;flex-wrap:wrap;gap:8px"></div><label for="find" class="small">Find a state or province<input type="search" id="find" autocomplete="off"></label></div>
@@ -31,7 +31,7 @@ js: map.js places.js
 <section class="dark" id="rules"><div class="in"><h2>How to read the map</h2><div class="two"><ul class="rules">
 <li><b>One material at a time</b>Leaf samples say nothing about soil fungi from the same forest, so each material has its own map.</li>
 <li><b>Mapped sites</b>Samples whose coordinates agree to 0.01 degree, about 1 km, count as one site. A thousand samples from one field are still one site, so look at both numbers.</li>
-<li><b>Sampled is not the same as searched</b>The map shows samples in the catalog. Most of their sequences have not been searched yet.</li>
+<li><b>Sampled is not the same as searched</b>The map shows samples in the catalog. The sequences of the newest ones have not been added yet.</li>
 <li><b>The right ITS region</b>A study that read only ITS1 cannot show an ITS2 sequence, so pick the region that matches yours.</li>
 <li><b>Why a fungus can be missed</b>Sites were chosen by each study, not at random. A fungus can live in a habitat or season nobody sampled, be too rare in the soil to be read, or not be picked up by a study's primers. Not detected is a clue, never proof of absence.</li></ul>
 <div><h3>Left off the map</h3><p id="lp" style="margin:8px 0 14px"></p><div id="lo"></div></div></div></div></section>

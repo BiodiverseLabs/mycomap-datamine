@@ -2,12 +2,13 @@
 
     python update.py --state state --work work --date 2026-12-29
 
-STATE is what one update hands to the next: ENA records (raw/ena), calls.csv, the last catalog tables
+STATE is what one update hands to the next: ENA records (raw/ena), NCBI's newest rows, calls.csv, the last catalog tables
 and withdrawn.parquet. Without earlier ENA records, everything is downloaded once.
 WORK can be deleted afterwards. Nothing in STATE is replaced until the whole update has succeeded.
 
 NCBI publishes its run metadata only as one full copy, so each file is downloaded, reduced to the rows
-build.py can use, and deleted. ENA is asked only for records that changed since the last update.
+build.py can use, and deleted. ENA is asked only for records that changed since the last update,
+and each time for the whole lists of fungal runs and of files named for ITS.
 """
 import argparse
 import csv
@@ -28,11 +29,16 @@ import duckdb
 import rules
 
 HERE = Path(__file__).resolve().parent
+FIRST_ROWS = HERE.parent / "seed/ncbi_recent.parquet"  # for the first update, from NCBI's copy of 2026-12-22
 BUCKET = "https://sra-pub-metadata-us-east-1.s3.amazonaws.com"
 ENA = "https://www.ebi.ac.uk/ena/portal/api/search"
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
+EMAIL = r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}"
 OVERLAP_DAYS = 7       # ENA is asked again for the days before the last update,
 LATE_DAYS = 60         # and for everything released this recently, because it copies NCBI's records with a delay
+CARRY_DAYS = 90        # rows of runs released this recently are kept, in case NCBI's next copy is an older one
+LATE_COPY_DAYS = 7     # say so in the notes when NCBI's copy ends longer ago than this
+COMMON_DAY = 100       # NCBI's copy reaches as far as the last day with this many releases; single dates can be wrong
 ROUNDS = 8             # most times to open runs of mixed groups and rebuild
 SMALL_ROUND = 50       # after opening fewer than this, leave the rest for next week instead of rebuilding again
 RETRY_DAYS = 60        # a new run whose reads could not be opened is tried again for this long
@@ -81,13 +87,16 @@ def reduce_file(key, raw, work, previous):
         known = "select '' acc, '' consent where false"
     con.execute(f"copy ({known}) to '{seen}' (format parquet)")
     # At least the runs load() in build.py takes, for every country. Small environmental runs are kept whatever
-    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq.
+    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq, and so is every run whose file is named for ITS.
+    named = f"""or acc in (select run_accession from read_csv('{raw}/ena/file_names_*.tsv', delim='\t', header=true, quote='', escape='',
+        all_varchar=true))""" if list((raw / "ena").glob("file_names_*.tsv")) else ""
     part = kept.with_name(f".part.{name}")
     con.execute(f"""copy (select * exclude (jattr) from read_parquet('{full}')
         where consent = 'public' and organism is distinct from '{SARS2}'
           and (assay_type in ('AMPLICON', 'OTHER', 'POOLCLONE')
                or (mbases <= 500 and organism ilike '%metagenom%')
-               or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))))
+               or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
+               {named}))
         to '{part}' (format parquet, compression zstd)""")
     part.rename(kept)
     full.unlink()
@@ -106,6 +115,37 @@ def fetch_ncbi(raw, work, previous, jobs):
         list(pool.map(reduce_file, keys, *([x] * len(keys) for x in (raw, work, previous))))
     if ncbi_keys() != keys:
         raise RuntimeError("NCBI replaced its files during the download; run the update again")
+    return carry_over(raw, work)
+
+
+def carry_over(raw, work):
+    """Add runs that an earlier copy of NCBI's files held and this one does not reach yet. Returns the last day this copy covers.
+
+    The copy of 2026-12-23 ended on December 8, although the one of the day before had later runs. Without this,
+    those runs would look withdrawn. Their rows wait in raw/ncbi_recent.parquet, which goes from update to update with raw/ena.
+    """
+    con, recent, extra = duckdb.connect(), raw / "ncbi_recent.parquet", raw / "ncbi/carried_over"
+    if not recent.exists() and FIRST_ROWS.exists():
+        shutil.copy(FIRST_ROWS, recent)
+    extra.unlink(missing_ok=True)
+    reach = con.execute(f"""select max(day) from (select releasedate::date as day from read_parquet('{raw}/ncbi/*')
+        where releasedate::date <= current_date group by 1 having count(*) >= {COMMON_DAY})""").fetchone()[0]
+    if recent.exists() and reach:
+        con.execute(f"""create table missing as select * from read_parquet('{recent}')
+            where releasedate::date > date '{reach}' and acc not in (select acc from read_parquet('{raw}/ncbi/*'))""")
+        n = con.execute("select count(*) from missing").fetchone()[0]
+        if n:
+            con.execute(f"copy missing to '{extra}' (format parquet, compression zstd)")
+            con.execute(f"copy (select acc, consent from missing) to '{work}/seen/carried_over.parquet' (format parquet)")
+            print(f"NCBI's copy ends on {reach}; kept {n:,} later runs from an earlier copy", flush=True)
+    part = work / "ncbi_recent.parquet"
+    # The workflow publishes this file with ENA's records, so submitters' email addresses are taken out.
+    con.execute(f"""copy (select * replace (if(regexp_matches(center_name, '{EMAIL}'), null, center_name) as center_name,
+          list_filter(attributes, lambda a: not a.k like '%email%' and not regexp_matches(coalesce(a.v, ''), '{EMAIL}')) as attributes)
+        from read_parquet('{raw}/ncbi/*') where releasedate::date >= current_date - {CARRY_DAYS})
+        to '{part}' (format parquet, compression zstd)""")
+    shutil.move(part, recent)
+    return reach
 
 
 # ---------------------------------------------------------------- ENA
@@ -118,12 +158,37 @@ def fetch_script_fields():
     return runs, studies
 
 
-def ena(result, query, fields, path):
-    curl("-m", 1500, "--compressed", ENA, "-d", f"result={result}", "--data-urlencode", f"query={query}",
-         "-d", f"fields={fields}", "-d", "format=tsv", "-d", "limit=0", "-o", path)
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        if fields.split(",")[0] not in fh.readline().split("\t")[0]:
-            raise RuntimeError(f"ENA did not answer with a table for: {query}")
+def fetch_file_names(raw, work):
+    """The submitted files named for ITS, with the queries and fields of file_names in fetch.sh. ENA cannot say which are new."""
+    text = (HERE / "fetch.sh").read_text()
+    fields = re.search(r'"\$2" (run_accession,\S+)$', text, re.M).group(1)
+    queries = re.findall(r"\|\| file_names (\w+) '([^']+)'$", text, re.M)
+    if not queries:
+        raise RuntimeError("fetch.sh no longer lists the file_names queries as expected")
+    for name, query in queries:
+        ena("read_run", query, fields, work / f"{name}.all")
+        with open(work / f"{name}.all", "rb") as fh, open(work / f"{name}.tsv", "wb") as out:
+            out.write(fh.readline())
+            out.writelines(line for line in fh if b"its" in line.lower())
+        (work / f"{name}.all").unlink()
+        shutil.move(work / f"{name}.tsv", raw / f"ena/{name}.tsv")
+
+
+def ena(result, query, fields, path, tries=4):
+    """Save ENA's answer. It sometimes sends only part of one without an error, so the rows are compared with its own count."""
+    ask = ["-d", f"result={result}", "--data-urlencode", f"query={query}"]
+    for n in range(tries):
+        time.sleep(30 * n)
+        count = int(curl("-m", 300, ENA.removesuffix("search") + "count", *ask).split()[-1])
+        curl("-m", 1500, "--compressed", ENA, *ask, "-d", f"fields={fields}", "-d", "format=tsv", "-d", "limit=0", "-o", path)
+        with open(path, "rb") as fh:
+            if fields.split(",")[0].encode() not in fh.readline().split(b"\t")[0]:
+                raise RuntimeError(f"ENA did not answer with a table for: {query}")
+            rows = sum(1 for _ in fh)
+        if rows >= count - 10:  # a few may have been withdrawn in between
+            return
+        print(f"ENA sent {rows:,} of {count:,} records; asking again", flush=True)
+    raise RuntimeError(f"ENA keeps sending part of its answer for: {query}")
 
 
 def replace_records(folder, new, name):
@@ -164,6 +229,7 @@ def fetch_ena(raw, work, since, today):
     ena("study", recent[1:-1], study_fields, work / "ena_studies.tsv")
     ena("read_run", 'library_strategy="AMPLICON" AND tax_tree(4751)', "run_accession,scientific_name", work / "fungal_taxa.tsv")
     shutil.move(work / "fungal_taxa.tsv", raw / "ena/fungal_taxa.tsv")
+    fetch_file_names(raw, work)
     return {"ena_runs_changed": replace_records(raw / "ena/amplicon", work / "ena_runs.tsv", f"update-{today}"),
             "ena_studies_changed": replace_records(raw / "ena/studies", work / "ena_studies.tsv", f"update-{today}")}
 
@@ -225,6 +291,13 @@ def check(con, old_count):
         raise RuntimeError(f"{withdrawn} of {old_count} runs look withdrawn, which is too many to believe. Nothing was replaced.")
 
 
+def late_copy(reach, today):
+    """A line for the notes when NCBI's full copy is behind."""
+    if not reach or (today - dt.date.fromisoformat(reach)).days <= LATE_COPY_DAYS:
+        return []
+    return ["", f"NCBI's full copy of its records ended on {reach} this time. Later studies that are not listed yet will be added when it catches up."]
+
+
 def report(con, new, today, since, facts, name="Catalog", old_units=None):
     """What changed, as numbers and as text. The text counts samples only, as the catalog page does; runs stay in the tables."""
     one = lambda q: con.execute(q).fetchone()[0]
@@ -277,6 +350,7 @@ def report(con, new, today, since, facts, name="Catalog", old_units=None):
              f"- Left the catalog: {r['gone_samples']:,} samples"
              + (f" ({', '.join(f'{n:,} {k}' for k, n in r['gone'].items())})" if r["gone"] else "")]
     lines += [f"- Not settled yet: {r['unsettled_samples']:,} samples"]
+    lines += late_copy(facts.get("ncbi_reaches"), today)
     if studies and since:
         lines += ["", "## New studies", "", "| Study | Title | Ready samples | Samples | Countries |", "| --- | --- | --- | --- | --- |"]
         lines += [f"| [{s}](https://www.ncbi.nlm.nih.gov/sra/?term={s}) | {clean(t)} | {a:,} | {b:,} | {', '.join(c)} |"
@@ -333,7 +407,8 @@ def main():
     facts = fetch_ena(raw, work, ena_since, a.date)
     (raw / "ena/date.txt").write_text(f"{a.date}\n")
     say("ENA records are up to date")
-    fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
+    reach = fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
+    facts["ncbi_reaches"] = str(reach) if reach else None
     say("NCBI's bulk files are reduced")
 
     def build(step):
@@ -393,6 +468,7 @@ def main():
     shutil.rmtree(state / "raw", ignore_errors=True)
     shutil.copytree(raw / "ena", state / "raw/ena")
     shutil.copytree(raw / "geo", state / "raw/geo")
+    shutil.copy(raw / "ncbi_recent.parquet", state / "raw")
     for t in TABLES:
         shutil.copy(out / f"{t}.parquet", state)
     shutil.copy(calls, state)

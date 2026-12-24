@@ -72,6 +72,12 @@ def test_copy_of_another_archive():
     assert row["original_record"].endswith("PRJCA1") and row["institution"] == "Wuhan Botanical Garden" and contact is None
 
 
+def test_original_project_page():
+    page = """<tr><th>提交者</th><td>Wei \n Li&nbsp;(Wei.Li@example.cn)</td></tr><tr><th>提交单位</th> <td>Wuhan Botanical Garden</td></tr>"""
+    assert records.original(page) == ("Wei Li", "wei.li@example.cn", "Wuhan Botanical Garden")
+    assert records.original("Verifying your browser") == (None, None, None)
+
+
 def test_authors():
     xml = """<article><article-meta><contrib-group><contrib corresp="yes"><name><surname>Li</surname><given-names>Wei</given-names></name>
     <xref ref-type="corresp" rid="c1"/></contrib><contrib><name><surname>No</surname></name></contrib></contrib-group>
@@ -114,9 +120,11 @@ def test_choose_contact_prefers_author():
 
 
 def test_letter_to_people_studies_asks_little():
-    g = pd.DataFrame(dict(study=["ERP1"], title=["Skin fungi"], samples_without_place=[3], samples=[3], from_people=[True], asks=[["place"]]))
+    g = pd.DataFrame(dict(study=["ERP1"], title=["Skin fungi"], samples_without_place=[3], samples=[3], from_people=[True], asks=[["place"]], original_record=[None]))
     text = letters.message(None, g)
     assert "Dear colleague" in text and "country or city is all we ask" in text and "Webin" in text
+    text = letters.message("Wei Li", g.assign(study="DRP1", original_record="https://ngdc.cncb.ac.cn/bioproject/browse/PRJCA1", from_people=False))
+    assert "was not copied" in text and "We can show your answer" in text and "DDBJ" not in text
 
 
 def test_update_choose_and_merge():

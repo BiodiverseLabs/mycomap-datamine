@@ -67,6 +67,7 @@ def report(con, today, since, facts):
     else:
         lines += ["| Locus | Studies | Samples |", "| --- | --- | --- |"]
         lines += [f"| {l} | {s:,} | {n:,} |" for l, s, n, *_ in loci]
+    lines += update.late_copy(facts.get("ncbi_reaches"), today)
     if since:
         new = con.execute("""select study, any_value(study_title), string_agg(distinct locus, ', ' order by locus), count(distinct sample_unit) c
             from ns where study not in (select study from os) group by 1 order by c desc, 1""").fetchall()
@@ -113,7 +114,7 @@ def main():
         update.fetch_ena(raw, work, ena_since, a.date)
         stamp.write_text(f"{a.date}\n")
     say("ENA records are up to date")
-    update.fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
+    reach = update.fetch_ncbi(raw, work, str(previous) if previous.exists() else None, a.jobs)
     say("NCBI's bulk files are reduced")
     if (state / "calls.csv").exists() and not calls.exists():
         shutil.copy(state / "calls.csv", calls)
@@ -152,7 +153,7 @@ def main():
         con.execute(f"copy (select * from read_parquet('{out}/run_loci.parquet') limit 0) to '{old}'")
     compare(con, old, out / "run_loci.parquet", work / "seen", a.date)
     check(con)
-    summary, text = report(con, a.date, since, dict(opened=opened, waiting=waiting))
+    summary, text = report(con, a.date, since, dict(opened=opened, waiting=waiting, ncbi_reaches=str(reach) if reach else None))
     con.execute(f"copy (select * from added order by study, run, locus) to '{out}/added_run_loci.parquet' (compression zstd)")
     earlier = state / "gone_run_loci.parquet"
     if earlier.exists():

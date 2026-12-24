@@ -72,6 +72,14 @@ pub(super) struct Counts {
     pub(super) reads: i64,
 }
 
+/// Whether enough public samples and studies have it.
+fn enough(c: &Counts, wish: &Wish) -> bool {
+    c.samples >= wish.min_samples.max(1) && c.studies >= wish.min_studies
+}
+
+/// Fewest sequences worth a thread of their own.
+const AT_ONCE: usize = 2_000;
+
 struct Tip {
     /// Places in the list of candidates, one for each region it holds.
     parts: Vec<usize>,
@@ -134,12 +142,17 @@ impl Edition {
         let vouchers = self.specimens_near(region, q, ends, wish.difference);
         let samples = search_parts(&self.samples[region], q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
-        let (mut list, mut t): (Vec<Candidate>, _) = (Vec::new(), Vec::new());
-        let found = vouchers.iter().map(|h| (VOUCHERS, h.id, h.alignment.edits)).chain(samples.into_iter().map(|(edits, id)| (SAMPLES, id, edits)));
-        for (collection, number, edits) in found {
-            self.read(region, collection, number, &mut t);
-            let bases = dna::to_string(&t);
-            let id = identify(&bases);
+        let mut list: Vec<Candidate> = Vec::new();
+        let found: Vec<(usize, usize, usize)> = vouchers.iter().map(|h| (VOUCHERS, h.id, h.alignment.edits)).chain(samples.into_iter().map(|(edits, id)| (SAMPLES, id, edits))).collect();
+        let read = in_parts(&found, AT_ONCE, |part| {
+            let mut t = Vec::new();
+            part.iter().map(|(collection, number, _)| {
+                self.read(region, *collection, *number, &mut t);
+                let bases = dna::to_string(&t);
+                (identify(&bases), bases)
+            }).collect::<Vec<_>>()
+        });
+        for ((collection, number, edits), (id, bases)) in found.into_iter().zip(read.into_iter().flatten()) {
             let i = *at.entry(id).or_insert_with(|| {
                 list.push(Candidate { region, id, bases, edits, vouchers: Vec::new(), sample: None, counts: Counts::default() });
                 list.len() - 1
@@ -222,16 +235,27 @@ impl Edition {
         let only = self.only(&wish.only);
         let mut out = json!({"likely_errors": 0, "incomplete": 0});
         let mut ties: BTreeMap<String, (Value, Kind, Vec<usize>)> = BTreeMap::new();
+        let public = wish.kinds.contains(&Kind::Samples);
+        // A common species has hundreds of thousands, so they are looked up on all cores.
+        let known = in_parts(&candidates, AT_ONCE, |part| {
+            part.iter().map(|c| {
+                if wish.complete && !self.is_complete(c)? {
+                    return Ok(None);
+                }
+                let counts = c.sample.map(|n| self.count(c.region, n, &only, !wish.only.is_empty())).transpose()?.unwrap_or_default();
+                let is_error = public && !wish.likely_errors && enough(&counts, wish) && self.flagged(c.region, c.sample)? == true && self.is_complete(c)?;
+                Ok(Some((counts, is_error)))
+            }).collect::<Result<Vec<_>, Refusal>>()
+        }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
         let mut skipped = vec![false; candidates.len()];
-        for (i, c) in candidates.iter_mut().enumerate() {
-            if wish.complete && !self.is_complete(c)? {
+        let mut is_error = vec![false; candidates.len()];
+        for (i, (c, known)) in candidates.iter_mut().zip(known).enumerate() {
+            let Some((counts, error)) = known else {
                 out["incomplete"] = (out["incomplete"].as_i64().unwrap_or(0) + 1).into();
                 skipped[i] = true;
                 continue;
-            }
-            if let Some(number) = c.sample {
-                c.counts = self.count(c.region, number, &only, !wish.only.is_empty())?;
-            }
+            };
+            (c.counts, is_error[i]) = (counts, error);
             for number in c.vouchers.clone() {
                 for r in self.with(|db| records_of(db, c.region, number))? {
                     if let Some(kind) = self.wanted_record(&r, wish) {
@@ -255,16 +279,12 @@ impl Edition {
             tip.records.push(record);
             tip.kinds.insert(kind);
         }
-        let public = wish.kinds.contains(&Kind::Samples);
-        for (i, c) in candidates.iter().enumerate().filter(|(i, _)| !skipped[*i] && public) {
-            if c.counts.samples < wish.min_samples.max(1) || c.counts.studies < wish.min_studies {
-                continue;
-            }
-            if on_specimens.contains(&i) {
-                by_parts.values_mut().filter(|t| t.parts.contains(&i)).for_each(|t| { t.kinds.insert(Kind::Samples); });
-                continue;
-            }
-            if !wish.likely_errors && self.flagged(c.region, c.sample)? == true && self.is_complete(c)? {
+        let in_samples: Vec<bool> = candidates.iter().enumerate().map(|(i, c)| public && !skipped[i] && enough(&c.counts, wish)).collect();
+        for t in by_parts.values_mut().filter(|t| t.parts.iter().any(|i| in_samples[*i])) {
+            t.kinds.insert(Kind::Samples);
+        }
+        for i in (0..candidates.len()).filter(|i| in_samples[*i] && !on_specimens.contains(i)) {
+            if is_error[i] {
                 out["likely_errors"] = (out["likely_errors"].as_i64().unwrap_or(0) + 1).into();
                 continue;
             }

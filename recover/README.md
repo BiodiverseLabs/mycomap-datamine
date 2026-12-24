@@ -71,4 +71,5 @@ Answers go in `answers.csv` here, one row per study, and outrank every other clu
 
 - One place per study. When a study has several, sample by sample places come from `papers/` where a table names the samples, or from the author.
 - Only open-access papers are read in full. For the rest, only the title and abstract are.
-- China's archive is not read yet; `original_record` lists the pages to open.
+- Copies of records from China's archive (NGDC) lost their places. Its project pages say whom to ask and are read; its sample pages, which may
+  hold the place, do not answer programs. `original_record` gives the page for a person to open.
