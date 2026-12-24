@@ -105,6 +105,7 @@ else:
     (old / "vouchers/linked_observations.csv").write_text("inat,mo\n")
     (old / "vouchers/leave_out.txt").write_text("MM3\n")
     (old / "flanks.tsv").write_text("")
+    (old / "ecology.sqlite").write_text("where they stand out")
     for region in build.REGIONS:
         (old / f"vouchers.{region}.seg").write_text("old")
     (old / "pages/place-genera.json").write_text(json.dumps({"places": [["US", "Indiana"]], "genera": {"Psathyrella": {"candolleana": [[0, 5]]}}}))
@@ -154,6 +155,8 @@ def test_the_nights_files_become_an_edition_with_todays_specimens_and_the_old_on
     assert manifest["counts"] == {"sequence": 2 + 2 * len(records), "record": len(records), "link": 2 * len(records), "found": 2}, "each has an ITS1 and an ITS2"
     for name, facts in manifest["files"].items():
         assert checksum(f"{made}/{name}") == facts["sha256"], name
+
+    assert os.path.samefile(f"{made}/ecology.sqlite", live / "ecology.sqlite") and "ecology.sqlite" in manifest["files"]
 
     assert update_specimens.update(made, str(live.parent), url) is None, "the same files are not used twice"
     later = night(tmp_path / "later", "2026-12-24", NEXT[1:])

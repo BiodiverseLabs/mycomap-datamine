@@ -75,6 +75,12 @@ const WAIT: Duration = Duration::from_secs(30);
 const LARGEST_REQUEST: usize = 1 << 20;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
+/// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
+/// A visitor who has not signed in is sent to the sign-in page, so in the preview that page's tags are the ones they read.
+const SHARE_TEXT: &str = "See where a fungal ITS sequence has been found, in public sequencing studies and on MycoMap specimens.";
+/// The programs that fetch a link to show its picture. They may ask in the preview too, and get only the sign-in page.
+const LINK_PREVIEWS: &str = "User-agent: facebookexternalhit\nUser-agent: Facebot\nUser-agent: Twitterbot\nUser-agent: LinkedInBot\nUser-agent: Slackbot-LinkExpanding\nUser-agent: Discordbot\nAllow: /\n\n";
+
 /// The styles, scripts, fonts and pictures. Pages ask for them under an address that changes with their content,
 /// /assets/<version>/home.css, so a new page never runs with styles or scripts that a browser or Cloudflare kept from an old one.
 /// They are read once at the start, because a deploy replaces the folder while the old program still runs.
@@ -162,6 +168,7 @@ fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Res
         let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
             .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
+            .replace("{{version}}", &assets.version).replace("{{share-text}}", SHARE_TEXT)
             .replace("{{edition}}", edition);
         pages.insert(name.into_owned(), html);
     }
@@ -300,7 +307,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
-            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n" } else { "User-agent: *\nDisallow: /\n" }
+            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n".to_owned() } else { format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /\n") }
         }))
         .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition().name(), "specimens_read": s.edition().specimens_read()})) }))
         .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))
