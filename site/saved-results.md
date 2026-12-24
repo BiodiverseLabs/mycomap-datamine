@@ -36,7 +36,7 @@ frame.contentWindow.postMessage({ type: 'show', result: 'AbCdEfGh12345678', view
 | Message | When |
 | --- | --- |
 | `{ type: 'searching', difference }` | A search starts, also when the person changed "Show matches". What is on the page is no longer the saved result |
-| `{ type: 'saved', result: { id, made, edition, difference, sha256, bytes, packed_bytes } }` | The new result is saved. That takes longer than the search: usually under half a minute after `shown`, but allow two minutes. `made` is in seconds since 1970 |
+| `{ type: 'saved', result: { id, made, edition, difference, matches, sha256, bytes, packed_bytes } }` | The new result is saved. That takes longer than the search: usually under half a minute after `shown`, but allow two minutes. `made` is in seconds since 1970 |
 | `{ type: 'not-saved', message }` | It could not be saved. The matches are on the page all the same |
 
 ## The server
@@ -49,6 +49,10 @@ frame.contentWindow.postMessage({ type: 'show', result: 'AbCdEfGh12345678', view
 - Keep the file. DataMine keeps results on its server but not in its backups, so mycomap.org's copy is the lasting one.
 
 **For a citation,** the file has `edition` (the data edition), `specimens_read` (when newer specimens than the edition's were last read, or null), `made`, `difference` and `format` (now 1).
+`matches` is how many matches the page says there are when it opens the result: in the modern view, with nothing else changed. The ITS1 and the ITS2 that the same
+specimen has are one match there, so it is less than the totals of both regions together, and records that are not validated, are non-targets or come from the wrong
+specimen don't count. Another view or region, or hiding likely errors, gives another number on the page. The `matches` in `shown` is smaller for common species, because it only
+counts the closest ones, which are listed. The first results saved don't have `matches`: leave the number out for those.
 `names.complete` is false if MycoMap.org could not be asked about every record; those names are from DataMine's copy.
 
 **A server can also start a search itself:** `POST /api/v1/saved-results` with `{"sequence": "ACGT…", "difference": 0.03}` and a DataMine API key as `Authorization: Bearer …`. The answer is what `result` holds in `saved`.

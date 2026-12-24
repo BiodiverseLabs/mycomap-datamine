@@ -7,6 +7,8 @@
 //! mycomap.org fetches each file it wants from here and keeps a copy of its own, outside its server. That is the lasting copy: these files are not in this
 //! server's daily copies. A result that nobody has opened is deleted after 90 days.
 
+use crate::current::{asked_as, is_sequence};
+use crate::edition::distances::flagged;
 use crate::edition::Failure;
 use crate::searches::broken;
 use crate::trees::Refused;
@@ -15,6 +17,7 @@ use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
@@ -35,6 +38,74 @@ pub fn unpack(packed: &[u8]) -> Result<Vec<u8>, Refused> {
         Refused(500, "failed", "Something went wrong on our side.".into())
     })?;
     Ok(file)
+}
+
+/// A specimen's record on one match, with what decides whether the page shows it.
+struct Record<'a> {
+    id: &'a str,
+    specimen: &'a str,
+    validated: bool,
+    flags: &'a str,
+    /// MycoMap.org had it that day, and whether it was in its trash.
+    live: bool,
+    gone: bool,
+}
+
+/// How many matches the search page says there are when it opens a result: in the modern view, with nothing else changed. The ITS1 and the ITS2 that the
+/// same specimen has are one match there, and records that are not validated, are non-targets or come from the wrong specimen don't count. It has to go by
+/// the rules of web/assets/live.js, and of `seen` and `join` in search.js. `names` is what `Current::about_search` answers.
+pub fn matches_shown(search: &Value, names: &Value) -> usize {
+    fn list(v: &Value) -> &[Value] { v.as_array().map_or(&[], Vec::as_slice) }
+    fn text<'a>(v: &'a Value, field: &str) -> &'a str { v[field].as_str().unwrap_or("") }
+    let pieces = list(&search["pieces"]);
+    // By region and match.
+    let mut records: Vec<Vec<Vec<Record>>> = pieces.iter().map(|p| list(&p["matches"]).iter().map(|m| list(&m["vouchers"]).iter().map(|v| {
+        let (id, observation) = (text(v, "id"), text(v, "observation"));
+        let specimen = [text(v, "specimen"), observation, id].into_iter().find(|x| !x.is_empty()).unwrap_or("");
+        let mut r = Record { id, specimen, validated: v["validated"] == true, flags: text(v, "flags"), live: false, gone: false };
+        if is_sequence(id) {
+            let reads = list(&names["found"][asked_as(id, observation)]);
+            let any = |standing: &str| reads.iter().any(|r| r["standing"] == standing);
+            r.validated = any("validated") || r.validated && !any("rejected");
+            if let Some(own) = reads.iter().find(|r| r["record"] == id) {
+                (r.flags, r.live, r.gone) = (text(own, "flags"), true, own["trashed"] == true);
+            }
+        }
+        r
+    }).collect()).collect()).collect();
+    // One validated record of a specimen validates the ones linked to it.
+    let good: HashSet<&str> = records.iter().flatten().flatten().filter(|r| r.live && r.validated).map(|r| r.specimen).collect();
+    for r in records.iter_mut().flatten() {
+        r.retain(|r| !r.gone && (!is_sequence(r.id) || (r.validated || good.contains(r.specimen)) && !flagged(r.flags)));
+    }
+    // Which matches are left in each region, and how many more there are than the closest ones that were listed.
+    let left: Vec<Vec<usize>> = pieces.iter().zip(&records).map(|(p, records)| {
+        list(&p["matches"]).iter().enumerate().filter(|(i, m)| m["samples"].as_u64() > Some(0) || !records[*i].is_empty()).map(|x| x.0).collect()
+    }).collect();
+    let more = |p: usize| (pieces[p]["total"].as_u64().unwrap_or(0) as usize).saturating_sub(list(&pieces[p]["matches"]).len());
+    let its: Vec<usize> = (0..pieces.len()).filter(|p| ["ITS1", "ITS2"].contains(&text(&pieces[*p], "region"))).collect();
+    if its.len() < 2 || ["unplaced", "conflict", "joined"].contains(&text(search, "status")) {
+        return (0..pieces.len()).map(|p| left[p].len() + more(p)).max().unwrap_or(0);
+    }
+    // What each record has of both regions, the closest match first.
+    let mut ties: HashMap<&str, [Option<usize>; 2]> = HashMap::new();
+    for (side, p) in its.iter().enumerate() {
+        for i in &left[*p] {
+            for r in &records[*p][*i] {
+                ties.entry(r.id).or_default()[side].get_or_insert(*i);
+            }
+        }
+    }
+    let mut lines: BTreeSet<[Option<usize>; 2]> = ties.into_values().collect();
+    let used: HashSet<(usize, usize)> = lines.iter().flat_map(|line| (0..2).filter_map(|side| Some((side, line[side]?)))).collect();
+    for (side, p) in its.iter().enumerate() {
+        for i in left[*p].iter().filter(|i| !used.contains(&(side, **i))) {
+            let mut alone = [None; 2];
+            alone[side] = Some(*i);
+            lines.insert(alone);
+        }
+    }
+    lines.len() + its.iter().map(|p| more(*p)).sum::<usize>()
 }
 
 impl Results {
@@ -81,6 +152,7 @@ impl Results {
     pub fn save(&self, person: Option<&str>, mut result: Value, now: i64) -> Result<Value, Refused> {
         let person = self.may_save(person, now)?;
         result["made"] = now.into();
+        result["matches"] = matches_shown(&result["search"], &result["names"]).into();
         let file = result.to_string();
         let sha256: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
         let mut packing = GzEncoder::new(Vec::new(), Compression::best());
@@ -91,7 +163,7 @@ impl Results {
         let db = self.db()?;
         db.execute("delete from result where opened = 0 and made < ?", [now - UNOPENED]).map_err(broken)?;
         db.execute("insert into result (id, made, person, sha256, file) values (?, ?, ?, ?, ?)", params![id, now, person, sha256, packed]).map_err(broken)?;
-        Ok(json!({"id": id, "made": now, "edition": result["edition"], "difference": result["difference"], "sha256": sha256, "bytes": file.len(), "packed_bytes": packed.len()}))
+        Ok(json!({"id": id, "made": now, "edition": result["edition"], "difference": result["difference"], "matches": result["matches"], "sha256": sha256, "bytes": file.len(), "packed_bytes": packed.len()}))
     }
 
     /// The SHA-256 of a saved file and the file, packed with gzip. Once opened, it is kept for good.
@@ -101,5 +173,52 @@ impl Results {
             .ok_or_else(|| Refused(404, "not_found", "No saved result has this ID.".into()))?;
         db.execute("update result set opened = 1 where id = ? and opened = 0", [id]).map_err(broken)?;
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(id: &str, more: Value) -> Value {
+        let mut r = json!({"id": id, "validated": true});
+        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        r
+    }
+
+    fn piece(region: &str, total: usize, matches: &[(u64, &[Value])]) -> Value {
+        json!({"region": region, "total": total, "matches": matches.iter().map(|(samples, vouchers)| json!({"samples": samples, "vouchers": vouchers})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn what_one_specimen_has_of_both_regions_is_one_match() {
+        let (a, b) = (read("MM1", json!({})), read("MM2", json!({})));
+        let one = piece("ITS1", 2, &[(3, &[a.clone(), b.clone()]), (1, &[])]);
+        let two = piece("ITS2", 13, &[(0, &[a]), (5, &[b]), (2, &[])]);
+        let count = |search: Value| matches_shown(&search, &json!({"complete": true, "found": {}}));
+        assert_eq!(count(json!({"status": "placed", "pieces": [one, two]})), 14, "two pairs, one more of ITS1, one more of ITS2, and 10 that are not listed");
+        assert_eq!(count(json!({"status": "unplaced", "pieces": [one, two]})), 13, "the regions stay apart, and the page opens with the one that has more");
+        assert_eq!(count(json!({"status": "placed", "pieces": [one]})), 2);
+        assert_eq!(count(json!({"status": "placed", "pieces": []})), 0);
+    }
+
+    #[test]
+    fn a_match_that_only_records_left_out_have_does_not_count() {
+        let count = |vouchers: &[Value], found: Value| matches_shown(&json!({"status": "placed", "pieces": [piece("ITS1", 1, &[(0, vouchers)])]}), &json!({"found": found}));
+        let seen = json!({"observation": "inat:7"});
+        let says = |standing: &str, flags: &str, trashed: bool| json!({"inat:7": [{"record": "MM1", "standing": standing, "flags": flags, "trashed": trashed}]});
+        assert_eq!(count(&[read("MM1", json!({}))], json!({})), 1);
+        assert_eq!(count(&[read("MM1", json!({"validated": false}))], json!({})), 0);
+        assert_eq!(count(&[read("OP743416", json!({"validated": false}))], json!({})), 1, "a GenBank type is not MycoMap's to validate");
+        assert_eq!(count(&[read("MM1", json!({"flags": "low quality, Non-target"}))], json!({})), 0);
+        // What MycoMap.org said that day goes before DataMine's copy.
+        assert_eq!(count(&[read("MM1", seen.clone())], says("rejected", "", false)), 0);
+        assert_eq!(count(&[read("MM1", seen.clone())], says("", "", false)), 1, "it can be validated by a linked observation");
+        assert_eq!(count(&[read("MM1", seen.clone())], says("validated", "", true)), 0, "in the trash");
+        assert_eq!(count(&[read("MM1", seen.clone())], says("validated", "wrong specimen", false)), 0);
+        assert_eq!(count(&[read("MM1", json!({"observation": "inat:7", "validated": false}))], says("validated", "", false)), 1);
+        let linked = [read("MM1", json!({"observation": "inat:7", "specimen": "s"})), read("MM2", json!({"specimen": "s", "validated": false, "flags": ""}))];
+        assert_eq!(count(&linked[1..], says("validated", "", false)), 0);
+        assert_eq!(count(&linked, says("validated", "wrong", false)), 1, "one validated record of a specimen validates the ones linked to it");
     }
 }

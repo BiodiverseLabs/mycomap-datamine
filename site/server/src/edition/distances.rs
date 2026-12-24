@@ -36,13 +36,17 @@ pub fn next_cluster(counts: &[usize]) -> Option<(usize, usize)> {
     None
 }
 
-/// Whether the modern view of the search page shows a record: it is validated, or not from MycoMap, and not flagged as something else's.
-fn shown(r: &Value) -> bool {
-    let flagged = r["flags"].as_str().unwrap_or("").split(',').any(|f| {
+/// Whether a record is flagged as something else's: not the specimen's own fungus, or another specimen's sequence.
+pub(crate) fn flagged(flags: &str) -> bool {
+    flags.split(',').any(|f| {
         let f = f.trim().to_lowercase().replace([' ', '_', '-'], "");
         ["contaminant", "nontarget", "wrong", "wrongspecimen"].contains(&f.as_str())
-    });
-    r["source"] != "mycomap" || marks(r) & VALIDATED != 0 && !flagged
+    })
+}
+
+/// Whether the modern view of the search page shows a record: it is validated, or not from MycoMap, and not flagged as something else's.
+fn shown(r: &Value) -> bool {
+    r["source"] != "mycomap" || marks(r) & VALIDATED != 0 && !flagged(r["flags"].as_str().unwrap_or(""))
 }
 
 /// One sequence near the pasted one.

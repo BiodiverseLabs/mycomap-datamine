@@ -1123,6 +1123,8 @@ async fn a_saved_result_holds_what_its_page_asks_for_and_opens_for_anyone_who_ha
     assert_eq!(saved["records"], finds["records"], "{saved}");
     assert_eq!(saved["studies"]["SRP1"], json!({"title": "Study SRP1", "group": "SRP1"}));
     assert_eq!(saved["names"], json!({"complete": false, "found": {}}), "MycoMap.org did not answer");
+    assert!(saved["matches"].as_u64() > Some(0));
+    assert_eq!(saved["matches"], made["matches"]);
 }
 
 #[tokio::test]

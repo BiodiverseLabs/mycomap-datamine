@@ -50,8 +50,8 @@ impl Current {
         matches.sort_by_key(|m| m["differences"].as_u64());
         let (mut seen, mut asked) = (BTreeSet::new(), Vec::new());
         for r in matches.iter().flat_map(|m| m["vouchers"].as_array().into_iter().flatten()) {
-            let Some(id) = r["id"].as_str().filter(|id| kind(id) == Some("MM")) else { continue };
-            let key = r["observation"].as_str().filter(|o| matches!(kind(o), Some("inat" | "mo"))).unwrap_or(id);
+            let Some(id) = r["id"].as_str().filter(|id| is_sequence(id)) else { continue };
+            let key = asked_as(id, r["observation"].as_str().unwrap_or(""));
             if seen.insert(key) {
                 asked.push(key);
             }
@@ -151,6 +151,16 @@ impl Current {
 fn kind(key: &str) -> Option<&str> {
     let (what, number) = key.split_once(':').or_else(|| key.strip_prefix("MM").map(|n| ("MM", n)))?;
     (["inat", "mo", "MM"].contains(&what) && (1..=12).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())).then_some(what)
+}
+
+/// Whether a record is one of MycoMap.org's sequences, such as MM944601, and not a GenBank type.
+pub(crate) fn is_sequence(id: &str) -> bool {
+    kind(id) == Some("MM")
+}
+
+/// What MycoMap.org is asked about a sequence by: its observation if it has one, because observations are validated, not sequences.
+pub(crate) fn asked_as<'a>(id: &'a str, observation: &'a str) -> &'a str {
+    if matches!(kind(observation), Some("inat" | "mo")) { observation } else { id }
 }
 
 /// A number, which some answers write as text. 0 stands for none.
