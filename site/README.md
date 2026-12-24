@@ -37,6 +37,8 @@ up a whole server in a container and uses it.
   99.2% or more like a named reference: MycoMap's specimens first, then GenBank's types, then UNITE. The page shows which. One name is one species, and a sequence just as
   close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the
   matching and `edition/place_names.py add` makes a new edition with the lists. An edition without them shows the specimens alone.
+- **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
+  species: say so, and never that a place is well sampled.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
   public sequences change only when `build.py` is run again.

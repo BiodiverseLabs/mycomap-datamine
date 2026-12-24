@@ -42,9 +42,13 @@ def message(name, studies):
               "If the samples come from several places, the attached table lists them, ready to fill in."]
     if studies.from_people.any():
         lines += ["", "For samples from people, the country or city is all we ask. Please send nothing that could identify anyone."]
-    kinds = sorted({UPDATE[s[0]] for s in studies.study})
-    lines += ["", f"The best place for this information is the archive itself, where everyone will find it. You can add it there {' or '.join(kinds)}. "
-              "If you would rather not, we can show your answer beside the study, credited to you, under CC BY 4.0. Please say if you do not want that, or if the place was left out on purpose.",
+    copies = studies.original_record.notna()
+    if copies.any():
+        lines += ["", f"{'This record is' if copies.all() and not many else 'Some of these records are'} a copy of one in China's National Genomics Data Center, and the place was not copied with it. "
+                  "If you gave it there, just send us what that record says."]
+    kinds = sorted({UPDATE[s[0]] for s in studies.study[~copies]})
+    lines += ["", (f"The best place for this information is the archive itself, where everyone will find it. You can add it there {' or '.join(kinds)}. "
+                   "If you would rather not, we can show" if kinds else "We can show") + " your answer beside the study, credited to you, under CC BY 4.0. Please say if you do not want that, or if the place was left out on purpose.",
               "", "Thank you,", "[name]", "MycoMap DataMine"]
     return "\n".join(lines)
 
@@ -59,7 +63,7 @@ def main():
     a = ap.parse_args()
     private = Path(a.private)
     d = pd.read_parquet(a.recovery)
-    d = d[d.next_step.isin(["write to the author", "open the original record"]) & d.can_ask]
+    d = d[(d.next_step == "write to the author") & d.can_ask]
     asked = pd.read_csv(private / "asked.csv") if (private / "asked.csv").exists() else pd.DataFrame(columns=ASKED)
     d = d[~d.study.isin(asked.study)].merge(pd.read_parquet(a.gaps)[["study", "lack_coordinates", "lack_date", "lack_habitat", "from_people"]], on="study")
     submitters = pd.read_csv(private / "submitters.csv")
