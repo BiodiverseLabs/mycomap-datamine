@@ -98,7 +98,7 @@ up a whole server in a container and uses it.
   SQLite would take seconds for a filter on a study with 9 million sequences. `edition/study_lists.py make` writes them from a finished edition, on a machine of its own, with the names that
   [`../sequences/closest_names.py`](../sequences/README.md) found, and `add` makes a new edition with them, which the daily and weekly editions keep. They only fit the very `datamine.sqlite` they were made from. Without them the
   page filters by region and likely errors. The page filters the samples itself, because it has them all.
-- **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels, other genes) from the catalog and the lists of counted runs and
+- **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels, empty files, other genes) from the catalog and the lists of counted runs and
   confirmed copies. What no reason covers has not been collected yet; the program works that out from the catalog as it is now, so a weekly catalog needs no new count. If the reasons no longer add up, the page says nothing.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.

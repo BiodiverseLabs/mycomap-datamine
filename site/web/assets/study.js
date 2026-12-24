@@ -267,6 +267,7 @@ function why() {
     w.repeats && [w.repeats, `${w.repeats === 1 ? 'repeats' : 'repeat'} the reads of other samples in this study, which are counted once.`],
     controls && [controls, `${controls === 1 ? 'is a control, not a sample' : 'are controls, not samples'} of a place: ${held}.${s.controls?.length ? ' <a href="#controls">See its controls</a>' : ''}`],
     w.unclear && [w.unclear, `${are(w.unclear)} not clearly marked as a sample or a control.`],
+    w.broken && [w.broken, `can’t be read, because ${w.broken === 1 ? 'its' : 'their'} files in the archive are missing, empty or incomplete.`],
     w.unread && [w.unread, `${w.unread === 1 ? 'was' : 'were'} read for genes or regions that DataMine can’t compare yet.`],
     w.waiting && [w.waiting, `${w.waiting === 1 ? 'has' : 'have'} not been collected yet.`],
   ].filter(Boolean);
