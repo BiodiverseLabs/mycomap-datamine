@@ -674,14 +674,15 @@ async fn a_sequence_says_where_it_stands_out_and_its_predicted_lifestyle_only_wh
     let build = include_str!("../../edition/ecology.py");
     let db = rusqlite::Connection::open(folder.join("ecology.sqlite")).unwrap();
     db.execute_batch(build.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
-    db.execute_batch("insert into ecology_sampled values (2, 'material', 0, 'leaf', 90), (2, 'material', 1, 'soil', 600), (2, 'habitat', 0, 'forest', 200), (1, 'material', 0, 'leaf', 5)").unwrap();
+    db.execute_batch("insert into ecology_sampled values (2, 'material', 0, 'leaf', 90), (2, 'material', 1, 'soil', 600), (2, 'material', 2, 'stem or bark', 2), (2, 'habitat', 0, 'forest', 200), (1, 'material', 0, 'leaf', 5)").unwrap();
     let predicted = json!({"identity": 98.5, "through_group": false, "genus": "Fusarium", "lifestyle": "plant pathogen", "fungaltraits": ["plant_pathogen"], "funguild": []});
-    let facts = json!({"studies": 8, "material": [[7, 1.0], [0, 3.0]], "habitat": null, "stands_out": {"leaf": "within"}, "predicted": predicted}).to_string();
+    let facts = json!({"studies": 8, "material": [[7, 1.0], [0, 3.0], [2, 2.4]], "habitat": null, "stands_out": {"leaf": "within"}, "predicted": predicted}).to_string();
     db.execute("insert into ecology values (2, ?, ?)", rusqlite::params![identify(&s.shared)[..16].to_vec(), facts]).unwrap();
     let app = site_at(&folder, "open");
     let page = json_of(&app, &format!("/api/v1/sequences/{}", short(&s.shared))).await.1;
     assert_eq!(page["ecology"], json!({"studies": 8, "habitat": null, "may_not_be_a_fungus": null, "predicted": predicted, "material": [
-        {"name": "leaf", "studies": 7, "studies_sampled": 90, "usual": 1.0, "stands_out": "within"}, {"name": "soil", "studies": 0, "studies_sampled": 600, "usual": 3.0, "stands_out": null}]}));
+        {"name": "leaf", "studies": 7, "studies_sampled": 90, "usual": 1.0, "stands_out": "within"}, {"name": "soil", "studies": 0, "studies_sampled": 600, "usual": 3.0, "stands_out": null},
+        {"name": "stem or bark", "studies": 2, "studies_sampled": 2, "usual": 2.0, "stands_out": null}]}), "no more can be usual than all the studies that looked");
     assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&s.neighbour))).await.1["ecology"], Value::Null, "too few studies found it");
     assert_eq!(json_of(&site("no-ecology", "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await.1["ecology"], Value::Null, "an older edition still works");
     std::fs::write(folder.join("ecology.sqlite"), "not a database, as after a copy that stopped half way").unwrap();
