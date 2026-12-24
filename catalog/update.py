@@ -174,12 +174,21 @@ def fetch_file_names(raw, work):
         shutil.move(work / f"{name}.tsv", raw / f"ena/{name}.tsv")
 
 
-def ena(result, query, fields, path):
-    curl("-m", 1500, "--compressed", ENA, "-d", f"result={result}", "--data-urlencode", f"query={query}",
-         "-d", f"fields={fields}", "-d", "format=tsv", "-d", "limit=0", "-o", path)
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        if fields.split(",")[0] not in fh.readline().split("\t")[0]:
-            raise RuntimeError(f"ENA did not answer with a table for: {query}")
+def ena(result, query, fields, path, tries=4):
+    """Save ENA's answer. It sometimes sends only part of one without an error, so the rows are compared with its own count."""
+    ask = ["-d", f"result={result}", "--data-urlencode", f"query={query}"]
+    for n in range(tries):
+        time.sleep(30 * n)
+        count = int(curl("-m", 300, ENA.removesuffix("search") + "count", *ask).split()[-1])
+        curl("-m", 1500, "--compressed", ENA, *ask, "-d", f"fields={fields}", "-d", "format=tsv", "-d", "limit=0", "-o", path)
+        with open(path, "rb") as fh:
+            if fields.split(",")[0].encode() not in fh.readline().split(b"\t")[0]:
+                raise RuntimeError(f"ENA did not answer with a table for: {query}")
+            rows = sum(1 for _ in fh)
+        if rows >= count - 10:  # a few may have been withdrawn in between
+            return
+        print(f"ENA sent {rows:,} of {count:,} records; asking again", flush=True)
+    raise RuntimeError(f"ENA keeps sending part of its answer for: {query}")
 
 
 def replace_records(folder, new, name):
@@ -286,7 +295,7 @@ def late_copy(reach, today):
     """A line for the notes when NCBI's full copy is behind."""
     if not reach or (today - dt.date.fromisoformat(reach)).days <= LATE_COPY_DAYS:
         return []
-    return ["", f"NCBI's full copy of its records ended on {reach} this time. Studies released since then are added when it catches up."]
+    return ["", f"NCBI's full copy of its records ended on {reach} this time. Later studies that are not listed yet will be added when it catches up."]
 
 
 def report(con, new, today, since, facts, name="Catalog", old_units=None):

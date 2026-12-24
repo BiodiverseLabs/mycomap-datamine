@@ -214,3 +214,19 @@ def test_an_older_copy_of_ncbi_does_not_make_new_runs_look_withdrawn(tmp_path, m
 def test_notes_say_when_ncbi_is_behind():
     assert update.late_copy("2026-12-28", DAY) == []
     assert "2026-12-08" in update.late_copy("2026-12-08", DAY)[1]
+
+
+def test_a_cut_off_answer_from_ena_is_asked_again(tmp_path, monkeypatch):
+    answers = [20, 100]  # rows sent, of 100
+    monkeypatch.setattr(update.time, "sleep", lambda s: None)
+
+    def curl(*args, tries=5):
+        if str(args[2]).endswith("/count"):
+            return "count\n100\n"
+        Path(args[-1]).write_text("run_accession\ttitle\n" + "SRR\tx\n" * answers.pop(0))
+    monkeypatch.setattr(update, "curl", curl)
+    update.ena("read_run", "q", "run_accession,title", tmp_path / "a.tsv")
+    assert len((tmp_path / "a.tsv").read_text().splitlines()) == 101
+    answers[:] = [20] * 4
+    with pytest.raises(RuntimeError, match="part of its answer"):
+        update.ena("read_run", "q", "run_accession,title", tmp_path / "a.tsv")
