@@ -2,7 +2,8 @@
 
 The method explained with pictures: [datamine.mycomap.org/methods/chimeras](https://datamine.mycomap.org/methods/chimeras).
 
-A flag to show beside the raw counts. `flag_runs.py` runs it over finished runs and writes the three chimera tables. It records evidence about a sequence and never deletes it or lowers its count.
+A flag to show beside the raw counts. `flag_runs.py` runs it over finished runs and writes the three chimera tables.
+`flag_all.py` does the same for hundreds of thousands of runs, file by file, and keeps the sequences that have a page: the website's flag comes from there. It records evidence about a sequence and never deletes it or lowers its count.
 
 | Step | Question | Needs |
 | --- | --- | --- |
@@ -95,6 +96,9 @@ Python 3.11+. `pip install -r requirements.txt`, then `python -m pytest tests`.
 python flag_runs.py --observations observations.parquet --runs runs.csv --vouchers vouchers.parquet --out DIR
 python flag_consensus.py --consensus 'DIR/*.consensus.parquet' --runs runs.csv --vouchers vouchers.parquet --out DIR   # Nanopore
 ```
+
+For all of North America (316,000 runs, 260 packed files) a machine with 32 cores takes about an hour. `python flag_all.py --help` lists the five steps. Then `../site/edition/chimeras.py`
+puts the result in an edition of the website.
 
 ```python
 from evidence import fusions, verdict

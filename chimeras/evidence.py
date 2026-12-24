@@ -71,73 +71,144 @@ def pack(sequences):
 
 
 @nb.njit(cache=True)
-def longest_ends(q, bases, ends, copies, need, skip):
-    """Longest exact left and right match of q among sequences with at least `need` copies (sorted, most first)."""
-    left = right = 0
-    a = b = -1
-    for j in range(len(copies)):
-        if copies[j] < need:
-            break
-        if j == skip:
-            continue
-        start, end = ends[j], ends[j + 1]
-        m = min(end - start, len(q))
-        k = 0
-        while k < m and bases[start + k] == q[k]:
-            k += 1
-        if k == len(q) and end - start == len(q):
-            continue                                   # the same sequence
-        if k > left:
-            left, a = k, j
-        k = 0
-        while k < m and bases[end - 1 - k] == q[len(q) - 1 - k]:
-            k += 1
-        if k > right:
-            right, b = k, j
-    return left, right, a, b
+def edit_distance(a, b, most=1 << 30):
+    """Edits between a and b, or most + 1 if there are more than `most`. Fast when there are few: it follows only the diagonals in reach."""
+    n, m = len(a), len(b)
+    limit = min(most, max(n, m))
+    if abs(n - m) > limit:
+        return most + 1
+    # far[d + limit + 1]: how far into a the best path on diagonal d (place in b less place in a) gets with e edits
+    far, last = np.full(2 * limit + 3, -2), np.full(2 * limit + 3, -2)
+    for e in range(limit + 1):
+        for d in range(max(-e, -n), min(e, m) + 1):
+            c = d + limit + 1
+            i = 0 if e == 0 else max(last[c] + 1, last[c - 1], last[c + 1] + 1)
+            i = min(i, n, m - d)
+            while i < n and i + d < m and a[i] == b[i + d]:
+                i += 1
+            far[c] = i
+        if e >= abs(m - n) and far[m - n + limit + 1] == n:
+            return e
+        far, last = last, far
+    return most + 1
 
 
-@nb.njit(cache=True)          # not parallel: flag_runs.py forks workers, and GNU OpenMP can't be used across a fork
-def _scan(bases, ends, copies, skew):
-    n = len(copies)
-    out = np.empty((n, 4), np.int64)
-    for i in range(n):
-        q = bases[ends[i]:ends[i + 1]]
-        out[i] = np.array(longest_ends(q, bases, ends, copies, copies[i] * skew, i))
+@nb.njit(cache=True)
+def _shared(bases, ends, order, backward):
+    """How many bases each sequence shares with the one before it, for sequences sorted by their left ends (or right ends, if backward)."""
+    n, step = len(order), -1 if backward else 1
+    out = np.zeros(n + 1, np.int64)
+    for p in range(1, n):
+        i, j = order[p - 1], order[p]
+        a, b = (ends[i + 1] - 1, ends[j + 1] - 1) if backward else (ends[i], ends[j])
+        most, k = min(ends[i + 1] - ends[i], ends[j + 1] - ends[j]), 0
+        while k < most and bases[a + step * k] == bases[b + step * k]:
+            k += 1
+        out[p] = k
     return out
 
 
 @nb.njit(cache=True)
-def edit_distance(a, b):
-    row = np.arange(len(b) + 1)
-    for i in range(1, len(a) + 1):
-        diagonal, row[0] = row[0], i
-        for j in range(1, len(b) + 1):
-            diagonal, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, diagonal + (a[i - 1] != b[j - 1]))
-    return row[-1]
+def _links(rank, order, shared):
+    """For each sequence, the nearest one before [0] and after [1] it in this order that has a lower rank, or -1, and how many bases the two
+    share. Of all sequences with a lower rank, one of these two shares the most."""
+    n = len(order)
+    link, same = np.full((n, 2), -1), np.zeros((n, 2), np.int64)
+    for side in range(2):
+        for x in range(n):
+            p = x if side == 0 else n - 1 - x
+            i, q = order[p], p - 1 if side == 0 else p + 1
+            j = order[q] if 0 <= q < n else -1
+            k = shared[p] if side == 0 else shared[p + 1]
+            while j >= 0 and rank[j] >= rank[i]:
+                k, j = min(k, same[j, side]), link[j, side]
+            link[i, side], same[i, side] = j, k if j >= 0 else 0
+    return link, same
+
+
+@nb.njit(cache=True)
+def _longest(i, cut, link, same):
+    """The longest end that sequence i shares with one of the first `cut` sequences, and on each side one that shares it, or -1."""
+    best = np.zeros(2, np.int64)
+    who = np.full(2, -1)
+    for side in range(2):
+        j, k = link[i, side], same[i, side]
+        while j >= cut:
+            k, j = min(k, same[j, side]), link[j, side]
+        if j >= 0:
+            best[side], who[side] = k, j
+    k = best.max()
+    return k, who[0] if best[0] == k else -1, who[1] if best[1] == k else -1
+
+
+@nb.njit(cache=True)
+def _first(k, before, after, link, same):
+    """The commonest sequence that shares k bases: the lowest index among those reached from the two that _longest found."""
+    out = -1
+    for side, j in enumerate((before, after)):
+        if j < 0:
+            continue
+        while link[j, side] >= 0 and same[j, side] >= k:
+            j = link[j, side]
+        if out < 0 or j < out:
+            out = j
+    return out
+
+
+@nb.njit(cache=True)          # not parallel: flag_runs.py forks workers, and GNU OpenMP can't be used across a fork
+def _scan(bases, ends, copies, skew, forward, backward):
+    """One row for each sequence that two commoner ones make: itself, the two, the join and the edits to the nearer parent."""
+    n = len(copies)
+    # Two sets of links: by copies for the search, which would be slow among thousands of sequences with equal copies, and by index
+    # for choosing among the few that share an end.
+    fewer, index = -copies, np.arange(n).astype(np.float64)
+    shared, rshared = _shared(bases, ends, forward, False), _shared(bases, ends, backward, True)
+    links, same = _links(fewer, forward, shared)
+    rlinks, rsame = _links(fewer, backward, rshared)
+    ilinks, isame = _links(index, forward, shared)
+    irlinks, irsame = _links(index, backward, rshared)
+    out, found, cut = np.empty((n, 6), np.int64), 0, n
+    for i in range(n - 1, -1, -1):
+        while cut and copies[cut - 1] < copies[i] * skew:
+            cut -= 1
+        if cut < 2:
+            break
+        left, a0, a1 = _longest(i, cut, links, same)
+        right, b0, b1 = _longest(i, cut, rlinks, rsame)
+        length = ends[i + 1] - ends[i]
+        if left == 0 or right == 0 or left + right < length:
+            continue
+        a, b = _first(left, a0, a1, ilinks, isame), _first(right, b0, b1, irlinks, irsame)
+        if a == b:
+            continue
+        q = bases[ends[i]:ends[i + 1]]
+        near = edit_distance(q, bases[ends[a]:ends[a + 1]])
+        near = min(near, edit_distance(q, bases[ends[b]:ends[b + 1]], near))
+        out[found] = i, a, b, length - right, left, near
+        found += 1
+    return out[:found]
 
 
 def fusions(sequences, copies, skew=SKEW):
-    """One Fusion or None per sequence. Input must be one run and one region, sorted by copies, most first.
+    """One Fusion or None per sequence. Input must be one run and one region, sorted by copies, most first, each sequence once.
 
     Any join between join_from and join_to gives the same bases, because the parents are identical there.
     margin is the edit distance to the nearer parent: 1 or 2 cannot be told from an error or a close variant.
+    Time grows with the number of sequences and not with its square: in alphabetical order, the sequence that shares the longest
+    left end is a neighbour, and the same goes for right ends when the bases are read backwards.
     """
     copies = np.asarray(copies, float)
     if np.any(np.diff(copies) > 0):
         raise ValueError("sort by copies, most first")
     if skew <= 1:
         raise ValueError("skew must be above 1")
-    bases, ends = pack(sequences)
-    out = []
-    for i, (left, right, a, b) in enumerate(_scan(bases, ends, copies, skew)):
-        n = len(sequences[i])
-        if a == b or a < 0 or b < 0 or left + right < n:
-            out.append(None)
-            continue
-        q = bases[ends[i]:ends[i + 1]]
-        margin = min(edit_distance(q, bases[ends[p]:ends[p + 1]]) for p in (a, b))
-        out.append(Fusion(int(a), int(b), int(n - right), int(left), int(margin)))
+    out = [None] * len(sequences)
+    if len(sequences) < 3:
+        return out
+    turned = [s[::-1] for s in sequences]
+    orders = [np.array(sorted(range(len(x)), key=x.__getitem__), np.int64) for x in (sequences, turned)]
+    for i, *f in _scan(*pack(sequences), copies, skew, *orders).tolist():
+        out[i] = Fusion(*f)
     return out
 
 
@@ -161,8 +232,10 @@ def copies_of_suspects(sequences, copies, found):
     index = {s: i for i, s in enumerate(sequences)}
     letters = "".join(sorted(set("ACGT").union(*map(set, sequences)))) if suspects else ""
     out = [None] * len(sequences)
-    done = set(suspects)
+    done, rarest = set(suspects), min(copies, default=0)
     for j in suspects:
+        if copies[j] <= rarest:
+            break                                      # nothing is rarer than this one and those after it
         for v in one_edit_away(sequences[j], letters):
             i = index.get(v)
             if i is not None and i not in done and copies[j] > copies[i]:
@@ -187,7 +260,7 @@ def _ends_beyond(q, bases, ends, near):
             r += 1
         if k <= left and r <= right:
             continue
-        if abs(end - start - len(q)) <= near and edit_distance(q, bases[start:end]) <= near:
+        if abs(end - start - len(q)) <= near and edit_distance(q, bases[start:end], near) <= near:
             continue
         if k > left:
             left, a = k, j

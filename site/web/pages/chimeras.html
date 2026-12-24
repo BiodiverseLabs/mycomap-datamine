@@ -5,7 +5,7 @@ js: chimeras.js
 ---
 <main class="chim"><p class="up"><a href="/methods">Methods</a></p><h1>How DataMine finds chimeras</h1>
 <p class="lead">A chimera is two fungi’s DNA joined by accident while a sample is being copied in the lab. It looks like a new species, and it can turn up in study after study. DataMine flags sequences that look like one, shows the evidence, and never deletes them.</p>
-<p class="draft"><b>This is a working draft.</b> The method has been run on the 318 runs of the first pilot. Its flag is not on the sequence pages yet.</p>
+<p class="draft"><b>This is a working draft.</b> The result is in the list of checks on a sequence’s page, for whole ITS1 and ITS2 sequences found in two or more public samples.</p>
 <h2>How a chimera forms</h2>
 <ol class="pcr"><li><svg viewBox="0 0 300 92" role="img" aria-label="A copy of species A stops partway along its template."><rect class="a" x="10" y="14" width="110" height="16"/><rect class="s" x="120" y="14" width="60" height="16"/><rect class="a" x="180" y="14" width="110" height="16"/><rect class="a" x="10" y="50" width="110" height="16"/><rect class="s" x="120" y="50" width="38" height="16"/><path class="stop" d="M166 46v24"/></svg><h3>A copy stops early</h3><p>While copying species A, the enzyme lets go partway, often in a stretch that many fungi share.</p></li>
 <li><svg viewBox="0 0 300 92" role="img" aria-label="The unfinished copy of A sticks to the shared stretch of species B."><rect class="b" x="10" y="50" width="110" height="16"/><rect class="s" x="120" y="50" width="60" height="16"/><rect class="b" x="180" y="50" width="110" height="16"/><rect class="a" x="10" y="14" width="110" height="16"/><rect class="s" x="120" y="14" width="38" height="16"/><path class="pair" d="M124 32v16M132 32v16M140 32v16M148 32v16M156 32v16"/></svg><h3>It sticks to another species</h3><p>In the next cycle, the unfinished copy sticks to the same stretch of species B.</p></li>
@@ -40,6 +40,7 @@ js: chimeras.js
 <tr><td><b>Matches specimens</b></td><td>Exactly matches two or more specimens</td></tr>
 <tr><td><b>No evidence</b></td><td>No sign of a join. This is not proof that it is real</td></tr>
 <tr><td><b>Not testable</b></td><td>Seen only in Nanopore runs, which need the different test described below</td></tr></tbody></table>
+<p>On a sequence’s page, “Too close to call” and “No evidence” both read “Not flagged as a chimera”.</p>
 <p>Counts stay as they are. You can use the flag, ignore it, or set your own rule from the evidence behind it.</p>
 <h2>How well it works</h2>
 <h3>Against fungi we know were there</h3>

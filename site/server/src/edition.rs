@@ -72,6 +72,8 @@ const FUNGARIUM: i64 = 4;
 const NAMED: i64 = 8;
 /// A specimen sequence of the edition that no record has any more.
 const GONE: i64 = 128;
+/// Words in the names of Oxford Nanopore's sequencers.
+const NANOPORE: [&str; 5] = ["MinION", "GridION", "PromethION", "Flongle", "Nanopore"];
 
 /// An edition with the specimens as they are now. The larger part is shared by all that follow each other as specimens change.
 pub struct Edition {
@@ -121,6 +123,8 @@ pub struct Base {
     pub flags_errors: bool,
     /// Whether it says where sequences stand out (site/edition/ecology.py).
     pub has_ecology: bool,
+    /// Whether it says which sequences could be chimeras (site/edition/chimeras.py).
+    has_chimeras: bool,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// Why some of a study's samples are not searched, by study (site/edition/not_searched.py). Null in an edition made without it.
@@ -256,12 +260,18 @@ struct Name {
     places: Vec<String>,
 }
 
-/// Whether ecology.sqlite can be opened and has its tables.
-fn readable(file: &Path) -> rusqlite::Result<()> {
-    let db = Connection::open_with_flags(format!("file:{}?immutable=1", file.display()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
-    db.prepare("select region, id, facts from ecology limit 1")?.exists([])?;
-    db.prepare("select region, kind, position, class, studies from ecology_sampled limit 1")?.exists([])?;
-    Ok(())
+/// What the tables of ecology.sqlite and chimeras.sqlite must answer.
+const ECOLOGY: [&str; 2] = ["select region, id, facts from ecology limit 1", "select region, kind, position, class, studies from ecology_sampled limit 1"];
+const CHIMERAS: [&str; 1] = ["select region, id, studies, explained, without_parents, run, copies, edits, left_parent, right_parent, left_copies, right_copies, join_from, join_to, copy_of from chimera limit 1"];
+
+/// Whether the edition has an extra file and it can be read. One that is missing or can't be read only leaves its part out of the sequence page.
+fn has_extra(folder: &Path, name: &str, questions: &[&str]) -> bool {
+    let file = folder.join(name);
+    let readable = || -> rusqlite::Result<()> {
+        let db = Connection::open_with_flags(format!("file:{}?immutable=1", file.display()), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI)?;
+        questions.iter().try_for_each(|q| db.prepare(q)?.exists([]).map(|_| ()))
+    };
+    file.exists() && readable().inspect_err(|e| eprintln!("{name} is left out: {e}")).is_ok()
 }
 
 impl Edition {
@@ -295,15 +305,8 @@ impl Edition {
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
-        // An extra: a file that is missing or can't be read only leaves its section out of the sequence page.
-        let has_ecology = folder.join("ecology.sqlite").exists() && match readable(&folder.join("ecology.sqlite")) {
-            Ok(()) => true,
-            Err(e) => {
-                eprintln!("ecology.sqlite is left out: {e}");
-                false
-            }
-        };
-        // The same goes for the lists: without them a study's sequences can only be filtered by region and likely errors.
+        let (has_ecology, has_chimeras) = (has_extra(&folder, "ecology.sqlite", &ECOLOGY), has_extra(&folder, "chimeras.sqlite", &CHIMERAS));
+        // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
             l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
         });
@@ -312,7 +315,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -459,6 +462,9 @@ impl Edition {
                 }
                 if self.has_ecology {
                     db.execute("attach ? as eco", [format!("file:{}?immutable=1", self.folder.join("ecology.sqlite").display())])?;
+                }
+                if self.has_chimeras {
+                    db.execute("attach ? as chi", [format!("file:{}?immutable=1", self.folder.join("chimeras.sqlite").display())])?;
                 }
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
@@ -909,7 +915,7 @@ impl Edition {
             "checks": {
                 "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
                 "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
-                "chimera": Value::Null, "known_contaminant": Value::Null,
+                "chimera": if open == 0 && in_samples.is_some() { self.chimera(region, &id, &samples, &vouchers) } else { Value::Null }, "known_contaminant": Value::Null,
             },
             "ecology": if open == 0 && in_samples.is_some() { self.ecology(region, &id) } else { Value::Null },
             "samples": first, "studies": studies,
@@ -933,6 +939,60 @@ impl Edition {
         let found = self.with(|db| db.prepare_cached("select copies, neighbour, neighbour_copies from likely_error where region = ? and number = ?")?
             .query_row(params![region + 1, number], |r| Ok(json!({"reads": r.get::<_, i64>(0)?, "neighbour": hex(&r.get::<_, Vec<u8>>(1)?), "neighbour_reads": r.get::<_, i64>(2)?}))).optional())?;
         Ok(found.unwrap_or(Value::Bool(false)))
+    }
+
+    /// Whether two commoner sequences of its samples could have been joined to make a public sequence (chimeras/README.md), with the numbers behind it.
+    /// Null when the edition can't say. The page works without it, so a failure is only noted.
+    fn chimera(&self, region: usize, id: &[u8; 32], samples: &[InSample], vouchers: &[Value]) -> Value {
+        if !self.has_chimeras || region >= ITS {
+            return Value::Null;
+        }
+        let answer = self.with(|db| {
+            let mut has_page = db.prepare_cached("select exists (select 1 from sequence where id between ? and ? and region = ? and collection = 1)")?;
+            // A parent found in one sample only has no page, so it can't be a link.
+            let mut parent = |id: &[u8], reads: i64| -> rusqlite::Result<Value> {
+                let page: bool = has_page.query_row(params![[id, &[0; 16]].concat(), [id, &[255; 16]].concat(), region + 1], |r| r.get(0))?;
+                Ok(json!({"id": hex(id), "reads": reads, "has_page": page}))
+            };
+            let row = db.prepare_cached("select studies, explained, without_parents, run, copies, edits, left_parent, right_parent, left_copies, right_copies, join_from, join_to, copy_of
+                    from chi.chimera where region = ? and id = ?")?.query_row(params![region + 1, &id[..16]], |r| {
+                let (left, right, copy_of): (Vec<u8>, Vec<u8>, Option<Vec<u8>>) = (r.get(6)?, r.get(7)?, r.get(12)?);
+                Ok((r.get::<_, i64>(2)?, json!({"studies": r.get::<_, i64>(0)?, "explained": r.get::<_, i64>(1)?, "without_parents": r.get::<_, i64>(2)?, "run": r.get::<_, String>(3)?,
+                    "reads": r.get::<_, i64>(4)?, "edits": r.get::<_, i64>(5)?, "parents": [parent(&left, r.get(8)?)?, parent(&right, r.get(9)?)?],
+                    "join": [r.get::<_, i64>(10)?, r.get::<_, i64>(11)?], "copy_of": copy_of.map(|c| hex(&c))})))
+            }).optional()?;
+            if row.is_some() {
+                return Ok((row, false));
+            }
+            // Nearly every raw Nanopore read is unique, so there are no copies to compare and those runs were not tested.
+            let mut nanopore = db.prepare_cached("select facts ->> 'instrument' from sample where number = ?")?;
+            for s in samples {
+                let instrument: Option<String> = nanopore.query_row([s.number], |r| r.get(0))?;
+                if !instrument.is_some_and(|i| NANOPORE.iter().any(|n| i.contains(n))) {
+                    return Ok((None, false));
+                }
+            }
+            Ok((None, true))
+        });
+        match answer {
+            Ok((Some((without_parents, mut said)), _)) => {
+                let specimens = vouchers.iter().filter(|v| v["source"] == "mycomap" && v["flags"].as_str().unwrap_or("").is_empty())
+                    .map(|v| ["specimen", "observation", "id"].iter().find_map(|k| v[k].as_str())).collect::<HashSet<_>>().len();
+                said["specimens"] = specimens.into();
+                said["result"] = match (specimens, without_parents) {
+                    (2.., _) => "matches specimens",
+                    (_, 0) => "suspected",
+                    (_, 1) => "disputed",
+                    _ => "seen without parents",
+                }.into();
+                said
+            }
+            Ok((None, untested)) => json!({"result": if untested { "not testable" } else { "not flagged" }}),
+            Err(e) => {
+                eprintln!("chimeras.sqlite: {e}");
+                Value::Null
+            }
+        }
     }
 
     /// Where a public sequence stands out, and apart from that the lifestyle predicted from its closest relatives (site/edition/ecology.py).

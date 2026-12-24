@@ -378,6 +378,7 @@ function hero() {
     !isITS() ? ['specimens', { fungal: 'Yes', unclear: 'Unclear', 'not fungal': 'No' }[s.fungal] || '–', s.fungal !== 'fungal', 'likely a fungus', 'by its closest named references'] : ['specimens', names.length ? 'Exact' : near ? `${near.identity}%` : 'None', !names.length, names.length ? `match to ${many(alike.length === 1 ? names[0][1] : named.length, 'specimen')}` : near ? 'similar to the closest specimen' : 'close among the specimens', names.length ? styled(names[0][0]) : near ? styled(near.name) : 'within 20%'],
   ];
   return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${say}</p>${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
+${['suspected', 'disputed'].includes(s.checks.chimera?.result) && s.checks.chimera.explained * 2 >= s.checks.chimera.studies ? `<p class="say">It is flagged as a <a href="#evidence">${s.checks.chimera.result} chimera</a>: two sequences that may have been joined by accident in the lab.</p>` : ''}
 <div class="facts">${facts.map(([to, value, soft, strong, note]) => `<a href="#${to}"><b${soft ? ' class="soft"' : ''}>${value}</b><span><strong>${strong}</strong>${note}</span></a>`).join('')}${c.samples ? '' : `<a class="less" href="/methods"><b>Not found yet</b><span>in public samples. Only ${F(c.samples_checked)}${total ? ` of ${F(total)}` : ''} have been checked so far.</span></a>`}</div>
 <div class="tip"><div class="cap">${[c.samples && ['noed', '', s.samples.length - lost, `eDNA ${s.samples.length - lost === 1 ? 'sample' : 'samples'}`], mapped && ['nosp', ' class="s"', mapped, mapped === 1 ? 'specimen' : 'specimens']].filter(Boolean).map(([hide, look, n, word]) => `<label><input type="checkbox" data-hide="${hide}" checked><span><i${look}></i><b>${F(n)}</b> ${word}</span></label>`).join('')}<label><input type="checkbox" data-hide="hide" checked><span><i class="o"></i>Checked, not found yet</span></label></div>
 <p id="spot" aria-live="polite">${c.samples && mapped ? 'Select a dot or a diamond to see what it is. Larger dots hold a larger share of the reads.' : c.samples ? 'Select a green dot to see its sample. Larger dots hold a larger share of the reads.' : mapped ? 'Select a diamond to see its specimen.' : 'The map shows the samples checked so far. They are a small part of the public data.'}${hidden.length ? ` Not on the map: ${and(hidden)}, without a usable location in North America.` : ''}</p></div></div>
@@ -389,6 +390,27 @@ const whereBand = () => `<section id="where"><div class="in"><div class="top"><d
 
 const mark = (fill, path, ring) => `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="${ring ? 10 : 11}" ${ring ? 'fill="none" stroke="#cbb9a6" stroke-width="2" stroke-dasharray="4 3"' : `fill="${fill}"`}/>${path}</svg>`;
 const GOOD = mark('#96c43f', '<path d="M7 12.5l3.4 3.4L17 9" fill="none" stroke="#2f241b" stroke-width="2.4"/>'), LOOK = mark('#f0b95a', '<path d="M12 6v7.5M12 16.5v1.6" stroke="#2f241b" stroke-width="2.6"/>'), UNKNOWN = mark('', '', true);
+/** What the chimera test says (site/web/pages/chimeras.html): its icon, title and text. */
+function chimera() {
+  const c = s.checks.chimera, how = '<a href="/methods/chimeras">How chimeras are found</a>';
+  if (!isITS()) return [UNKNOWN, 'Not checked for chimeras', `The test hasn’t been tried on ${LOCI.of(s.region)}.`];
+  if (!s.complete) return [UNKNOWN, 'Not checked for chimeras', `Only sequences read from end to end are tested. ${how}.`];
+  if (!c) return [UNKNOWN, 'Not checked for chimeras', `This edition has no result for it. ${how}.`];
+  if (c.result === 'not testable') return [UNKNOWN, 'Can’t be checked for chimeras', `Only Nanopore runs have it. Nearly every raw read there is unique, so there are no copies to compare. ${how}.`];
+  if (c.result === 'not flagged') return [GOOD, 'Not flagged as a chimera', `No two more common sequences in its samples could be joined to make it, or one is within 2 bases of it, which is too close to call. This is not proof that it is real. ${how}.`];
+  const named = p => p.has_page ? `<a href="/sequences/${p.id}?region=${s.region}">${short(p.id)}</a>` : `${short(p.id)} (found in one sample, so it has no page)`, [a, b] = c.parents;
+  const made = `In ${c.explained === c.studies ? c.studies === 1 ? 'the one study' : `all ${F(c.studies)} studies` : `${F(c.explained)} of ${many(c.studies, 'study', 'studies')}`} tested, two more common sequences could be joined to make ${c.copy_of ? `a sequence one base from it` : 'it'}. In run ${E(c.run)} they are ${named(a)} and ${named(b)}, with ${F(a.reads)} and ${many(b.reads, 'read')} against its ${F(c.reads)}.`;
+  // Studies where the two are there but don't explain it.
+  const rest = c.studies - c.explained - c.without_parents, unclear = rest ? ` In ${rest === 1 ? 'one other study' : `${F(rest)} others`}, possible parents are there but aren’t twice as common, or are too close to it to call.` : '';
+  const few = c.explained < c.studies ? ` in ${F(c.explained)} of ${F(c.studies)} studies` : '';
+  const [icon, title, but] = {
+    suspected: [LOOK, `Suspected chimera${few}`, 'It could still be real.'],
+    disputed: [LOOK, 'Disputed chimera', 'But one study has it without any possible parents, so it may be real.'],
+    'seen without parents': [GOOD, 'Looks like a chimera, but cleared', `But ${F(c.without_parents)} studies have it without any possible parents.`],
+    'matches specimens': [GOOD, 'Looks like a chimera, but matches specimens', `But ${many(c.specimens, 'specimen')} on MycoMap ${c.specimens === 1 ? 'has' : 'have'} exactly these bases.`],
+  }[c.result];
+  return [icon, title, `${made}${unclear} ${but} No count is changed. ${how}.`];
+}
 function evidenceBand() {
   const c = s.counts, k = s.checks, one = c.studies === 1, bins = checked.found_by_studies, total = bins.reduce((n, b) => n + b[2], 0);
   const mine = bins.findIndex(([lo, hi]) => c.studies >= lo && (hi === null || c.studies <= hi)), asMany = bins.slice(mine).reduce((n, b) => n + b[2], 0) / total, tallest = Math.log10(Math.max(...bins.map(b => b[2])));
@@ -405,11 +427,12 @@ function evidenceBand() {
 <p class="sub" style="font-size:14px">Number of studies that found a sequence, and the share of all sequences that is. Column heights are on a log scale. This one is green.</p></div>
 <div><h3 style="margin-bottom:12px">Checks</h3><ul class="chk">
 ${flag}
+${check(...chimera())}
 ${k.possible_copying_error === null ? '' : check(k.possible_copying_error ? LOOK : GOOD, k.possible_copying_error ? `Could be a copying error in ${many(k.possible_copying_error, 'sample')}` : 'No sign of a copying error', `${k.possible_copying_error ? 'There, a' : 'No'} repeated sequence one base away has 10 times as many reads.`)}
 ${check(single > c.samples * .4 ? LOOK : GOOD, single && c.samples === 1 ? 'Only a single read' : single ? `A single read in ${F(single)} of ${many(c.samples, 'sample')}` : 'More than one read in every sample', `Highest share of a sample: ${percent(s.samples[0].share)} of its ${LOCI.region(s.region)} reads.`)}
 ${check(blanks ? LOOK : UNKNOWN, blanks ? `Also in ${F(blanks)} of ${many(checked.negative_controls, 'negative control')}` : `In none of the ${many(checked.negative_controls, 'negative control')}`, `${blanks ? 'It could be a lab contaminant in some studies.' : `Only ${F(checked.negative_controls)} could be read, so this is a weak check.`}${mocks ? ` It is also in ${F(mocks)} of ${F(checked.mock_communities)} mock communities, which are known mixtures made in a laboratory.` : ''}`)}
 ${check(centers > 1 ? GOOD : LOOK, centers ? `Sent in by ${many(centers, 'institution')}` : 'Institution not stated', `${years.length ? `Collected ${years.length === 1 ? `in ${years[0]}` : `${years[0]} to ${years.at(-1)}`}` : 'Collection years not stated'}, on ${many(unique(s.samples.map(r => r.instrument)).length, 'sequencer model')}. Studies can share a lab or a contaminant, so many studies is support, not proof.${s.studies.some(x => x.id.startsWith('NEON-')) ? ' Each NEON site counts as a study, although all sites share one lab process.' : ''}`)}
-${check(UNKNOWN, 'Not checked yet', 'Chimeras and known contaminants. These checks are still being built.')}</ul></div></div></section>`;
+</ul></div></div></section>`;
 }
 
 function studiesBand() {

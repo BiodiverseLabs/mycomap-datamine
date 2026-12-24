@@ -21,17 +21,14 @@ What was measured and what was predicted are never joined into one label.
 """
 import json
 import os
-import shutil
 import sqlite3
 import sys
-import tempfile
 
 import duckdb
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
-from layout import write_manifest  # noqa: E402
-from refresh import link  # noqa: E402
+from refresh import add_file  # noqa: E402
 
 SCHEMA = """
 create table ecology (region int, id blob, facts text, primary key (region, id)) without rowid;
@@ -111,21 +108,10 @@ def add(edition, file, target):
     """Makes the new edition in the folder `target`, whose name is the edition's. It shares every other file with the old one."""
     if os.path.exists(target):
         sys.exit(f"{target} exists")
-    edition, target = os.path.realpath(edition), os.path.abspath(target)
     held, enough = fits(edition, file)
     if not held or enough < 0.95 * held:
         sys.exit(f"of {held} sequences compared, only {enough} are in as many studies here: the file was counted from other runs; nothing changed")
-    with open(f"{edition}/manifest.json") as f:
-        old = json.load(f)
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".ecology-") as work:
-        made = f"{work}/edition"
-        link(edition, made)
-        if os.path.exists(f"{made}/ecology.sqlite"):
-            os.remove(f"{made}/ecology.sqlite")  # a hard link to the old edition's
-        shutil.copyfile(file, f"{made}/ecology.sqlite")
-        os.chmod(f"{made}/ecology.sqlite", 0o644)
-        write_manifest(made, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
-        os.rename(made, target)
+    add_file(edition, file, target)
     print(f"made {target}; {enough} of {held} sequences compared fit")
 
 

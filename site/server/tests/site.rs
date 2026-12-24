@@ -1408,6 +1408,40 @@ fn picked(found: &Value) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
+async fn a_sequence_says_whether_it_could_be_a_chimera_only_when_the_edition_knows() {
+    let (folder, s) = (edition("chimeras"), sequences());
+    let build = include_str!("../../edition/chimeras.py");
+    let file = folder.join("chimeras.sqlite");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(build.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    let (key, shared) = (identify(&s.neighbour)[..16].to_vec(), identify(&s.shared)[..16].to_vec());
+    db.execute("insert into chimera values (2, ?, 3, 2, 0, 'SRR0', 2, 12, ?, ?, 100, 60, 95, 110, null)", rusqlite::params![key, shared, vec![7u8; 16]]).unwrap();
+    let ask = async |bases: &str| json_of(&site_at(&folder, "open"), &format!("/api/v1/sequences/{}", short(bases))).await.1["checks"]["chimera"].clone();
+    let mut said = json!({"result": "suspected", "studies": 3, "explained": 2, "without_parents": 0, "specimens": 0, "run": "SRR0", "reads": 2, "edits": 12, "join": [95, 110], "copy_of": null,
+        "parents": [{"id": hex(&shared), "reads": 100, "has_page": true}, {"id": "07".repeat(16), "reads": 60, "has_page": false}]});
+    assert_eq!(ask(&s.neighbour).await, said);
+    assert_eq!(ask(&s.shared).await, json!({"result": "not flagged"}));
+    assert_eq!(ask(&s.partial).await, Value::Null, "only whole sequences in public samples are tested");
+    for (without, result) in [(1, "disputed"), (2, "seen without parents")] {
+        db.execute("update chimera set without_parents = ?", [without]).unwrap();
+        (said["without_parents"], said["result"]) = (without.into(), result.into());
+        assert_eq!(ask(&s.neighbour).await, said);
+    }
+    // On two specimens it is real, however it looks. MM1 and MM3 have the bases of `shared`; the type record from GenBank doesn't count.
+    db.execute("update chimera set id = ?, without_parents = 0", [&shared]).unwrap();
+    let found = ask(&s.shared).await;
+    assert_eq!((&found["result"], &found["specimens"]), (&json!("matches specimens"), &json!(2)));
+    // The neighbour is in one sample. Nanopore runs are not tested.
+    let samples = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    samples.execute("update sample set facts = json_set(facts, '$.instrument', 'MinION') where number = 0", []).unwrap();
+    drop(samples);
+    assert_eq!(ask(&s.neighbour).await, json!({"result": "not testable"}));
+    std::fs::write(&file, "not a database").unwrap();
+    assert_eq!(ask(&s.shared).await, Value::Null, "a broken file takes away only its own part");
+    assert_eq!(json_of(&site("no-chimeras", "open"), &format!("/api/v1/sequences/{}", short(&s.shared))).await.1["checks"]["chimera"], Value::Null, "an older edition still works");
+}
+
+#[tokio::test]
 async fn sequences_for_a_tree_can_be_specimens_types_or_public_samples() {
     let app = site("tree-pick", "open");
     let s = sequences();

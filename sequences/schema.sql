@@ -157,7 +157,7 @@ create table flags (            -- never deletes anything; each reader chooses w
   target varchar not null, target_id varchar not null, flag varchar not null, tool varchar not null,
   tool_version varchar, score float, release varchar, note varchar);
 
--- Chimeras: DataMine's own method, still a draft. Recomputed from saved reads, never edited. The result is a
+-- Chimeras: DataMine's own method (../chimeras). Recomputed from saved reads, never edited. The result is a
 -- flag shown beside the raw counts, and no count is ever changed. Columns are provisional.
 create table chimera_candidates (   -- in one run, a sequence that two commoner sequences of that run could make
   run varchar not null, region region not null, sequence_key uuid not null,
