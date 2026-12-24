@@ -224,7 +224,7 @@ def catalog(con, raw, out, calls, world):
           c.read_call group_read_call, c.opened_runs group_opened_runs, c.its_share group_its_share,
           assay_type, platform, instrument, librarylayout layout, try_cast(read_count as bigint) reads,
           mbases, mbytes sra_mb, list_sum([try_cast(x as bigint) for x in string_split(fastq_bytes, ';')]) fastq_bytes, fastq_ftp,
-          releasedate released, center_name, library_name, sample_name, experiment_title, protocol, target_gene
+          releasedate released, not_email(center_name) center_name, library_name, sample_name, experiment_title, protocol, target_gene
         from located l join run_geo g using (acc) left join group_calls c on c.sra_study = l.sra_study
           and c.evidence = case l.evidence[1] when '6' then 'u_unscreened' when '8' then 'x_run_names_other_marker' else l.evidence end
           left join (select * from calls where status = 'ok') o on o.run = l.acc
