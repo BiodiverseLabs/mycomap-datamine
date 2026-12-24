@@ -24,7 +24,7 @@ from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 from specimens import specimens  # noqa: E402
 
-RUNS = """select * from (values
+RUNS = """select *, null::double as fastq_bytes from (values
     ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7),
     ('SRR2', 'SRP1', 'PRJNA1', 'SAMN2', 'other organisms', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', 10.0, 100),
     ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0, 1000),
@@ -112,6 +112,41 @@ def test_samples_filed_under_one_biosample_are_counted_apart_and_repeated_files_
     assert (samples, place) == (3, "Indiana") and [(listed[i]["id"], n) for i, n in found] == [("SRP1", 3)], "a dot names its studies by their place in studies.json"
     facts = json.loads((tmp_path / "out/facts.json").read_text())
     assert facts["states"] == [["USA", "Indiana", 3]] and facts["reads"] == 27
+
+
+def test_raw_data_is_the_size_of_the_ready_files_each_counted_once(tmp_path):
+    row = "('SRR{0}', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', null, null, null, false, null, date '2021-01-01', {1}, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(*x) for x in ((11, "0.0"), (12, "500.0"), (13, "null"))) + "\n  ) t(")
+    more = more.replace("null::double as fastq_bytes", "case run when 'SRR13' then 3e12 when 'SRR1' then 9e12 end as fastq_bytes")
+    units = UNITS.replace("  ) t(", ", ('SRR11', 'SAMN1', null, 1), ('SRR12', 'SAMN1', 'SRR1', 1), ('SRR13', 'SAMN1', null, 1)\n  ) t(")
+    catalog.main(tables(tmp_path / "t", more, units), tmp_path / "out")
+    facts = json.loads((tmp_path / "out/facts.json").read_text())
+    assert facts["raw_bytes"] == 11 * 1048576 + 3e12, "10 MB and less than one, each rounded down, and one known by its FASTQ files. Not the repeat, nor what is not ready"
+    assert {k: tb for k, _, _, tb in facts["status"]} == {"ready": 3.0, "check": 0.0, "other": 0.0}
+
+
+def test_each_source_has_its_own_totals_and_a_run_without_one_is_from_the_sra(tmp_path):
+    row = "('N{0}', 'NEON-1', 'P', 'N{0}', 'ready', 'USA, Canada, Mexico', 'ITS1', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', null, 7)"
+    more = RUNS.replace("  ) t(", "".join(", " + row.format(n) for n in (1, 2)) + "\n  ) t(")
+    more = more.replace("null::double as fastq_bytes", "case when study = 'NEON-1' then 5e6 end as fastq_bytes, case when study = 'NEON-1' then 'NEON' when run = 'SRR1' then '' end as source")
+    units = UNITS.replace("  ) t(", ", ('N1', 'N1', null, 30), ('N2', 'N2', null, 40)\n  ) t(")
+    folder = tables(tmp_path / "t", more, units)
+    duckdb.connect().execute(f"copy ({STUDIES} union all select 'NEON-1', 'P', 'Soil', 'NEON', 1) to '{folder}/studies.parquet' (format parquet)")
+    catalog.main(folder, tmp_path / "out")
+    facts = json.loads((tmp_path / "out/facts.json").read_text())
+    assert facts["sources"] == [{"source": "NEON", "studies": 1, "samples": 2, "reads": 70, "raw_bytes": 10_000_000}, {"source": "SRA", "studies": 1, "samples": 1, "reads": 7, "raw_bytes": 10.5 * 1048576}]
+    assert facts["raw_bytes"] == sum(s["raw_bytes"] for s in facts["sources"])
+    with gzip.open(tmp_path / "out/datamine-runs.csv.gz", "rt") as f:
+        assert {r["run"]: r["source"] for r in csv.DictReader(f)} == {"SRR1": "SRA", "SRR2": "SRA", "SRR3": "SRA", "N1": "NEON", "N2": "NEON"}
+
+    con = duckdb.connect()
+    con.execute("create table by_study as select * from (values (1, 0, 'SRP1'), (1, 0, 'SRP2'), (1, 0, 'NEON-1'), (1, 1, 'NEON-1'), (1, 2, 'SRP1'), (2, 0, 'SRP2')) t(region, number, study)")
+    # Number 2 was never read from end to end.
+    con.execute("create table numbered as select * from (values (1, 0, 0), (1, 1, 0), (1, 2, 1), (2, 0, 0)) t(region, number, open_ends)")
+    con.execute("create table fungal as select * from (values (1, 0, 1), (1, 1, 3), (2, 0, 2)) t(region, number, mark)")
+    regions = ("ITS1", "ITS2")
+    assert build.by_source(con, folder, regions, "open_ends = 0") == {"NEON": {"ITS1": 2}, "SRA": {"ITS1": 1, "ITS2": 1}}, "one that both have counts under each"
+    assert build.by_source(con, folder, regions, "open_ends = 0", fungal=True) == {"NEON": {"ITS1": 1}, "SRA": {"ITS1": 1}}
 
 
 def test_samples_that_share_their_values_are_counted_together_for_the_filters(tmp_path):

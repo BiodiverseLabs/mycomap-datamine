@@ -218,6 +218,24 @@ function lociOf(name, loci, field) {
 }
 /** Three figures: 17.2M, 236M, 2.15B. */
 const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) if (n >= size * .9995) return `${Number((n / size).toPrecision(3))}${letter}`; return String(n); };
+// ---------------------------------------------------------------- where the data comes from
+
+/** Each source of public reads: its name, and what it is. One that isn't here goes by its key. */
+const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'] };
+/** What each source brought, as a row of the table, and all of it. `sources` counts the ASVs of each, as the box of ASVs does. */
+function bySource(facts, { complete, fungal, sources }) {
+  if (!facts.sources) return;
+  const counted = r => /^ITS/.test(r) || (fungal?.[r] && !LOCI.inside[r]);
+  const sum = of => Object.keys(of).filter(counted).reduce((n, r) => n + of[r], 0);
+  const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, /^ITS/.test(r) ? n : fungal?.[r]?.fungal])));
+  const asv = s => sources ? sum(sources[s] || {}) : facts.sources.length === 1 ? all : null; // an edition made before 2026-12-25 doesn't count them by source
+  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)], ['Raw data', terabytes(x.raw_bytes)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
+  const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
+  $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
+  $('sn').textContent = `Raw data is the size of the original files. ASVs are distinct sequences in two or more samples${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
+  $('sources').hidden = false;
+}
+
 /** Complete sequences: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too.
  *  Those of 18S and 28S join the first number when they are marked as likely fungal. A region inside another is not added. */
 function asvs({ complete, repeated, bins, fungal }) {
@@ -232,6 +250,7 @@ function asvs({ complete, repeated, bins, fungal }) {
       : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
+const terabytes = n => `${(n / 1e12).toFixed(1)} TB`;
 
 function catalog(facts) {
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
@@ -240,7 +259,9 @@ function catalog(facts) {
   const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
   total('studies', F(studies), 'found and screened in North America', lociOf('studies', loci, 'studies'));
   total('samples', F(samples), 'in those studies', lociOf('samples', loci, 'samples'));
-  total('reads', rounded(reads), 'in their public files', lociOf('reads', loci, 'reads'));
+  // An edition made before 2026-12-25 doesn't say how large the files are.
+  total('reads', rounded(reads), facts.raw_bytes ? `Represents ${terabytes(facts.raw_bytes)} of raw data` : 'in their public files', lociOf('reads', loci, 'reads'));
+  if (facts.raw_bytes) $('t-reads').querySelector('span').title = 'The size of the original files in the public archives. Data deposited twice counts once.';
   regions = facts.regions;
   if (loci) {
     Object.assign(regions, { all: loci.all, S18: loci.each['18S'], S28: loci.each['28S'], other: loci.other });
@@ -310,7 +331,8 @@ function usage() {
 
 const noExample = () => { $('ct').textContent = 'The example did not load. Reload the page to try again.'; };
 const ground = json('/data/land.json').then(g => { view.frame(g.view); land = `<path class="land" d="${g.paths.join('')}"/>`; });
-Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
+const counted = json('/data/pilot.json'), facts = json('/data/facts.json');
+Promise.all([counted, ground]).then(async ([p]) => {
   pilot = p;
   $('ex').insertAdjacentHTML('beforeend', p.examples.map((x, i) => `<button type="button" class="pill" data-i="${i}">${E(x.label)}</button>`).join(''));
   for (const b of $('ex').querySelectorAll('[data-i]')) b.onclick = () => { box.set(''); showExample(Number(b.dataset.i), true).catch(noExample); };
@@ -327,7 +349,8 @@ Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   if (p.repeated) asvs(p);
   if (!genus && !new URLSearchParams(location.hash.slice(1)).get('genus')) await showExample(0);
 }).catch(noExample);
-json('/data/facts.json').then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
+Promise.all([facts, counted]).then(([f, p]) => bySource(f, p)).catch(console.error); // the messages of the other two say that figures are missing
+facts.then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 json('/data/names.json').then(n => {
   names = n;
   genera = Object.entries(n.genera).map(([g, [byName]]) => [g, Object.values(byName).flatMap(v => v.filter((_, i) => i % 2)).reduce((a, b) => a + b, 0)]);
