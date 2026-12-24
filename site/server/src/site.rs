@@ -294,6 +294,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/studies", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::studies(&s.edition(), &q))))
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
         .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition(), &id, &q))))
+        .route("/studies/{id}/names", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_names(&s.edition(), &id, &q))))
         .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
         .route("/credits", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::credits(&s.edition(), &q)))
             .post(|State(s): State<Shared>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::credits_of(&s.edition(), &q, &body))))
@@ -377,7 +378,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
         return match rest.split('/').collect::<Vec<_>>()[..] {
             ["sequences", _, "samples", "rows"] => *method == Method::POST,
             ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches"]
-            | ["studies"] | ["studies", _] | ["studies", _, "sequences"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
+            | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
             _ => false,
         };
     }

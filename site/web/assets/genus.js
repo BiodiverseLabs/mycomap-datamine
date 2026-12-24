@@ -7,9 +7,10 @@
      input    an <input> or <textarea>
      list     [[genus, count], ...]; the count is shown beside the genus (use null for none)
      onPick   called with the chosen genus, or with '' when it is cleared
-     options  {unit: 'sequences', active: text => boolean, max: 8, clear: true, none: text => string}
+     options  {unit: 'sequences', active: text => boolean, max: 8, clear: true, none: text => string, find: text => promise}
               active says whether the text can be a genus at all (default: letters only);
-              none is what the list says when no genus fits, a text or made from what was typed */
+              none is what the list says when no genus fits, a text or made from what was typed;
+              find asks for the rows instead of looking in the list: [[name, count, 'Species'], ...], or null to show none */
 (() => {
   const css = `.gb{position:relative}.gb-list{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);max-height:330px;overflow:auto;background:#fff;border:1px solid #d4c4b0;border-radius:10px;box-shadow:0 12px 30px #4a37282e;padding:4px 0;margin:0;list-style:none}
 .gb-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;padding:8px 14px;font:15px/1.35 ui-sans-serif,system-ui,"Segoe UI",sans-serif;color:#4a3728;cursor:pointer}
@@ -28,7 +29,7 @@
     const x = document.createElement('button'); x.type = 'button'; x.className = 'gb-x'; x.textContent = '\u00d7';
     x.setAttribute('aria-label', 'Clear search'); x.hidden = true; if (o.clear !== false) { wrap.append(x); input.style.paddingRight = '44px'; }
     for (const [k, v] of Object.entries({role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': id, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false'})) input.setAttribute(k, v);
-    let rows = [], at = -1, picked = '';
+    let rows = [], at = -1, picked = '', asked = 0;
     const show = open => { ul.hidden = !open; input.setAttribute('aria-expanded', open); if (!open) { at = -1; input.removeAttribute('aria-activedescendant'); } };
     const mark = i => {
       at = i; [...ul.children].forEach((li, k) => li.setAttribute('aria-selected', k === i));
@@ -44,19 +45,24 @@
     const draw = () => {
       const q = input.value.trim(); x.hidden = !input.value;
       if (q.length < 2 || !active(q)) { rows = []; return show(false); }
-      rows = find(q); ul.textContent = '';
-      rows.forEach(([g, c], i) => {
+      if (!o.find) return fill(q, find(q));
+      const mine = ++asked;
+      setTimeout(() => { if (mine === asked) o.find(q).then(found => { if (mine === asked && input === document.activeElement && input.value.trim() === q) { if (found) fill(q, found); else show(false); } }); }, 150);
+    };
+    const fill = (q, found) => {
+      rows = found; ul.textContent = '';
+      rows.forEach(([g, c, rank], i) => {
         const li = document.createElement('li'); li.id = id + '-' + i; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false');
         const k = g.toLowerCase().indexOf(q.toLowerCase()), em = document.createElement('em'), m = document.createElement('mark');
-        m.textContent = g.slice(k, k + q.length); em.append(g.slice(0, k), m, g.slice(k + q.length));
-        const s = document.createElement('small'), b = document.createElement('b'); b.textContent = 'Genus';
+        m.textContent = g.slice(k, k + q.length); if (k < 0) em.append(g); else em.append(g.slice(0, k), m, g.slice(k + q.length));
+        const s = document.createElement('small'), b = document.createElement('b'); b.textContent = rank || 'Genus';
         if (c != null) s.append(Number(c).toLocaleString('en-US') + (o.unit ? ' ' + o.unit : '')); s.append(b); li.append(em, s);
         li.onmousedown = e => e.preventDefault(); li.onclick = () => pick(g); li.onmousemove = () => { if (at !== i) mark(i); }; ul.append(li);
       });
       if (!rows.length) { const li = document.createElement('li'); li.className = 'gb-none'; li.textContent = (typeof o.none === 'function' ? o.none(q) : o.none) || 'No genus with that name here'; ul.append(li); }
       at = -1; show(true);
     };
-    const pick = g => { picked = g; input.value = g; x.hidden = !g; show(false); onPick(g); };
+    const pick = g => { asked++; picked = g; input.value = g; x.hidden = !g; show(false); onPick(g); };
     input.addEventListener('input', e => { draw(); if (picked && input.value.trim() !== picked) { picked = ''; if (!input.value.trim()) onPick(''); } });
     input.addEventListener('keydown', e => {
       if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); if (ul.hidden) show(true); mark(Math.min(at + 1, rows.length - 1)); }
