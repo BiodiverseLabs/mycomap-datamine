@@ -7,7 +7,8 @@ and withdrawn.parquet. Without earlier ENA records, everything is downloaded onc
 WORK can be deleted afterwards. Nothing in STATE is replaced until the whole update has succeeded.
 
 NCBI publishes its run metadata only as one full copy, so each file is downloaded, reduced to the rows
-build.py can use, and deleted. ENA is asked only for records that changed since the last update.
+build.py can use, and deleted. ENA is asked only for records that changed since the last update,
+and each time for the whole lists of fungal runs and of files named for ITS.
 """
 import argparse
 import csv
@@ -81,13 +82,16 @@ def reduce_file(key, raw, work, previous):
         known = "select '' acc, '' consent where false"
     con.execute(f"copy ({known}) to '{seen}' (format parquet)")
     # At least the runs load() in build.py takes, for every country. Small environmental runs are kept whatever
-    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq.
+    # they are filed as, because some fungal ITS studies are filed as WGS or RNA-Seq, and so is every run whose file is named for ITS.
+    named = f"""or acc in (select run_accession from read_csv('{raw}/ena/file_names_*.tsv', delim='\t', header=true, quote='', escape='',
+        all_varchar=true))""" if list((raw / "ena").glob("file_names_*.tsv")) else ""
     part = kept.with_name(f".part.{name}")
     con.execute(f"""copy (select * exclude (jattr) from read_parquet('{full}')
         where consent = 'public' and organism is distinct from '{SARS2}'
           and (assay_type in ('AMPLICON', 'OTHER', 'POOLCLONE')
                or (mbases <= 500 and organism ilike '%metagenom%')
-               or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))))
+               or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
+               {named}))
         to '{part}' (format parquet, compression zstd)""")
     part.rename(kept)
     full.unlink()
@@ -116,6 +120,22 @@ def fetch_script_fields():
     runs = re.search(r"^\s+(run_accession,\S+)$", text, re.M).group(1)
     studies = re.search(r"^\s+(study_accession,\S+)$", text, re.M).group(1)
     return runs, studies
+
+
+def fetch_file_names(raw, work):
+    """The submitted files named for ITS, with the queries and fields of file_names in fetch.sh. ENA cannot say which are new."""
+    text = (HERE / "fetch.sh").read_text()
+    fields = re.search(r'"\$2" (run_accession,\S+)$', text, re.M).group(1)
+    queries = re.findall(r"\|\| file_names (\w+) '([^']+)'$", text, re.M)
+    if not queries:
+        raise RuntimeError("fetch.sh no longer lists the file_names queries as expected")
+    for name, query in queries:
+        ena("read_run", query, fields, work / f"{name}.all")
+        with open(work / f"{name}.all", "rb") as fh, open(work / f"{name}.tsv", "wb") as out:
+            out.write(fh.readline())
+            out.writelines(line for line in fh if b"its" in line.lower())
+        (work / f"{name}.all").unlink()
+        shutil.move(work / f"{name}.tsv", raw / f"ena/{name}.tsv")
 
 
 def ena(result, query, fields, path):
@@ -164,6 +184,7 @@ def fetch_ena(raw, work, since, today):
     ena("study", recent[1:-1], study_fields, work / "ena_studies.tsv")
     ena("read_run", 'library_strategy="AMPLICON" AND tax_tree(4751)', "run_accession,scientific_name", work / "fungal_taxa.tsv")
     shutil.move(work / "fungal_taxa.tsv", raw / "ena/fungal_taxa.tsv")
+    fetch_file_names(raw, work)
     return {"ena_runs_changed": replace_records(raw / "ena/amplicon", work / "ena_runs.tsv", f"update-{today}"),
             "ena_studies_changed": replace_records(raw / "ena/studies", work / "ena_studies.tsv", f"update-{today}")}
 
