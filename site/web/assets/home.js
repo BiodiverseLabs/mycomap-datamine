@@ -37,7 +37,7 @@ async function showExample(i, asked) {
   $('map').innerHTML = land + checked.spots.map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
-  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in the USA, Canada and Mexico`;
+  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in North America`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
@@ -106,7 +106,8 @@ const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', none: t 
 const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /** The state, province or country that a text names, as DataMine writes it. */
 const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas'.split(','); // no specimen or pilot sample yet, so not in names.json
-const placeOf = text => ['USA', 'Canada', 'Mexico', ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
+let countries = ['USA', 'Canada', 'Mexico'];
+const placeOf = text => [...countries, ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
 const WORD = /^[\p{L}-]{2,40}$/u;
 
 /** What is in the box: a genus or species, a place, a number, some other words, or bases. */
@@ -149,7 +150,7 @@ async function record(id) {
 function search() {
   const r = read(), say = text => { $('msg').textContent = text; };
   if (r.genus) { box.set(r.species || r.genus); return pick(r.genus, undefined, r.species); }
-  if (r.place) return location.assign(['USA', 'Canada', 'Mexico'].includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
+  if (r.place) return location.assign(countries.includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
   if (r.study) return location.assign(`/studies/${r.study}`);
   if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA575004.');
   if (r.record) return record(r.record);
@@ -183,13 +184,14 @@ function histogram(region) {
 
 // ---------------------------------------------------------------- the catalog
 
+const OTHERS = 'Elsewhere in North America';
 function country(facts, name) {
   press($('seg'), b => b.dataset.c === name);
-  const list = facts.states.filter(s => s[0] === name), most = list[0][2];
+  const others = name === OTHERS, list = others ? facts.countries.map(c => [name, ...c]) : facts.states.filter(s => s[0] === name), most = list[0][2];
   const row = s => `<div class="b"><span>${E(s[1])}</span><span>${F(s[2])}</span>${s[2] / most > .02 ? `<i style="width:${100 * s[2] / most}%"></i>` : ''}</div>`;
   $('hi').innerHTML = list.slice(0, 6).map(row).join('');
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
-  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
+  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. ${others ? `The samples come from ${list.length} other countries and territories, from Greenland to Panama.` : `Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`}`;
 }
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
@@ -206,7 +208,8 @@ function asvs({ complete, repeated, bins }) {
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
 function catalog(facts) {
-  $('seg').innerHTML = ['USA', 'Canada', 'Mexico'].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
+  countries = [...new Set([...countries, ...(facts.countries || []).map(c => c[0])])];
+  $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
   const { studies, samples, reads } = facts.regions.all;
@@ -270,7 +273,7 @@ function usage() {
 // ---------------------------------------------------------------- loading
 
 const noExample = () => { $('ct').textContent = 'The example did not load. Reload the page to try again.'; };
-const ground = json('/data/land.json').then(g => { land = `<path class="land" d="${g.paths.join('')}"/>`; });
+const ground = json('/data/land.json').then(g => { view.frame(g.view); land = `<path class="land" d="${g.paths.join('')}"/>`; });
 Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   pilot = p;
   $('ex').insertAdjacentHTML('beforeend', p.examples.map((x, i) => `<button type="button" class="pill" data-i="${i}">${E(x.label)}</button>`).join(''));
