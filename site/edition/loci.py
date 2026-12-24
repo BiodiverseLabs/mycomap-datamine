@@ -43,6 +43,9 @@ FUNGAL = "create table fungal (region int, number int, mark int, primary key (re
 SAMPLE_ROLES = "coalesce(nullif(control_role, ''), 'sample') = 'sample'"
 
 
+SHORTEST = 50  # bases, what a search on the site takes (SHORTEST in server/src/edition.rs)
+
+
 def same_samples(con, db, counted, runs, its_runs):
     """Table samples: those read for a window, each with its number in the new edition. `old` says whether the edition had it already."""
     con.execute("create table had (number int, id varchar, run varchar, study varchar, study_group varchar)")
@@ -190,7 +193,7 @@ def add(edition, target, a):
         counts = {t: n if t == "record" or t == "link" else db.execute(f"select count(*) from {t}").fetchone()[0] for t, n in old["counts"].items()}
         if os.path.exists(f"{made}/specimens.sqlite"):  # the specimens' sequences are counted there
             counts["sequence"] = old["counts"]["sequence"] + con.execute("select count(*) from numbered").fetchone()[0]
-        checks = old["checks"] + questions(con, held)
+        checks = old["checks"] + questions(con, held, a.counted)
         db.close()
         con.close()
         write_manifest(made, os.path.basename(target), counts, checks, old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
@@ -213,10 +216,17 @@ def map_places(con, made, its):
     catalog.dump(path, places.places(con, old, its, f"{made}/loci", titles))
 
 
-def questions(con, held):
+def questions(con, held, counted):
     """The whole sequence of each region that the most studies found: the edition has to find it before it is switched on."""
-    return [dict(zip(("id", "samples", "studies"), con.execute("""select lower(hex(id))[1:32], samples, studies from summary join numbered using (region, number)
-        where region = ? and open_ends = 0 order by studies desc, samples desc, id limit 1""", [NUMBERS[r]]).fetchone())) for r in held]
+    found = []
+    for r in held:
+        con.execute("""create or replace temp table top as select id, samples, studies from summary join numbered using (region, number)
+            where region = ? and open_ends = 0 order by studies desc, samples desc, id limit 1000""", [NUMBERS[r]])
+        best = con.execute(f"""select lower(hex(id))[1:32], samples, studies from top join '{counted}/sequences/*.parquet' s using (id)
+            where s.region = ? and length(sequence) >= {SHORTEST} order by studies desc, samples desc, id limit 1""", [NUMBERS[r]]).fetchone()
+        if best:
+            found.append(dict(zip(("id", "samples", "studies"), best)))
+    return found
 
 
 if __name__ == "__main__":

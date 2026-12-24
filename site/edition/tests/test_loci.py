@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+import tempfile
 
 import duckdb
 import pytest
@@ -63,6 +64,7 @@ for x in rows:
 """)
     tool.chmod(0o755)
     monkeypatch.setattr(build.prepare_vouchers, "TOOL", str(tool))
+    monkeypatch.setattr(loci, "SHORTEST", 4)
     old = tmp_path / "old"
     (old / "pages").mkdir(parents=True)
     (old / "downloads").mkdir()
@@ -164,3 +166,15 @@ def test_marks_of_other_counts_are_refused(made, tmp_path):
     assert not (tmp_path / "other").exists()
     with pytest.raises(SystemExit, match="has 18S and 28S already"):
         loci.add(str(made[0]), str(tmp_path / "other"), a)
+
+
+def test_the_questions_are_sequences_that_can_be_searched():
+    con = duckdb.connect()
+    con.execute("create table summary (region int, number int, samples int, studies int)")
+    con.execute("create table numbered (id blob, region int, number bigint, open_ends int)")
+    con.executemany("insert into summary values (?, ?, ?, ?)", [(3, 0, 9, 9), (3, 1, 5, 5), (4, 0, 9, 9)])
+    con.executemany("insert into numbered values (?, ?, ?, 0)", [(b"a" * 32, 3, 0), (b"b" * 32, 3, 1), (b"c" * 32, 4, 0)])
+    with tempfile.TemporaryDirectory() as folder:
+        os.mkdir(f"{folder}/sequences")
+        con.execute(f"copy (select id, region, repeat('A', case when id = '{'b' * 32}'::blob then 50 else 44 end) as sequence from numbered) to '{folder}/sequences/0.parquet' (format parquet)")
+        assert loci.questions(con, ["18S_V2", "18S_V4"], folder) == [{"id": "62" * 16, "samples": 5, "studies": 5}]

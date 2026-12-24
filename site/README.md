@@ -58,6 +58,9 @@ up a whole server in a container and uses it.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
+- **Search files have a packed index** (`search/src/packed.rs`), which halves the memory they take. An edition built before that still works.
+  `edition/pack.py EDITION NEW` makes a new one with its search files packed and everything else shared. A server from before cannot open
+  packed files, so install the program first.
 - **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
   67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
   same time. A search lines up every match, to work out its adjusted identity, and lists 1,000.
