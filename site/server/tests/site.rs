@@ -2044,9 +2044,16 @@ async fn keys_that_were_made_here_go_to_mycomap_once_and_are_checked_there() {
     until("they were taken", || org.lock().unwrap().keys.len() == 3).await;
     let sent = org.lock().unwrap().heard.iter().rfind(|(p, _)| p.ends_with("carry-over")).unwrap().1["keys"][0].clone();
     assert_eq!(sent, json!({"hash": hex(&Sha256::digest("dm_ada")), "person": "1", "name": "my script", "made": "2026-12-24T00:00:00Z"}));
-    tokio::time::sleep(MS(50)).await;
+    // This server writes down that they were taken a moment after mycomap.org has them, and only then asks there.
+    for _ in 0..200 {
+        assert_eq!(opens(&app, "dm_ada").await, 200, "dm_ada");
+        if asked(&org, "introspect") > 0 {
+            break;
+        }
+        tokio::time::sleep(MS(10)).await;
+    }
     // Person 9 has no account there. Their key stays here and works.
-    for key in ["dm_ada", "dm_ada2", "dm_ben", "dm_gone"] {
+    for key in ["dm_ada2", "dm_ben", "dm_gone"] {
         assert_eq!(opens(&app, key).await, 200, "{key}");
     }
     let of_gone = || org.lock().unwrap().heard.iter().filter(|(_, b)| b["key"] == "dm_gone").count();
