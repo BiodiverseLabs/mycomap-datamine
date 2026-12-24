@@ -34,6 +34,9 @@ let rows = new Map(); // row → what it holds, for the panel that opens under i
  * 'shown' with { matches, answer, note }, or 'failed' with { message }. Then { type: 'size', height } is the height of all that is drawn, now and
  * whenever it changes, so that only that site's page scrolls. { type: 'full', on } says when the full map opens and closes, for the whole window.
  * 'ready' comes with margins: false, because this page leaves the side margins to that site.
+ *
+ * It can also send { type: 'show', result, view, search } to have a saved result drawn, without a search, and save: true with a search, to be told
+ * 'saved' or 'not-saved'. site/saved-results.md has all of that.
  */
 const tell = what => { if (shownBy && parent !== window) parent.postMessage(what, shownBy); };
 let height = 0, mapOpen = false;
@@ -47,7 +50,27 @@ function tellSize(again) {
 if (shownBy) new ResizeObserver(() => tellSize()).observe(document.body);
 const say = text => { $('state').textContent = text; };
 /** Asks the API. Its refusals are written for people, so they are shown as they are. */
-async function ask(path, body, format = JSON.stringify) {
+async function ask(path, body, format) {
+  const mine = switches;
+  try { return await (saved ? saved.answer(path, body) : askServer(path, body, format)); } finally {
+    // What was asked for a result that is no longer the one on the page is not wanted any more, by anyone.
+    if (mine !== switches) await new Promise(() => {});
+  }
+}
+let saved = null; // the saved result on the page, in saved.js, if it is one
+let switches = 0; // counts how often the page went from one saved result to another, or between those and searches
+/** Whether this person can search from here. On a saved result only the other site knows. */
+let maySearch = true;
+/** Takes answers from a saved result from now on, or from the server if there is none. */
+function answerFrom(result, search = true) {
+  switches++;
+  saved = result; maySearch = search;
+  loci = result ? result.loci : lociNow;
+  limitBox.disabled = !search;
+  limitBox.title = search ? '' : 'This saved result was searched with this setting.';
+  for (const known of [sums, listedSamples, asked, finds, chart]) (known.forget || known.clear).call(known);
+}
+async function askServer(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
   if (response.status === 401 && shownBy) { tell({ type: 'signed-out' }); throw Object.assign(new Error('Sign in to MycoMap to see DataMine’s results.'), { code: 'sign_in' }); }
   if (response.status === 401) { location.assign(`/signin?to=${encodeURIComponent(location.pathname + location.search)}`); throw new Error('Sign in again to go on.'); }
@@ -66,6 +89,8 @@ function squareOf(state, country) {
 }
 
 const live = liveRecords({ ask, validated: VALIDATED });
+const LIVE_THEN = { now: 'Names, validation and flags of MycoMap records are as MycoMap.org had them that day.', partly: 'Names, validation and flags of the closest MycoMap records are as MycoMap.org had them that day. The others are from DataMine’s copy of then.',
+  copy: 'MycoMap.org did not answer that day, so names, validation and flags of its records are from DataMine’s copy of then.' };
 const LIVE = { now: 'Names, validation and flags of MycoMap records are as MycoMap.org has them now.', partly: 'Names, validation and flags of the closest MycoMap records are as MycoMap.org has them now. The others are from DataMine’s copy.',
   copy: 'MycoMap.org did not answer, so names, validation and flags of its records are from DataMine’s copy and can be out of date.' };
 /** Corrects the MycoMap records of a sequence's matches, closest first, and draws them again. */
@@ -237,6 +262,7 @@ async function search(before, sameView = false) {
   results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; choose(0);
   if (before) lookAgain(before); else if (!sameView) view = 'modern';
   $('out').innerHTML = ''; draw();
+  if (!saved) tell({ type: 'searching', difference: limit });
   say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
   for (const [i, one] of list.entries()) {
@@ -251,6 +277,13 @@ async function search(before, sameView = false) {
     if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
   if (!shownBy && !link && !list.every(s => s.result.error)) saveSearch(true);
+  if (keepResults && !saved && !list[0].result.error) saveResult(list[0].bases, limit);
+}
+let keepResults = false; // whether the other site wants each search saved, for a version of its own
+/** Has the server save what was found, by a search of its own, so that nothing in it comes from this browser. */
+async function saveResult(sequence, difference) {
+  const mine = job, told = what => { if (mine === job) tell(what); };
+  try { told({ type: 'saved', result: await ask('saved-results', { sequence, difference }) }); } catch (e) { told({ type: 'not-saved', message: e.message }); }
 }
 
 // The search is kept in this browser tab only, so that opening a match and coming back, or reloading, loses nothing.
@@ -314,7 +347,7 @@ function linkTools() {
   return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
 }
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const fromNote = () => !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
+const fromNote = () => saved ? `<p class="from">Saved result of ${dayOf(saved.made)}, from data edition ${E(saved.edition)}.</p>` : !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
 
 let unsaved = ''; // why the search on the page could not be saved
 /** Saves the search on the page, by itself when it has finished, or because someone asked for a link where that isn't done. */
@@ -322,7 +355,7 @@ async function saveSearch(automatic) {
   const mine = job;
   unsaved = '';
   try {
-    const { id } = await ask('searches', { sequences: submitted, settings: {}, automatic });
+    const { id } = await askServer('searches', { sequences: submitted, settings: {}, automatic });
     if (mine !== job) return;
     link = { id, base: PLAIN };
   } catch (e) { if (mine !== job) return; unsaved = e.message; }
@@ -633,7 +666,14 @@ function addedUp(group, p, checked = false) {
 
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
-const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: key => open.has(key), redraw: () => redraw(), TYPE,
+/** The land under the maps. A saved result has its own, because the spots of its finds only fit that. */
+const land = async () => {
+  if (saved?.land) return saved.land;
+  const response = await fetch('/data/land.json');
+  if (!response.ok) throw new Error('The map could not be loaded.');
+  return response.json();
+};
+const finds = mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, land, open: key => open.has(key), redraw: () => redraw(), TYPE,
   showing: on => {
     mapOpen = on;
     tell({ type: 'full', on });
@@ -667,7 +707,7 @@ const HEADS = ['Sequence', 'Identity, %', 'Differences', 'Samples', 'Specimens']
 function mergeTools(inside) {
   const close = inside.filter(h => alike(h) >= merge.at).length, short = merge.at < 100 * (1 - searched) - 1e-9;
   return `<span class="merge"><label><input type="checkbox" id="merge-on"${merge.on ? ' checked' : ''}> Merge if at least</label> <input class="b" type="number" id="merge-at" min="50" max="100" step="0.1" value="${merge.at}" aria-label="Percent identical to yours"> <label for="merge-at">% identical</label></span>${!merge.on ? ''
-    : short ? `<span>This search only looks up to ${searched * 100}% away. Choose more under “Show matches” to merge more.</span>` : close < 2 ? `<span>${close ? 'Only one match is' : 'No match is'} that close, so nothing is merged.</span>` : ''}`;
+    : short ? `<span>This search only looks up to ${searched * 100}% away.${maySearch ? ' Choose more under “Show matches” to merge more.' : ''}</span>` : close < 2 ? `<span>${close ? 'Only one match is' : 'No match is'} that close, so nothing is merged.</span>` : ''}`;
 }
 
 /**
@@ -719,10 +759,12 @@ function join(pieces) {
   return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
 }
 
-let loci = false; // whether this edition also has 18S and 28S
+let loci = false; // whether the edition that answers also has 18S and 28S
+let lociNow = false; // and today's
 fetch('/data/facts.json').then(x => x.json()).then(f => {
   if (!f.loci) return;
-  loci = true;
+  lociNow = true;
+  if (!saved) loci = true;
   if ($('lede')) $('lede').textContent = 'Find every close match to an ITS, 18S or 28S sequence, and exactly where they differ.';
   $('bases').placeholder = 'Paste raw bases or FASTA, up to 100 sequences. Whole ITS, ITS1 or ITS2 alone, 18S or 28S, either strand. Primers can stay on.';
   for (const x of document.querySelectorAll('[data-loci]')) x.hidden = false;
@@ -859,7 +901,7 @@ function datamineTable(group, rest, p) {
   return `${far ? `<div class="wrap left"><span>Sorted among the closest ${F(p.hits.length)} of ${F(p.total)} matches. Farther ones are not in this list, even if they would sort higher.</span></div>` : ''}${plainTable(COLUMNS.datamine, lines, 'datamine')}`;
 }
 
-const liveNote = one => (one.live ? ` ${LIVE[one.live]}` : '');
+const liveNote = one => (one.live ? ` ${(saved ? LIVE_THEN : LIVE)[one.live]}` : '');
 function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
@@ -877,7 +919,7 @@ function datamine(one, r) {
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : LOCI.region(x.region)} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
-${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
+${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link && maySearch ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
 ${shownBy && link ? `<div class="wrap">${linkTools()}</div>` : ''}
 ${!p.total && !shownBy ? '' : `<div class="wrap tools slimmer">${p.total ? mergeTools(inside) : ''}</div>`}
 ${classic ? '' : leftOutPart(p)}
@@ -891,7 +933,7 @@ ${section('No difference counted', p.region === 'both' ? `${many(rest.length - a
 ${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
-    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: a search covers public samples of North America only, and sequences found in at least two of them.</p></div>`}`;
+    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit >= .05 ? 'Nothing here is that close.' : maySearch ? 'Try allowing more difference.' : ''} That does not mean the fungus is new: a search covers public samples of North America only, and sequences found in at least two of them.</p></div>`}`;
 }
 
 /** The samples that hold any match up to so many differences, each counted once, as the server added them up. */
@@ -1296,7 +1338,7 @@ $('out').addEventListener('change', e => {
   }
 });
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
-limitBox.addEventListener('change', () => { limitUsed = true; if (results.length) search(null, true); });
+limitBox.addEventListener('change', () => { limitUsed = true; if (saved) { answerFrom(null); keepResults = true; } if (results.length) search(null, true); });
 EXAMPLES.forEach(x => {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'lk', textContent: x.label });
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
@@ -1319,14 +1361,37 @@ function begin(before) {
 }
 if (shownBy) {
   addEventListener('message', e => {
-    if (e.origin !== shownBy || e.source !== parent || e.data?.type !== 'search') return;
-    const { name, bases, view: wished } = e.data;
+    if (e.origin !== shownBy || e.source !== parent) return;
+    if (e.data?.type === 'show') show(e.data);
+    if (e.data?.type !== 'search') return;
+    const { name, bases, view: wished, save, difference } = e.data;
     if (typeof bases !== 'string') return;
-    view = wished === 'classic' ? 'classic' : 'modern';
-    $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`;
-    job++; results = []; $('out').innerHTML = ''; // what the last sequence found must not be told as this one's
+    clear(wished);
+    answerFrom(null);
+    keepResults = save === true;
+    setLimit(difference);
+    put(name, bases);
     search(null, true);
   });
+  /** What the last sequence found must not be told as this one's. */
+  const clear = wished => { view = wished === 'classic' ? 'classic' : 'modern'; job++; results = []; link = null; $('out').innerHTML = ''; };
+  const put = (name, bases) => { $('bases').value = `>${String(name || 'Your sequence').replace(/\s+/g, ' ').trim()}\n${bases.replace(/[\s>]+/g, '')}`; };
+  const setLimit = difference => { const known = [...limitBox.options].find(o => Number(o.value) === difference); if (known) limitBox.value = known.value; };
+  /** Draws a saved result: `result` is its ID, or the file itself. */
+  const show = async ({ result, name, view: wished, search: may }) => {
+    clear(wished);
+    const mine = job;
+    say('Opening the saved result…');
+    try {
+      const file = typeof result === 'object' ? result : await askServer(`saved-results/${encodeURIComponent(result)}`);
+      if (mine !== job) return;
+      const opened = savedResult(file);
+      answerFrom(opened, may === true);
+      setLimit(opened.difference);
+      put(name, opened.sequence);
+      search(null, true);
+    } catch (e) { if (mine === job) { say(e.message); tell({ type: 'failed', message: e.message }); } }
+  };
   if (parent === window) $('state').innerHTML = 'MycoMap shows this page inside MycoBLAST. <a href="/search">Search on DataMine</a>';
   tell({ type: 'ready', margins: false });
 }

@@ -2,7 +2,7 @@
 //!
 //! The search page saves each finished search by itself. Such a search is deleted 90 days after it was last made, unless its link was copied
 //! or opened: from then on it is kept, like one that somebody asked a link for. The results are not saved: whoever opens the link searches
-//! again, in the edition of that day, so the edition it was made with is kept beside it.
+//! again, in the edition of that day, so the edition it was made with is kept beside it. Results that are saved to be cited are in `results.rs`.
 
 use crate::edition::{Failure, MOST_SEQUENCES};
 use crate::trees::Refused;
@@ -24,7 +24,7 @@ const UNUSED: i64 = 90 * DAY;
 #[derive(Default)]
 pub struct Searches(Option<Mutex<Connection>>);
 
-fn broken(e: rusqlite::Error) -> Refused {
+pub(crate) fn broken(e: rusqlite::Error) -> Refused {
     eprintln!("saved searches: {e}");
     Refused(500, "failed", "Something went wrong on our side.".into())
 }

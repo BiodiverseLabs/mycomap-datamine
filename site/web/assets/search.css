@@ -422,6 +422,7 @@ a.lk { display: inline-flex; align-items: center; }
 .embed-tools:has(#state:empty) { display: none; }
 /* That page has side margins of its own, so what is here starts at the edge. */
 [data-shown-by] :is(.wrap, .row, .embed-tools) { max-width: none; padding-left: 0; padding-right: 0; }
+[data-shown-by] .top .from { margin: 0 0 16px; }
 [data-shown-by] .sum { margin-left: 0; margin-right: 0; }
 [data-shown-by] main { padding-top: 12px; }
 [data-shown-by] .evidence { margin-top: 0; padding-top: 0; border-top: 0; }

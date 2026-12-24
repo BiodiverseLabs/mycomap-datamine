@@ -44,6 +44,25 @@ impl Current {
         Current { site: site.trim_end_matches('/').to_owned(), agent, kept: Mutex::default(), sent: Mutex::default() }
     }
 
+    /// `about` for a search as `Edition::whole` gives it: the records that its page would ask for (`web/assets/live.js`), the closest ones first.
+    pub fn about_search(&self, search: &Value) -> Value {
+        let mut matches: Vec<&Value> = search["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().into_iter().flatten()).collect();
+        matches.sort_by_key(|m| m["differences"].as_u64());
+        let (mut seen, mut asked) = (BTreeSet::new(), Vec::new());
+        for r in matches.iter().flat_map(|m| m["vouchers"].as_array().into_iter().flatten()) {
+            let Some(id) = r["id"].as_str().filter(|id| kind(id) == Some("MM")) else { continue };
+            let key = r["observation"].as_str().filter(|o| matches!(kind(o), Some("inat" | "mo"))).unwrap_or(id);
+            if seen.insert(key) {
+                asked.push(key);
+            }
+        }
+        asked.truncate(MOST_ASKED);
+        if asked.is_empty() {
+            return json!({"complete": true, "found": {}});
+        }
+        self.about(json!({"records": asked}).to_string().as_bytes()).unwrap_or_else(|_| json!({"complete": false, "found": {}}))
+    }
+
     /// The reads of each observation ("inat:1", "mo:2") or sequence ("MM3") asked for, as MycoMap.org has them now. One that could not be
     /// looked up is missing from `found`, and `complete` is then false.
     pub fn about(&self, body: &[u8]) -> Result<Value, Refused> {

@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, results::Results, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -176,7 +176,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), results: Results::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -311,7 +311,7 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
     assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
     assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
     let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
-    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", ""), "both pages run search.js, which needs the same files, apart from the tree and MycoMap.org's tables");
+    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", " saved.js"), "both pages run search.js, which needs the same files, apart from the tree, MycoMap.org's tables and saved results");
     for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
@@ -1053,6 +1053,90 @@ async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_
     let one = |i: i32| json!({"sequences": "ACGTA", "settings": {"i": i}}).to_string();
     assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(1)).await.0, 200, "the 1,000th of the day");
     assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(2)).await.0, 429);
+}
+
+/// A file of its own for the saved results of one test.
+fn results_file(name: &str) -> PathBuf {
+    let file = std::env::temp_dir().join(format!("datamine-test-{}-{name}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    file
+}
+
+#[tokio::test]
+async fn a_saved_result_holds_what_its_page_asks_for_and_opens_for_anyone_who_has_its_id() {
+    let file = results_file("results");
+    let open = || Services { results: Results::open(&file).unwrap(), ..alone() };
+    let (app, [ada, _, _]) = signed_in_to("results", open());
+    let s = sequences();
+    let ask_ada = |path: &'static str, body: Value| { let (app, ada) = (app.clone(), ada.clone()); async move { as_person(&app, &ada, "POST", &format!("/api/v1/{path}"), body.to_string()).await } };
+    let (status, made) = ask_ada("saved-results", json!({"sequence": s.shared, "difference": 0.03})).await;
+    assert_eq!((status, &made["edition"], &made["difference"]), (200, &json!("results"), &json!(0.03)), "{made}");
+    let address = format!("/api/v1/saved-results/{}", made["id"].as_str().unwrap());
+
+    // Signed out, after a restart with another edition, in a site where everything else needs a sign-in.
+    let (later, _) = signed_in_to("results-later", open());
+    let (status, headers, text) = ask(&later, "GET", &address, "").await;
+    assert_eq!((status, headers["datamine-sha256"].to_str().unwrap()), (200, made["sha256"].as_str().unwrap()));
+    assert_eq!((hex(&Sha256::digest(&text)), text.len()), (made["sha256"].as_str().unwrap().to_owned(), made["bytes"].as_u64().unwrap() as usize));
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((&saved["edition"], &saved["sequence"], &saved["made"], &saved["format"]), (&json!("results"), &json!(s.shared), &made["made"], &json!(1)));
+    assert!(!text.contains("\"person\""), "who made it is not told");
+    let packed = Request::builder().uri(&address).header("accept-encoding", "gzip").body(Body::empty()).unwrap();
+    let packed = later.clone().oneshot(packed).await.unwrap();
+    assert_eq!(packed.headers()["content-encoding"], "gzip");
+    assert_eq!(datamine_server::results::unpack(&packed.into_body().collect().await.unwrap().to_bytes()).map_err(|e| e.2).unwrap(), text.as_bytes());
+
+    // It says what the server answers to the same questions.
+    let search = ask_ada("search", json!({"sequences": s.shared})).await.1;
+    assert_eq!(saved["search"]["pieces"], search["results"][0]["pieces"]);
+    let matches = search["results"][0]["pieces"][1]["matches"].as_array().unwrap().clone();
+    let public: Vec<&Value> = matches.iter().filter(|m| m["samples"].as_i64() > Some(0)).collect();
+    assert_eq!(public.len(), 2);
+    for m in &public {
+        let id = m["id"].as_str().unwrap();
+        let (_, columns) = as_person(&app, &ada, "GET", &format!("/api/v1/sequences/{id}/samples?region=ITS2"), "").await;
+        let own = &saved["held"]["ITS2"][id];
+        let (names, places) = (&saved["samples"]["id"]["values"], own["at"].as_array().unwrap());
+        assert_eq!(places.iter().map(|i| &names[i.as_u64().unwrap() as usize]).collect::<Vec<_>>(), columns["samples"].as_array().unwrap().iter().map(|x| &x["id"]).collect::<Vec<_>>(), "in the same order");
+        assert_eq!(own["reads"].as_array().unwrap().iter().collect::<Vec<_>>(), columns["samples"].as_array().unwrap().iter().map(|x| &x["reads"]).collect::<Vec<_>>());
+    }
+    assert_eq!(saved["checked"]["ITS2"], ask_ada("sequences/together", json!({"ITS2": []})).await.1["checked"]);
+    assert_eq!(saved["distances"]["ITS2 show"], ask_ada("distances", json!({"sequence": s.shared, "region": "ITS2", "difference": 0.03})).await.1);
+    let finds = ask_ada("sequences/finds", json!({"ITS2": [], "records": ["MM1", "MM3", "QB1"]})).await.1;
+    assert_eq!(saved["records"], finds["records"], "{saved}");
+    assert_eq!(saved["studies"]["SRP1"], json!({"title": "Study SRP1", "group": "SRP1"}));
+    assert_eq!(saved["names"], json!({"complete": false, "found": {}}), "MycoMap.org did not answer");
+}
+
+#[tokio::test]
+async fn saving_a_result_needs_a_sign_in_and_one_good_sequence() {
+    let (app, [ada, _, _]) = signed_in_at("results-refused", "browse", Services { results: Results::open(&results_file("refused")).unwrap(), ..alone() });
+    let good = json!({"sequence": sequences().shared}).to_string();
+    assert_eq!(ask(&app, "POST", "/api/v1/saved-results", &good).await.0, 401);
+    assert_eq!(ask(&app, "GET", "/api/v1/saved-results/AAAAAAAAAAAAAAAA", "").await.0, 404);
+    assert_eq!(ask(&app, "GET", "/api/v1/saved-results", "").await.0, 401);
+    for wrong in [json!({}), json!({"sequence": "ACGT"}), json!({"sequence": format!(">a\n{0}\n>b\n{0}", sequences().shared)}), json!({"sequence": sequences().shared, "difference": 0.04}), json!({"sequences": sequences().shared})] {
+        assert_eq!(as_person(&app, &ada, "POST", "/api/v1/saved-results", wrong.to_string()).await.0, 400, "{wrong}");
+    }
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/saved-results", good.clone()).await.0, 200);
+    let off = signed_in("results-off", no_mycoblast());
+    assert_eq!(as_person(&off.0, &off.1[0], "POST", "/api/v1/saved-results", good.clone()).await.0, 503, "without a file for them");
+    let everyone = site::router(Edition::open(&edition("results-open")).unwrap(), Services { results: Results::open(&results_file("open")).unwrap(), ..alone() }, Access::Open, Path::new(WEB)).unwrap();
+    assert_eq!(ask(&everyone, "POST", "/api/v1/saved-results", &good).await.0, 403, "nor for nobody in particular where all is open");
+}
+
+#[test]
+fn a_saved_result_goes_after_90_days_only_if_nobody_opened_it() {
+    let (kept, day) = (Results::open(&results_file("unopened")).unwrap(), 24 * 60 * 60);
+    let save = |person: &str, on: i64| kept.save(Some(person), json!({"edition": "e"}), on * day).map_err(|e| e.2).map(|r| r["id"].as_str().unwrap().to_owned());
+    let (unopened, opened) = (save("1", 0).unwrap(), save("1", 0).unwrap());
+    assert!(kept.find(&opened).is_ok());
+    save("1", 91).unwrap();
+    assert!(kept.find(&unopened).is_err() && kept.find(&opened).is_ok());
+    for _ in 0..500 {
+        save("2", 200).unwrap();
+    }
+    assert!(save("2", 200).unwrap_err().contains("500") && save("3", 200).is_ok() && save("2", 202).is_ok(), "a day has a limit for each person");
 }
 
 #[test]
@@ -2318,7 +2402,7 @@ async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
 }
 
 /// The addresses that are for the site's own pages, and may change with them.
-const PAGES_OWN: [&str; 12] = ["/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+const PAGES_OWN: [&str; 14] = ["/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {
@@ -2535,7 +2619,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
-        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
+        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai", "/api/v1/saved-results/{id}"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
     expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
     assert_eq!(open, expected, "only open: {:?}, only expected: {:?}", open.difference(&expected).collect::<Vec<_>>(), expected.difference(&open).collect::<Vec<_>>());

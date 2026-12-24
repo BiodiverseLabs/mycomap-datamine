@@ -63,5 +63,5 @@ function distanceChart({ E, F, many, some, styled, ask, redraw }) {
 <span class="sub">${both ? 'Matches' : 'Sequences'} by number of differences from yours. Choose a bar or its number to merge up to there. ${looked}${both && more?.counts && last > widest ? ' Past the list, it counts what specimens with both regions have, because a read of one region can’t say how far off the other is.' : ''}${steps.length ? ` To take in the next bar${steps.length > 1 ? 's' : ''}, at the gray line${steps.length > 1 ? 's' : ''}, merge at ${steps.map(i => `${percent(i)}%`).join(' or ')}.` : ''} Bar heights are square roots, so that small groups show.${merged?.some((n, i) => i <= line && n < bars[i]) ? ` The lighter part of a bar left of the dashed line is not merged: less of those matches could be compared${both ? ', such as reads of one region' : ''}, so the same number of differences puts them below ${at}%.` : ''}${leftOut ? ' The records left out above are not counted here either.' : ''}</span></div>`;
   }
 
-  return { draw, retry: () => { for (const [what, x] of counted) if (x?.error) counted.delete(what); } };
+  return { draw, forget: () => counted.clear(), retry: () => { for (const [what, x] of counted) if (x?.error) counted.delete(what); } };
 }

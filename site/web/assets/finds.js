@@ -1,7 +1,7 @@
 // What a merged result adds up to over its samples and specimens: a summary on the search page, and a full map in a window over it.
 // On the full map, one mark stands for everything of its kind at one spot, so that a common species stays quick to draw and nothing hides another.
 /** Returns what draws the summary and what opens the map. `showing` is told when the map opens and closes. The map waits for its answer before it opens. The search page hands over the small tools of its own that both use too. */
-function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, open: opened, redraw, TYPE, showing }) {
+function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLink, placeOf, placeParts, ask, land: readLand, open: opened, redraw, TYPE, showing }) {
   const MOST = 100; // entries written out for one spot
   const view = land => land.view || [110, 10, 770, 770]; // older editions don't say what the map shows
   const box = Object.assign(document.createElement('dialog'), { className: 'finds' });
@@ -87,22 +87,29 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     const what = JSON.stringify([ids, records.map(x => x.record)]);
     if (kept.has(what)) return kept.get(what);
     if (kept.size > 20) kept.delete(kept.keys().next().value);
-    ground ||= fetch('/data/land.json').then(r => { if (!r.ok) throw new Error('The map could not be loaded.'); return r.json(); }).catch(e => { ground = null; throw e; });
+    ground ||= readLand().catch(e => { ground = null; throw e; });
     const coming = Promise.all([ask('sequences/finds', { ...ids, records: records.map(x => x.record) }), ground]).then(([found, land]) => {
-      // A specimen can have several records. It counts once, at a spot if any of them has one.
-      const one = new Map();
-      for (const x of records) {
-        const full = { ...x, ...found.records[x.record], ...(x.live && { name: x.name, place: x.place }) }, key = x.specimen || x.observation || x.record;
-        if (!one.has(key) || (full.map && !one.get(key).map)) one.set(key, full);
-      }
-      return { land, studies: found.studies, samples: samplesOf(found).map(x => ({ ...x, place: placeOf(x.state, x.country) })), specimens: [...one.values()] };
+      return { land, studies: found.studies, samples: samplesOf(found).map(x => ({ ...x, place: placeOf(x.state, x.country) })), found: found.records };
     }).catch(e => ({ error: e.message })).then(x => { kept.set(what, x); return x; });
     kept.set(what, coming);
     coming.then(redraw);
     return coming;
   }
+  /** The specimens of some records, as the page has them now: MycoMap.org's own names and places can come after the finds. */
+  function specimensOf(found, records) {
+    // A specimen can have several records. It counts once, at a spot if any of them has one.
+    const one = new Map();
+    for (const x of records) {
+      const full = { ...x, ...found[x.record], ...(x.live && { name: x.name, place: x.place }) }, key = x.specimen || x.observation || x.record;
+      if (!one.has(key) || (full.map && !one.get(key).map)) one.set(key, full);
+    }
+    return [...one.values()];
+  }
   /** Forgets what could not be loaded, so that it is asked for again. */
   const retry = () => { for (const [what, x] of kept) if (x.error) kept.delete(what); };
+
+  /** Forgets everything, when what the page shows comes from somewhere else than before. */
+  const forget = () => { kept.clear(); ground = null; if (box.open) box.close(); };
 
   let opening = false;
   /** Opens the map for some sequences by region and the specimens' records. `title` is its heading. */
@@ -126,7 +133,7 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
       return;
     }
     studies = x.studies;
-    draw(title, x.land, x.samples, x.specimens);
+    draw(title, x.land, x.samples, specimensOf(x.found, records));
   }
 
   // ---------------------------------------------------------------- the summary
@@ -180,14 +187,14 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     const x = load(ids, records);
     if (x instanceof Promise) return '<p class="adding" role="status">Adding up the samples and specimens…</p>';
     if (x.error) return `<p class="adding">The samples and specimens could not be added up. ${E(x.error)} <button type="button" class="lk" data-recount>Try again</button></p>`;
-    const { samples, specimens } = x, studied = tally(samples.map(s => s.study)), reads = samples.reduce((n, s) => n + s.reads, 0), of = field => samples.map(s => s[field]);
+    const { samples } = x, specimens = specimensOf(x.found, records), studied = tally(samples.map(s => s.study)), reads = samples.reduce((n, s) => n + s.reads, 0), of = field => samples.map(s => s[field]);
     const places = [...samples, ...specimens].map(s => s.place).filter(Boolean), states = new Set(places.filter(p => placeParts(p)[0])).size, years = of('collected_from').filter(Boolean).map(d => d.slice(0, 4)).sort();
     const numbers = [[F(studied.length), studied.length === 1 ? 'study' : 'studies'], [F(samples.length), `${samples.length === 1 ? 'sample' : 'samples'}${checked ? `, of ${F(checked)} searched` : ''}`],
       samples.length && [rounded(reads), `${reads === 1 ? 'read' : 'reads'} of these sequences`, F(reads)], [F(specimens.length), specimens.length === 1 ? 'specimen' : 'specimens'],
       states && [F(states), states === 1 ? 'state or province' : 'states and provinces'], years.length && [years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}`, 'samples collected']].filter(Boolean);
     const ecology = samples.length ? [bars(`${key}:material`, 'Sampled from', of('material_group'), { of: samples.length, unit: 'sample' }), bars(`${key}:habitat`, 'Habitat', of('habitat'), { of: samples.length, unit: 'sample' }),
       bars(`${key}:host`, 'Host', of('host'), { most: 3, of: samples.length, unit: 'sample', write: h => `<i>${E(h)}</i>` })] : [];
-    const map = smallMap(x);
+    const map = smallMap({ ...x, specimens });
     return `<dl class="totals">${numbers.map(([n, what, exact]) => `<div><dt>${what}</dt><dd${exact ? ` title="${exact}"` : ''}>${n}</dd></div>`).join('')}</dl>
 <div class="parts${map ? '' : ' mapless'}">${map}<div class="charts">${[...ecology, bars(`${key}:places`, 'Observed in', places, { most: 5, write: p => E(/^(US|CA|MX)$/.test(p) ? `${p}, no state` : p.replace(/, (US|CA|MX)$/, '')) }), months(specimens),
       listed(`${key}:studies`, 'Studies with the most samples', studied, 4, ([id, n]) => `<div class="study"><a href="/studies/${encodeURIComponent(id)}" ${away}>${E(x.studies[id] || id)}</a><b>${F(n)}</b></div>`)].join('')}</div></div>`;
@@ -220,5 +227,5 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
   // Escape closes a card that is kept open first, and then the window.
   box.addEventListener('cancel', e => { if (pinned) { e.preventDefault(); const mark = pinned; hide(); mark.focus(); } });
   box.addEventListener('close', () => { asking++; box.innerHTML = ''; showing(false); });
-  return { summary, openMap, retry };
+  return { summary, openMap, retry, forget };
 }
