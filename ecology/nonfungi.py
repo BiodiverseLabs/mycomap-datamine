@@ -4,9 +4,9 @@
   python nonfungi.py mark WORK REF ITS1          # after links.py; the same for ITS2
 
 The naming reference holds only fungi, so plant DNA can be given a fungal name. That is why every linked sequence is checked, named or not.
-Both references hold misnamed records, so both are cleaned. Records of other organisms that match a fungal specimen or type at 85% are really
-fungi, and are left out of REF/nonfungi.fa. `mark` passes over the records in REF/ITS1.fa (lifestyles.py) that match what is left at 85%.
-A sequence is marked when its best match to another organism is at 70% identity or more, and more than 2 points above its best match to a fungus.
+GenBank holds fungi filed as plants or other organisms, so `reference` leaves out of REF/nonfungi.fa what matches a specimen or type of a fungus at 85%.
+The reverse happens too, plant DNA under a fungal name, and those sequences are missed: passing over such records marked too many real fungi.
+A sequence is marked when its best match to another organism is at 80% identity or more, and more than 2 points above its best match to a fungus.
 WORK/ITS1/nonfungi.parquet gets k, other_group, other_identity and fungal_identity, for the marked ones. Sequences without a link are not checked.
 """
 import json
@@ -27,7 +27,7 @@ SITE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 RECORDS = {"Viridiplantae": 20000, "Chlorophyta": 3000, "Metazoa": 5000, "Stramenopiles": 3000, "Alveolata": 3000, "Rhizaria": 2000, "Amoebozoa": 1000, "Rhodophyta": 1000}
 YEARS = ("1990:2004", "2005:2009", "2010:2012", "2013:2015", "2016:2018", "2019:2021", "2022:2100")  # NCBI lists at most 9,999 records for one question
 WAIT = 0.4  # seconds between requests: NCBI allows three a second
-LEAST_IDENTITY, MARGIN = 70, 2
+LEAST_IDENTITY, MARGIN = 80, 2  # at 70% five to ten times as many known fungi were marked
 
 
 def ask(what, **said):
@@ -74,12 +74,12 @@ def matches(queries, database, out, *more, strand="plus"):
     return found
 
 
-def pick(source, names, out, keep):
-    """Copies the records with these names, or all but them. Gives how many were copied."""
+def without(source, names, out):
+    """Copies all records but those with these names. Gives how many were copied."""
     n = 0
     with open(source) as f, open(out, "w") as g:
         for record in f.read().split(">")[1:]:
-            if (record.split("\n")[0] in names) == keep:
+            if record.split("\n")[0] not in names:
                 g.write(f">{record}")
                 n += 1
     return n
@@ -93,7 +93,7 @@ def reference(ref):
     fungi = set()
     for region in REGIONS:
         fungi |= set(matches(everything, f"{ref}/{region}_specimens.fa", f"{ref}/out.tsv", "--id", "0.85", "--target_cov", "0.9", "--maxaccepts", "1", strand="both")["query"])
-    print("really fungi, left out:", len(fungi), "kept:", pick(everything, fungi, f"{ref}/nonfungi.fa", keep=False))
+    print("really fungi, left out:", len(fungi), "kept:", without(everything, fungi, f"{ref}/nonfungi.fa"))
 
 
 def best(found):
@@ -109,15 +109,13 @@ def mark(work, ref, region):
     near = ("--id", "0.65", "--query_cov", "0.7", "--maxaccepts", "5")
     other = best(matches(queries, f"{ref}/nonfungi.fa", out, *near))
     fungi = matches(queries, f"{ref}/{region}.fa", out, *near)
-    pick(f"{ref}/{region}.fa", set(fungi.target), queries, keep=True)
-    misnamed = set(matches(queries, f"{ref}/nonfungi.fa", out, "--id", "0.85", "--query_cov", "0.9", "--maxaccepts", "1", strand="both")["query"])
     os.remove(queries)
-    m = other.join(best(fungi[~fungi.target.isin(misnamed)]).identity.rename("fungal_identity")).rename(columns={"identity": "other_identity"})
+    m = other.join(best(fungi).identity.rename("fungal_identity")).rename(columns={"identity": "other_identity"})
     m = m[(m.other_identity >= LEAST_IDENTITY) & (m.other_identity > m.fungal_identity.fillna(0) + MARGIN)].reset_index()
     m["k"], m["other_group"] = m["query"].astype("int32"), m.target.str.rsplit("|", n=1).str[1]
     con.register("m", m[["k", "other_group", "other_identity", "fungal_identity"]])
     con.execute(f"copy (select * from m order by k) to '{folder}/nonfungi.parquet' (format parquet)")
-    print(region, "may not be fungi:", len(m), m.other_group.value_counts().to_dict(), "misnamed fungal records passed over:", len(misnamed))
+    print(region, "may not be fungi:", len(m), m.other_group.value_counts().to_dict())
 
 
 if __name__ == "__main__":

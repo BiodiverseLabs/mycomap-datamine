@@ -91,14 +91,16 @@ All of North America, December 2026:
 | Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 55% agree, 32% by chance. Habitats: 72%, about 54% by chance |
 | Lifestyle, species hidden from the reference | About 98% right |
 | Lifestyle, whole genus hidden | About 72 to 83% right, however close the match |
+| Known fungi marked as maybe not fungi, 1,200 for each region | None with their species hidden from the reference; 1 and 3 with their genus hidden |
 
 Weakest: air, which specimens can't confirm; wetland and tundra, which agreed least with specimens; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
 
 ## Known limits
 
 - UNITE holds some plant and other DNA under fungal names, so a genus can be wrong even at a close match. `nonfungi.py` looks for that among the linked sequences only.
-- That check compares with a sample of GenBank, not all of it. Two samples marked quite different sequences, so an unmarked sequence is not proven to be a fungus.
-  `--known` keeps what earlier checks marked.
+- That check compares with a sample of GenBank, not all of it. The sample behind the live labels and the one `nonfungi.py` draws now marked quite different
+  sequences: of the 108 (ITS1) and 699 (ITS2) marked on the site, the new check finds 7 and 489, and marks 36 and 300 others. An unmarked sequence is not
+  proven to be a fungus. `--known` keeps what earlier checks marked.
 - The lists of genera count sequences, not species: one species can have many.
 
 ## What changed since the labels of December 2026
@@ -108,7 +110,7 @@ The links are the same, number for number. Three things differ:
 - Every sequence is now compared with the reference itself. Before, most took the result of their 97% group, and about half were never compared. Where both exist they agree
   on the lifestyle for 95% of a sample of 8,778 ITS2 sequences, and name two different ones for 6.
 - Sequences whose five studies include materials that are not a class, such as moss, now get a row too.
-- The reference of other organisms is larger and cleaned differently, so `may_not_be_a_fungus` changes most.
+- The reference of other organisms is larger and cleaned differently, and a mark needs 80% identity instead of 70%, so `may_not_be_a_fungus` changes most.
 
 ## Output
 
