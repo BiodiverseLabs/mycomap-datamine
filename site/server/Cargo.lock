@@ -258,6 +258,7 @@ dependencies = [
  "http-body-util",
  "its-search",
  "lettre",
+ "libc",
  "memmap2",
  "roxmltree",
  "rusqlite",

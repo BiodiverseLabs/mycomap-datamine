@@ -1,5 +1,6 @@
 //! Each study's repeated sequences in columns, one file for each fact, so that a study page can filter, sort and turn the pages of a list of
-//! millions. A question reads only the columns it needs, for the one study, from files the system keeps in memory while there is room.
+//! millions. A question reads only the columns it needs, for the one study. The search files need most of the server's memory, so of these files only
+//! what the latest questions read stays there (`MOST_KEPT`).
 //!
 //! `studied/` of an edition holds, for the rows of the table `studied` in its order:
 //!
@@ -16,12 +17,14 @@
 
 use super::{Edition, Failure, Refusal, StudyRow, REGIONS};
 use its_search::segment::MAX_SEQUENCES;
-use memmap2::Mmap;
+use memmap2::{Mmap, UncheckedAdvice};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::sync::Mutex;
 
 const LIKELY_ERROR: u8 = 1;
 const IN_NEGATIVE: u8 = 2;
@@ -48,6 +51,12 @@ const ALIKE: usize = 8;
 /// A record of the file of names: the first half of a sequence's ID, its region, how alike in tenths of a percent, and its place in names.json from 1.
 const NAMED: usize = 23;
 
+/// Memory is given back in pieces of this size, which no page of a common system goes over.
+const PAGE: usize = 1 << 16;
+/// How many bytes of the columns may stay in memory. Without a limit, visitors who opened every study pushed out a third of the search files on a server
+/// of 32 GB. The largest study has 0.2 GB.
+const MOST_KEPT: usize = 1 << 30;
+
 struct Group {
     source: usize,
     names: Vec<String>,
@@ -56,7 +65,9 @@ struct Group {
 }
 
 pub struct Lists {
-    columns: Vec<Mmap>,
+    columns: Vec<(Mmap, File)>,
+    /// The studies whose rows may be in memory, the one that was asked about last at the end.
+    kept: Mutex<Vec<(usize, usize)>>,
     /// By the number of the study's first sample: its first row and how many it has.
     studies: HashMap<usize, (usize, usize)>,
     groups: Vec<Group>,
@@ -118,8 +129,9 @@ impl Lists {
         let rows = index["rows"].as_u64().ok_or("it doesn't say how many rows it has")? as usize;
         let columns = COLUMNS.iter().map(|(name, size)| {
             // SAFETY: the files of an edition never change.
-            let map = unsafe { Mmap::map(&File::open(folder.join(name))?)? };
-            if map.len() == rows * size { Ok(map) } else { Err(format!("{name} has {} bytes, not {}", map.len(), rows * size).into()) }
+            let file = File::open(folder.join(name))?;
+            let map = unsafe { Mmap::map(&file)? };
+            if map.len() == rows * size { Ok((map, file)) } else { Err(format!("{name} has {} bytes, not {}", map.len(), rows * size).into()) }
         }).collect::<Result<Vec<_>, Failure>>()?;
         let studies = index["studies"].as_object().ok_or("it lists no studies")?.iter().map(|(first, at)| {
             let (start, len) = (at[0].as_u64().ok_or("no start")? as usize, at[1].as_u64().ok_or("no length")? as usize);
@@ -132,7 +144,7 @@ impl Lists {
             let source = SOURCES.iter().position(|s| *s == source).ok_or_else(|| format!("{source} is no source of names"))?;
             Ok(Group { source, plain: names.iter().map(|n| n.to_lowercase()).collect(), names })
         }).collect::<Result<_, Failure>>()?;
-        Ok(Lists { columns, studies, groups })
+        Ok(Lists { columns, kept: Mutex::default(), studies, groups })
     }
 
     pub fn has_names(&self) -> bool {
@@ -140,15 +152,42 @@ impl Lists {
     }
 
     fn u8s(&self, column: usize, (start, len): (usize, usize)) -> &[u8] {
-        &self.columns[column][start..start + len]
+        &self.columns[column].0[start..start + len]
     }
     fn u16s(&self, column: usize, (start, len): (usize, usize)) -> impl Fn(usize) -> u64 + '_ {
-        let bytes = &self.columns[column][2 * start..2 * (start + len)];
+        let bytes = &self.columns[column].0[2 * start..2 * (start + len)];
         move |i| u64::from(u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]))
     }
     fn u32s(&self, column: usize, (start, len): (usize, usize)) -> impl Fn(usize) -> u64 + '_ {
-        let bytes = &self.columns[column][4 * start..4 * (start + len)];
+        let bytes = &self.columns[column].0[4 * start..4 * (start + len)];
         move |i| u64::from(u32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().expect("four bytes")))
+    }
+
+    /// Notes that a question read this study's rows, and gives back the memory of the studies that were asked about longest ago, down to `most` bytes.
+    /// Another question may be reading those: it gets them from the disk again.
+    fn keep(&self, at: (usize, usize), most: usize) {
+        let row: usize = COLUMNS.iter().map(|c| c.1).sum();
+        let gone: Vec<_> = {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.retain(|k| *k != at);
+            kept.push(at);
+            let mut bytes: usize = kept.iter().map(|k| k.1 * row).sum();
+            let over = kept.iter().take_while(|k| { let more = bytes > most; bytes -= if more { k.1 * row } else { 0 }; more }).count();
+            kept.drain(..over).collect()
+        };
+        for (start, len) in gone {
+            for ((map, file), (_, size)) in self.columns.iter().zip(COLUMNS) {
+                // Whole pages, with those at the ends, which a neighbour shares.
+                let from = start * size / PAGE * PAGE;
+                let to = ((start + len) * size).next_multiple_of(PAGE).min(map.len());
+                if from < to {
+                    // SAFETY: the map is of a file and nobody writes to it, so the same bytes come back when they are read again.
+                    let _ = unsafe { map.unchecked_advise_range(UncheckedAdvice::DontNeed, from, to - from) };
+                    // SAFETY: the file is open. This is a hint, and changes nothing in it.
+                    unsafe { libc::posix_fadvise(file.as_raw_fd(), from as libc::off_t, (to - from) as libc::off_t, libc::POSIX_FADV_DONTNEED) };
+                }
+            }
+        }
     }
 
     /// Which groups of names a question lets through, by their place from 1. None: any, and sequences without a name too.
@@ -294,15 +333,20 @@ impl Edition {
                 row["closest_source"] = group.map_or(Value::Null, |g| SOURCES[g.source].into());
             }
             Ok(row)
-        }).collect::<Result<_, Refusal>>()?;
-        Ok((total, rows))
+        }).collect::<Result<_, Refusal>>();
+        lists.keep(at, MOST_KEPT);
+        Ok((total, rows?))
     }
 
     /// The species names among a study's sequences, for the search box of its page.
     pub fn names_in_study(&self, study: &str, asked: &str, limit: usize) -> Result<(usize, Vec<Value>), Refusal> {
         let lists = self.lists.as_ref().filter(|l| l.has_names()).ok_or_else(|| Refusal::Bad("this edition does not say what its sequences are closest to".into()))?;
         let at = self.first_sample(study).and_then(|first| lists.studies.get(&first)).copied();
-        Ok(at.map_or((0, Vec::new()), |at| lists.names(at, asked, limit)))
+        Ok(at.map_or((0, Vec::new()), |at| {
+            let found = lists.names(at, asked, limit);
+            lists.keep(at, MOST_KEPT);
+            found
+        }))
     }
 
     /// The public sequences whose ID begins like this.
@@ -432,3 +476,33 @@ pub fn tenths(text: &str) -> Option<u16> {
     (f64::from(LOWEST)..=1000.0).contains(&n).then_some(n as u16)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_studies_asked_about_longest_ago_give_back_their_memory_and_read_the_same_later() {
+        let folder = std::env::temp_dir().join(format!("datamine-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let rows = 60_000;
+        let columns = COLUMNS.iter().map(|(name, size)| {
+            std::fs::write(folder.join(name), (0..rows * size).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+            let file = File::open(folder.join(name)).unwrap();
+            (unsafe { Mmap::map(&file) }.unwrap(), file)
+        }).collect();
+        let lists = Lists { columns, kept: Mutex::default(), studies: HashMap::new(), groups: Vec::new() };
+        let (a, b, c) = ((0, 20_000), (20_000, 20_000), (40_000, 20_000));
+        let read = |at| (0..20_000).map(lists.u32s(SAMPLES, at)).collect::<Vec<_>>();
+        let before = [a, b, c].map(read);
+        let two = 2 * 20_000 * COLUMNS.iter().map(|c| c.1).sum::<usize>();
+        for at in [a, b, a, c] {
+            lists.keep(at, two);
+        }
+        assert_eq!(*lists.kept.lock().unwrap(), [a, c], "b was asked about longest ago");
+        lists.keep(b, 0);
+        assert!(lists.kept.lock().unwrap().is_empty());
+        assert_eq!([a, b, c].map(read), before);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
