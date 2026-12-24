@@ -156,6 +156,9 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .bins .step::after { top: -18px; right: -2px; border-right: 1px solid #cfcfc8; }
 .bins .high::after { top: -38px; }
 .bins em { position: absolute; z-index: 1; top: -60px; left: calc(100% + 8px); white-space: nowrap; font-size: 12.5px; line-height: 16px; font-style: normal; font-weight: 600; color: var(--ink); }
+.bins em { pointer-events: none; }
+.bins button:hover i { filter: brightness(.93); }
+.bins button:hover > span { text-decoration: underline; text-underline-offset: 2px; color: var(--ink); }
 .bins em span { border: 0; padding: 0; font-size: inherit; }
 .bins em.back { left: auto; right: 8px; }
 .bins small { position: absolute; z-index: 1; top: -20px; left: calc(100% + 5px); padding: 0 2px; background: #fff; font-size: 12px; font-weight: 400; line-height: 16px; white-space: nowrap; color: #73736b; }
