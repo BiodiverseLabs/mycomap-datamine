@@ -1,11 +1,13 @@
 """Count the studies and samples that each sequence is in, for the ecological labels.
 
   python count.py WORK --runs runs.csv --terms DIR --papers DIR --observations 'packed/*.parquet' --likely-errors likely_errors.parquet
+  python count.py WORK --runs runs.csv --terms DIR --papers DIR --counted COUNTED --likely-errors likely_errors.parquet
 
 --runs           from ../sequences/run_list.py: the same list the edition is made from, or the labels won't fit it
 --terms          sample_terms.parquet, from ../terms
 --papers         study_status.parquet, from ../papers, for the primers that each study's paper names
 --observations   one row per run, region and sequence, from ../sequences
+--counted        instead of the observations: what ../site/edition/public.py counted for the edition. Much less to read
 --likely-errors  from ../sequences/likely_errors.py, for the same runs. Sequences in it get no label
 
 WORK gets samples.parquet, and for ITS1 and ITS2:
@@ -40,7 +42,7 @@ def connect(work, memory=None):
 def samples(con, runs, terms, papers, out):
     """Outdoor samples of a material the labels cover, one row each, and `run_sample` for the runs they were read in."""
     con.execute("""create table run_sample as select r.run, r.sample, r.study, r.study_group, t.material, t.habitat, t.host_family, t.biome
-        from read_csv($runs, all_varchar = true) r join (select distinct on (sample) * from read_parquet($terms || '/sample_terms.parquet')) t on t.sample = coalesce(nullif(r.biosample, ''), r.sample)
+        from read_csv($runs, all_varchar = true) r join (select distinct on (sample) * from read_parquet($terms || '/sample_terms.parquet')) t on t.sample = coalesce(nullif(r.biosample, ''), r.run)
         where r.control_role = 'sample' and list_contains($materials, t.material)
           and not list_contains($indoors, coalesce(t.setting, '')) and not list_contains($indoors, coalesce(t.habitat, ''))""",
                 {"runs": runs, "terms": terms, "materials": [*MATERIALS, *OTHER_MATERIALS], "indoors": list(INDOORS)})
@@ -84,11 +86,43 @@ def count(con, folder, likely_errors, region, out):
     print(region, "sequences kept", con.execute("select count(*), count(*) filter (study_groups >= 5) from s").fetchone(), flush=True)
 
 
+def from_counted(con, counted, likely_errors, work):
+    """The same tables from the edition's own count. Two things differ a little: reads that miss an end of a sequence that is whole elsewhere
+    count too, as they do in the edition, and depth has every read of the region, not only the whole ones."""
+    con.execute(f"create table numbers as select c.number, s.sid, s.study_group from read_parquet('{counted}/samples.parquet') c join run_sample using (run) join samples s on s.sample = run_sample.sample")
+    pieces = f"{work}/pieces"
+    for name in ("kept", "found"):
+        os.makedirs(f"{pieces}/{name}")
+    for file in sorted(os.listdir(f"{counted}/found")):
+        con.execute(f"create or replace temp table rows as select key, sid, study_group, f.reads from read_parquet('{counted}/found/{file}') f join numbers n on n.number = f.sample")
+        con.execute(f"""create or replace temp table s as with c as (select key, count(distinct sid)::int as samples, count(distinct study_group)::int as study_groups, sum(reads)::bigint as reads from rows group by key
+                having count(distinct sid) >= {LEAST_SAMPLES} and count(distinct study_group) >= {LEAST_STUDIES} and sum(reads) >= {LEAST_READS})
+            select key, region, cast(left(hex(id), 32) as uuid) as sequence_id128, sequence, samples, study_groups, reads
+            from read_parquet('{counted}/sequences/{file}') join c using (key) where open_ends = 0 and region in (1, 2)""")
+        con.execute(f"copy s to '{pieces}/kept/{file}' (format parquet, compression zstd)")
+        con.execute(f"copy (select distinct key, sid from rows semi join s using (key)) to '{pieces}/found/{file}' (format parquet, compression zstd)")
+    for region in REGIONS:
+        out, r = f"{work}/{region}", region[-1]
+        os.makedirs(out, exist_ok=True)
+        con.execute(f"""copy (select sid, sum(t.reads)::bigint as reads from read_parquet('{counted}/totals.parquet') t join run_sample using (run) join samples s using (sample)
+            where t.region = {r} group by sid order by sid) to '{out}/depth.parquet' (format parquet)""")
+        con.execute(f"create or replace temp table ids as select * exclude (region) from read_parquet('{pieces}/kept/*.parquet') where region = {r}")
+        con.execute(f"""create or replace temp table s as select (row_number() over (order by reads desc, sequence))::int as k, * from ids
+            where sequence_id128 not in (select e.sequence_key from read_parquet('{likely_errors}') e semi join ids on ids.sequence_id128 = e.sequence_key where e.region = '{region}')""")
+        con.execute(f"copy (select k, sequence_id128, sequence, samples, study_groups, reads from s order by k) to '{out}/sequences.parquet' (format parquet, compression zstd)")
+        con.execute(f"copy (select k, sid from read_parquet('{pieces}/found/*.parquet') join s using (key)) to '{out}/found.parquet' (format parquet, compression zstd)")
+        print(region, "sequences kept", con.execute("select count(*), count(*) filter (study_groups >= 5) from s").fetchone(), flush=True)
+    shutil.rmtree(pieces)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("work")
-    for name in ("runs", "terms", "papers", "observations", "likely-errors"):
+    for name in ("runs", "terms", "papers", "likely-errors"):
         p.add_argument(f"--{name}", required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--observations")
+    source.add_argument("--counted")
     p.add_argument("--memory", help="such as 24GB; what does not fit waits on the disk")
     a = p.parse_args()
     os.makedirs(a.work, exist_ok=True)
@@ -97,6 +131,9 @@ def main():
         raise SystemExit(f"{folder} exists: left by a run that stopped. Delete it first")
     samples(con, a.runs, a.terms, a.papers, f"{a.work}/samples.parquet")
     print("samples", con.execute("select count(*), count(distinct study_group) from samples").fetchone(), flush=True)
+    if a.counted:
+        from_counted(con, a.counted, a.likely_errors, a.work)
+        return
     split(con, a.observations, folder)
     for region in REGIONS:
         count(con, folder, a.likely_errors, region, f"{a.work}/{region}")

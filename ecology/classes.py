@@ -24,6 +24,8 @@ WRONG_TYPE = ("SRP622593", "SRP532943", "SRP612157", "SRP379617", "SRP345299", "
               "SRP219480")  # filed as litter, is decaying wood
 # Filed as freshwater for the name of a place, the Wind River forest.
 WRONG_HABITAT = ("SRP305354",)
+# NEON names a plot's habitat after its plant cover. At these arctic and alpine sites the open plots are all tundra, not only those with sedges or dwarf shrubs.
+TUNDRA_SITES = ("NEON-BARR", "NEON-HEAL", "NEON-NIWO", "NEON-TOOL")
 # Not studies of fungi (their own DNA is of corals, insects, a plant or a bacterium), and left out of the editions made after 2026-12-24.
 NOT_FUNGAL = ("ERP187184", "SRP699260", "SRP166770", "SRP172980", "SRP175110", "SRP325660", "SRP762744")
 # Air studies filed as outdoor that were indoors, and the one study of dust or surfaces that was outdoors.
@@ -31,7 +33,13 @@ INDOOR_AIR = ("SRP144641", "SRP049464", "SRP693398", "SRP337130", "SRP706884", "
 OUTDOOR_DUST = ("SRP356047",)
 
 # Links to these failed when they were tested on studies they had not been found in, so they need support inside single studies.
-NEEDS_WITHIN = {"material": "flower, fruit or seed", "habitat": "desert"}
+NEEDS_WITHIN = {"material": ("flower, fruit or seed",), "habitat": ("desert", "shrubland", "wetland")}
+
+
+def lab(study_group):
+    """Study groups that come from one lab, with one protocol. Each NEON site is its own study group, but one lab reads the samples of them all.
+    So they are compared with each other, as if they had a primer of their own, and are never on both sides of a test."""
+    return "NEON" if study_group.startswith("NEON-") else study_group
 
 
 def primers(found):

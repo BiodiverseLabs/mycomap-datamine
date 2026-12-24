@@ -6,7 +6,8 @@ A sequence is linked to a class, such as leaf, when 5 or more studies found it t
 
 What is usual is worked out from sequences found by about as many studies, and inside strata, so that a sequence is only compared with others
 that had the same chance. Strata: biome and primers for material, material and primers for habitat, material and biome for host. Counting the
-same sequences without strata gives `raw`, kept to show what the correction removed.
+same sequences without strata gives `raw`, kept to show what the correction removed. A stratum that was sampled for one class only, such as the
+soils of one lab for material, can't tell classes apart: its studies are in the counts, but not in the test.
 
 Each link is then looked at inside single studies that sampled the class and something else: it `agrees`, is `mixed` or `opposes`, or fewer than
 3 such studies exist. Last, links found in half of the studies are tested on the other half, and the result is printed.
@@ -22,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binom
 
-from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, WRONG_HABITAT, WRONG_TYPE, biomes, primers)
+from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, TUNDRA_SITES, WRONG_HABITAT, WRONG_TYPE, biomes, lab, primers)
 
 LEAST = 5            # studies that found it, to be compared and to be linked
 LEAST_READS = 1000   # in a sample
@@ -36,7 +37,9 @@ def classify(samples, kind):
     """Gives each sample its class and stratum, and drops the samples without one."""
     s = samples[~samples.study.isin(WRONG_TYPE + NOT_FUNGAL)]
     s = s[~((s.material == "dust or surface") & ~s.study.isin(OUTDOOR_DUST)) & ~((s.material == "air") & s.study.isin(INDOOR_AIR))].copy()
+    s.loc[s.study_group.isin(TUNDRA_SITES) & s.habitat.isin(("grassland", "shrubland", "wetland")), "habitat"] = "tundra or alpine"
     material, biome, primer = s.material.map(MATERIALS), biomes(s.biome), s.primers_found.map(primers)
+    primer = primer.where(s.study_group.map(lab) == s.study_group, s.study_group.map(lab))
     if kind == "material":
         s["class"], s["stratum"] = material, biome + "|" + primer
     elif kind == "habitat":
@@ -65,6 +68,8 @@ class Counts:
         self.classes, self.strata = sorted(u["class"].unique()), sorted(u.stratum.unique())
         self.unit_class = u["class"].map({c: i for i, c in enumerate(self.classes)}).values
         self.unit_stratum = u.stratum.map({c: i for i, c in enumerate(self.strata)}).values
+        # Where a stratum has one class only, finding a sequence there says nothing about the class: these units are shown but not tested.
+        self.tells = u.groupby("stratum")["class"].transform("nunique").gt(1).values
         self.studies, self.unit_study = np.unique(u.study_group, return_inverse=True)
         # A site is one study in one biome, the tropics apart. A cell is the part of a unit that is at one site.
         s["biome_group"] = np.where(s.biome.fillna("").str.contains("Tropical"), "tropical ", "") + pd.Series(biomes(s.biome), s.index)
@@ -101,8 +106,8 @@ class Fit:
         units, classes, strata, n = len(c.units), len(c.classes), len(c.strata), len(self.k)
         # Sequences found by about as many studies are compared with each other.
         group = np.unique(np.floor(np.log(self.total) * 3).astype(int), return_inverse=True)[1]
-        groups = group.max() + 1
-        finds = np.bincount(group[row] * units + unit, minlength=groups * units).reshape(groups, -1).astype(float)
+        groups = group.max(initial=-1) + 1
+        finds = np.bincount(group[row] * units + unit, minlength=groups * units).reshape(groups, units).astype(float)
         share = np.zeros((groups, classes))
         np.add.at(share.T, c.unit_class, finds.T)
         self.usual_raw = (share / share.sum(1, keepdims=True))[group] * self.total[:, None]
@@ -138,7 +143,7 @@ def within(c, fit, wanted, studies=None):
     """Looks inside single studies that sampled a class and others: is the sequence in a larger share of that class's samples?
     Samples are compared only inside one biome: a study of forests in Panama and grasslands in Minnesota says nothing about forest.
     wanted: which rows of fit to look at. studies: only in these."""
-    row = np.full(max(c.cell_k.max(), fit.k.max()) + 1, -1)
+    row = np.full(max(c.cell_k.max(), fit.k.max(initial=0)) + 1, -1)
     row[fit.k] = np.arange(len(fit.k))
     use = row[c.cell_k] >= 0
     use[use] = wanted[row[c.cell_k[use]]]
@@ -177,9 +182,11 @@ def total(tallies):
 def unseen(c, seed):
     """Links found in one half of the studies, tested inside single studies of the other half. For comparison, the same with the classes dealt out anew."""
     rng = np.random.default_rng(seed)
-    first = np.zeros(len(c.studies), bool)
+    labs, of = np.unique([lab(g) for g in c.studies], return_inverse=True)
+    first = np.zeros(len(labs), bool)
     first[rng.permutation(len(first))[:len(first) // 2]] = True
-    half = Fit(c, some=first[c.unit_study[c.unit]])
+    first = first[of]
+    half = Fit(c, some=(first[c.unit_study] & c.tells)[c.unit])
     linked = half.links(half.usual)
     said = within(c, half, linked.any(1), ~first)
     i, j = np.where(linked)
@@ -193,8 +200,9 @@ def main(work, region, kind):
     con, folder = duckdb.connect(), f"{work}/{region}"
     samples = con.execute(f"select s.* from read_parquet('{work}/samples.parquet') s join read_parquet('{folder}/depth.parquet') d using (sid) where d.reads >= {LEAST_READS} order by sid").df()
     c = Counts(con, folder, samples, kind)
-    fit = Fit(c)
-    raw, link = fit.links(fit.usual_raw), fit.links(fit.usual)
+    fit, test = Fit(c), Fit(c, some=c.tells[c.unit])
+    raw, link = np.zeros(fit.found.shape, bool), np.zeros(fit.found.shape, bool)
+    raw[fit.row[test.k]], link[fit.row[test.k]] = test.links(test.usual_raw), test.links(test.usual)
     said = within(c, fit, (raw | link).any(1))
     print(region, kind, "sequences", len(fit.k), "linked", int(link.any(1).sum()), "before correction", int(raw.any(1).sum()))
     studies = c.units.groupby("class").study_group.nunique()

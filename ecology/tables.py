@@ -30,7 +30,7 @@ def quoted(name):
 
 def columns(kind, classes):
     """The SQL for one kind: its tiers as lists of classes, then the studies found and log2 of found over usual for each class."""
-    weak = 1 << classes.index(NEEDS_WITHIN[kind]) if NEEDS_WITHIN.get(kind) in classes else 0
+    weak = sum(1 << classes.index(c) for c in NEEDS_WITHIN.get(kind, ()) if c in classes)
     yield f"{kind}.t as {kind}_studies"
     for tier, bits in TIERS.items():
         names = ", ".join(f"case when ({bits.format(k=kind, weak=weak)}) & {1 << i} > 0 then {quoted(c)} end" for i, c in enumerate(classes))
