@@ -95,10 +95,17 @@ impl Edition {
             known.extend(numbers.into_iter().map(|n| (n, *i)));
         }
         let own = at.get(&own).copied();
+        // A common species has hundreds of thousands to look up.
+        let is_error = in_parts(&samples, 2_000, |part| {
+            part.iter().map(|&(edits, number)| {
+                let i = known.get(&number).copied();
+                Ok(hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true)
+            }).collect::<Result<Vec<bool>, Refusal>>()
+        }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
         let mut errors = HashSet::new();
-        for (edits, number) in samples {
+        for (&(edits, number), is_error) in samples.iter().zip(is_error) {
             let i = known.get(&number).copied();
-            if hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true {
+            if is_error {
                 errors.extend(i);
             } else if let Some(i) = i {
                 list[i].in_samples = true;
@@ -130,8 +137,10 @@ impl Edition {
             if pieces.is_empty() {
                 // No boundary found, so it is the whole sequence, the way round that a search within `listed` finds more.
                 let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
+                // Only one way round finds much, so the other is searched first, and this one only if that found anything.
                 let fits = |q: &[u8]| { let near = self.find_in(region, q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
-                pieces.push((region, if fits(&turned)? > fits(&s)? { &turned } else { &s }, ends));
+                let other = fits(&turned)?;
+                pieces.push((region, if other > 0 && other > fits(&s)? { &turned } else { &s }, ends));
             }
             pieces.retain(|p| p.0 == region);
         } else {

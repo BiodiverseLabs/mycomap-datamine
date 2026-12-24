@@ -26,7 +26,6 @@
     view,
     country = 'USA',
     all = false,
-    ex = 0,
     picked = false; // whether the reader chose the spot, so that it belongs in the address
   const mat = () => +$('mat').value,
     reg = () => +$('reg').value,
@@ -270,7 +269,7 @@
           `Of the ${F(dated)} ${w} samples with a month${g ? ', whichever region or gene they read' : ''}, ${three[k] === dated ? 'all' : pc(three[k] / dated)} were collected from ${MON[k]} to ${MON[(k + 2) % 12]}.`,
         );
       h += `<div class="tri"><div><b>${F(p)}</b>${p === 1 ? 'mapped site' : 'mapped sites'}</div><div><b>${F(n)}</b>${w} ${n === 1 ? 'sample' : 'samples'}</div><div><b>${F(L.length)}</b>${L.length === 1 ? 'study' : 'studies'}</div></div>`;
-      h += `<p class="ver"><b>What these samples can tell us</b>They show where ${w} samples were taken, not which fungi are absent. ${notes.join(' ')} Most samples in the catalog have not been searched for sequences yet.</p>`;
+      h += `<p class="ver"><b>What these samples can tell us</b>They show where ${w} samples were taken, not which fungi are absent. ${notes.join(' ')}</p>`;
     } else
       h += `<p class="ver"><b>No ${w} samples mapped here</b>DataMine has no mapped ${w} samples from this area${g ? ` that read ${READ[g]}` : ''}, so it cannot say anything about which ${w} fungi live here.</p>`;
     h += ms.length
@@ -318,20 +317,6 @@
       ).join('') || '<tr><td colspan="5">No sampled state or province has that name.</td></tr>';
     $('more').hidden = q || L.length <= 10;
     $('more').textContent = all ? 'Show the top 10' : `Show all ${L.length}`;
-  }
-  function example() {
-    const e = D.ex[ex];
-    for (const b of $('ex').children) b.setAttribute('aria-pressed', +b.dataset.i === ex);
-    const id = `DM ${E(e.sid.replace(/(.{4})(?=.)/g, '$1 '))}`;
-    $('es').innerHTML =
-      e.why === 'once' ? `Sequence ${id}, ITS2, matched exactly. It was seen in one sample only, so it has no page yet.` : `Sequence <a href="/sequences/${E(e.sid)}">${id}</a>, ITS2, matched exactly.`;
-    $('ab').innerHTML = Object.entries(D.checked)
-      .sort((a, b) => b[1][0] - a[1][0])
-      .map(([b, [si, sm]]) => {
-        const g = e.found[b];
-        return `<tr><td>${E(bn(b))}</td><td class="r" data-l="Soil sites searched">${si}</td><td class="r" data-l="Detected at">${g ? g[0] : 0}</td><td class="r" data-l="Samples searched">${sm}</td><td class="wh">${g ? `<b>Detected</b> in ${pl(g[1], 'sample')} from ${pl(g[0], 'site')}` : 'Not detected in the samples searched. It may still occur here'}</td></tr>`;
-      })
-      .join('');
   }
   const point = (e) => {
     const p = new DOMPoint(e.clientX, e.clientY).matrixTransform($('map').getScreenCTM().inverse());
@@ -536,42 +521,91 @@
     .catch(() => {
       $('gr').textContent = 'The species data did not load. Reload the page to try again.';
     });
+  // Expected ASVs against samples, for each part of the ITS and sample type: {ITS2: {soil: {r: {2: {n, st, y, last, once}, 5: ...}}}}. The keys
+  // under r are the fewest reads in a sample that count, y holds the ASVs at 0 to 30 thirtieths of n samples.
+  const TAKEN = {
+    soil: ['Soil', 'soil samples'],
+    rhizosphere: ['Rhizosphere soil', 'rhizosphere samples'],
+    root: ['Roots', 'root samples'],
+    leaf: ['Leaves', 'leaf samples'],
+    stem: ['Stems and bark', 'stem and bark samples'],
+    litter: ['Litter', 'litter samples'],
+    wood: ['Dead wood and wood', 'wood samples'],
+    air: ['Air', 'air samples'],
+    all: ['All outdoor samples', 'outdoor samples of every kind'],
+  };
   fetch('/data/accumulation.json')
     .then((r) => r.json())
-    .then((a) => {
-      const f = (v) => F(Math.round(v / 100) * 100);
-      $('ct').textContent =
-        `We added up ${F(a.n)} soil samples from ${a.studies} studies across North America. They hold about ${f(a.S)} kinds of fungal sequence. The last samples each still added about ${a.nextnew} new kinds, and ${pc(a.once)} of all kinds turned up in only one sample.`;
-      $('cn').textContent =
-        `A kind is a group of sequences at least 97% alike, which is not the same as a species. Counted here: ITS2 only, up to 20,000 reads per sample, samples with at least 2,000 ITS2 reads, and sequences with 5 or more reads in a sample. Chimeras and contaminants have not been removed, so the numbers run high and some of the rise is error.`;
-      const s = $('cv');
-      s.setAttribute('aria-label', `Curve of kinds found against samples added, reaching ${F(a.S)} at ${a.n} samples and still rising.`);
-      const cvd = () => {
-        const W = s.clientWidth,
+    .then((C) => {
+      if (!C.ITS2?.soil) throw 0;
+      const s = $('cv'),
+        about = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1).replace(/\.0$/, '')} million` : F(v >= 1e4 ? Math.round(v / 1e3) * 1e3 : Math.round(v / 100) * 100)),
+        // The round step that gives at most 5 lines.
+        step = (m) => [1, 2, 5, 10, 20].map((k) => k * 10 ** Math.floor(Math.log10(m / 5))).find((k) => m / k <= 5),
+        marks = (m, d) => Array.from({ length: Math.floor(m / d + 1e-9) + 1 }, (_, i) => i * d);
+      let on = null; // the thirtieth the reader points at
+      $('cm').innerHTML = Object.entries(TAKEN)
+        .filter(([k]) => C.ITS2[k])
+        .map(([k, v]) => `<option value="${k}">${v[0]}</option>`)
+        .join('');
+      const curve = () => {
+        const k = $('cm').value,
+          g = $('cg').value,
+          a = C[g][k].r[2],
+          b = C[g][k].r[5],
+          W = s.clientWidth,
+          H = 340,
           l = 58,
           r = 16,
-          t = 26,
-          b = 40,
-          H = 300,
-          X = (v) => l + ((W - l - r) * v) / 500,
-          Y = (v) => H - b - ((H - b - t) * v) / 25000,
-          tx = (x, y, v, an = 'middle') => `<text x="${x}" y="${y}" text-anchor="${an}" fill="#e2d5c8" font-size="14">${v}</text>`;
+          t = 34,
+          low = 44,
+          dy = step(a.y[30] * 1.08),
+          top = Math.ceil((a.y[30] * 1.08) / dy) * dy,
+          X = (v) => l + ((W - l - r) * v) / a.n,
+          Y = (v) => H - low - ((H - low - t) * v) / top,
+          tx = (x, y, v, an = 'middle', c = '#e2d5c8') => `<text x="${x}" y="${y}" text-anchor="${an}" fill="${c}" font-size="14">${v}</text>`,
+          short = (v) => (top >= 1e6 && v ? `${(v / 1e6).toFixed(dy < 1e6 ? 1 : 0)}M` : F(v)),
+          line = (q, look) => `<path d="${q.y.map((v, i) => `${i ? 'L' : 'M'}${X((q.n * i) / 30).toFixed(1)} ${Y(v).toFixed(1)}`).join('')}" fill="none" ${look}/>`,
+          x = X((a.n * on) / 30);
+        $('ct').textContent =
+          `An ASV is one exact DNA sequence. The ${F(a.n)} ${TAKEN[k][1]} from North America with ${g} reads hold about ${about(a.y[30])} ASVs read at least twice in a sample. The curve has not leveled off: the last 1,000 samples still added about ${about(a.last)}, and ${pc(a.once)} of the ASVs were in only one sample.`;
+        $('cn').textContent =
+          `Expected number of ${g} ASVs when samples are added in random order, from ${F(a.st)} studies. Only reads that cover the whole ${g} are counted. Copies of the same data, controls, indoor and greenhouse samples and ASVs that are likely one-base sequencing errors are left out. Other errors and chimeras remain, so some of the rise is not real: the stricter line, 5 or more reads in a sample, shows how much depends on rare sequences. Some are from plants and other organisms. ASVs are not species, because one species can have several.`;
         s.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        s.setAttribute(
+          'aria-label',
+          `Curve of ASVs found against samples added. It reaches ${about(a.y[30])} at ${F(a.n)} ${TAKEN[k][1]}, or ${about(b.y[30])} with 5 or more reads, and is still rising.`,
+        );
         s.innerHTML =
-          [0, 5e3, 1e4, 15e3, 2e4].map((v) => `<path d="M${l} ${Y(v)}H${W - r}" stroke="#fff" stroke-opacity=".18"/>` + tx(l - 8, Y(v) + 5, F(v), 'end')).join('') +
-          [0, 100, 200, 300, 400].map((v) => tx(X(v), H - b + 20, v)).join('') +
-          tx(W - r, H - 4, 'Soil samples added', 'end') +
-          tx(0, 14, 'Kinds of fungal sequence found', 'start') +
-          `<path d="M${X(0)} ${Y(0)}${a.curve.map((p) => `L${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('')}" fill="none" stroke="#96c43f" stroke-width="3"/>` +
-          a.curve
-            .filter((p) => p[0] % 100 === 0 || p[0] === a.n)
-            .map(
-              (p) => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="5" fill="#96c43f" stroke="#4a3728" stroke-width="2"><title>${F(p[1])} kinds in ${p[0]} samples</title></circle>`,
-            )
-            .join('');
+          marks(top, dy)
+            .map((v) => `<path d="M${l} ${Y(v)}H${W - r}" stroke="#fff" stroke-opacity=".18"/>` + tx(l - 8, Y(v) + 5, short(v), 'end'))
+            .join('') +
+          marks(a.n, step(a.n))
+            .filter((_, i) => W > 560 || i % 2 === 0)
+            .map((v) => tx(X(v), H - low + 20, F(v), X(v) > W - 40 ? 'end' : 'middle'))
+            .join('') +
+          tx(W - r, H - 4, 'Samples added', 'end') +
+          tx(0, 14, 'ASVs found', 'start') +
+          line(b, 'stroke="#e2d5c8" stroke-width="2" stroke-dasharray="7 5"') +
+          line(a, 'stroke="#96c43f" stroke-width="3"') +
+          tx(X(a.n * 0.62), Y(a.y[19]) - 22, '2 or more reads in a sample', 'end', '#fff') +
+          tx(X(a.n), Y(b.y[30]) - 14, '5 or more reads in a sample', 'end', '#fff') +
+          (on === null
+            ? ''
+            : `<path d="M${x} ${t}V${H - low}" stroke="#fff" stroke-opacity=".5"/><circle cx="${x}" cy="${Y(a.y[on])}" r="5" fill="#96c43f" stroke="#4a3728" stroke-width="2"/>`);
+        $('ch').textContent = on === null ? 'Point at the curve to read a value.' : `${F(Math.round((a.n * on) / 30))} samples: ${about(a.y[on])} ASVs read at least twice`;
       };
-      const ro = new ResizeObserver(cvd);
-      ro.observe(s);
+      s.onpointermove = s.onpointerdown = (e) => {
+        const r = s.getBoundingClientRect();
+        on = Math.max(1, Math.min(30, Math.round((30 * (e.clientX - r.left - 58)) / (r.width - 74))));
+        curve();
+      };
+      s.onpointerleave = () => {
+        on = null;
+        curve();
+      };
+      $('cm').onchange = $('cg').onchange = curve;
+      new ResizeObserver(curve).observe(s);
     })
     .catch(() => $('curve').remove());
   fetch('/data/places.json')
@@ -615,16 +649,6 @@
           $('find').value = '';
           states();
         };
-      const lab = { voucher: 'Matches specimens', none: 'Widespread, no specimen', once: 'Seen once' };
-      $('ex').innerHTML = d.ex.map((e, i) => `<button type="button" class="pill" data-i="${i}">${lab[e.why]}</button>`).join('');
-      for (const b of $('ex').children)
-        b.onclick = () => {
-          ex = +b.dataset.i;
-          example();
-        };
-      $('as').textContent = 'Pick one of three example sequences. Each biome lists the soil sites searched, where the sequence was detected, and where it was not.';
-      $('an').textContent =
-        `Only a test slice has been searched so far: ${F(d.slice[2])} outdoor soil samples from ${F(d.slice[1])} studies, with at least 500 ITS2 reads in a run and up to 20,000 used. The curve above needs 2,000 reads, so it uses slightly fewer samples. Contaminants and chimeras have not been checked. Once every run is processed, the map can show any sequence as detected, not detected, or not searched.`;
       const s = d.n.setting,
         l = d.n.loc;
       $('lp').textContent =
@@ -643,7 +667,6 @@
         .map(([a, b]) => `<div class="lo"><span>${a}</span><span>${F(b)}</span></div>`)
         .join('');
       draw();
-      example();
       species();
       const S = $('map'),
         tip = $('tip');

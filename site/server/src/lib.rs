@@ -11,6 +11,7 @@ pub mod jobs;
 pub mod keys;
 pub mod library;
 pub mod mycoblast;
+pub mod numbers;
 pub mod searches;
 pub mod site;
 pub mod species;

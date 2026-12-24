@@ -425,6 +425,12 @@ impl Edition {
         self.manifest["edition"].as_str().unwrap_or("")
     }
 
+    /// The specimen sequences whose names count: validated, unflagged and named to a genus.
+    pub fn named_specimen_sequences(&self) -> Option<i64> {
+        let count = "select count(*) from record where json_extract(facts, '$.source') = 'mycomap' and json_extract(facts, '$.marks') & ? > 0";
+        self.with(|db| db.query_row(count, [NAMED], |r| r.get(0))).ok()
+    }
+
     /// Runs `f` with a connection of its own, so that searches never wait for each other.
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
         let waiting = self.connections.lock().unwrap().pop();
@@ -511,7 +517,7 @@ impl Edition {
         let questions = self.manifest["checks"].as_array().filter(|c| !c.is_empty()).ok_or("the manifest has no test questions")?;
         for q in questions {
             let id = q["id"].as_str().unwrap_or("");
-            let page = self.sequence(id, None).map_err(|e| format!("sequence {id}: {e:?}"))?;
+            let page = self.sequence(id, None, true).map_err(|e| format!("sequence {id}: {e:?}"))?;
             if page["counts"]["samples"] != q["samples"] || page["counts"]["studies"] != q["studies"] {
                 return Err(format!("sequence {id} has counts {}, not {q}", page["counts"]).into());
             }
@@ -856,7 +862,8 @@ impl Edition {
         }
     }
 
-    pub fn sequence(&self, id: &str, region: Option<usize>) -> Result<Value, Refusal> {
+    /// Everything its page shows. Without `relatives` it leaves out what needs a search of all sequences, which takes seconds for a common one.
+    pub fn sequence(&self, id: &str, region: Option<usize>, relatives: bool) -> Result<Value, Refusal> {
         let (id, region, at) = self.look_up(id, region)?;
         let (collection, number, _) = at[0];
         let open = at.iter().map(|a| a.2).min().unwrap_or(0);
@@ -883,7 +890,7 @@ impl Edition {
 
         let exact = vouchers.iter().filter(|r| marks(r) & NAMED != 0).filter_map(|r| r["name"].as_str().map(str::to_owned)).collect();
         let near = self.near(region, &bases, open, &exact)?;
-        let similar = self.similar(region, &bases, open, &id, &samples)?;
+        let similar = relatives.then(|| self.similar(region, &bases, open, &id, &samples)).transpose()?.map_or((Value::Null, Value::Null), |(list, errors)| (list, errors.into()));
         let studies = self.studies_of(&samples)?;
         let first = self.describe(region, &samples[..samples.len().min(FIRST_SAMPLES)])?;
         let also: Vec<usize> = self.with(|db| db.prepare_cached("select distinct region - 1 from sequence where id = ? and collection = 1 and region <> ? order by region")?

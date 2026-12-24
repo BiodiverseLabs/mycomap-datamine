@@ -4,6 +4,7 @@ pub mod adjusted;
 pub mod align;
 pub mod cut;
 pub mod dna;
+mod packed;
 pub mod search;
 pub mod segment;
 pub mod windows;

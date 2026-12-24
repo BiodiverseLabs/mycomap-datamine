@@ -37,7 +37,8 @@ For 260 sequences of specimens (130 ITS1, 130 ITS2; edition 2026-12-23g), lookin
 1. `src/cut.rs` cuts the query with the flank list that cuts the reads (`sequences/boundaries.py`). `tests/test_cut.py`
    checks that both cut the same way. If nothing is recognised, the whole query is compared, on both strands.
 2. `src/segment.rs` stores distinct sequences at two bits a base, sorted by length, with an index of each one's consecutive
-   16-base blocks.
+   16-base blocks. The index holds the steps between its sorted entries (`src/packed.rs`). Files with the older index, which held every
+   entry in full, can still be read, and `its-search pack` rewrites one without the sequences or their numbers changing.
 3. `src/search.rs` finds candidates. If k edits separate two complete sequences, at least one of any k + 1 blocks is
    untouched and sits within k bases of its place. So the k + 1 blocks with the fewest entries are enough, and blocks that a
    whole genus shares are stepped around. When there are too few blocks, or they are all common, it checks every sequence

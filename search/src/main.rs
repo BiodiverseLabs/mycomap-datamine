@@ -13,6 +13,8 @@ its-search cut FLANKS < sequences.tsv > pieces.tsv
     Input: key, sequence. Output: key, status, region, left edge, right edge, bases.
 its-search build SEGMENT [--no-index] < pieces.tsv > numbers.tsv
     Input: key, open ends (0 none, 1 left, 2 right, 3 both), bases. Output: key, number of the sequence in the segment.
+its-search pack SEGMENT OUT
+    Rewrites a file made before the index was packed. The sequences keep their numbers, so nothing else in an edition changes. Every entry is read back and compared.
 its-search find SEGMENT PERCENT [OPEN] < sequences.tsv
     Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.
 its-search adjusted < pairs.tsv
@@ -58,6 +60,16 @@ fn main() -> Result<(), Failure> {
             for (key, number) in keys.iter().zip(numbers) {
                 writeln!(out, "{key}\t{number}")?;
             }
+        }
+        Some("pack") => {
+            let old = segment::open_file(arg(1)?.as_ref())?;
+            let bytes = old.repacked()?;
+            let new = segment::Segment::open(&bytes[..])?;
+            let end = old.seek(u64::MAX);
+            if new.seek(u64::MAX) != end || !new.postings(0..end).eq(old.postings(0..end)) {
+                return Err("the packed index does not hold the same entries".into());
+            }
+            segment::save(Path::new(arg(2)?), &bytes)?;
         }
         Some("find") => {
             let segment = segment::open_file(arg(1)?.as_ref())?;

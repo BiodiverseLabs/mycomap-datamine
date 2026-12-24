@@ -1,6 +1,6 @@
-use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN, WIDEST};
 use its_search::search::{edits_allowed, search, search_closest, search_parts, within, OVERRUNS};
-use its_search::segment::{build, Parts, Segment};
+use its_search::segment::{build, build_plain, entry, Parts, Segment};
 use its_search::{cut, dna};
 
 struct Random(u64);
@@ -47,12 +47,12 @@ fn plain_distance(q: &[u8], t: &[u8]) -> usize {
 #[test]
 fn three_ways_to_count_edits_agree() {
     let mut r = Random(1);
-    for _ in 0..4000 {
+    for _ in 0..8000 {
         let n = 1 + r.below(260);
         let q = r.bases(n);
-        let edits = r.below(14).min(n / 2);
+        let edits = r.below(45).min(n / 2);
         let t = r.edited(&q, edits, true);
-        let k = r.below(36);
+        let k = r.below(70); // one word, two words, and the table
         let expected = Some(plain_distance(&q, &t)).filter(|d| *d <= k);
         assert_eq!(distance(&q, &t, k), expected);
         assert_eq!(Pattern::new(&q).distance(&t, k), expected);
@@ -82,7 +82,7 @@ fn a_quick_overlap_ends_where_the_alignment_does() {
         if r.below(20) == 0 || t.len() < 10 { t = r.bases(10 + more); }
         let edits = r.below(7);
         let t = r.edited(&t, edits, false);
-        let k = r.below(32);
+        let k = r.below(WIDEST + 1);
         let center = [0, from.min(to) as i64 * -1, t.len() as i64 - n as i64][r.below(3)] + r.below(9) as i64 - 4;
         let (q_open, t_open) = (r.below(4) as u8, r.below(4) as u8);
         let slow = align(&q, q_open, &t, t_open, center, k).map(|a| (a.edits, a.q_end, a.t_end));
@@ -264,4 +264,50 @@ fn cutting_finds_both_spacers_on_either_strand() {
         assert_eq!(p.status, "placed");
         assert_eq!(p.pieces.iter().map(|x| &s[x.start..x.end]).collect::<Vec<_>>(), [&its1[..], &its2[..]]);
     }
+}
+
+#[test]
+fn a_packed_index_holds_what_a_plain_one_does() {
+    let mut r = Random(21);
+    for size in [0, 1, 40, 3000] {
+        let mut all: Vec<(Vec<u8>, u8)> = Vec::new();
+        for _ in 0..size {
+            let n = 10 + r.below(300);
+            // Half are near an earlier one, so that many share blocks.
+            let s = if all.is_empty() || r.below(2) == 0 { r.bases(n) } else { let (from, edits) = (r.below(all.len()), r.below(4)); let s = all[from].0.clone(); r.edited(&s, edits, size == 40) };
+            all.push((s, [0, 0, 0, 1, 2, 3][r.below(6)]));
+        }
+        let (made, plain) = (build(&all, true).unwrap().0, build_plain(&all).unwrap());
+        assert_eq!(Segment::open(&plain[..]).unwrap().repacked().unwrap(), made);
+        let (made, plain) = (Segment::open(&made[..]).unwrap(), Segment::open(&plain[..]).unwrap());
+        let end = plain.seek(u64::MAX);
+        assert_eq!(made.seek(u64::MAX), end);
+        let every: Vec<_> = plain.postings(0..end).collect();
+        assert_eq!(made.postings(0..end).collect::<Vec<_>>(), every);
+        for _ in 0..2000 {
+            let key = if r.below(3) == 0 || size == 0 { entry(r.below(1 << 32) as u32, r.below(20), r.below(5000)) } else {
+                let s = &all[r.below(size)].0;
+                let at = r.below(s.len() / 16 + 1);
+                match s.get(at * 16..at * 16 + 16).and_then(dna::word) { Some(w) => entry(w, at, r.below(size + 1)), None => 0 }
+            };
+            assert_eq!(made.seek(key), plain.seek(key));
+            let (a, b) = (r.below(end + 1), r.below(end + 1));
+            let (from, to) = (a.min(b), a.max(b).min(a.min(b) + 700));
+            assert!(made.postings(from..to).eq(every[from..to].iter().copied()));
+        }
+        for (q, open) in all.iter().take(150) {
+            for limit in [0.0, 0.03, 0.1] {
+                let hits = |s: &Segment<&[u8]>| search(s, q, *open, limit).0.iter().map(|h| (h.id, h.open, h.length, h.alignment.edits, h.alignment.ops.len())).collect::<Vec<_>>();
+                assert_eq!(hits(&made), hits(&plain));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_packed_index_is_refused() {
+    let all: Vec<_> = (0..200).map(|i| (Random(i).bases(100), 0)).collect();
+    let made = build(&all, true).unwrap().0;
+    assert!(Segment::open(&made[..made.len() - 1]).is_err());
+    assert!(Segment::open(&made[..made.len() / 2]).is_err());
 }
