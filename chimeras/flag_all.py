@@ -52,7 +52,7 @@ def key(sequence):
 
 def connect(memory=None, threads=None):
     con = duckdb.connect()
-    con.execute("set enable_progress_bar = false")
+    con.execute(f"set enable_progress_bar = false; set preserve_insertion_order = false; set temp_directory = 'duckdb.{os.getpid()}.tmp'")
     if memory:
         con.execute(f"set memory_limit = '{memory}'")
     if threads:
@@ -191,8 +191,12 @@ def weigh(a):
     wanted = {}
     with connect(a.memory) as con:
         tested(con, a)
-        for run, region, s, copied in con.execute(f"""select o.run, o.region, o.sequence, s.copied from read_parquet('{a.observations}') o join tested t using (run)
-                join '{a.suspects}' s on s.region = o.region and s.sequence = o.sequence where {WHOLE} and not list_contains(s.studies, t.study)""").fetchall():
+                # The file's own sequences are held in memory and the suspects of all files pass by them, with only what a match needs.
+        con.execute(f"""create table held as select run, study, region, sequence from read_parquet('{a.observations}') join tested using (run) where region in {REGIONS} and {WHOLE}
+            and hash(sequence) in (select hash(sequence) from read_parquet('{a.suspects}'))""")
+        found = con.execute(f"""select o.run, o.region, o.sequence, s.copied from read_parquet('{a.suspects}') s join held o on s.region = o.region and s.sequence = o.sequence
+            where not list_contains(s.studies, o.study)""")
+        for run, region, s, copied in itertools.chain.from_iterable(iter(lambda: found.fetchmany(100_000), [])):
             wanted.setdefault((run, region), []).append((s, copied))
     tasks = []
     for runs in batches(a.observations, a):
