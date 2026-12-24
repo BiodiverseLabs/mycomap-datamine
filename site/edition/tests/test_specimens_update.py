@@ -108,7 +108,7 @@ else:
     (old / "ecology.sqlite").write_text("where they stand out")
     for region in build.REGIONS:
         (old / f"vouchers.{region}.seg").write_text("old")
-    (old / "pages/place-genera.json").write_text(json.dumps({"places": [["US", "Indiana"]], "genera": {"Psathyrella": {"candolleana": [[0, 5]]}}}))
+    (old / "pages/place-genera.json").write_text(json.dumps({"places": [["US", "Indiana"], ["CR", "Costa Rica"]], "genera": {"Psathyrella": {"candolleana": [[0, 5], [1, 2]]}}}))
     (old / "pages/names.json").write_text("{}")
     db = sqlite3.connect(old / "datamine.sqlite")
     db.executescript(build.SCHEMA)
@@ -116,6 +116,7 @@ else:
         db.execute("insert into sequence values (?, 2, 1, ?, 0)", (hashlib.sha256(its(seed).encode()).digest(), number))
         db.execute("insert into found values (2, ?, 0, 10)", (number,))
     db.execute("insert into sample values (0, 'SAMN1', 'SRR1', 'SRP1', ?)", (json.dumps({"id": "SAMN1", "study": "SRP1", "state": "Indiana", "map": [700, 400]}),))
+    db.execute("insert into sample values (1, 'SAMN2', 'SRR2', 'SRP2', ?)", (json.dumps({"id": "SAMN2", "study": "SRP2", "country": "Costa Rica"}),))
     db.commit()
     db.close()
     write_manifest(str(old), "2026-12-22", {"sequence": 101, "record": 100, "link": 100, "found": 2}, [{"id": "a"}], "2026-12-21", "2026-12-22")
@@ -150,6 +151,7 @@ def test_the_nights_files_become_an_edition_with_todays_specimens_and_the_old_on
     names = json.load(open(f"{made}/pages/names.json"))
     ids = {x[0] for x in names["genera"]["Psathyrella"][1]}
     assert ids == {hashlib.sha256(its(n).encode()).hexdigest()[:32] for n in (2, 201)}, "the home page knows which public sequences are identical to a named specimen"
+    assert names["places"] == [["Indiana", "USA"], ["Costa Rica", "Costa Rica"]] and names["samples"] == [[700, 400, 0, 1], [None, None, 1, 1]], "a country listed whole is a place"
     manifest = json.load(open(f"{made}/manifest.json"))
     assert (manifest["edition"], manifest["catalog"], manifest["specimens"]) == ("2026-12-23-specimens", "2026-12-21", "2026-12-23")
     assert manifest["counts"] == {"sequence": 2 + 2 * len(records), "record": len(records), "link": 2 * len(records), "found": 2}, "each has an ITS1 and an ITS2"
