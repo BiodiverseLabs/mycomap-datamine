@@ -67,6 +67,7 @@ check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep
 check "the settings are complete" '! journalctl -u datamine | grep CONFIG-ALERT'
 check "the site cannot change its data" 'pid=$(systemctl show -p MainPID --value datamine); [ "$(stat -c %U /proc/$pid)" = datamine ] && ! nsenter -t $pid -m runuser -u datamine -- touch /srv/datamine/editions/x'
 check "keys and jobs have a folder only the site can open" '[ "$(stat -c %U:%a /var/lib/datamine-account)" = datamine:700 ] && [ -f /var/lib/datamine-account/account.sqlite ]'
+check "feedback is saved in a folder only the site can open" 'curl -fsS -H "content-type: application/json" -d "{\"kind\":\"idea\",\"message\":\"test\"}" http://127.0.0.1:5200/api/v1/feedback | grep -qF true && [ "$(stat -c %U:%a /var/lib/datamine-feedback)" = datamine:700 ]'
 check "deploying the same commit again compiles nothing and works" "$tools/deploy.sh $sha"
 
 echo "== a release or an edition that does not work"

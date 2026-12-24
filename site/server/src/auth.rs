@@ -34,8 +34,10 @@ pub struct Bridge {
 
 /// Who may read the site.
 pub enum Access {
-    /// Anyone. For the public launch, and for a developer's own machine.
+    /// Anyone, everything that needs no account. For a developer's own machine: nobody can sign in here.
     Open,
+    /// Anyone may read the pages. Searches, file downloads and the rest of the API are for people signed in (`site::for_visitors`).
+    Browse(Option<Bridge>),
     /// People signed in with a MycoMap account. Without a bridge nobody can sign in, and nobody gets in.
     SignedIn(Option<Bridge>),
 }
@@ -76,14 +78,16 @@ fn origin_of(url: &str) -> Option<String> {
 }
 
 impl Access {
-    /// Reads DATAMINE_ACCESS (signin, the default, or open), DATAMINE_PUBLIC_ORIGIN, DATAMINE_SIGNIN_ISSUER,
+    /// Reads DATAMINE_ACCESS (signin, the default, browse or open), DATAMINE_PUBLIC_ORIGIN, DATAMINE_SIGNIN_ISSUER,
     /// DATAMINE_SESSION_SECRET and DATAMINE_BRIDGE_PUBLIC_KEY. Anything missing keeps people out and is said at the start.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> (Access, Vec<String>) {
         let mut alerts = Vec::new();
+        let mut browse = false;
         match get("DATAMINE_ACCESS").as_deref().unwrap_or("signin") {
             "open" => return (Access::Open, alerts),
+            "browse" => browse = true,
             "signin" => {}
-            other => alerts.push(format!("DATAMINE_ACCESS is {other:?}, not signin or open: signin is used")),
+            other => alerts.push(format!("DATAMINE_ACCESS is {other:?}, not signin, browse or open: signin is used")),
         }
         let origin = get("DATAMINE_PUBLIC_ORIGIN").and_then(|u| origin_of(&u));
         let issuer = origin_of(get("DATAMINE_SIGNIN_ISSUER").as_deref().unwrap_or("https://mycomap.org"));
@@ -103,12 +107,12 @@ impl Access {
             (Some(origin), Some(issuer), Some(secret), Some(key)) => Some(Bridge { origin, issuer, key, secret }),
             _ => None,
         };
-        (Access::SignedIn(bridge), alerts)
+        (if browse { Access::Browse(bridge) } else { Access::SignedIn(bridge) }, alerts)
     }
 
     fn bridge(&self) -> Option<&Bridge> {
         match self {
-            Access::SignedIn(bridge) => bridge.as_ref(),
+            Access::SignedIn(bridge) | Access::Browse(bridge) => bridge.as_ref(),
             Access::Open => None,
         }
     }
@@ -123,6 +127,11 @@ impl Access {
         Some(Person { id: session["sub"].as_str()?.to_owned(), name: session["name"].as_str().map(str::to_owned) })
     }
 
+    pub fn can_sign_in(&self) -> bool {
+        self.bridge().is_some()
+    }
+
+    /// Whether this person may open everything that is not kept to somebody's account.
     pub fn lets_in(&self, cookies: &str, now: i64) -> bool {
         matches!(self, Access::Open) || self.person(cookies, now).is_some()
     }
