@@ -123,7 +123,7 @@
       known = !place || P >= 0 || Q >= 0 || st,
       held = GEN.genera[genus] || genus in DNA.genera;
     $('gn').innerHTML =
-      `<p>${st ? `DataMine has ${pl(st[2], 'outdoor sample')} cataloged from ${E(place)}, in ${pl(st[3], 'study', 'studies')}. ` : ''}Each sequence found in at least two samples takes the name of its closest match, if they are at least 99.2% alike: MycoMap’s specimens first, then GenBank’s type specimens, then UNITE.</p><p>These are closest matches, not identifications. Some species share the same ITS, and some names in UNITE are wrong.</p>` +
+      `<p>${st ? `DataMine has ${pl(st[2], 'outdoor sample')} cataloged from ${E(place)}, in ${pl(st[3], 'study', 'studies')}. ` : ''}Each sequence found in at least two samples takes the name of its closest match, if they are at least 99.2% alike: MycoMap’s specimens first, then GenBank’s type specimens, then UNITE.</p><p>These names are provisional. They are closest matches, not identifications, and will be replaced when DataMine has its own taxonomy. Some species share the same ITS, and some names in UNITE are wrong.</p>` +
       (genus in DNA.genera && known ? `<p><button type="button" class="pill" id="ge">Everything not named to species</button></p>` : '');
     if (!genus || !held || !known) {
       $('gr').innerHTML =
