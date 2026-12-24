@@ -129,6 +129,9 @@ pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], 
 /// The same over several segments that hold different sequences, all at once. The IDs are numbers over all of them (`Parts`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+    if parts.0.is_empty() {
+        return Matches::default();
+    }
     let one = &|i: usize| {
         let mut found = search_closest(&parts.0[i], q, q_open, limit, most);
         found.hits.iter_mut().for_each(|h| h.id = number(i, h.id));
@@ -185,6 +188,9 @@ pub fn search_adjusted<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8],
 /// The same over several segments, as `search_parts`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_adjusted_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    if parts.0.is_empty() {
+        return Vec::new();
+    }
     let one = &|i: usize| {
         let mut found = search_adjusted(&parts.0[i], q, q_open, limit);
         found.iter_mut().for_each(|c| c.hit.id = number(i, c.hit.id));

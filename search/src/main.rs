@@ -1,5 +1,6 @@
 //! Command line: cut sequences into ITS pieces, build segments, search them.
 
+use its_search::windows::Windows;
 use its_search::align::Op;
 use its_search::cut::{Edge, Flanks};
 use its_search::segment;
@@ -26,12 +27,14 @@ fn main() -> Result<(), Failure> {
     let mut out = BufWriter::new(io::stdout().lock());
     match args.first().map(String::as_str) {
         Some("cut") => {
-            let flanks = Flanks::parse(&std::fs::read_to_string(arg(1)?)?)?;
+            // A list of ITS boundaries, or one of 18S and 28S windows.
+            let list = std::fs::read_to_string(arg(1)?)?;
+            let (flanks, windows) = if list.contains("\n18S_") { (None, Some(Windows::parse(&list)?)) } else { (Some(Flanks::parse(&list)?), None) };
             for row in rows {
                 let row = row?;
                 let (key, bases) = row.split_once('\t').ok_or("expected key, sequence")?;
                 let s = parse(key, bases)?;
-                let placement = flanks.place(&s);
+                let placement = flanks.as_ref().map(|f| f.place(&s)).or_else(|| windows.as_ref().map(|w| w.place(&s))).expect("one of the two was read");
                 let s = if placement.reversed { dna::reverse_complement(&s) } else { s };
                 if placement.pieces.is_empty() {
                     writeln!(out, "{key}\t{}\t\t\t\t", placement.status)?;

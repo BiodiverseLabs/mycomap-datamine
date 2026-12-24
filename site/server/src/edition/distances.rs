@@ -116,11 +116,11 @@ impl Edition {
     /// how far it is at least, so reads count only as far as a search within `listed` shows them.
     pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, hide_errors: bool) -> Result<Value, Refusal> {
         let s = Self::parse(bases)?;
-        let placed = self.flanks.place(&s);
+        let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
         let mut pieces: Vec<(usize, &[u8], u8)> = {
             let s = if placed.reversed { &turned } else { &s };
-            placed.pieces.iter().map(|p| (usize::from(p.region == "ITS2"), &s[p.start..p.end], open_ends(p.left, p.right))).collect()
+            placed.pieces.iter().map(|p| (number_of(p), &s[p.start..p.end], open_ends(p.left, p.right))).collect()
         };
         if let Some(region) = region {
             if pieces.is_empty() {
@@ -130,6 +130,8 @@ impl Edition {
                 pieces.push((region, if fits(&turned)? > fits(&s)? { &turned } else { &s }, ends));
             }
             pieces.retain(|p| p.0 == region);
+        } else {
+            pieces.retain(|p| p.0 < ITS);
         }
         if pieces.len() != if region.is_some() { 1 } else { 2 } {
             return Err(Refusal::Bad("the sequence does not hold the region asked for".into()));

@@ -2,11 +2,12 @@
 //! changed on MycoMap.org since it was made (`News`).
 
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
-use its_search::cut::{Edge, Flanks};
+use its_search::cut::{Edge, Flanks, Piece, Placement};
 use its_search::adjusted::Adjusted;
 use its_search::search::{search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
 use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
+use its_search::windows::{Windows, WINDOWS};
 use memmap2::Mmap;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Map, Value};
@@ -48,7 +49,18 @@ const MOST_FAR: usize = 40;
 
 const VOUCHERS: usize = 0;
 const SAMPLES: usize = 1;
-const REGIONS: [&str; 2] = ["ITS1", "ITS2"];
+/// Every region an edition can hold, as site/edition/regions.py numbers them from 1. The windows of 18S and 28S are only in editions made with them.
+pub const REGIONS: [&str; 11] = ["ITS1", "ITS2", "18S_V2", "18S_V4", "18S_V5", "18S_V5S", "18S_V7V8", "18S_V9", "28S_D1", "28S_D2", "28S_AGF"];
+const ALL: usize = REGIONS.len();
+/// The two regions of ITS, which can be told apart from the windows of other genes because they come first.
+pub const ITS: usize = 2;
+/// What the table `fungal` says of a sequence of 18S or 28S.
+const FUNGAL: [&str; 3] = ["fungal", "unclear", "not fungal"];
+
+/// A region by its name, in capitals or not.
+pub fn region_of(name: &str) -> Option<usize> {
+    REGIONS.iter().position(|r| r.eq_ignore_ascii_case(name))
+}
 
 const VALIDATED: i64 = 1;
 const TYPE: i64 = 2;
@@ -62,9 +74,9 @@ const GONE: i64 = 128;
 pub struct Edition {
     base: Arc<Base>,
     /// By region: the edition's own specimen sequences, then those of the records that changed since.
-    vouchers: [Parts<Mmap>; 2],
+    vouchers: [Parts<Mmap>; ALL],
     /// All marks of the records behind each voucher sequence, by region, part and place in the part.
-    marks: [Vec<Vec<u8>>; 2],
+    marks: [Vec<Vec<u8>>; ALL],
     /// The folder with the records that changed since, and when MycoMap.org was asked for them.
     news: Option<(PathBuf, String)>,
     connections: Mutex<Vec<Connection>>,
@@ -86,7 +98,9 @@ pub struct Base {
     /// Each study's own control samples, from pages/controls.json. Null in an edition made without them.
     controls: Value,
     flanks: Flanks,
-    samples: [Parts<Mmap>; 2], // by region
+    /// Where the windows of 18S and 28S begin and end, in an edition that has them.
+    windows: Option<Windows>,
+    samples: [Parts<Mmap>; ALL], // by region
     sampled: Vec<Sample>, // by number
     /// The studies, the states and countries, and what was sampled, that the samples point at.
     studied: Vec<String>,
@@ -97,13 +111,15 @@ pub struct Base {
     /// The values of each of SAMPLE_FIELDS.
     values: [Vec<Value>; SAMPLE_FIELDS.len()],
     /// For each region, the answer to `checked`.
-    out_of: [Value; 2],
+    out_of: [Value; ALL],
     /// Whether the edition lists each study's sequences in a table of their own, as those made since 2026-12-23 do.
     by_study: bool,
     /// Whether the edition says which sequences are probably one-base machine errors.
     pub flags_errors: bool,
     /// How many samples had their reads of each region counted, and how many studies those are from.
-    checked: [(usize, usize); 2],
+    checked: [(usize, usize); ALL],
+    /// Whether the edition says which sequences of 18S and 28S are fungal.
+    says_fungal: bool,
     /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
     names: OnceLock<Value>,
     /// What the home page loads, as JSON: the names without each genus's sequences, and pages/pilot.json without a line for each sample.
@@ -174,6 +190,16 @@ fn open_ends(left: Edge, right: Edge) -> u8 {
     side(left, LEFT_OPEN) | side(right, RIGHT_OPEN)
 }
 
+/// The region of a piece, which was cut by one of the lists above.
+fn number_of(p: &Piece) -> usize {
+    region_of(p.region).expect("both cutters name regions known here")
+}
+
+/// The field of a sample's facts with its reads of a region.
+fn reads_field(region: &str) -> String {
+    format!("{}_reads", region.to_ascii_lowercase())
+}
+
 fn round(value: f64) -> f64 {
     (value * 1e6).round() / 1e6
 }
@@ -235,21 +261,32 @@ impl Edition {
             let more = (1..).map(|i| format!("samples.{region}.{i}.seg")).take_while(|f| manifest["files"].get(f).is_some());
             Ok(Parts(std::iter::once(format!("samples.{region}.seg")).chain(more).map(open).collect::<Result<_, _>>()?))
         };
-        let vouchers = [Parts(vec![open("vouchers.ITS1.seg".into())?]), Parts(vec![open("vouchers.ITS2.seg".into())?])];
-        let samples = [parts("ITS1")?, parts("ITS2")?];
+        // An edition always has ITS. It has a window of another gene when there is a file for it. Specimens have ITS only.
+        let holds = |file: String| manifest["files"].get(file).is_some();
+        let (mut vouchers, mut samples) = ([const { Parts(Vec::new()) }; ALL], [const { Parts(Vec::new()) }; ALL]);
+        for (r, region) in REGIONS.iter().enumerate() {
+            if r < ITS {
+                vouchers[r] = Parts(vec![open(format!("vouchers.{region}.seg"))?]);
+            }
+            if r < ITS || holds(format!("samples.{region}.seg")) {
+                samples[r] = parts(region)?;
+            }
+        }
+        let windows = if holds("windows.tsv".into()) { Some(Windows::parse(&std::fs::read_to_string(folder.join("windows.tsv"))?)?) } else { None };
         let studies = match read_json(folder.join("pages/studies.json"))? {
             Value::Array(list) => list,
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
-        let mut edition = Edition { marks: [0, 1].map(|r: usize| vec![vec![0; vouchers[r].0[0].len]]), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
+        let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); 2],
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), group: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let mut groups = HashMap::new();
+        let fields_of = REGIONS.map(reads_field);
         let (mut sampled, mut values, mut gaps) = (Vec::new(), SAMPLE_FIELDS.map(|_| Listed::new()), false);
         edition.with(|db| {
             let mut all = db.prepare("select number, id, study, facts from sample order by number")?;
@@ -267,7 +304,7 @@ impl Edition {
                     study,
                     place: (place != (None, None)).then(|| places.number(place)),
                     material: text("material").map(|m| materials.number(m)),
-                    reads: ["its1_reads", "its2_reads"].map(|f| facts[f].as_i64().unwrap_or(0)),
+                    reads: std::array::from_fn(|r| facts[&fields_of[r]].as_i64().unwrap_or(0)),
                     fields: std::array::from_fn(|i| Some(&facts[SAMPLE_FIELDS[i]]).filter(|v| !v.is_null()).map(|v| values[i].number(v.to_string()) as u32)),
                     words: [Some(id.clone()), text("run"), text("submitted_words"), text("ecoregion")].into_iter().flatten().collect::<Vec<_>>().join(" ").to_lowercase(),
                     id,
@@ -287,11 +324,12 @@ impl Edition {
         (base(&mut edition).studied, base(&mut edition).places, base(&mut edition).materials) = (studied.list, places.list, materials.list);
         base(&mut edition).values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
         let has = |table: &str| edition.with(|db| db.prepare("select 1 from sqlite_master where name = ?")?.exists([table]));
-        let (by_study, flags_errors) = (has("studied")?, has("likely_error")?);
+        let (by_study, flags_errors, says_fungal) = (has("studied")?, has("likely_error")?, has("fungal")?);
+        base(&mut edition).says_fungal = says_fungal;
         (base(&mut edition).by_study, base(&mut edition).flags_errors) = (by_study, flags_errors);
         let pilot = if edition.folder.join("pages/pilot.json").exists() { read_json(edition.folder.join("pages/pilot.json"))? } else { Value::Null };
-        let out_of = [0, 1].map(|r| edition.count_checked(r, &pilot));
-        let checked = [0, 1].map(|r| {
+        let out_of = std::array::from_fn(|r| edition.count_checked(r, &pilot));
+        let checked = std::array::from_fn(|r| {
             let mut could = Tally::new(&edition);
             edition.sampled.iter().filter(|s| s.reads[r] > 0).for_each(|s| could.add(s));
             (could.samples, could.studies(&edition))
@@ -329,8 +367,11 @@ impl Edition {
         let parts = |region: &str| -> Result<_, String> {
             Ok(Parts([&self.folder, &folder].map(|f| segment::open_file(&f.join(format!("vouchers.{region}.seg")))).into_iter().collect::<Result<_, _>>()?))
         };
-        let vouchers = [parts("ITS1")?, parts("ITS2")?];
-        let marks = [0, 1].map(|r: usize| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect());
+        let mut vouchers = [const { Parts(Vec::new()) }; ALL];
+        for (r, region) in REGIONS.iter().enumerate().take(ITS) {
+            vouchers[r] = parts(region)?;
+        }
+        let marks = std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect());
         let mut edition = Edition { base: self.base.clone(), vouchers, marks, news: Some((folder, about["read"].as_str().unwrap_or("").to_owned())), connections: Mutex::new(Vec::new()) };
         edition.read_marks("own.marks")?;
         edition.read_marks("news.marks")?;
@@ -498,10 +539,36 @@ impl Edition {
         Ok(s)
     }
 
-    /// Where ITS1 and ITS2 lie in a sequence, before anything is searched.
+    /// Whether the edition has sequences of a region.
+    pub fn has(&self, region: usize) -> bool {
+        !self.samples[region].0.is_empty()
+    }
+
+    /// The regions of a pasted sequence. One read can run from the end of 18S through ITS into 28S, and then holds regions of each.
+    /// A window inside another is left out when the whole of the wider one is there: it would say the same again.
+    fn placed(&self, s: &[u8]) -> Placement {
+        let mut its = self.flanks.place(s);
+        let Some(windows) = &self.windows else { return its };
+        let mut other = windows.place(s);
+        let whole: Vec<&str> = other.pieces.iter().filter(|p| p.left == Edge::Closed && p.right == Edge::Closed).map(|p| p.region).collect();
+        other.pieces.retain(|p| region_of(p.region).is_some_and(|r| self.has(r)) && !WINDOWS.iter().any(|(name, inside)| *name == p.region && inside.is_some_and(|w| whole.contains(&w))));
+        if other.pieces.is_empty() {
+            return its;
+        }
+        if its.pieces.is_empty() {
+            return other;
+        }
+        if its.reversed == other.reversed {
+            its.pieces.extend(other.pieces);
+            its.pieces.sort_by_key(|p| p.start);
+        }
+        its
+    }
+
+    /// Where the regions of the edition lie in a sequence, before anything is searched.
     pub fn place(&self, bases: &str) -> Result<Value, Refusal> {
         let s = Self::parse(bases)?;
-        let placed = self.flanks.place(&s);
+        let placed = self.placed(&s);
         let pieces: Vec<Value> = placed.pieces.iter().map(|p| json!({"region": p.region, "start": p.start, "end": p.end, "left": edge(p.left), "right": edge(p.right)})).collect();
         Ok(json!({"status": placed.status, "reversed": placed.reversed, "pieces": pieces}))
     }
@@ -538,21 +605,24 @@ impl Edition {
     fn find_fitting(&self, bases: &str, limit: f64, only: Option<&narrow::Fits>) -> Result<Value, Refusal> {
         let looked_at = |region: usize| only.is_none_or(|o| o.looks_at(region));
         let s = Self::parse(bases)?;
-        let placed = self.flanks.place(&s);
+        let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
         let mut pieces = Vec::new();
         if placed.pieces.is_empty() {
             // No boundary found: try the whole sequence, both ways round, against both regions.
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
-            for region in (0..2).filter(|r| looked_at(*r)) {
+            for region in (0..ALL).filter(|r| self.has(*r) && looked_at(*r)) {
                 let (one, two) = (self.find_in(region, &s, ends, limit, only)?, self.find_in(region, &turned, ends, limit, only)?);
                 let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
                 pieces.push(self.piece(region, q, 0, ["open", "open"], found, only)?);
             }
         } else {
             let s = if placed.reversed { &turned } else { &s };
-            for p in placed.pieces.iter().filter(|p| looked_at(usize::from(p.region == "ITS2"))) {
-                let (region, q) = (usize::from(p.region == "ITS2"), &s[p.start..p.end]);
+            for p in &placed.pieces {
+                let (region, q) = (number_of(p), &s[p.start..p.end]);
+                if !looked_at(region) {
+                    continue;
+                }
                 let found = self.find_in(region, q, open_ends(p.left, p.right), limit, only)?;
                 pieces.push(self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found, only)?);
             }
@@ -641,7 +711,7 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(self), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(self), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
@@ -760,6 +830,7 @@ impl Edition {
         let first = self.describe(region, &samples[..samples.len().min(FIRST_SAMPLES)])?;
         Ok(json!({
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
+            "fungal": self.fungal(region, in_samples)?,
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
             "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": self.count_studies(samples.iter().map(|s| s.sample.study)), "reads": reads},
             "checks": {
@@ -771,6 +842,14 @@ impl Edition {
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
         }))
+    }
+
+    /// Whether a public sequence of 18S or 28S is "fungal", "not fungal" or "unclear", by its nearest named references. Null for ITS,
+    /// whose primers are made for fungi, and when the edition can't say.
+    fn fungal(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
+        let Some(number) = number.filter(|_| self.says_fungal && region >= ITS) else { return Ok(Value::Null) };
+        let mark: Option<usize> = self.with(|db| db.prepare_cached("select mark from fungal where region = ? and number = ?")?.query_row(params![region + 1, number], |r| r.get(0)).optional())?;
+        Ok(mark.and_then(|m| FUNGAL.get(m.wrapping_sub(1))).map_or(Value::Null, |m| (*m).into()))
     }
 
     /// Whether a public sequence is probably a one-base machine error: false, or its copies and the far commoner sequence one base away.
@@ -957,8 +1036,7 @@ impl Edition {
         Ok(samples.iter().zip(&texts).map(|(s, text)| {
             let mut facts: Map<String, Value> = serde_json::from_str(text).expect("facts are JSON");
             let of = s.sample.reads[region].max(1);
-            facts.remove("its1_reads");
-            facts.remove("its2_reads");
+            REGIONS.iter().for_each(|r| _ = facts.remove(&reads_field(r)));
             facts.insert("reads".into(), s.reads.into());
             facts.insert("region_reads".into(), of.into());
             facts.insert("share".into(), round(s.reads as f64 / of as f64).into());
@@ -1156,7 +1234,7 @@ struct Sample {
     place: Option<usize>,
     material: Option<usize>,
     /// Reads of each region.
-    reads: [i64; 2],
+    reads: [i64; ALL],
     /// Where its value of each of SAMPLE_FIELDS stands in the edition's list of them.
     fields: [Option<u32>; SAMPLE_FIELDS.len()],
     /// Its accessions, ecoregion and the submitter's own words, in small letters, for finding it by them.

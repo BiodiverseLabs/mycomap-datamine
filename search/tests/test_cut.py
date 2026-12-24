@@ -55,3 +55,46 @@ def test_same_cuts_as_the_reads(version):
         filled += p != boundaries.place_known(s, flanks)
     assert {"placed", "incomplete", "joined"} <= statuses
     assert (filled > 50) == bool(flanks.added)  # boundaries that only the flanks added later show
+
+
+@pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")
+def test_same_windows_as_the_reads():
+    sys.path.insert(0, SEQUENCES)
+    import boundaries
+    import windows
+    listed = os.path.join(SEQUENCES, "windows-2026-12-23b.tsv")
+    flanks = windows.load(listed)
+    r = random.Random(7)
+    bases = lambda n: "".join(r.choices("ACGT", k=n))
+    shown = {name: [(f, shift) for f, hits in flanks.known.items() for b, shift, _ in hits if b == name] for name in windows.NAMES.values()}
+    reads = []
+    for _ in range(1500):
+        order = [windows.NAMES[b] for b in windows.ORDER if b[0].startswith(r.choice(["18S", "28S", ""]))]
+        first = r.randrange(len(order))
+        parts = [bases(20)]
+        for name in order[first:first + r.randint(1, 8)]:
+            flank, _ = r.choice(shown[name])
+            if r.random() < 0.3:
+                at = r.randrange(16)
+                flank = flank[:at] + r.choice(["", *"ACGT"]) + flank[at + 1:]
+            parts += [flank if r.random() < 0.85 else "", bases(r.randint(5, 150))]
+        if r.random() < 0.05:
+            parts[1:1] = [parts[1], bases(60)]
+        read = "".join(parts)
+        if r.random() < 0.05:
+            read += read
+        reads.append(boundaries.reverse_complement(read) if r.random() < 0.5 else read)
+    out = subprocess.run([TOOL, "cut", listed], input="".join(f"{i}\t{s}\n" for i, s in enumerate(reads)), capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in out.splitlines():
+        key, *piece = line.split("\t")
+        found.setdefault(int(key), set()).add(tuple(piece))
+    statuses, names = set(), set()
+    for i, s in enumerate(reads):
+        p = windows.place(s, flanks)
+        o = boundaries.reverse_complement(s) if p.reversed else s
+        pieces = {(p.status, name, left, right, o[a:b]) for name, a, b, left, right in (windows.regions(o, p.cuts) if p.status == "placed" else [])}
+        assert found[i] == (pieces or {(p.status, "", "", "", "")})
+        statuses.add(p.status)
+        names |= {x[1] for x in pieces}
+    assert statuses == {"placed", "unplaced", "joined", "conflict"} and names == set(windows.WINDOWS)

@@ -1,7 +1,7 @@
 //! The API, version 1. The pages use these same addresses.
 
 use crate::edition::narrow::Narrow;
-use crate::edition::{Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
+use crate::edition::{region_of, Edition, Refusal, REGIONS, LONGEST, MOST_LISTED, MOST_SEQUENCES, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
 use serde_json::{json, Value};
@@ -43,12 +43,23 @@ fn number(q: &Query, name: &str, default: usize, most: usize) -> Result<usize, R
     }
 }
 
+const ONE_REGION: &str = "region is ITS1, ITS2 or a window of 18S or 28S, such as 18S_V4";
+const REGION: &str = "region is ITS1, ITS2, both (of ITS) or a window of 18S or 28S, such as 18S_V4";
+
+/// The regions a request asks for. None: it leaves the choice open.
+fn regions(asked: Option<&str>) -> Result<Vec<usize>, Refusal> {
+    match asked {
+        None => Ok(vec![]),
+        Some(both) if both.eq_ignore_ascii_case("both") => Ok(vec![0, 1]),
+        Some(name) => region_of(name).map(|r| vec![r]).ok_or_else(|| Refusal::Bad(REGION.into())),
+    }
+}
+
 fn region(q: &Query) -> Result<Option<usize>, Refusal> {
-    match q.get("region").map(|r| r.to_ascii_uppercase()).as_deref() {
+    match q.get("region").map(|r| region_of(r)) {
         None => Ok(None),
-        Some("ITS1") => Ok(Some(0)),
-        Some("ITS2") => Ok(Some(1)),
-        Some(_) => bad("region is ITS1 or ITS2"),
+        Some(Some(r)) => Ok(Some(r)),
+        Some(None) => bad(ONE_REGION),
     }
 }
 
@@ -149,7 +160,7 @@ pub fn checked(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["region"])?;
     match region(q)? {
         Some(r) => Ok(Answer::Json(e.checked(r).clone())),
-        None => bad("region is ITS1 or ITS2"),
+        None => bad(ONE_REGION),
     }
 }
 
@@ -351,12 +362,7 @@ fn narrow(ask: &Value) -> Result<Narrow, Refusal> {
         only.extend(text(name)?.map(|v| (name.to_owned(), v.to_owned())));
     }
     Ok(Narrow {
-        regions: match text("region")?.map(str::to_ascii_uppercase).as_deref() {
-            None | Some("BOTH") => vec![],
-            Some("ITS1") => vec![0],
-            Some("ITS2") => vec![1],
-            Some(_) => return bad("region is ITS1, ITS2 or both"),
-        },
+        regions: regions(text("region")?)?,
         only, min_samples: whole("min_samples")?, min_studies: whole("min_studies")?,
         hide_errors: match text("likely_errors")? {
             None | Some("show") => false,
@@ -449,7 +455,7 @@ pub fn matches(result: &Value) -> Vec<Value> {
 /// The public sequences among the matches of one searched sequence, with their regions.
 pub fn found(result: &Value) -> Vec<(usize, String)> {
     result["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().into_iter().flatten()
-        .filter(|m| m["samples"].as_i64() > Some(0)).filter_map(|m| Some((usize::from(p["region"] == "ITS2"), m["id"].as_str()?.to_owned())))).collect()
+        .filter(|m| m["samples"].as_i64() > Some(0)).filter_map(|m| Some((region_of(p["region"].as_str()?)?, m["id"].as_str()?.to_owned())))).collect()
 }
 
 pub const EVERY_COLUMNS: [&str; 14] = ["id", "region", "length", "samples_here", "studies_here", "reads_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
@@ -607,13 +613,7 @@ pub fn wish(ask: &Value) -> Result<(String, Wish), Refusal> {
         v => v.as_u64().map(|n| n as usize).filter(|n| (from..=most).contains(n)).ok_or_else(|| Refusal::Bad(format!("{name} is a whole number from {from} to {most}"))),
     };
     let difference = share(&ask["difference"], WIDEST)?;
-    let regions = match text("region")?.map(str::to_ascii_uppercase).as_deref() {
-        None => vec![],
-        Some("BOTH") => vec![0, 1],
-        Some("ITS1") => vec![0],
-        Some("ITS2") => vec![1],
-        Some(_) => return bad("region is ITS1, ITS2 or both"),
-    };
+    let regions = regions(text("region")?)?;
     let kinds: Vec<Kind> = match &ask["include"] {
         Value::Null => Kind::ALL.iter().map(|k| k.1).collect(),
         Value::Array(list) if !list.is_empty() => list.iter().map(|x| Kind::ALL.iter().find(|k| x == k.0).map(|k| k.1)).collect::<Option<_>>()
@@ -661,10 +661,9 @@ pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
         return bad(format!("there is no option {k:?} here. Options: sequence, region, difference, likely_errors"));
     }
     let region = match fields["region"].as_str() {
-        Some("ITS1") => Some(0),
-        Some("ITS2") => Some(1),
         Some("both") => None,
-        _ => return bad("region is ITS1, ITS2 or both"),
+        Some(name) if region_of(name).is_some() => region_of(name),
+        _ => return bad(REGION),
     };
     let hide = match &fields["likely_errors"] {
         Value::Null => false,
@@ -683,18 +682,14 @@ pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
 fn listed(fields: &serde_json::Map<String, Value>) -> Result<(Vec<usize>, Vec<(usize, String)>), Refusal> {
     let (mut among, mut sequences) = (Vec::new(), Vec::new());
     for (name, ids) in fields {
-        let region = match name.as_str() {
-            "ITS1" => 0,
-            "ITS2" => 1,
-            _ => return Err(Refusal::Bad(format!("there is no option {name:?} here. Options: ITS1, ITS2"))),
-        };
+        let Some(region) = region_of(name) else { return Err(Refusal::Bad(format!("there is no option {name:?} here. Options: {}", REGIONS.join(", ")))) };
         let ids: Option<Vec<_>> = ids.as_array().filter(|a| a.len() <= MOST_LISTED).and_then(|a| a.iter().map(|x| Some((region, x.as_str()?.to_owned()))).collect());
         let Some(ids) = ids else { return Err(Refusal::Bad(format!("{name} is a list of up to {MOST_LISTED} sequence IDs"))) };
         among.push(region);
         sequences.extend(ids);
     }
     if among.is_empty() {
-        return Err(Refusal::Bad("the request is a JSON object with a list of IDs for ITS1, ITS2 or both".into()));
+        return Err(Refusal::Bad("the request is a JSON object with a list of IDs for one or more regions, such as ITS1 and ITS2".into()));
     }
     Ok((among, sequences))
 }
@@ -725,7 +720,7 @@ pub fn finds(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     Ok(Answer::Json(e.finds(&listed(&fields)?.1, &ids)?))
 }
 
-/// Where ITS1 and ITS2 lie in one sequence, for the map under the search box.
+/// Where the regions of the edition lie in one sequence, for the map under the search box.
 pub fn place(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     match std::str::from_utf8(body) {
         Ok(text) if text.len() <= 2 * LONGEST => Ok(Answer::Json(e.place(&text.split_whitespace().collect::<String>())?)),
