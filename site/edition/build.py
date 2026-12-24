@@ -211,6 +211,17 @@ def studies(con, db, papers_of, catalog, samples):
         db.execute("insert into study values (?, ?)", (s["id"], text(s)))
 
 
+EACH_STUDY = "(select region, number, study, sum(samples)::bigint as samples, sum(reads)::bigint as reads from by_study group by all)"
+
+
+def count_studies(con):
+    """The tables by_study and summary, from `found`. Studies of one study_group count as one, and a study whose samples are in several groups, as NEON's
+    are in one for each site, counts once for each. So by_study can have several rows for a study, which EACH_STUDY joins."""
+    con.execute("create table by_study as select region, number, study, study_group, count(*) as samples, sum(reads)::bigint as reads from found group by all")
+    con.execute("""create table summary as
+        select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads from by_study group by all""")
+
+
 def samples_and_studies(con, db, a, work):
     counted = a.counted or f"{work}/s"
     con.execute(f"create table samples as select * from '{counted}/samples.parquet'")
@@ -224,7 +235,7 @@ def samples_and_studies(con, db, a, work):
     con.execute(f"""create table found as select n.region, n.number, f.sample, s.study, s.study_group, f.reads
         from '{counted}/found/*.parquet' f join samples s on s.number = f.sample join keyed n using (key)""")
     copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
-    con.execute("create table by_study as select region, number, study, any_value(study_group) as study_group, count(*) as samples, sum(reads)::bigint as reads from found group by all")
+    count_studies(con)
     con.execute("create table likely_error (region int, number int, copies bigint, neighbour blob, neighbour_copies bigint)")
     if a.likely_errors:
         # The same 128 bits stand for a sequence in sequences/ and at the start of its ID here.
@@ -233,10 +244,8 @@ def samples_and_studies(con, db, a, work):
             where n.collection = {SAMPLES} and n.open_ends = 0""")
         db.executescript(LIKELY_ERRORS)
         copy(con, db, "likely_error", "select * from likely_error order by region, number")
-    copy(con, db, "studied", """select f.first, b.reads, region, number, b.samples, (e.copies is not null)::int from by_study b left join likely_error e using (region, number)
+    copy(con, db, "studied", f"""select f.first, b.reads, region, number, b.samples, (e.copies is not null)::int from {EACH_STUDY} b left join likely_error e using (region, number)
         join (select study, min(number) as first from samples group by study) f using (study) order by f.first, b.reads desc, region, number""")
-    con.execute("""create table summary as
-        select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"""create table in_controls as
         select region, number, negatives, mocks from '{counted}/controls/*.parquet' join keyed using (key)""")
     copy(con, db, "summary", """select region, number, samples, studies, reads, coalesce(negatives, 0), coalesce(mocks, 0)

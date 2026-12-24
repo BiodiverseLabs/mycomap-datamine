@@ -121,7 +121,7 @@ impl Edition {
             Some(only) => {
                 let mut could = Tally::new(self);
                 self.sampled.iter().filter(|s| s.reads[region] > 0 && only.sample(s)).for_each(|s| could.add(s));
-                (could.samples, could.studies(self))
+                (could.samples, could.studies())
             }
         };
         json!({"samples": samples, "studies": studies})
@@ -189,7 +189,7 @@ impl Edition {
                     })?;
                     for of_one in some.chunk_by(|a, b| a.0 == b.0) {
                         let studies: HashSet<usize> = of_one.iter().map(|x| self.sampled[x.1].study).collect();
-                        add(Row { region, number: of_one[0].0, samples: of_one.len(), studies: self.count_studies(studies.iter().copied()), reads: of_one.iter().map(|x| x.2).sum() }, &studies)?;
+                        add(Row { region, number: of_one[0].0, samples: of_one.len(), studies: count_studies(of_one.iter().map(|x| &self.sampled[x.1])), reads: of_one.iter().map(|x| x.2).sum() }, &studies)?;
                     }
                 }
             }
