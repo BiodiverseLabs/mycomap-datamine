@@ -512,7 +512,9 @@ impl Edition {
             *spots.entry([s.fields[map], s.fields[group], s.fields[habitat]]).or_default() += 1;
         }
         let of = |field: usize, at: Option<u32>| at.map_or(&Value::Null, |i| &self.values[field][i as usize]);
-        json!({"region": REGIONS[region], "negative_controls": pilot["negatives"], "mock_communities": pilot["mocks"], "found_by_studies": pilot["bins"][REGIONS[region]],
+        // An edition with 18S and 28S counts the control runs of each of their regions apart. The two totals beside those are of ITS.
+        let controls = |of: &str| if region < ITS { &pilot[of] } else { &pilot["controls"][REGIONS[region]][of] };
+        json!({"region": REGIONS[region], "negative_controls": controls("negatives"), "mock_communities": controls("mocks"), "found_by_studies": pilot["bins"][REGIONS[region]],
             "unflagged_by_studies": pilot["unflagged"][REGIONS[region]],
             "spots": spots.iter().map(|([m, g, h], n)| json!([of(map, *m), of(group, *g), of(habitat, *h), n])).collect::<Vec<_>>()})
     }
@@ -774,7 +776,8 @@ impl Edition {
 
     // ------------------------------------------------------------ one sequence
 
-    /// Which sequence an ID means. The same bases can stand for both regions, in theory; then the caller's region decides.
+    /// Which sequence an ID means. The same bases can stand for two regions, such as V5 and the short V5 inside it. Then the caller's
+    /// region decides, or else the one with the most samples.
     fn look_up(&self, id: &str, region: Option<usize>) -> Result<([u8; 32], usize, Vec<(usize, usize, u8)>), Refusal> {
         let id = parse_id(id).ok_or_else(|| Refusal::Bad("an ID is DM and 12 characters, or the first 12 to 64 characters of the sequence's SHA-256".into()))?;
         let low = unhex(&format!("{id:0<64}"));
@@ -790,7 +793,21 @@ impl Edition {
             0 => Err(Refusal::Missing("no sequence in this edition has that ID".into())),
             1 => {
                 // The region it was found in most plainly: public samples first.
-                let first = rows.iter().find(|r| r.2 == SAMPLES).unwrap_or(&rows[0]).1;
+                let mut regions: Vec<(usize, usize)> = rows.iter().filter(|r| r.2 == SAMPLES).map(|r| (r.1, r.3)).collect();
+                regions.dedup_by_key(|r| r.0);
+                let first = match regions[..] {
+                    [] => rows[0].1,
+                    [(only, _)] => only,
+                    _ => {
+                        let mut best = (regions[0].0, -1);
+                        for &(region, number) in &regions {
+                            let samples = self.with(|db| db.prepare_cached("select samples from summary where region = ? and number = ?")?
+                                .query_row(params![region + 1, number], |r| r.get::<_, i64>(0)).optional())?.unwrap_or(0);
+                            if samples > best.1 { best = (region, samples); }
+                        }
+                        best.0
+                    }
+                };
                 let at = rows.iter().filter(|r| r.1 == first).map(|r| (r.2, r.3, r.4)).collect();
                 Ok((rows[0].0.clone().try_into().expect("32 bytes"), first, at))
             }
@@ -828,7 +845,10 @@ impl Edition {
         let similar = self.similar(region, &bases, open, &id, &samples)?;
         let studies = self.studies_of(&samples)?;
         let first = self.describe(region, &samples[..samples.len().min(FIRST_SAMPLES)])?;
+        let also: Vec<usize> = self.with(|db| db.prepare_cached("select distinct region - 1 from sequence where id = ? and collection = 1 and region <> ? order by region")?
+            .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
         Ok(json!({
+            "also_in": also.into_iter().map(|r| REGIONS[r]).collect::<Vec<_>>(),
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
             "fungal": self.fungal(region, in_samples)?,
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
@@ -855,7 +875,7 @@ impl Edition {
     /// Whether a public sequence is probably a one-base machine error: false, or its copies and the far commoner sequence one base away.
     /// Null when the edition can't say, as for a sequence that is in no public sample.
     fn likely_error(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
-        let Some(number) = number.filter(|_| self.flags_errors) else { return Ok(Value::Null) };
+        let Some(number) = number.filter(|_| self.flags_errors && region < ITS) else { return Ok(Value::Null) };
         let found = self.with(|db| db.prepare_cached("select copies, neighbour, neighbour_copies from likely_error where region = ? and number = ?")?
             .query_row(params![region + 1, number], |r| Ok(json!({"reads": r.get::<_, i64>(0)?, "neighbour": hex(&r.get::<_, Vec<u8>>(1)?), "neighbour_reads": r.get::<_, i64>(2)?}))).optional())?;
         Ok(found.unwrap_or(Value::Bool(false)))

@@ -104,6 +104,9 @@ def specimens_of(edition, work, sample_sequences=None):
     samples = sqlite3.connect(f"file:{edition}/datamine.sqlite?immutable=1", uri=True)
     samples_with(con, samples)
     listed = [{**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number")]
+    if os.path.isdir(f"{edition}/loci"):  # the samples read for 18S or 28S only come after those of ITS
+        with open(f"{edition}/pages/pilot.json") as f:
+            listed = listed[:json.load(f)["its"]["samples"]]
     names = build.home_genera(con, f"{edition}/pages/place-genera.json", listed)
     replace(f"{edition}/pages/names.json", lambda path: catalog.dump(path, names))
     counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from sequence where collection = {build.SAMPLES}").fetchone()[0]

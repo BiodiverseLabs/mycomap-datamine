@@ -1,12 +1,12 @@
 title: Where fungal sequences have been found
 section: home
 css: home.css fungai.css
-js: map.js samples.js genus.js home.js fungai.js
+js: loci.js map.js samples.js genus.js home.js fungai.js
 ---
 <main>
 <div class="hero" id="top"><div class="in top"><div>
 <h1>See where a fungal sequence has been found</h1>
-<p>DataMine gathers ITS sequences from public sequencing studies and shows where each one was found, what it was found in, how many studies have it, and its closest specimen.</p>
+<p id="lead">DataMine gathers ITS sequences from public sequencing studies and shows where each one was found, what it was found in, how many studies have it, and its closest specimen.</p>
 <form id="f"><label class="l" for="q">Search by sequence, name, place or study</label>
 <textarea id="q" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="how" placeholder="Paste an ITS sequence, or type a genus, species, state, study accession, DataMine ID or MycoMap number"></textarea><div id="wh" hidden><label class="l" for="pl">Found in</label><select id="pl"><option value="">All of North America</option></select></div><p id="how">For sequences: ITS1, ITS2 or both, 50 bases or more, up to 100 at once as FASTA. Results show exact and near matches.</p>
 <div class="go"><button class="btn" id="go">Search</button><a class="alt" href="/places">Explore by place</a></div>
@@ -31,16 +31,18 @@ js: map.js samples.js genus.js home.js fungai.js
 
 <section class="dark" id="evidence"><div class="in two"><div><h2>Sequences earn support as more studies find them</h2>
 <p>Finding a sequence again in a separate study adds evidence. It isn't proof, because some errors and contaminants repeat too. A sequence from one study may still be real, so DataMine keeps it and marks it as not yet replicated. A matching specimen is a second, separate kind of evidence.</p><p><a href="/methods">How DataMine weighs evidence</a></p></div>
-<div><div class="seg" id="rg" role="group" aria-label="ITS region"></div><div class="hist" id="hist"></div><p class="small" id="hn"></p></div></div></section>
+<div><div class="seg" id="lg" role="group" aria-label="Locus" hidden></div><div class="seg" id="rg" role="group" aria-label="Region"></div><div class="hist" id="hist"></div><p class="small" id="hn"></p></div></div></section>
+
+<section id="regions" hidden><div class="in"><h2>Every region, side by side</h2><p class="sub">Regions are kept apart, because an 18S sequence can’t be compared with an ITS one. 18S and 28S change more slowly, so different species often share one sequence, and finding the same one in many studies means less there.</p><table class="stack"><thead><tr><th>Region</th><th class="r">Samples that read it</th><th class="r">Distinct sequences</th><th class="r">In 2 or more samples</th><th class="r">Likely fungal</th><th class="r">In 2 or more studies</th></tr></thead><tbody id="rt"></tbody></table><p class="small" id="rn"></p></div></section>
 
 <section id="places"><div class="in two"><div><h2>Places</h2><p>An empty spot on a map can mean the fungus isn't there, or that nobody has looked. The Places map shows each site where people have sampled soil, leaves, wood and other materials.</p>
 <div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open the Places map</a></p></div>
 <div class="lists"><div><h3>Most samples</h3><div id="hi"></div></div><div><h3>Fewest samples</h3><div id="lo"></div></div></div></div></section>
 
 <section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog is much larger than the samples searched so far. It covers the USA, Canada and Mexico. These studies have been found and screened, and their sequences are being collected.</p>
-<div class="seg" id="ir" role="group" aria-label="ITS region"></div><ul class="big" id="big" aria-live="polite"></ul>
+<div class="seg" id="ir" role="group" aria-label="Locus or region"></div><ul class="big" id="big" aria-live="polite"></ul>
 <div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Samples</th><th class="r">Share</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
-<p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can a few samples.</p></div>
+<p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can some samples.</p></div>
 <div><div class="yh"><h3>Samples by year of public release</h3><div class="seg" id="ym" role="group" aria-label="Show the years as"></div></div><p class="key" id="yk"></p><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div><p class="small" id="yt" aria-hidden="true"></p>
 <details class="num"><summary>Show the numbers</summary><table><thead id="nh"></thead><tbody id="nb"></tbody></table></details></div></div>
 <h3 class="over" id="lh">Largest studies</h3><table class="stack"><thead><tr><th>Study</th><th>Where</th><th>Region</th><th class="r">Released</th><th class="r">Samples</th></tr></thead><tbody id="tb"></tbody></table>
@@ -58,6 +60,6 @@ js: map.js samples.js genus.js home.js fungai.js
 <li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Under way</span></li>
 <li><h3>Compare with specimens</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Under way</span></li></ol></div></section>
 
-<section id="planned"><div class="in"><h2>Planned data</h2><p class="sub">DataMine starts with ITS. None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>
-<ul class="plan"><li><strong>Other marker genes</strong>LSU, SSU and protein genes, to separate close species and place deep branches.</li><li><strong>Shotgun metagenomes</strong>All the DNA in a sample, for finding fungi without ITS primers.</li><li><strong>Whole genomes</strong>Including the different ITS copies one fungus can carry.</li><li><strong>Vision embeddings</strong>How specimens look, as measured by MycoMap Vision.</li><li><strong>Human observations</strong>Fungi that people have seen and identified in the field.</li><li><strong>Fungal specimens</strong>Full specimen records. For now, only their ITS sequences are compared.</li></ul></div></section>
+<section id="planned"><div class="in"><h2>Planned data</h2><p class="sub"><span id="starts">DataMine starts with ITS.</span> None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>
+<ul class="plan"><li id="markers"><strong>Other marker genes</strong>LSU, SSU and protein genes, to separate close species and place deep branches.</li><li><strong>Shotgun metagenomes</strong>All the DNA in a sample, for finding fungi without ITS primers.</li><li><strong>Whole genomes</strong>Including the different ITS copies one fungus can carry.</li><li><strong>Vision embeddings</strong>How specimens look, as measured by MycoMap Vision.</li><li><strong>Human observations</strong>Fungi that people have seen and identified in the field.</li><li><strong>Fungal specimens</strong>Full specimen records. For now, only their ITS sequences are compared.</li></ul></div></section>
 </main>

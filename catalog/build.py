@@ -169,19 +169,8 @@ def load_calls(con, path):
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
-def catalog(con, raw, out, calls, world):
-    out.mkdir(parents=True, exist_ok=True)
-    load_calls(con, calls)
-    # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
-    con.execute("""create or replace view ev_all as
-        select e.* replace (case when evidence = 'u_unscreened' and sra_study in
-            (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
-          then '6_only_the_reads_show_its' else evidence end as evidence)
-        from ev e where evidence[1] in ('1', '2', '3', '4', '5', '7') or (evidence = 'u_unscreened' and sra_study in
-          (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
-          -- unlabelled runs with no country are placed too, so that they can be opened
-          or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
-            and may_hold_its)""")
+def place(con, raw, world):
+    """Table runs: where each run of ev_all is from, and what its record says of the sample."""
     con.execute(f"""create or replace table located as
         select *, {attr('geo_loc_name', 'geographic_location__country_and_or_sea_', 'geographic_location', 'country')} geo_text,
           {attr('lat_lon', 'latitude_and_longitude')} latlon_text,
@@ -211,6 +200,22 @@ def catalog(con, raw, out, calls, world):
           and c.evidence = replace(l.evidence, '6_only_the_reads_show_its', 'u_unscreened')
           left join (select * from calls where status = 'ok') o on o.run = l.acc
         where {'true' if world else 'g.country is not null'} and l.evidence <> 'u_unscreened'""")
+
+
+def catalog(con, raw, out, calls, world):
+    out.mkdir(parents=True, exist_ok=True)
+    load_calls(con, calls)
+    # Runs nobody labelled, in a study where the opened run turned out to be fungal ITS.
+    con.execute("""create or replace view ev_all as
+        select e.* replace (case when evidence = 'u_unscreened' and sra_study in
+            (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its)
+          then '6_only_the_reads_show_its' else evidence end as evidence)
+        from ev e where evidence[1] in ('1', '2', '3', '4', '5', '7') or (evidence = 'u_unscreened' and sra_study in
+          (select sra_study from group_calls where evidence = 'u_unscreened' and any_fungal_its))
+          -- unlabelled runs with no country are placed too, so that they can be opened
+          or (evidence = 'u_unscreened' and coalesce(country_ncbi, 'uncalculated') = 'uncalculated'
+            and may_hold_its)""")
+    place(con, raw, world)
     in_scope = f"coalesce(g.country, country_ncbi) in {CORE}"
     if world:  # a run with no usable country is in run_geo unless North America has it
         in_scope = "(g.acc is not null or coalesce(country_ncbi, 'uncalculated') <> 'uncalculated')"
@@ -260,13 +265,13 @@ def catalog(con, raw, out, calls, world):
           round(avg((lat is not null)::int), 3) share_with_coordinates, round(avg(has_date::int), 3) share_with_date,
           min(released) first_released, any_value(center_name) center_name
         from runs r left join study_txt s on s.sra_study = r.study group by 1""")
-    con.execute(f"""create or replace table unscreened as
+    con.execute("""create or replace table unscreened as
         select sra_study study, any_value(study_title) title, any_value(country) country, count(*) runs,
           sum(mbytes) sra_mb, any_value(c.opened_runs) opened_runs, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
         from u left join group_calls c using (sra_study, evidence) group by 1""")
     # Runs to open first, middling files where there are any: one per study and evidence group, and
     # five where nothing is labelled, because such a study may still mix 16S and ITS runs.
-    con.execute(f"""create or replace table to_open as
+    con.execute("""create or replace table to_open as
         with r as (select run, study, evidence, sra_mb from runs where evidence[1] <> '6'
                    union all select acc, sra_study, evidence, mbytes from u),
         k as (select *, sra_mb between 1 and 40 good from r where sra_mb between 1 and 300)

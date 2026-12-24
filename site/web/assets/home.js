@@ -175,10 +175,20 @@ function histogram(region) {
   const kept = pilot.unflagged?.[region]; // the same without likely one-base errors, where the edition says which those are
   const percent = n => (100 * n / total).toFixed(n / total >= .001 ? 1 : n / total >= .0001 ? 2 : 4);
   press($('rg'), b => b.dataset.r === region);
+  press($('lg'), b => b.dataset.l === LOCI.of(region));
+  for (const b of $('rg').children) b.hidden = LOCI.of(b.dataset.r) !== LOCI.of(region);
   $('hist').classList.toggle('both', !!kept);
   $('hist').innerHTML = `<span class="h">Studies</span><span class="h">Share of sequences</span><span class="h">Sequences</span>${kept ? '<span class="h">Without likely errors</span>' : ''}` + bins.map(([from, to, n], i) =>
     `<span>${from === to ? from : to === null ? `${from} or more` : `${from} to ${to}`}</span><i${i ? '' : ' class="one"'} style="width:${62 * n / total}%${n / total < .01 ? ';visibility:hidden' : ''}" data-s="${percent(n)}%"></i><span>${F(n)}</span>${kept ? `<span>${F(kept[i][2])}</span>` : ''}`).join('');
-  $('hn').textContent = `${F(repeated)} of ${F(total)} ${region} sequences, about 1 in ${Math.round(total / repeated)}, were observed in more than one study. ${kept ? `Without likely one-base machine errors, ${F(kept.slice(1).reduce((n, b) => n + b[2], 0))} were. A likely error has another sequence one base away with at least 200 times its reads, and some are real close relatives. ` : ''}From the ${F(pilot.runs)} ordinary samples searched so far, counted by exact match, with control samples left out. ${kept ? 'Other errors repeat too' : 'Some are errors that repeat'}, so seen again does not mean real.`;
+  $('hn').textContent = `${F(repeated)} of ${F(total)} ${LOCI.region(region)} sequences, about 1 in ${Math.round(total / repeated)}, were observed in more than one study. ${kept ? `Without likely one-base machine errors, ${F(kept.slice(1).reduce((n, b) => n + b[2], 0))} were. A likely error has another sequence one base away with at least 200 times its reads, and some are real close relatives. ` : ''}${LOCI.of(region) === 'ITS' ? '' : 'Those of animals, plants and protists are among them. '}From the ${F(LOCI.of(region) === 'ITS' ? pilot.its?.samples ?? pilot.runs : pilot.checked[region].samples)} ordinary samples ${LOCI.of(region) === 'ITS' ? 'searched so far' : 'that read it'}, counted by exact match, with control samples left out. ${kept ? 'Other errors repeat too' : 'Some are errors that repeat'}, so seen again does not mean real.`;
+}
+
+/** Every region of the edition in one table, those inside another right below it. */
+function sideBySide({ bins, repeated, complete, fungal, checked }) {
+  const all = r => bins[r].reduce((n, b) => n + b[2], 0), cell = (n, l) => `<td class="r" data-l="${l}">${n}</td>`;
+  $('rt').innerHTML = Object.keys(bins).map(r => `<tr><td class="t ${LOCI.color(LOCI.of(r))}"><i class="sw" style="background:var(--locus)"></i>${LOCI.region(r)}</td>${cell(F(checked[r].samples), 'Samples that read it')}${cell(brief(all(r)), 'Distinct sequences')}${
+    cell(brief((complete || repeated)[r]), 'In 2 or more samples')}${cell(fungal?.[r] ? `${Math.round(100 * fungal[r].fungal / (complete[r] || 1))}%` : LOCI.of(r) === 'ITS' ? '–' : 'not marked', 'Likely fungal')}${cell(brief(all(r) - bins[r][0][2]), 'In 2 or more studies')}</tr>`).join('');
+  $('rn').textContent = `Complete sequences, errors included. The last third of 18S V5 is part of V5, and the region for anaerobic gut fungi lies inside 28S D2, so neither is added to a total.${fungal ? ' Likely fungal: the share of those in 2 or more samples that are nearest to a named fungus. ITS isn’t marked, because its primers pick up mostly fungi.' : ''}`;
 }
 
 // ---------------------------------------------------------------- the catalog
@@ -192,16 +202,33 @@ function country(facts, name) {
   $('pn').textContent = `These count samples in the catalog, most of them not processed yet. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
 }
 /** One of the panels under the search: a total, and what it counts. */
-const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
+const total = (name, n, what, more = '') => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>${more}`; };
+/** The two lines under a total, each with its loci on mouseover, focus or tap. A line: its name, its number, the numbers behind it as [name, number], a note. */
+const split = (name, lines, most = Math.max(...lines.map(l => l[1]))) => `<div class="split">${lines.map(([label, n, each, note], i) => `<div class="ln ${i ? 'l-other' : 'l-its'}"><button type="button" aria-describedby="tip-${name}${i}"><span>${label}</span><span>${short3(n)}</span></button><i style="width:${n ? Math.max(1, 100 * n / most) : 0}%"></i><div class="tip" role="tooltip" id="tip-${name}${i}">${
+  each.map(([l, m]) => `<span><span>${E(l)}</span><b>${short3(m)}</b></span>`).join('')}<em>${note}</em></div></div>`).join('')}</div>`;
+const short3 = n => typeof n === 'string' ? n : n >= 1e6 ? brief(n) : F(n);
+const RIBOSOMAL = ['ITS', '18S', '28S'];
+/** Studies, samples or reads, in all and for each locus, where the catalog has more than ITS. */
+function lociOf(name, loci, field) {
+  if (!loci) return '';
+  const each = Object.entries(loci.each).map(([l, x]) => [l, x[field]]), line = of => each.filter(([l]) => RIBOSOMAL.includes(l) === of).map(([l, n]) => [LOCI.name(l), n]).filter(x => x[1]);
+  const why = field === 'reads' ? 'A file that holds several loci has its reads under each, and once in the total.' : `One ${field === 'studies' ? 'study' : 'sample'} can have several loci, so these add up to more than the total.`;
+  return split(name, [['ITS-LSU-SSU', loci.ribosomal[field], line(true), why], ['Other loci', loci.other[field], line(false).sort((a, b) => b[1] - a[1]), `${why} In the catalog only: their sequences can’t be searched yet.`]]);
+}
 /** Three figures: 17.2M, 236M, 2.15B. */
 const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'k']]) if (n >= size * .9995) return `${Number((n / size).toPrecision(3))}${letter}`; return String(n); };
-/** Complete sequences of ITS1 and ITS2: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too. */
-function asvs({ complete, repeated, bins }) {
-  const both = x => x.ITS1 + x.ITS2, all = region => bins[region].reduce((n, b) => n + b[2], 0);
+/** Complete sequences: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too.
+ *  Those of 18S and 28S join the first number when they are marked as likely fungal. A region inside another is not added. */
+function asvs({ complete, repeated, bins, fungal }) {
+  const sum = (x, regions) => regions.reduce((n, r) => n + x[r], 0), ITS = ['ITS1', 'ITS2'], all = Object.fromEntries(Object.entries(bins).map(([r, list]) => [r, list.reduce((n, b) => n + b[2], 0)]));
   const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
-  const which = 'complete ITS1 or ITS2 sequences';
-  $('t-asvs').innerHTML = `<div class="two">${complete ? one(both(complete), 'in two or more samples', which) + one(all('ITS1') + all('ITS2'), 'total with singletons', which)
-    : one(both(repeated), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
+  const which = 'complete ITS1 or ITS2 sequences', others = fungal ? Object.keys(fungal).filter(r => !LOCI.inside[r]) : [];
+  const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
+  $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal')
+    + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>${split('asvs', [['ITS-LSU-SSU', sum(complete, ITS) + likely('18S') + likely('28S'), [['ITS', sum(complete, ITS)], ['SSU (18S), likely fungal', likely('18S')], ['LSU (28S), likely fungal', likely('28S')]],
+      'Distinct sequences in each region, in two or more samples. Not species. SSU and LSU reads also hold animals, plants and protists, so only those nearest to a named fungus are counted.'], ['Other loci', 'later', [], 'Not cut into sequences yet.']], sum(complete, ITS))}`
+    : `<div class="two">${complete ? one(sum(complete, ITS), 'in two or more samples', which) + one(sum(all, ITS), 'total with singletons', which)
+      : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
@@ -209,11 +236,21 @@ function catalog(facts) {
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico'].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
-  const { studies, samples, reads } = facts.regions.all;
-  total('studies', F(studies), 'found and screened in North America');
-  total('samples', F(samples), 'in those studies');
-  total('reads', rounded(reads), 'in their public files, waiting to be processed');
+  const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
+  total('studies', F(studies), 'found and screened in North America', lociOf('studies', loci, 'studies'));
+  total('samples', F(samples), 'in those studies', lociOf('samples', loci, 'samples'));
+  total('reads', rounded(reads), loci ? 'in their public files' : 'in their public files, waiting to be processed', lociOf('reads', loci, 'reads'));
   regions = facts.regions;
+  if (loci) {
+    Object.assign(regions, { all: loci.all, S18: loci.each['18S'], S28: loci.each['28S'], other: loci.other });
+    Object.assign(USED, { S18: '18S', S28: '28S', other: 'Other loci' });
+    NAMED = { ...USED, unknown: 'ITS, region not determined' };
+    $('lead').textContent = 'DataMine gathers fungal sequences from public sequencing studies: ITS and the ribosomal genes 18S and 28S. It shows where each one was found, what it was found in, how many studies have it, and its closest specimen.';
+    $('q').placeholder = 'Paste an ITS, 18S or 28S sequence, or type a genus, species, state, study accession, DataMine ID or MycoMap number';
+    $('how').textContent = 'For sequences: 50 bases or more, up to 100 at once as FASTA. DataMine works out which gene and region each one is. Results show exact and near matches.';
+    $('starts').textContent = 'DataMine holds ITS, 18S and 28S.';
+    $('markers').lastChild.textContent = 'Protein genes such as EF1 and RPB2, to separate close species and place deep branches. Their studies are in the catalog already.';
+  }
   $('ir').innerHTML = Object.entries({ all: 'All', ...USED }).map(([g, name]) => `<button type="button" class="pill" data-g="${g}">${name}</button>`).join('');
   $('ym').innerHTML = '<button type="button" class="pill" data-m="samples">Samples</button><button type="button" class="pill" data-m="share">Share of each year</button>';
   for (const b of $('ir').children) b.onclick = () => { region = b.dataset.g; usage(); };
@@ -223,7 +260,8 @@ function catalog(facts) {
 
 // ---------------------------------------------------------------- the studies, by ITS region
 
-const USED = { ITS1: 'ITS1', ITS2: 'ITS2', full: 'Full-length ITS' }, NAMED = { ...USED, unknown: 'Not determined' };
+const USED = { ITS1: 'ITS1', ITS2: 'ITS2', full: 'Full-length ITS' };
+let NAMED = { ...USED, unknown: 'Not determined' };
 const FEW = 100; // A year with fewer samples than this is one or two studies, so its shares say nothing.
 let regions, region = 'all', asShare = false;
 const portion = (n, of) => n && n / of < .01 ? '<1%' : `${Math.round(100 * n / of)}%`;
@@ -263,8 +301,8 @@ function usage() {
 
   $('lh').textContent = chosen ? `Largest studies with ${chosen.replace('Full', 'full')}` : 'Largest studies';
   $('all').textContent = `Browse ${chosen ? '' : 'all '}${F(now.studies)} studies`;
-  $('all').href = chosen ? `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}` : '/studies';
-  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E((s.region || 'Not determined').replace('ITS1-5.8S-ITS2', 'Full-length'))}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
+  $('all').href = !chosen || region === 'other' ? '/studies' : /^S\d/.test(region) ? `/studies#locus=${chosen}` : `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}`;
+  $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E([s.region?.replace('ITS1-5.8S-ITS2', 'Full-length'), ...Object.keys(s.loci || {}).filter(l => l !== 'ITS' || !s.region)].filter(Boolean).join(', ') || 'Not determined')}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
 }
 
 // ---------------------------------------------------------------- loading
@@ -275,7 +313,14 @@ Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   pilot = p;
   $('ex').insertAdjacentHTML('beforeend', p.examples.map((x, i) => `<button type="button" class="pill" data-i="${i}">${E(x.label)}</button>`).join(''));
   for (const b of $('ex').querySelectorAll('[data-i]')) b.onclick = () => { box.set(''); showExample(Number(b.dataset.i), true).catch(noExample); };
-  $('rg').innerHTML = ['ITS2', 'ITS1'].map(r => `<button type="button" class="pill" data-r="${r}">${r}</button>`).join('');
+  const windows = Object.keys(p.bins).filter(r => !/^ITS/.test(r));
+  $('rg').innerHTML = ['ITS2', 'ITS1', ...windows].map(r => `<button type="button" class="pill" data-r="${r}">${LOCI.region(r)}</button>`).join('');
+  if (windows.length) {
+    $('lg').innerHTML = [...new Set(['ITS', ...windows.map(LOCI.of)])].map(l => `<button type="button" class="pill" data-l="${l}">${LOCI.name(l)}</button>`).join('');
+    for (const b of $('lg').children) b.onclick = () => histogram(['ITS2', ...windows].find(r => LOCI.of(r) === b.dataset.l));
+    $('lg').hidden = $('regions').hidden = false;
+    sideBySide(p);
+  }
   for (const b of $('rg').children) b.onclick = () => histogram(b.dataset.r);
   histogram('ITS2');
   if (p.repeated) asvs(p);
