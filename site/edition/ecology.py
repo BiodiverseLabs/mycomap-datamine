@@ -85,8 +85,9 @@ def make(folder, out):
         found = con.execute(f"select * from read_parquet('{folder}/ITS{region}_ecology.parquet') order by replace(sequence_id128::varchar, '-', '')")
         names = [d[0] for d in found.description]
         while some := found.fetchmany(20_000):
-            rows = (dict(zip(names, row)) for row in some)
-            db.executemany("insert into ecology values (?, ?, ?)", ((region, r["sequence_id128"].bytes, json.dumps(facts(r, classes), separators=(",", ":"))) for r in rows))
+            rows = ((r["sequence_id128"].bytes, facts(r, classes)) for r in (dict(zip(names, row)) for row in some))
+            # With neither, the page would draw two empty charts. Without a row it shows where the sequence turns up most.
+            db.executemany("insert into ecology values (?, ?, ?)", ((region, key, json.dumps(f, separators=(",", ":"))) for key, f in rows if f["material"] or f["habitat"]))
     db.commit()
     db.close()
 

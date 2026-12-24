@@ -50,6 +50,12 @@ def test_a_sequence_nobody_looked_up_has_no_prediction_and_one_without_a_match_s
     assert said[B]["predicted"] == {"identity": None, "through_group": True, "genus": None, "lifestyle": None} and said[B]["may_not_be_a_fungus"] == "green alga"
 
 
+def test_a_sequence_with_nothing_to_chart_is_left_out(tmp_path):
+    empty = {"sequence_id128": B, "material: leaf": None, "material: soil": None, "material log2: leaf": None, "material log2: soil": None, "material_within": None}
+    _, said = made(tmp_path, {}, empty)
+    assert list(said) == [A]
+
+
 @pytest.mark.parametrize("studies, taken", [(8, True), (3, False)])
 def test_a_file_counted_from_other_runs_is_refused_and_one_that_fits_makes_a_new_edition(tmp_path, studies, taken):
     made(tmp_path, {})
