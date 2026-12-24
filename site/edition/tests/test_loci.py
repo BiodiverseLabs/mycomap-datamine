@@ -14,6 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import build  # noqa: E402
 import loci  # noqa: E402
+import places  # noqa: E402
 import public  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
@@ -156,6 +157,21 @@ def test_the_map_counts_a_sample_of_two_loci_once(made):
     assert soil[4] == [[0, 1, 0, 1, 1, 1, 0, 0], [1, 2, 0, 1, 1, 1, 0, 0], [2, 2, 0, 0, 0, 1, 1, 1]]
     assert page["states"] == [["USA", "Ohio", 5, 3, [5] + [0] * 9, 1]] and page["studies"][0] == ["S1", "Study S1"]
     assert page["n"]["setting"] == {"outdoors": 5, "control": 1} and page["n"]["samples"] == 6
+
+
+def test_the_map_lists_another_country_in_one_row(tmp_path):
+    its, other = tables(tmp_path / "its", [("I1", "S1", "A", 9), ("I2", "S1", "B", 9), ("I3", "S1", "C", 9)]), tables(tmp_path / "loci", [("L1", "S2", "B", 5), ("L2", "S2", "D", 5)], {"L1": ["18S"], "L2": ["18S"]})
+    for folder in (its, other):
+        for name, change in (("sample_terms", "case when sample = 'A' then 'USA' else 'Panama' end as country, case when sample = 'A' then 'Ohio' when sample = 'B' then 'Colón' end as state"),
+                             ("runs", "case when biosample = 'A' then region_group else 'Rest of North America' end as region_group")):
+            con = duckdb.connect()
+            con.execute(f"create table t as select * replace ({change}) from '{folder}/{name}.parquet'")
+            con.execute(f"copy t to '{folder}/{name}.parquet' (format parquet)")
+    old = {"names": ["Ohio"], "biomes": ["Forests"], "land": [9], "sites": [], "studies": [], "states": []}
+    # C is ready but not on the list of the ITS edition, so it doesn't count.
+    page = places.places(duckdb.connect(), old, str(its), str(other), {}, listed(tmp_path / "its.csv", [("I1", "S1", "S1", "sample", "A", "A"), ("I2", "S1", "S1", "sample", "B", "B")]))
+    assert page["states"] == [["Panama", "Panama", 2, 2, [2] + [0] * 9, 1], ["USA", "Ohio", 1, 1, [1] + [0] * 9, 1]]
+    assert len(page["sites"]) == 1 and page["n"]["samples"] == 3
 
 
 def test_marks_of_other_counts_are_refused(made, tmp_path):

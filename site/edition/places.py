@@ -20,7 +20,9 @@ GROUP = {"soil": 0, "root": 1, "rhizosphere soil": 1, "root and soil": 1, "leaf"
 LAB_ANIMALS = {"Mus musculus", "Rattus norvegicus", "Rattus rattus"}
 # A country or state center is a geocoder's stand-in, not a sampling site.
 COUNTRIES = [(39.8283, -98.5795), (37.0902, -95.7129), (39.5, -98.35), (38.0, -97.0), (39.76, -98.5), (40.0, -100.0), (39.78, -100.45),
-             (56.1304, -106.3468), (60.0, -95.0), (60.0, -96.0), (62.0, -96.0), (61.0, -98.0), (23.6345, -102.5528), (23.0, -102.0), (19.0, -102.0)]
+             (56.1304, -106.3468), (60.0, -95.0), (60.0, -96.0), (62.0, -96.0), (61.0, -98.0), (23.6345, -102.5528), (23.0, -102.0), (19.0, -102.0),
+             (9.7489, -83.7534), (10.0, -84.0), (8.538, -80.7821), (9.0, -80.0), (18.2208, -66.5901), (18.25, -66.5), (71.7069, -42.6043), (72.0, -40.0)]
+HOME = ("USA", "Canada", "Mexico")  # the outlines, the sites and the biomes cover these. Every other country is one row among the states
 COUNTS = ["any", "ITS1", "ITS2", "ITS", "18S", "28S", "other"]
 TERMS = "country, state, lat, lon, location_quality, sample_role, setting, habitat, material, material_group, host_kingdom, host_species, collected_from, collected_precision, biome"
 
@@ -55,13 +57,17 @@ def location_of(r, states):
     return "usable"
 
 
-def samples(con, its, loci):
-    """One row for each sample and study with what it can show, from the runs ready for processing in the USA, Canada and Mexico."""
-    def runs(folder, region, has):
+def samples(con, its, loci, its_runs=None):
+    """One row for each sample and study with what it can show: from the runs of the list `its_runs`, or without one from those of ITS that are ready
+    for processing in North America, and from every run of the other loci."""
+    ready = "status = 'ready' and region_group in ('USA, Canada, Mexico', 'Rest of North America')"
+    listed = f"run in (select run from read_csv('{its_runs}', header = true, all_varchar = true))" if its_runs else ready
+
+    def runs(folder, region, has, which):
         return f"""select sample_unit as sample, study, coalesce(biosample, run) as record, {region} as read_region, control_role is not null as control, {has} as loci
             from '{folder}/runs.parquet' join '{folder}/sample_units.parquet' using (run) left join (select run, control_role from '{folder}/run_roles.parquet') using (run)
-            where status = 'ready' and region_group = 'USA, Canada, Mexico'"""
-    sources = runs(its, "read_region", "['ITS']") + (f" union all by name {runs(loci, "''", 'loci')}" if loci else "")
+            where {which}"""
+    sources = runs(its, "read_region", "['ITS']", listed) + (f" union all by name {runs(loci, "''", 'loci', ready)}" if loci else "")
     # What is known of a sample in both catalogs is the same.
     known = f"select sample as record, {TERMS} from '{its}/sample_terms.parquet'" + (f" union all by name select sample as record, {TERMS} from '{loci}/sample_terms.parquet'" if loci else "")
     answer = con.execute(f"""with s as (select sample, study, min(record) as record, list(distinct read_region) filter (read_region <> '') as regions, bool_and(control) as named_control, flatten(list(loci)) as loci
@@ -82,15 +88,17 @@ def add(row, one):
         row[i] += x
 
 
-def places(con, old, its, loci, titles):
+def places(con, old, its, loci, titles, its_runs=None):
     """places.json of the edition with loci, from that of ITS (`old`). `titles` has the title of every study."""
-    centers, rows = state_centers(), samples(con, its, loci)
+    centers, rows = state_centers(), samples(con, its, loci, its_runs)
     names, biomes = {n: i for i, n in enumerate(old["names"])}, {b: i for i, b in enumerate(old["biomes"])}
     was = {(s[4], s[5]): s for s in old["sites"]}
     setting, location, off = collections.Counter(), collections.Counter(), 0
     outdoors, first = [], {}
     for r in rows:
-        r["state"] = "Ciudad de México" if r["state"] == "Distrito Federal" else r["state"]
+        # Few samples from the other countries name a state, so those are listed whole.
+        r["home"] = r["country"] in HOME
+        r["state"] = r["country"] if not r["home"] else "Ciudad de México" if r["state"] == "Distrito Federal" else r["state"]
         r["set"], r["loc"] = setting_of(r), location_of(r, centers)
         setting[r["set"]] += 1
         r["m"] = 6 if r["material_group"] == "Animal or human" else GROUP.get(r["material"], 9)
@@ -99,11 +107,11 @@ def places(con, old, its, loci, titles):
             continue
         location[r["loc"]] += 1
         outdoors.append(r)
-        if r["loc"] == "usable":
+        if r["loc"] == "usable" and r["home"]:
             r["site"] = (round(r["lat"], 2), round(r["lon"], 2))
     kept = []
     for r in outdoors:
-        if r["loc"] != "usable":
+        if "site" not in r:
             continue
         s = was.get(r["site"])
         r["at"] = [s[6], s[2]] if s else [names.get(r["state"]), biomes.get(r["biome"], -1)]
@@ -140,7 +148,7 @@ def places(con, old, its, loci, titles):
 
     by_state = collections.defaultdict(list)
     for r in outdoors:
-        if r["state"] and r["loc"] in ("usable", "none given", "state centre"):
+        if r["state"] and (r["loc"] in ("usable", "none given", "state centre") or r["loc"] == "country centre" and not r["home"]):
             by_state[r["country"], r["state"]].append(r)
     states = []
     for (country, state), list_ in by_state.items():

@@ -188,7 +188,7 @@ def add(edition, target, a):
         catalog.dump(f"{made}/pages/pilot.json", totals(con, a.counted, before, held, listed, a.fungal))
         catalog.main(a.its_catalog, f"{work}/catalog", f"{made}/loci")
         place_catalog(f"{work}/catalog", made)
-        map_places(con, made, a.its_catalog)
+        map_places(con, made, a.its_catalog, a.its_runs)
         db.commit()
         db.execute("analyze")
         counts = {t: n if t == "record" or t == "link" else db.execute(f"select count(*) from {t}").fetchone()[0] for t, n in old["counts"].items()}
@@ -202,7 +202,7 @@ def add(edition, target, a):
     print(json.dumps(counts))
 
 
-def map_places(con, made, its):
+def map_places(con, made, its, its_runs):
     """The Places page's sites and states, with the samples of the other loci among them. An edition made without that page stays without it."""
     path = f"{made}/pages/places.json"
     if not os.path.exists(path):
@@ -214,7 +214,7 @@ def map_places(con, made, its):
     with open(f"{made}/pages/studies.json") as f:
         titles = {s["id"]: s["title"] for s in json.load(f)}
     os.remove(path)  # a hard link to the old edition's
-    catalog.dump(path, places.places(con, old, its, f"{made}/loci", titles))
+    catalog.dump(path, places.places(con, old, its, f"{made}/loci", titles, its_runs))
 
 
 def questions(con, held, counted):
