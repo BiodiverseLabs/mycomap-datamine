@@ -8,7 +8,7 @@ from pathlib import Path
 import requests
 
 AGENT = {"User-Agent": "mycomap-datamine"}
-LIMITS = {"eutils.ncbi.nlm.nih.gov": 0.4, "www.ebi.ac.uk": 0.1, "api.openalex.org": 0.11, "api.crossref.org": 0.4, "semantic": 2.6}  # seconds between requests to a host
+LIMITS = {"eutils.ncbi.nlm.nih.gov": 0.4, "www.ebi.ac.uk": 0.1, "api.openalex.org": 0.11, "api.crossref.org": 0.4, "semantic": 2.6, "ngdc.cncb.ac.cn": 2}  # seconds between requests to a host
 
 
 class Web:

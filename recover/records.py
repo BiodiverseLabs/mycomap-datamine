@@ -6,6 +6,7 @@ The catalog keeps only the fields it needs. The full record also says whether th
 which archive it was first sent to, and who to ask. Names and e-mail addresses go to --private and nowhere else.
 """
 import argparse
+import html
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -70,6 +71,37 @@ def read(package):
     return row, dict(study=row["study"], name=name or None, email=contact.get("email").strip().lower(), source="archive submitter")
 
 
+def original(page):
+    """(name, email, institution) of the submitter from a project page of China's archive. Its pages come in Chinese or English."""
+    row = lambda *names: next((m[1] for n in names if (m := re.search(rf"<th[^>]*>\s*{n}\s*</th>\s*<td[^>]*>(.*?)</td>", page, re.S | re.I))), "")
+    clean = lambda t: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", t))).strip()
+    who = re.match(r"(.*?)\s*\(([^()\s]+@[^()\s]+)\)", clean(row("提交者", "Submitter")))
+    return (who[1].strip() or None, who[2].lower(), clean(row("提交单位", "Organization")) or None) if who else (None, None, clean(row("提交单位", "Organization")) or None)
+
+
+def read_originals(web, rows):
+    """Contacts from the project pages of records copied from China's archive. Also corrects the institution in `rows`.
+
+    Its sample pages, which may hold the place, do not answer programs, so they are left for a person to open.
+    """
+    people = []
+    projects = rows[rows.original_record.fillna("").str.contains("/bioproject/")]
+    for url, g in projects.groupby("original_record"):
+        try:
+            page = web.get(url, None, "ngdc")
+        except RuntimeError as e:
+            print("no answer:", str(e)[:200], flush=True)
+            continue
+        name, email, institution = original((page or b"").decode("utf-8", "replace"))
+        if institution:
+            rows.loc[g.index, "institution"] = institution
+        if email:
+            people += [dict(study=s, name=name, email=email, source="submitter in China's archive") for s in g.study.unique()]
+            if email.endswith(".cn"):
+                rows.loc[g.index, "institution_country"] = "China"
+    return people
+
+
 def main():
     ap = argparse.ArgumentParser()
     for name in ("--runs", "--out", "--private"):
@@ -91,8 +123,9 @@ def main():
     out, private = Path(a.out), Path(a.private)
     out.mkdir(parents=True, exist_ok=True)
     private.mkdir(parents=True, exist_ok=True)
+    people = [c for _, c in got if c] + read_originals(web, rows)
     rows.to_parquet(out / "records.parquet", index=False)
-    people = pd.DataFrame([c for _, c in got if c], columns=["study", "name", "email", "source"]).drop_duplicates()
+    people = pd.DataFrame(people, columns=["study", "name", "email", "source"]).drop_duplicates()
     people.to_csv(private / "submitters.csv", index=False)
     first = rows.drop_duplicates("study")
     print(len(first), "studies;", people.study.nunique(), "with a submitter to write to;", first.reason.value_counts().to_dict(),

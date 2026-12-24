@@ -70,10 +70,10 @@ def next_step(row):
         return "none: country known" if row.lat is None or row.lat != row.lat else "none: point known"
     if row.status == "check":
         return "read the paper"
-    if text(row.original_record):
-        return "open the original record"
     if row.reason == "withheld":
         return "none: withheld by the submitter"
+    if text(row.original_record) and not row.can_ask:
+        return "open the original record"
     return "write to the author" if row.can_ask else "look for someone to ask"
 
 
