@@ -313,6 +313,15 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
 }
 
 #[tokio::test]
+async fn every_page_says_that_the_site_is_in_beta_also_when_it_is_open_to_all() {
+    let app = site("beta", "open");
+    for page in ["/", "/search", "/downloads"] {
+        let (_, _, body) = ask(&app, "GET", page, "").await;
+        assert!(body.contains("<div class=\"preview\"><p class=\"wide\"><b>Beta.</b>"), "{page}");
+    }
+}
+
+#[tokio::test]
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
