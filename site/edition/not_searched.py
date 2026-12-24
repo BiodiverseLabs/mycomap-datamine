@@ -10,8 +10,9 @@ LOCI, LOCI_RUNS and LOCI_COUNTED are for an edition that loci.py added 18S and 2
          one gene is searched, even if its ITS is a copy.
 
 OUT gets, for each study with a sample left out: {study: {"copies": 1500, "copied_from": [["SRP463592", 1400], ...], "repeats": 9, "negative": 10, "mock": 0,
-"unclear": 85, "unread": 2}}. A sample is counted once, under the first of these that is true: it was deposited again under another study or in this one, it is
-a control, its label doesn't say whether it is one, or its reads are of genes or regions that DataMine doesn't compare. The rest were not collected yet; the site works that number out, because the weekly catalog goes on growing.
+"unclear": 85, "broken": 1, "unread": 2}}. A sample is counted once, under the first of these that is true: it was deposited again under another study or in
+this one, it is a control, its label doesn't say whether it is one, its files in the archive are missing or incomplete ("broken"), or its reads are of genes or
+regions that DataMine doesn't compare ("unread"). The rest were not collected yet; the site works that number out, because the weekly catalog goes on growing.
 """
 import json
 import sys
@@ -19,7 +20,9 @@ import sys
 import duckdb
 
 NORTH_AMERICA = "(region_group like 'USA%' or region_group = 'Rest of North America') and study is not null"
-READY = "select run, study, study || ' ' || coalesce(sample_unit, run) as sample, repeat_of, {its} as its from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where " + NORTH_AMERICA
+# A run without a size has no complete file in its archive: ENA lists it without one, or NEON stores an empty file for one read direction.
+BROKEN = "(fastq_bytes is null and sra_mb is null or coalesce(reads = 0, false))"
+READY = "select run, study, study || ' ' || coalesce(sample_unit, run) as sample, repeat_of, {its} as its, " + BROKEN + " as broken from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where " + NORTH_AMERICA
 LISTED = "select run, control_role from read_csv('{runs}', all_varchar = true)"
 READ = "select run from '{samples}' where role = 'sample'"
 QUERY = """with recursive ready as ({ready}),
@@ -29,13 +32,13 @@ QUERY = """with recursive ready as ({ready}),
     kept as (select run, arg_max(original, step) as original from chain group by run),
     listed as ({listed}),
     read as ({read}),
-    known as (select r.sample, r.study, r.its, o.study as original_study, l.control_role as role, r.run in (from read) as searched, k.original in (from read) as searched_there
+    known as (select r.sample, r.study, r.its, r.broken, o.study as original_study, l.control_role as role, r.run in (from read) as searched, k.original in (from read) as searched_there
       from ready r left join kept k on k.run = r.run left join listed l on l.run = coalesce(k.original, r.run) left join (select run, study from '{catalog}/runs.parquet') o on o.run = k.original),
-    one as (select sample, any_value(study) as study, bool_or(searched) as searched, bool_or(its) as its,
+    one as (select sample, any_value(study) as study, bool_or(searched) as searched, bool_or(its) as its, bool_and(broken) as broken,
         -- The study that holds most of its reads, if the sample is only searched there.
         mode(original_study) filter (searched_there) as original, bool_or(role = 'negative') as negative, bool_or(role = 'mock') as mock, bool_or(role = 'unknown') as unclear
       from known group by sample)
-    select study, case when original <> study then 'copies' when original = study then 'repeats' when negative then 'negative' when mock then 'mock' when unclear then 'unclear' when not its then 'unread' end as why,
+    select study, case when original <> study then 'copies' when original = study then 'repeats' when negative then 'negative' when mock then 'mock' when unclear then 'unclear' when broken then 'broken' when not its then 'unread' end as why,
         case when original <> study then original end as original, count(*)::int as n
       from one where not coalesce(searched, false) group by all having why is not null order by study, why, n desc, original"""
 

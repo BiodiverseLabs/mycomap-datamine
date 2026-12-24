@@ -101,25 +101,26 @@ def test_every_sample_that_is_left_out_has_one_reason(tmp_path):
         "R7": ("S1", "a", "R1", None, None, False),       # another run of a sample that is searched
         "R8": ("S1", "g", None, None, None, False),       # not collected yet
         "R10": ("S1", "h", None, "R11", None, False),     # a copy of a control
+        "R12": ("S1", "i", None, None, None, False),      # its archive has no complete file
         "R9": ("S2", "z", None, None, "sample", True),
         "R11": ("S2", "y", None, None, "negative", True),
     }
     con.execute("create table r (run varchar, study varchar, sample_unit varchar, repeat_of varchar, copy_of varchar, role varchar, read boolean)")
     for run, row in runs.items():
         con.execute("insert into r values (?, ?, ?, ?, ?, ?, ?)", [run, *row])
-    con.execute(f"copy (select run, study, 'ready' as status, 'USA, Canada, Mexico' as region_group from r) to '{tmp_path}/runs.parquet'")
+    con.execute(f"copy (select run, study, 'ready' as status, 'USA, Canada, Mexico' as region_group, 9 as reads, case when run <> 'R12' then 9 end as fastq_bytes, null::int as sra_mb from r) to '{tmp_path}/runs.parquet'")
     con.execute(f"copy (select run, sample_unit, repeat_of from r) to '{tmp_path}/sample_units.parquet'")
     con.execute(f"copy (select run, role as control_role from r where role is not null) to '{tmp_path}/runs.csv' (header)")
     con.execute(f"copy (select run, case role when 'unknown' then null else role end as role from r where read) to '{tmp_path}/read.parquet'")
     con.execute(f"copy (select run, copy_of from r where copy_of is not null) to '{tmp_path}/copies.parquet'")
     not_searched.main(tmp_path, tmp_path / "runs.csv", tmp_path / "read.parquet", tmp_path / "copies.parquet", tmp_path / "out.json")
-    assert json.loads((tmp_path / "out.json").read_text()) == {"S1": {"copies": 2, "copied_from": [["S2", 2]], "repeats": 1, "negative": 2, "unclear": 1}, "S2": {"negative": 1}}
+    assert json.loads((tmp_path / "out.json").read_text()) == {"S1": {"copies": 2, "copied_from": [["S2", 2]], "repeats": 1, "negative": 2, "unclear": 1, "broken": 1}, "S2": {"negative": 1}}
 
     # 18S and 28S. R2 and R8 hold them too, and are searched for them or not; the rest were read for these genes alone.
     loci = tmp_path / "loci"
     loci.mkdir()
     rows = "(values ('R2', 'S1', 'other name', 'sample', true), ('R8', 'S1', 'g', 'negative', true), ('L1', 'S1', 'k', 'sample', false), ('L2', 'S1', 'm', 'mock', true), ('L3', 'S3', 'n', 'sample', true), ('L4', 'S3', 'o', null, false)) v(run, study, sample_unit, role, read)"
-    con.execute(f"copy (select run, study, 'Rest of North America' as region_group from {rows}) to '{loci}/runs.parquet'")
+    con.execute(f"copy (select run, study, 'Rest of North America' as region_group, 9 as reads, 9 as fastq_bytes, null::int as sra_mb from {rows}) to '{loci}/runs.parquet'")
     con.execute(f"copy (select run, sample_unit, null::varchar as repeat_of from {rows}) to '{loci}/sample_units.parquet'")
     con.execute(f"copy (select run, role as control_role from {rows} where role is not null) to '{loci}/listed.csv' (header)")
     counted = loci / "counted"
@@ -127,4 +128,4 @@ def test_every_sample_that_is_left_out_has_one_reason(tmp_path):
     con.execute(f"copy (select run, role from {rows} where role is not null) to '{counted}/runs.parquet'")
     con.execute(f"copy (select run, 3 as region, 9 as reads from {rows} where read) to '{counted}/totals.parquet'")
     not_searched.main(tmp_path, tmp_path / "runs.csv", tmp_path / "read.parquet", tmp_path / "copies.parquet", tmp_path / "both.json", loci, loci / "listed.csv", counted)
-    assert json.loads((tmp_path / "both.json").read_text()) == {"S1": {"copies": 1, "copied_from": [["S2", 1]], "repeats": 1, "negative": 3, "mock": 1, "unclear": 1, "unread": 1}, "S2": {"negative": 1}, "S3": {"unread": 1}}
+    assert json.loads((tmp_path / "both.json").read_text()) == {"S1": {"copies": 1, "copied_from": [["S2", 1]], "repeats": 1, "negative": 3, "mock": 1, "unclear": 1, "broken": 1, "unread": 1}, "S2": {"negative": 1}, "S3": {"unread": 1}}

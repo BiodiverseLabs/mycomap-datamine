@@ -805,10 +805,10 @@ async fn a_study_says_why_some_of_its_samples_cannot_be_searched() {
     (studies[0]["samples"], studies[1]["samples"]) = (9.into(), 1.into());
     std::fs::write(folder.join("pages/studies.json"), studies.to_string()).unwrap();
     let why = |said: Value| std::fs::write(folder.join("pages/not-searched.json"), said.to_string()).unwrap();
-    why(json!({"SRP1": {"copies": 3, "copied_from": [["SRP2", 3]], "negative": 1, "unread": 1}}));
+    why(json!({"SRP1": {"copies": 3, "copied_from": [["SRP2", 3]], "negative": 1, "broken": 1, "unread": 1}}));
     let app = site_at(&folder, "open");
-    // Nine samples, two of them searched: three copies, one control, one read for another gene, and two that nobody has collected.
-    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["not_searched"], json!({"samples": 7, "copies": 3, "copied_from": [{"study": "SRP2", "samples": 3, "title": "Oak leaves"}], "repeats": 0, "negative": 1, "mock": 0, "unclear": 0, "unread": 1, "waiting": 2}));
+    // Nine samples, two of them searched: three copies, one control, one with an empty file, one read for another gene, and one that nobody has collected.
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["not_searched"], json!({"samples": 7, "copies": 3, "copied_from": [{"study": "SRP2", "samples": 3, "title": "Oak leaves"}], "repeats": 0, "negative": 1, "mock": 0, "unclear": 0, "broken": 1, "unread": 1, "waiting": 1}));
     assert_eq!(json_of(&app, "/api/v1/studies/SRP2").await.1["not_searched"], Value::Null, "all are searched");
     why(json!({"SRP1": {"copies": 8}}));
     assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/studies/SRP1").await.1["not_searched"], Value::Null, "reasons that don't add up are not shown");
