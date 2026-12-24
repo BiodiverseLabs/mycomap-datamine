@@ -144,7 +144,7 @@ class Names:
         con.execute("insert into other_place select genus, -1, key, sum(p.samples)::int, any_value(o.studies) from other_place p join other o using (key) group by genus, key")
         con.execute(f"copy other to '{out}/other.parquet' (compression zstd)")
         con.execute(f"""copy (select genus, place, count(*)::int as n, count(*) filter (o.edits * 1000 <= {NAMED * 10:.0f} * o.scored)::int as only_genus,
-            list({{'k': k, 'region': o.region, 'samples': p.samples, 'studies': p.studies, 'name': o.name, 'pct': round(100 - 100.0 * o.edits / o.scored, 1)}}
+            list({{'k': k, 'region': o.region, 'samples': p.samples, 'studies': p.studies, 'name': o.name, 'pct': floor(1000 - 1000.0 * o.edits / o.scored) / 10}}
                 order by p.studies desc, p.samples desc, k)[:20] as top from other_place p join other o using (key) group by all) to '{out}/other_place.parquet' (compression zstd)""")
 
 

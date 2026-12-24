@@ -442,8 +442,8 @@
   const SOURCE = ['MycoMap specimen', 'GenBank type', 'UNITE'],
     isCode = (n) => n.startsWith("sp. '"),
     called = (n) => (isCode(n) ? `<i>${E(genus)}</i> ${E(n)}` : `<i>${E(genus + ' ' + n)}</i>`),
-    // Genera with the same first letter share a file, which is fetched once.
-    shard = (kind) => (shards[kind + genus[0]] ??= fetch(`/data/place-names/${kind}/${genus[0]}.json`).then((r) => (r.ok ? r.json() : r.status === 404 ? {} : Promise.reject())));
+    // Genera with the same first two letters share a file, which is fetched once.
+    shard = (kind) => (shards[kind + genus.slice(0, 2)] ??= fetch(`/data/place-names/${kind}/${genus.slice(0, 2)}.json`).then((r) => (r.ok ? r.json() : r.status === 404 ? {} : Promise.reject())));
   const box = Object.assign(document.createElement('dialog'), { className: 'seqs' });
   box.setAttribute('aria-labelledby', 'seqs-t');
   box.addEventListener('click', (e) => (e.target === box || e.target.closest('.x')) && box.close());
@@ -459,9 +459,9 @@
     const [g, ...rest] = n.split(' ');
     return isCode(rest.join(' ')) ? `<i>${E(g)}</i> ${E(rest.join(' '))}` : `<i>${E(n)}</i>`;
   };
-  const others = (names) => {
-    const some = names.slice(0, 3).map(named);
-    return names.length > 3 ? `${some.join(', ')} or ${F(names.length - 3)} more` : some.join(' or ');
+  const others = (names, more) => {
+    const some = [...names.map(named), ...(more ? [`${F(more)} more`] : [])];
+    return some.length > 1 ? `${some.slice(0, -1).join(', ')} or ${some.at(-1)}` : some[0];
   };
   function species() {
     if (!GEN || !D) return;
@@ -496,7 +496,7 @@
     }
     for (const [n, a] of place && Q < 0 ? [] : Object.entries(dna)) {
       const r = a.find((r) => r[0] === Q);
-      if (r) all.set(n, { ...(all.get(n) || { n, c: 0 }), s: r[1], studies: r[2], source: r[3], ids: r[4], or: r[5] });
+      if (r) all.set(n, { ...(all.get(n) || { n, c: 0 }), s: r[1], studies: r[2], source: r[3], ids: r[4], unsure: r[5], or: r[6], more: r[7] });
     }
     const L = [...all.values()].sort((a, b) => b.c - a.c || b.s - a.s || a.n.localeCompare(b.n)),
       added = L.filter((s) => !s.c),
@@ -518,7 +518,7 @@
 <table class="names"><thead><tr><th>Species</th><th class="r">Specimens</th><th class="r">DNA samples</th></tr></thead><tbody>${L.slice(0, GEN.all ? 1e4 : 24)
         .map(
           (s, i) =>
-            `<tr><td>${called(s.n)}${s.or?.length ? `<small>or ${others(s.or)}</small>` : ''}${s.s && !s.c ? `<small>${s.source ? `Name from ${s.source === 1 ? 'a ' : ''}${SOURCE[s.source]}` : 'Name from a MycoMap specimen elsewhere'}</small>` : ''}</td><td class="r">${s.c ? F(s.c) : '–'}</td><td class="r">${s.s ? `<button type="button" class="link" data-i="${i}" aria-label="${pl(s.s, 'sample')} with ${E(genus + ' ' + s.n)}: show the sequences">${F(s.s)}</button>` : '–'}</td></tr>`,
+            `<tr><td>${called(s.n)}${!s.c && s.unsure === s.s ? `<small>or ${others(s.or, s.more)}</small>` : ''}${s.s && !s.c ? `<small>${s.source ? `Name from ${s.source === 1 ? 'a ' : ''}${SOURCE[s.source]}` : 'Name from a MycoMap specimen elsewhere'}</small>` : ''}</td><td class="r">${s.c ? F(s.c) : '–'}</td><td class="r">${s.s ? `<button type="button" class="link" data-i="${i}" aria-label="${pl(s.s, 'sample')} with ${E(genus + ' ' + s.n)}: show the sequences">${F(s.s)}</button>` : '–'}</td></tr>`,
         )
         .join('')}</tbody></table>${L.length > 24 ? `<p><button type="button" class="pill" id="gm">${GEN.all ? 'Show fewer' : `Show all ${F(L.length)}`}</button></p>` : ''}`;
     $('gr')
@@ -534,8 +534,8 @@
   function found(s, where) {
     show(
       `${called(s.n)} as DNA in ${E(where)}`,
-      `<p>In ${pl(s.s, 'sample')} from ${pl(s.studies, 'study', 'studies')}, by closest match at 99.2% or more. The name comes from ${s.source === 2 ? 'UNITE' : `a ${SOURCE[s.source]}`}.${s.or.length ? ` Just as close: ${others(s.or)}. They count as one species here.` : ''}</p>
-<table class="names"><thead><tr><th>Sequences in the most studies</th><th>Region</th><th class="r">Studies${place ? ' here' : ''}</th></tr></thead><tbody>${s.ids.map(([id, region, n]) => `<tr><td>${sequence(id, region)}</td><td>ITS${region}</td><td class="r">${F(n)}</td></tr>`).join('')}</tbody></table>`,
+      `<p>In ${pl(s.s, 'sample')} from ${pl(s.studies, 'study', 'studies')}, by closest match at 99.2% or more. The name comes from ${s.source === 2 ? 'UNITE' : `a ${SOURCE[s.source]}`}.${s.unsure ? ` In ${s.unsure === s.s ? 'all of these samples' : `${F(s.unsure)} of these samples`}, the DNA is just as close to ${others(s.or, s.more)}. It counts as one species here.` : ''}</p>
+<table class="names"><thead><tr><th>Sequences in the most studies</th><th>Region</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${s.ids.map(([id, region, n]) => `<tr><td>${sequence(id, region)}</td><td>ITS${region}</td><td class="r">${F(n)}</td></tr>`).join('')}</tbody></table>`,
     );
   }
   /** What stays out of the count: sequences whose closest match is named only to genus, or is less than 99.2% alike. */
@@ -551,7 +551,7 @@
         show(
           title,
           `<p>${pl(n, 'sequence')} found in two or more studies ${n === 1 ? 'has' : 'have'} <i>${E(of)}</i> as the closest match and ${n === 1 ? 'is' : 'are'} not in the species count. ${only ? `${F(only)} match${only === 1 ? 'es' : ''} a specimen named only to genus. ` : ''}${n - only ? `${F(n - only)} ${n - only === 1 ? 'is' : 'are'} 95% to 99.2% like the closest name: ${n - only === 1 ? 'it' : 'they'} may be species without a name here, or variants of a named one.` : ''} One species can have many sequences, so this is not a number of species.</p>
-<table class="names"><thead><tr><th>${list.length < n ? 'Those in the most studies' : 'Sequence'}</th><th>Closest name</th><th class="r">Alike</th><th class="r">Samples</th><th class="r">Studies</th></tr></thead><tbody>${list.map(([id, region, samples, studies, name, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}</small></td><td>${named(name)}</td><td class="r">${alike}%</td><td class="r">${F(samples)}</td><td class="r">${F(studies)}</td></tr>`).join('')}</tbody></table>`,
+<table class="names"><thead><tr><th>${list.length < n ? 'Those in the most studies' : 'Sequence'}</th><th>Closest name</th><th class="r">Studies${place ? ' here' : ''}</th></tr></thead><tbody>${list.map(([id, region, samples, studies, name, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td>${named(name)}<small>${alike.toFixed(1)}% alike</small></td><td class="r">${F(studies)}</td></tr>`).join('')}</tbody></table>`,
         );
       })
       .catch(() => show('This list did not load', '<p>Try again in a moment.</p>'));

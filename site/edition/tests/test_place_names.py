@@ -16,16 +16,26 @@ from layout import write_manifest  # noqa: E402
 
 def test_a_tie_goes_to_a_name_known_from_the_place():
     groups = {1: (["A a", "A b"], {1, 2}), 2: (["A c"], {3})}
-    assert place_names.share_out(groups, {"A b"}) == {1: "A b", 2: "A c"}
+    assert place_names.share_out(groups, {"A b": 1}) == {1: "A b", 2: "A c"}
 
 
 def test_a_tie_goes_to_a_name_that_other_dna_is_sure_of():
-    assert place_names.share_out({1: (["A a", "A b"], {1, 2}), 2: (["A b"], {3})}, set()) == {1: "A b", 2: "A b"}
+    assert place_names.share_out({1: (["A a", "A b"], {1, 2}), 2: (["A b"], {3})}, {}) == {1: "A b", 2: "A b"}
+
+
+def test_a_tie_between_known_names_goes_to_the_one_with_more_specimens():
+    assert place_names.share_out({1: (["A a", "A b"], {1})}, {"A a": 1, "A b": 5}) == {1: "A b"}
+
+
+def test_samples_that_may_hold_another_species_are_counted():
+    groups = {1: (["A a", "A b", "A c"], {1, 2, 3}), 2: (["A a"], {3, 4})}
+    rows = list(place_names.species_of(groups, {}, {1: 2, 2: 0}, dict.fromkeys(range(5), "S"), {}))
+    assert rows == [["A a", 4, 1, 0, [], 2, ["A b", "A c"], 0]]
 
 
 def test_ties_that_one_name_explains_are_one_species():
     groups = {1: (["A a", "A b"], {1}), 2: (["A b", "A c"], {2})}
-    assert set(place_names.share_out(groups, set()).values()) == {"A b"}
+    assert set(place_names.share_out(groups, {}).values()) == {"A b"}
 
 
 def test_one_species_written_in_several_ways_is_one():
@@ -55,11 +65,11 @@ def matched(tmp_path):
 def test_what_the_page_reads(tmp_path):
     made, ids = matched(tmp_path)
     place_names.make(made, tmp_path / "genera.json", tmp_path / "places.json", tmp_path / "out")
-    found = json.loads((tmp_path / "out/names/P.json").read_text())["Psathyrella"]
-    assert found["candolleana"] == [[-1, 3, 2, 0, [[ids[0].hex, 1, 2]], []], [0, 2, 1, 0, [[ids[0].hex, 1, 1]], []], [1, 1, 1, 0, [[ids[0].hex, 1, 1]], []]]
-    assert found["b"] == [[-1, 1, 1, 1, [[ids[1].hex, 2, 1]], []], [0, 1, 1, 1, [[ids[1].hex, 2, 1]], []]]
+    found = json.loads((tmp_path / "out/names/Ps.json").read_text())["Psathyrella"]
+    assert found["candolleana"] == [[-1, 3, 2, 0, [[ids[0].hex, 1, 2]]], [0, 2, 1, 0, [[ids[0].hex, 1, 1]]], [1, 1, 1, 0, [[ids[0].hex, 1, 1]]]]
+    assert found["b"] == [[-1, 1, 1, 1, [[ids[1].hex, 2, 1]], 1, ["Psathyrella ammophila"], 0], [0, 1, 1, 1, [[ids[1].hex, 2, 1]], 1, ["Psathyrella ammophila"], 0]]
     assert "ammophila" not in found
-    assert json.loads((tmp_path / "out/others/P.json").read_text()) == {"Psathyrella": [[0, 5, 2, [[ids[2].hex, 2, 4, 3, "Psathyrella", 99.5]]]]}
+    assert json.loads((tmp_path / "out/others/Ps.json").read_text()) == {"Psathyrella": [[0, 5, 2, [[ids[2].hex, 2, 4, 3, "Psathyrella", 99.5]]]]}
     assert json.loads((tmp_path / "out/index.json").read_text())["genera"] == {"Psathyrella": 3}
 
 
@@ -83,7 +93,7 @@ def test_a_new_edition_gets_the_lists_only_if_it_has_their_sequences(tmp_path, h
         return
     place_names.add(old, made, tmp_path / "places.json", new)
     said = json.loads((new / "manifest.json").read_text())
-    assert said["edition"] == "2026-12-24-names" and {"pages/place-names/index.json", "pages/place-names/names/P.json", "pages/place-genera.json"} <= set(said["files"])
+    assert said["edition"] == "2026-12-24-names" and {"pages/place-names/index.json", "pages/place-names/names/Ps.json", "pages/place-genera.json"} <= set(said["files"])
     assert (old / "pages/place-genera.json").read_text() == was and not (old / "pages/place-names").exists()
     # Again, from the edition that has them: its files are not written over.
     before = (new / "pages/place-names/index.json").stat().st_ino

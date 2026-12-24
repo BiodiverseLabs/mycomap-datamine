@@ -12,14 +12,16 @@ the names. Without them the page lists the species on specimens only.
 
 A sequence's name is that of its closest reference, 99.2% alike or more: MycoMap's specimens first, then GenBank's types, then UNITE.
 Each name is one species, whichever region or source it comes from. When several names are equally close, the sequence counts once:
-under a name already known from that place if there is one, and otherwise under the name that explains the most samples there.
+under the name with the most specimens from that place, then one that other DNA there is sure of, then the name that explains the most samples there.
+The page says how many samples rest on such sequences.
 
 One species can be written in several ways ("claricolor Fr.", "ssp." and "subsp."): plain() makes them one, in the specimens' names too.
 
-OUT gets genera.json with those names, index.json (places, and every genus with how many samples hold it), and for each first letter of a genus:
+OUT gets genera.json with those names, index.json (places, and every genus with how many samples hold it), and for the first two letters of a genus:
 
-    names/A.json    {genus: {name: [[place, samples, studies, source, [[sequence ID, region, studies there]], [other names equally close]]]}}
-    others/A.json   {genus: [[place, sequences, those at least 99.2% like a specimen named only to genus, [[ID, region, samples, studies, name, percent]]]]}
+    names/Ag.json   {genus: {name: [[place, samples, studies, source, [[sequence ID, region, studies there]],
+                              samples that may be another species, [the other names equally close], how many more]]}}
+    others/Ag.json  {genus: [[place, sequences, those at least 99.2% like a specimen named only to genus, [[ID, region, samples, studies, name, percent]]]]}
 
 Place -1 is all of North America. Sources are 0 for a MycoMap specimen, 1 for a GenBank type and 2 for UNITE.
 """
@@ -63,16 +65,18 @@ def merged(base):
     return base | {"genera": genera}
 
 
-def share_out(groups, known):
-    """Gives each group of equally close names one name. `groups` is {number: (names, samples)}, `known` the names certain to be there.
+def share_out(groups, specimens):
+    """Gives each group of equally close names one name. `groups` is {number: (names, samples)}, `specimens` how many of each name are from there.
 
     Returns {number: name}."""
-    given, left = {}, {}
-    known = known | {names[0] for names, _ in groups.values() if len(names) == 1}
+    given, left, alone = {}, {}, defaultdict(set)
+    for names, samples in groups.values():
+        if len(names) == 1:
+            alone[names[0]] |= samples
     for g, (names, samples) in groups.items():
-        there = [n for n in names if n in known]
+        there = [n for n in names if n in specimens or n in alone]
         if there:
-            given[g] = there[0]
+            given[g] = min(there, key=lambda n: (-specimens.get(n, 0), -len(alone.get(n, ())), n))
         else:
             left[g] = (names, samples)
     while left:
@@ -87,18 +91,26 @@ def share_out(groups, known):
     return given
 
 
-def species_of(groups, known, sources, study, top):
-    """[name, samples, studies, source, sequences, other names equally close] of one place."""
+def species_of(groups, specimens, sources, study, top):
+    """[name, samples, studies, source, sequences] of one place. If some of its samples only hold sequences that are as close to other names,
+    also how many samples, those names (the commonest three) and how many more there are."""
     of = defaultdict(list)
-    for g, name in share_out(groups, known).items():
+    for g, name in share_out(groups, specimens).items():
         of[name].append(g)
     for name, held in sorted(of.items()):
         samples = set().union(*(groups[g][1] for g in held))
         sequences = sorted((x for g in held for x in top.get(g, [])), key=lambda x: (-x[2], x[0]))
-        # Other names are worth a word only where nothing says which of them it is.
-        sure = name in known or any(len(groups[g][0]) == 1 for g in held)
-        others = [] if sure else sorted(set.intersection(*(set(groups[g][0]) for g in held)) - {name})
-        yield name, len(samples), len({study[s] for s in samples}), min(sources[g] for g in held), sequences[:LISTED], others
+        row = [name, len(samples), len({study[s] for s in samples}), min(sources[g] for g in held), sequences[:LISTED]]
+        unsure = samples - set().union(*(groups[g][1] for g in held if len(groups[g][0]) == 1))
+        if unsure:
+            others = defaultdict(set)
+            for g in held:
+                for n in groups[g][0]:
+                    if n != name and groups[g][1] & unsure:
+                        others[n] |= groups[g][1]
+            ranked = sorted(others, key=lambda n: (-len(others[n]), n))
+            row += [len(unsure), ranked[:3], len(ranked) - len(ranked[:3])]
+        yield row
 
 
 def dump(path, value):
@@ -114,12 +126,12 @@ def make(matched, genera, places, out):
     dump(f"{out}/genera.json", base)
     numbers = {tuple(p): i for i, p in enumerate(places)}
     at = [numbers[COUNTRY[c], s] for c, s, _ in base["places"]]
-    specimens = defaultdict(set)
+    specimens = defaultdict(lambda: defaultdict(int))
     for genus, species in base["genera"].items():
         for name, held in species.items():
-            for p, _ in held:
-                specimens[at[p]].add(f"{genus} {name}")
-                specimens[EVERYWHERE].add(f"{genus} {name}")
+            for p, n in held:
+                specimens[at[p]][f"{genus} {name}"] += n
+                specimens[EVERYWHERE][f"{genus} {name}"] += n
     names, sources = {}, {}
     for g, tier, called in con.execute(f"select g, tier, names from '{matched}/groups.parquet'").fetchall():
         names[g] = sorted({f"{n.split(' ')[0]} {plain(n.partition(' ')[2])}" for n in called})
@@ -143,19 +155,19 @@ def make(matched, genera, places, out):
 
     found, samples_of = defaultdict(lambda: defaultdict(lambda: defaultdict(list))), {}
     for p in sorted(held):
-        for name, samples, studies, source, sequences, others in species_of({g: (names[g], s) for g, s in held[p].items()}, specimens[p], sources, study, top[p]):
+        for name, *row in species_of({g: (names[g], s) for g, s in held[p].items()}, specimens[p], sources, study, top[p]):
             genus = name.split(" ")[0]
-            found[genus[0]][genus][name[len(genus) + 1:]].append([p, samples, studies, source, sequences, others])
+            found[genus[:2]][genus][name[len(genus) + 1:]].append([p, *row])
             if p == EVERYWHERE:
-                samples_of[genus] = max(samples_of.get(genus, 0), samples)
-    for letter, of in found.items():
-        dump(f"{out}/names/{letter}.json", of)
+                samples_of[genus] = max(samples_of.get(genus, 0), row[0])
+    for letters, of in found.items():
+        dump(f"{out}/names/{letters}.json", of)
     others = defaultdict(lambda: defaultdict(list))
     for genus, p, n, only, listed in con.execute(f"select genus, place, n, only_genus, top from '{matched}/other_place.parquet' order by genus, place").fetchall():
-        others[genus[0]][genus].append([p, n, only, [[x["k"].hex, x["region"], x["samples"], x["studies"], x["name"], float(x["pct"])] for x in listed[:10]]])
+        others[genus[:2]][genus].append([p, n, only, [[x["k"].hex, x["region"], x["samples"], x["studies"], x["name"], float(x["pct"])] for x in listed[:10]]])
         samples_of.setdefault(genus, 0)
-    for letter, of in others.items():
-        dump(f"{out}/others/{letter}.json", of)
+    for letters, of in others.items():
+        dump(f"{out}/others/{letters}.json", of)
     dump(f"{out}/index.json", {"places": places, "genera": dict(sorted(samples_of.items()))})
 
 
