@@ -350,6 +350,25 @@ async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() 
 }
 
 #[tokio::test]
+async fn a_shared_link_shows_its_picture_without_signing_in() {
+    let app = site("shared", "signin");
+    for shared in ["/", "/?fbclid=abc", "/studies/SRP1"] {
+        let to = ask(&app, "GET", shared, "").await.1["location"].to_str().unwrap().to_owned();
+        let (status, _, page) = ask(&app, "GET", &to, "").await;
+        assert_eq!(status, 200, "{shared}");
+        let tag = |name: &str| page.split(&format!("property=\"{name}\" content=\"")).nth(1).unwrap_or_else(|| panic!("{shared} has no {name}")).split('"').next().unwrap().to_owned();
+        assert!(!tag("og:title").is_empty() && !tag("og:description").contains("{{"));
+        let picture = tag("og:image");
+        let (status, headers, body) = ask(&app, "GET", picture.strip_prefix("https://datamine.mycomap.org").expect("a full address"), "").await;
+        assert_eq!((status, headers["content-type"].to_str().unwrap()), (200, "image/jpeg"), "{picture}");
+        assert!(headers["cache-control"].to_str().unwrap().contains("immutable") && !body.is_empty(), "{picture} is not the current version");
+    }
+    let robots = ask(&app, "GET", "/robots.txt", "").await.2;
+    let (previews, others) = robots.split_once("User-agent: *").unwrap();
+    assert!(previews.contains("facebookexternalhit") && previews.contains("Allow: /\n") && others.contains("Disallow: /\n"));
+}
+
+#[tokio::test]
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
