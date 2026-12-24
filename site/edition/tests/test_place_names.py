@@ -64,8 +64,8 @@ def matched(tmp_path):
         (2, 0, 1, [{{'k': '{ids[1]}'::uuid, 'region': 2, 'samples': 1, 'studies': 1, 'all': 1}}])) t(g, place, n, top)) to '{made}/group_place.parquet'""")
     con.execute(f"""copy (select 'Psathyrella' as genus, 0 as place, 5 as n, 2 as only_genus,
         [{{'k': '{ids[2]}'::uuid, 'region': 2, 'samples': 4, 'studies': 3, 'name': 'Psathyrella', 'pct': 99.5}}] as top) to '{made}/other_place.parquet'""")
-    (tmp_path / "genera.json").write_text(json.dumps({"places": [["US", "Indiana", 9]], "genera": {"Psathyrella": {"b": [[0, 2]]}}}))
-    (tmp_path / "places.json").write_text(json.dumps([["USA", "Indiana"], ["USA", "Ohio"]]))
+    (tmp_path / "genera.json").write_text(json.dumps({"places": [["US", "Indiana", 9], ["CR", "Costa Rica", 1]], "genera": {"Psathyrella": {"b": [[0, 2]]}, "Inocybe": {"c": [[1, 1]]}}}))
+    (tmp_path / "places.json").write_text(json.dumps([["USA", "Indiana"], ["USA", "Ohio"], ["Costa Rica", "Costa Rica"]]))
     return made, ids
 
 
