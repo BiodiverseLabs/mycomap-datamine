@@ -61,6 +61,7 @@ def live(tmp_path):
         (old / d).mkdir(parents=True)
     (old / "datamine.sqlite").write_text("sequences")
     (old / "pages" / "places.json").write_text("{}")
+    (old / "ecology.sqlite").write_text("where they stand out")
     catalog.main(tables(tmp_path / "first"), tmp_path / "made")
     refresh.place_catalog(tmp_path / "made", old)
     write_manifest(str(old), "2026-12-22", {"sequence": 4}, [{"id": "a"}])
@@ -209,6 +210,7 @@ def test_a_newer_catalog_makes_a_new_edition_and_leaves_the_old_one_alone(live, 
         assert checksum(f"{made}/{name}") == facts["sha256"], name
     assert [s["status"] for s in json.load(open(f"{made}/pages/studies.json"))] == ["ready", "ready"]
     assert os.path.samefile(f"{made}/datamine.sqlite", live / "datamine.sqlite"), "what did not change is stored once"
+    assert os.path.samefile(f"{made}/ecology.sqlite", live / "ecology.sqlite") and "ecology.sqlite" in manifest["files"]
     assert refresh.refresh(made, str(live.parent), url) is None, "the same catalog is not used twice"
     assert sorted(p.name for p in live.parent.iterdir()) == ["2026-12-22", "2027-01-04"], "nothing is left behind"
 
