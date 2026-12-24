@@ -5,8 +5,8 @@
 
 --counted    what public.py made from the windows of 18S and 28S (sequences/windows.py)
 --runs       the list of runs it was made from, and --its-runs the one the edition's ITS was made from (sequences/run_list.py)
---catalog    runs.parquet, studies.parquet and sample_units.parquet from loci/details.py, and sample_terms.parquet made from them (terms/clean.py)
---its-catalog   the same four tables of ITS, as a weekly catalog release has them, for the Studies page and the totals
+--catalog    runs.parquet, studies.parquet and sample_units.parquet from loci/details.py, and sample_terms.parquet and run_roles.parquet made from them (terms/clean.py)
+--its-catalog   the same five tables of ITS, as a weekly catalog release has them, for the Studies and Places pages and the totals
 --windows    where the windows begin and end, the list the reads were cut with
 --fungal     marks/ from sequences/fungal_marks.py: which of the sequences are nearest to a named fungus
 --papers     papers.parquet and study_papers.parquet, if someone looked for the papers of these studies
@@ -30,13 +30,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
 import build  # noqa: E402
 import catalog  # noqa: E402
+import places  # noqa: E402
 import public  # noqa: E402
 from layout import place_catalog, write_manifest  # noqa: E402
 from refresh import link  # noqa: E402
 from regions import ITS, NUMBERS, REGIONS  # noqa: E402
 
 WINDOWS = [r for r in REGIONS if r not in ITS]
-TABLES = ("runs", "studies", "sample_units", "sample_terms")
+TABLES = ("runs", "studies", "sample_units", "sample_terms", "run_roles")
 MARKS = ("fungal", "unclear", "not_fungal")  # 1, 2 and 3 in sequences/fungal_marks.py
 FUNGAL = "create table fungal (region int, number int, mark int, primary key (region, number)) without rowid;"
 SAMPLE_ROLES = "coalesce(nullif(control_role, ''), 'sample') = 'sample'"
@@ -183,6 +184,7 @@ def add(edition, target, a):
         catalog.dump(f"{made}/pages/pilot.json", totals(con, a.counted, before, held, listed, a.fungal))
         catalog.main(a.its_catalog, f"{work}/catalog", f"{made}/loci")
         place_catalog(f"{work}/catalog", made)
+        map_places(con, made, a.its_catalog)
         db.commit()
         db.execute("analyze")
         counts = {t: n if t == "record" or t == "link" else db.execute(f"select count(*) from {t}").fetchone()[0] for t, n in old["counts"].items()}
@@ -194,6 +196,21 @@ def add(edition, target, a):
         write_manifest(made, os.path.basename(target), counts, checks, old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
         os.rename(made, target)
     print(json.dumps(counts))
+
+
+def map_places(con, made, its):
+    """The Places page's sites and states, with the samples of the other loci among them. An edition made without that page stays without it."""
+    path = f"{made}/pages/places.json"
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        old = json.load(f)
+    if "sites" not in old:
+        return
+    with open(f"{made}/pages/studies.json") as f:
+        titles = {s["id"]: s["title"] for s in json.load(f)}
+    os.remove(path)  # a hard link to the old edition's
+    catalog.dump(path, places.places(con, old, its, f"{made}/loci", titles))
 
 
 def questions(con, held):

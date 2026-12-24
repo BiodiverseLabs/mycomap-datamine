@@ -18,7 +18,7 @@ from layout import checksum, write_manifest  # noqa: E402
 
 RUN = "run study bioproject biosample status region_group read_region platform instrument country state lat lon location_flag has_date collection_date released sra_mb reads".split()
 TERM = ("sample country state material material_group material_basis habitat habitat_basis setting host host_common_name host_relation host_group collected_from collected_to "
-        "collected_precision ecoregion material_original location_quality lat lon sample_role").split()
+        "collected_precision ecoregion material_original location_quality lat lon sample_role host_kingdom host_species biome").split()
 NUMBERS = {"lat", "lon", "sra_mb", "reads"}
 
 
@@ -31,15 +31,16 @@ def table(path, columns, rows, **types):
 
 
 def tables(folder, runs, held=None):
-    """The four tables of a catalog. `runs`: run, study, sample, reads."""
+    """The tables of a catalog. `runs`: run, study, sample, reads."""
     folder.mkdir()
     table(folder / "runs.parquet", RUN, [dict(run=r, study=s, bioproject=f"P{s}", biosample=b, status="ready", region_group="USA, Canada, Mexico", read_region="ITS2", platform="ILLUMINA", instrument="MiSeq",
                                              country="USA", state="Ohio", has_date=False, released="2020-01-01", sra_mb=1, reads=n) for r, s, b, n in runs], has_date="boolean", released="date")
     table(folder / "studies.parquet", ["study", "bioproject", "title", "center_name"], [dict(study=s, bioproject=f"P{s}", title=f"Study {s}", center_name="Purdue") for s in sorted({x[1] for x in runs})])
     table(folder / "sample_units.parquet", ["run", "sample_unit", "repeat_of", "read_count", *(["loci"] if held else [])],
           [dict(run=r, sample_unit=b, read_count=n, loci=(held or {}).get(r)) for r, _, b, n in runs], read_count="bigint", loci="varchar[]")
-    table(folder / "sample_terms.parquet", TERM, [dict(sample=b, country="USA", state="Ohio", material="soil", material_group="Soil and sediment", location_quality="submitter's coordinates", lat=40, lon=-83)
-                                                 for b in sorted({x[2] for x in runs})])
+    table(folder / "sample_terms.parquet", TERM, [dict(sample=b, country="USA", state="Ohio", material="soil", material_group="Soil and sediment", location_quality="submitter's coordinates", lat=40, lon=-83, collected_from="2020-05-01", collected_precision="day", biome="Forests",
+                                                      sample_role="negative" if b == "E" else None) for b in sorted({x[2] for x in runs})])
+    table(folder / "run_roles.parquet", ["run", "control_role"], [dict(run=r, control_role="negative") for r, _, b, _ in runs if b == "E"] or [dict(run="none")])
     return folder
 
 
@@ -80,6 +81,7 @@ for x in rows:
     db.close()
     (old / "pages/pilot.json").write_text(json.dumps({"runs": 2, "studies": 2, "repeated": {"ITS1": 0, "ITS2": 1}, "complete": {"ITS1": 0, "ITS2": 1}, "bins": {"ITS1": [], "ITS2": [[2, 2, 1]]},
                                                       "samples": [[None, None, None, None, 0, 9]] * 2, "negatives": 7, "mocks": 3}))
+    (old / "pages/places.json").write_text(json.dumps({"names": ["Ohio"], "biomes": ["Forests"], "land": [9], "ex": "kept", "sites": [], "studies": [], "states": []}))
     write_manifest(str(old), "old", {"sequence": 1, "summary": 1, "found": 2, "studied": 2, "sample": 2, "study": 2, "record": 5, "link": 6}, [{"id": "a"}])
 
     # A was read for ITS in run I1, and for 18S in run L1 of the same study. Study S2 also has a new sample, and S3 is new. L5 holds no read of a window.
@@ -140,6 +142,17 @@ def test_the_pages_say_what_is_its_and_what_is_not(made):
     assert {k: count(v) for k, v in facts["loci"]["each"].items()} == {"ITS": (2, 2, 30), "18S": (3, 4, 400), "28S": (1, 1, 100), "TEF1": (1, 1, 100)}
     studies = {s["id"]: s["loci"] for s in json.loads((made[0] / "pages/studies.json").read_text())}
     assert studies == {"S1": {"18S": 1, "ITS": 1}, "S2": {"18S": 1, "ITS": 1}, "S3": {"18S": 2, "28S": 1, "TEF1": 1}}
+
+
+def test_the_map_counts_a_sample_of_two_loci_once(made):
+    page = json.loads((made[0] / "pages/places.json").read_text())
+    [(x, y, biome, [soil], lat, lon, state)] = page["sites"]
+    assert (biome, lat, lon, state, page["ex"]) == (0, 40, -83, 0, "kept")
+    # A to D and F, not the control E. All, ITS1 and ITS2; then ITS, 18S, 28S and other loci.
+    assert (soil[:4], soil[5][4], soil[6:]) == ([0, 5, 0, 2], 5, [2020, 2020, 2, 3, 1, 1])
+    assert soil[4] == [[0, 1, 0, 1, 1, 1, 0, 0], [1, 2, 0, 1, 1, 1, 0, 0], [2, 2, 0, 0, 0, 1, 1, 1]]
+    assert page["states"] == [["USA", "Ohio", 5, 3, [5] + [0] * 9, 1]] and page["studies"][0] == ["S1", "Study S1"]
+    assert page["n"]["setting"] == {"outdoors": 5, "control": 1} and page["n"]["samples"] == 6
 
 
 def test_marks_of_other_counts_are_refused(made, tmp_path):

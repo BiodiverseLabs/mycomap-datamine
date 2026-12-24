@@ -19,10 +19,10 @@ def _project(lon, lat):
     return r * math.sin(N * d), _rho(P0) - r * math.cos(N * d)
 
 
-def xy(lon, lat):
+def xy(lon, lat, digits=None):
     x, y = _project(lon, lat)
     x, y = X + x * SCALE, Y - y * SCALE
     if lat < 24 and lon < -154:  # Hawaii, moved beside Mexico
         a, b = _project(-157, 20.5)
         x, y = x - (X + a * SCALE) + 230, y - (Y - b * SCALE) + 640
-    return round(x), round(y)
+    return round(x, digits), round(y, digits)

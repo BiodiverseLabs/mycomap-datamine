@@ -29,7 +29,11 @@
     ex = 0,
     picked = false; // whether the reader chose the spot, so that it belongs in the address
   const mat = () => +$('mat').value,
-    reg = () => +$('reg').value;
+    reg = () => +$('reg').value,
+    // What the counts of a material at a site are of. In an edition with 18S and 28S the first is of samples with any gene, and four more follow.
+    READ = ['', 'ITS1', 'ITS2', 'ITS', '18S', '28S', 'other loci'],
+    NAMED = ['', 'ITS1', 'ITS2', 'ITS', '18S', '28S', 'other'],
+    held = (v, g) => v[g < 3 ? 1 + g : 5 + g]; // the studies, months and years are in between
   // The map's projection: Albers equal-area, 1 map unit = 9.95 km, Hawaii moved closer. places.json is drawn in the same projection.
   const rad = Math.PI / 180,
     N1 = (Math.sin(20 * rad) + Math.sin(60 * rad)) / 2,
@@ -105,7 +109,8 @@
       dots = '';
     D.land.forEach((v, b) => (bio[b] = { land: v, sm: 0, si: 0 }));
     for (const [x, y, b, v] of D.sites) {
-      const n = v.find((q) => q[0] === m)?.[1 + g];
+      const own = v.find((q) => q[0] === m),
+        n = own && held(own, g);
       if (!n) continue;
       sm += n;
       si++;
@@ -117,7 +122,7 @@
     }
     $('dots').setAttribute('d', dots);
     $('h').textContent =
-      `Each dot is a mapped site: ${pl(sm, w + ' sample')} from ${pl(si, 'site')} in the USA, Canada and Mexico${g ? `, counting only samples that read ITS${g}` : ''}. `;
+      `Each dot is a mapped site: ${pl(sm, w + ' sample')} from ${pl(si, 'site')} in the USA, Canada and Mexico${g ? `, counting only samples that read ${READ[g]}` : ''}. `;
     const per = (v) => (1e5 * v.si) / v.land,
       L = Object.entries(bio)
         .map(([b, v]) => [D.biomes[b], v])
@@ -141,7 +146,7 @@
     const R = $('area').value,
       a = [
         ['sampled', mat() ? D.mats[mat()] : ''],
-        ['region', reg() ? `ITS${reg()}` : ''],
+        ['region', NAMED[reg()]],
         ['state', R === '0' ? D.names[stateAt(at)] : ''],
         ['within', R === '0' || R === '100' ? '' : R],
         ['at', R !== '0' && picked ? at.map((v) => +v.toFixed(3)).join(',') : ''],
@@ -161,7 +166,8 @@
       m = D.mats.indexOf(q.get('sampled')),
       [lat, lon] = (q.get('at') || '').split(',').map(Number);
     if (m >= 0 && m < 9) $('mat').value = m;
-    if (/^ITS[12]$/.test(q.get('region'))) $('reg').value = q.get('region')[3];
+    const g = NAMED.indexOf(q.get('region'));
+    if (g > 0 && $('reg').querySelector(`[value="${g}"]`)) $('reg').value = g;
     if (AREAS.includes(q.get('within'))) $('area').value = q.get('within');
     if (lat > 5 && lat < 85 && lon > -180 && lon < -50) {
       at = [lat, lon];
@@ -222,11 +228,11 @@
       y1 = 0;
     for (const s of S)
       for (const q of s[3]) {
-        tot[q[0]] += q[1 + g];
-        if (q[0] !== m || !q[1 + g]) continue;
-        n += q[1 + g];
+        tot[q[0]] += held(q, g);
+        if (q[0] !== m || !held(q, g)) continue;
+        n += held(q, g);
         p++;
-        top = Math.max(top, q[1 + g]);
+        top = Math.max(top, held(q, g));
         sts[s[6]] = (sts[s[6]] || 0) + 1;
         if (s[2] >= 0) bi[s[2]] = (bi[s[2]] || 0) + 1;
         for (const k of q[4]) if (k[1 + g]) by[k[0]] = (by[k[0]] || 0) + k[1 + g];
@@ -261,12 +267,12 @@
       if (p > 1 && top / n >= 0.3) notes.push(`${pc(top / n)} of the samples come from one site.`);
       if (dated >= 20 && three[k] / dated >= 0.6)
         notes.push(
-          `Of the ${F(dated)} ${w} samples with a month${g ? ', whichever region they read' : ''}, ${three[k] === dated ? 'all' : pc(three[k] / dated)} were collected from ${MON[k]} to ${MON[(k + 2) % 12]}.`,
+          `Of the ${F(dated)} ${w} samples with a month${g ? ', whichever region or gene they read' : ''}, ${three[k] === dated ? 'all' : pc(three[k] / dated)} were collected from ${MON[k]} to ${MON[(k + 2) % 12]}.`,
         );
       h += `<div class="tri"><div><b>${F(p)}</b>${p === 1 ? 'mapped site' : 'mapped sites'}</div><div><b>${F(n)}</b>${w} ${n === 1 ? 'sample' : 'samples'}</div><div><b>${F(L.length)}</b>${L.length === 1 ? 'study' : 'studies'}</div></div>`;
       h += `<p class="ver"><b>What these samples can tell us</b>They show where ${w} samples were taken, not which fungi are absent. ${notes.join(' ')} Most samples in the catalog have not been searched for sequences yet.</p>`;
     } else
-      h += `<p class="ver"><b>No ${w} samples mapped here</b>DataMine has no mapped ${w} samples from this area${g ? ` that read ITS${g}` : ''}, so it cannot say anything about which ${w} fungi live here.</p>`;
+      h += `<p class="ver"><b>No ${w} samples mapped here</b>DataMine has no mapped ${w} samples from this area${g ? ` that read ${READ[g]}` : ''}, so it cannot say anything about which ${w} fungi live here.</p>`;
     h += ms.length
       ? `<h3>Everything sampled here</h3>` +
         ms
@@ -278,14 +284,14 @@
       : '<p class="small">There are no mapped outdoor samples of any kind here.</p>';
     const q = Math.max(...mo);
     if (n && q)
-      h += `<h3>When ${w} samples were collected${y1 ? `, ${y0 === y1 ? y0 : `${y0} to ${y1}`}` : ''}</h3><div class="mo" role="img" aria-label="Samples by month: ${mo.map((x, i) => MON[i] + ' ' + x).join(', ')}">${mo.map((x, i) => `<div title="${pl(x, 'sample')}"><i style="height:${x ? Math.max(3, (40 * x) / q) : 0}px"></i>${MON[i][0]}</div>`).join('')}</div><p class="small" style="margin:6px 0 0">Only samples whose submitter gave a month${g ? ', whichever region they read' : ''}.</p>`;
+      h += `<h3>When ${w} samples were collected${y1 ? `, ${y0 === y1 ? y0 : `${y0} to ${y1}`}` : ''}</h3><div class="mo" role="img" aria-label="Samples by month: ${mo.map((x, i) => MON[i] + ' ' + x).join(', ')}">${mo.map((x, i) => `<div title="${pl(x, 'sample')}"><i style="height:${x ? Math.max(3, (40 * x) / q) : 0}px"></i>${MON[i][0]}</div>`).join('')}</div><p class="small" style="margin:6px 0 0">Only samples whose submitter gave a month${g ? ', whichever region or gene they read' : ''}.</p>`;
     if (n && L.length)
       h += `<h3>Largest ${w} studies here</h3><ul class="std">${L.slice(0, 3)
         .map(([a, q]) => {
           const [id, t] = D.studies[a];
           return `<li><a href="/studies/${encodeURIComponent(id)}" title="${E(t)}">${E(t || id)}</a>${pl(q, 'sample')}</li>`;
         })
-        .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ITS samples are counted, even when its title names another marker.</p>`;
+        .join('')}</ul><p class="small" style="margin:6px 0 0">Only a study's fungal ${D.loci ? '' : 'ITS '}samples are counted, even when its title names another marker.</p>`;
     $('card').innerHTML = h;
     // On a small screen the panel is below the map, so the answer is also given right under it.
     $('brief').innerHTML = `<b>${E(where)}:</b> ${n ? `${pl(n, w + ' sample')} from ${pl(p, 'site')}, ${pl(L.length, 'study', 'studies')}` : `no ${w} samples mapped`}. <a href="#card">See the details</a>`;
@@ -336,7 +342,7 @@
       d = r * r;
     for (const s of D.sites) {
       const q = (s[0] - x) ** 2 + (s[1] - y) ** 2;
-      if (q < d && s[3].some((v) => v[0] === mat() && v[1 + reg()])) {
+      if (q < d && s[3].some((v) => v[0] === mat() && held(v, reg()))) {
         d = q;
         b = s;
       }
@@ -579,6 +585,11 @@
         .slice(0, 9)
         .map((t, i) => `<option value="${i}">${E(t)}</option>`)
         .join('');
+      if (d.loci) {
+        $('reg').innerHTML = [[0, 'Every locus'], [3, 'ITS, either region'], [1, 'ITS1'], [2, 'ITS2'], [4, 'SSU (18S)'], [5, 'LSU (28S)'], [6, 'Other loci']].map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+        $('reg').parentNode.firstChild.textContent = 'Locus';
+        $('right').innerHTML = "<b>The right locus</b>A study that read only 18S cannot show an ITS sequence, and one that read only ITS1 cannot show an ITS2 sequence. The map opens on samples with any locus, so pick the one that matches your question.";
+      }
       const outline = d.paths.join('');
       $('map').innerHTML =
         `<g id="states-g">${d.paths.map((p) => `<path class="ld" d="${p}"/>`).join('')}</g><path class="st" d="${outline}"/><path id="dots"/><path id="halo"/><path id="pick"/><path id="spot"/>`;
@@ -660,7 +671,7 @@
         }
         const v = s[3].find((q) => q[0] === mat()),
           b = S.closest('figure').getBoundingClientRect(),
-          n = v[1 + reg()],
+          n = held(v, reg()),
           k = v[4].filter((q) => q[1 + reg()]).length;
         tip.innerHTML = `<b>${E(d.names[s[6]])}</b><br>${pl(n, NOUN[mat()] + ' sample')}, ${pl(k, 'study', 'studies')}`;
         tip.style.display = 'block';
