@@ -257,3 +257,10 @@ def test_a_cut_off_answer_from_ena_is_asked_again(tmp_path, monkeypatch):
     answers[:] = [20] * 4
     with pytest.raises(RuntimeError, match="part of its answer"):
         update.ena("read_run", "q", "run_accession,title", tmp_path / "a.tsv")
+
+
+def test_runs_are_kept_when_ena_does_not_answer(tmp_path, monkeypatch):
+    def curl(*args):
+        raise RuntimeError("504")
+    monkeypatch.setattr(update, "curl", curl)
+    assert update.still_public(["SRR1", "SRR2"], tmp_path) == {"SRR1", "SRR2"}

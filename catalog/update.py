@@ -57,7 +57,7 @@ def curl(*args, tries=5):
         r = subprocess.run(["curl", "-sSf", *map(str, args)], capture_output=True, text=True)
         if r.returncode == 0:
             return r.stdout
-        time.sleep(10 * (n + 1))
+        time.sleep(30 * (n + 1))  # ENA can be down for some minutes
     raise RuntimeError(f"download failed: {r.stderr.strip()[:300]}")
 
 
@@ -158,14 +158,20 @@ def carry_over(raw, work):
 
 
 def still_public(runs, work):
-    """Those of `runs` that ENA lists. Asked twice about the ones it leaves out, because its answers can be cut short."""
+    """Those of `runs` that ENA lists. Asked twice about the ones it leaves out, because its answers can be cut short.
+
+    Without an answer, runs count as public: the next update asks again."""
     found = set()
     for _ in range(2):
         ask = [r for r in runs if r not in found]
         for i in range(0, len(ask), 1000):
             (work / "ask.txt").write_text("result=read_run&fields=run_accession&format=tsv&limit=0&includeAccessionType=run"
                                           "&includeAccessions=" + ",".join(ask[i:i + 1000]))
-            found.update(curl("-m", 300, ENA, "-d", f"@{work}/ask.txt").split()[1:])
+            try:
+                found.update(curl("-m", 300, ENA, "-d", f"@{work}/ask.txt").split()[1:])
+            except RuntimeError as e:
+                print(f"ENA did not say which of {len(ask) - i:,} runs are public, so they are kept: {e}", flush=True)
+                return found & set(runs) | set(ask[i:])
     return found & set(runs)
 
 
