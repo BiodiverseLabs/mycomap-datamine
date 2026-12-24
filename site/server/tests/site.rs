@@ -1518,6 +1518,21 @@ async fn a_widespread_sequence_is_listed_only_if_no_named_specimen_is_near() {
 }
 
 #[tokio::test]
+async fn the_methods_say_the_totals_of_the_edition() {
+    let folder = edition("methods-totals");
+    std::fs::write(folder.join("pages/facts.json"), json!({"regions": {"all": {"studies": 1234, "samples": 98765, "reads": 4_300_000_000_i64}}}).to_string()).unwrap();
+    std::fs::write(folder.join("pages/pilot.json"), json!({"runs": 87654, "studies": 1200, "negatives": 7, "complete": {"ITS2": 2_500_000}, "bins": {"ITS2": [[1, 1, 9_000_000], [2, 2, 1_000_000]]}, "samples": []}).to_string()).unwrap();
+    let app = site_at(&folder, "open");
+    let (_, _, page) = ask(&app, "GET", "/methods", "").await;
+    for total in ["<b>1,234</b>", "<b>98,765</b>", "<b>4.3 billion</b>", "<b>2.5 million</b>", "87,654 samples", "<b>1</b>MycoMap specimen", "of 10 million in all", "One study, 90.0%"] {
+        assert!(page.contains(total), "{total}");
+    }
+    assert!(!page.contains("{{") && !ask(&app, "GET", "/api/v1/methods", "").await.2.contains("{{"));
+    let (status, _, page) = ask(&site("methods-no-totals", "open"), "GET", "/methods", "").await;
+    assert!(status == 200 && page.contains("<b>–</b>"), "an edition without totals still has the page");
+}
+
+#[tokio::test]
 async fn the_methods_can_be_read_as_plain_text() {
     let app = site("methods-text", "open");
     for page in ["", "?page=methods", "?page=search", "?page=chimeras", "?page=downloads"] {
