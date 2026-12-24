@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -117,3 +118,12 @@ def test_a_tie_in_a_group_does_not_depend_on_order():
     for p in (pairs, pairs[::-1]):
         assert find.Votes(p).kind("SSU") == "mixed"
         assert find.Votes(p).kind("LSU") == "fungi"
+
+
+def test_details_makes_the_tables_of_the_its_catalog():
+    """details.py stands in for build.load, so a table that is new there is needed here too."""
+    here = Path(__file__).resolve().parent.parent
+    made = [re.search(r"\ndef load\(.*?\n\n\n", (here / p).read_text(), re.S).group() for p in ("../catalog/build.py", "details.py")]
+    named = [set(re.findall(r"create or replace table (\w+)", text)) for text in made]
+    loops = {"ena_run", "ena_study"}  # made in a loop there
+    assert named[0] - named[1] - loops - {"its_study"} == set()

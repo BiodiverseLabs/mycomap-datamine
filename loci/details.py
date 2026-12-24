@@ -29,6 +29,7 @@ def load(con, raw, runs):
         con.execute(f"""create or replace table {table} as select {key} {name}, any_value(columns(* exclude {key}))
             from read_csv('{raw}/ena/{folder}/*.tsv.gz', {TSV}) {only} group by 1""")
     con.execute("create or replace table fungal_taxon as select acc from wanted where false")
+    con.execute("create or replace table named_its as select acc from wanted where false")
     con.execute(f"""create or replace table ncbi_country as
         select geo_loc_name_country_calc country, mode(geo_loc_name_country_continent_calc) region from read_parquet('{raw}/ncbi/*') group by 1""")
     con.execute(f"""create or replace table base as
