@@ -82,15 +82,37 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .evidence { display: flex; flex-wrap: wrap; gap: 14px 32px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
 .evidence > div { flex: 1 1 240px; }
 .evidence b { display: block; font-size: 15px; font-weight: 600; }
-.dbs { display: grid; grid-template-columns: 1.25fr repeat(5, minmax(0, 1fr)); margin-top: 24px; }
-.dbs > span { font-size: 13px; font-weight: 600; color: var(--soft); padding: 0 0 6px 2px; }
-.dbs > span + span { grid-column: 2 / -1; padding-left: 12px; }
-.db { border: 1px solid var(--rule); border-left: 0; border-right-color: var(--line); background: #fff; text-align: start; padding: 13px 16px 14px; line-height: 1.4; font-size: 13px; min-width: 0; }
-.db.first { border: 1px solid var(--rule); border-radius: 10px; margin-inline-end: 10px; }
-.db.second { border-left: 1px solid var(--rule); border-radius: 10px 0 0 10px; }
-.db.last { border-right-color: var(--rule); border-radius: 0 10px 10px 0; }
-.db:hover { background: var(--hover); }
-.db[aria-pressed=true] { background: var(--lead); box-shadow: inset 0 3px 0 var(--chosen); }
+/* The band over the results: whose they are, the facts, and the databases as tabs that join what is below. */
+.band { --soft: #dbe8bd; padding: 22px 26px 0; border-radius: 14px 14px 0 0; background: var(--name); color: #fff; }
+.band:not(:has(.dbs)) { padding-bottom: 22px; }
+.band :focus-visible { outline-color: #fff; }
+.band .top { display: grid; gap: 16px 44px; }
+.band .top > div { min-width: 0; }
+.band .top h2 { color: #fff; }
+.band .top label { display: block; margin-top: 14px; }
+.band .evidence { display: grid; gap: 12px; align-content: start; margin: 0; border: 0; padding: 0; }
+.band > p { margin: 14px 0 0; }
+.band :is(.warn, .from) { --soft: #57534e; color: var(--ink); }
+.band .share { margin-top: 16px; border-top: 1px solid rgba(255, 255, 255, .28); padding-top: 12px; }
+.band .share input { color: var(--ink); }
+.band .lk { color: #fff; }
+.dbs { display: flex; gap: 14px; margin: 18px -26px 0; padding: 0 26px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--soft) transparent; }
+.dbs > div { flex: none; display: flex; flex-direction: column; min-width: 0; }
+.dbs > div > span { padding: 0 0 6px 2px; font-size: 13px; font-weight: 600; white-space: nowrap; color: var(--soft); }
+.dbs > div > div { flex: 1; display: flex; gap: 3px; }
+.db { flex: none; width: 150px; min-width: 0; border: 0; border-radius: 10px 10px 0 0; padding: 12px 12px 13px; background: rgba(255, 255, 255, .13); text-align: start; line-height: 1.4; font-size: 13px; }
+.db[data-tab=datamine] { width: 234px; }
+.db[data-tab=tree] { width: 132px; }
+.db:hover { background: rgba(255, 255, 255, .22); }
+.db[aria-pressed=true] { --soft: #57534e; background: #fff; color: var(--ink); }
+.band .db:focus-visible { outline-offset: -4px; border-radius: 10px 10px 0 0; }
+.band .db[aria-pressed=true]:focus-visible { outline-color: var(--chosen); }
+@media (min-width: 860px) { .band .top { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+@media (min-width: 1100px) {
+  .dbs { display: grid; grid-template-columns: 234px minmax(0, .9fr) minmax(0, 5.6fr); overflow: visible; }
+  .dbs > div > div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .db, .db[data-tab] { width: auto; }
+}
 .db .h { display: flex; justify-content: space-between; gap: 8px; font-size: 15px; font-weight: 600; }
 .db .h span + span { flex: none; font-weight: 400; color: var(--soft); }
 .db .a { margin-top: 4px; font-weight: 600; }
@@ -355,10 +377,8 @@ a.lk { display: inline-flex; align-items: center; }
   .region { font-size: 12px; }
   .strip .region i { display: none; }
   .scale span:nth-child(even):not(:last-child) { display: none; }
-  .dbs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .dbs > span { display: none; }
-  .db, .db.first, .db.second, .db.last { border: 1px solid var(--rule); border-radius: 8px; margin: 0; }
-  .db.first { grid-column: 1 / -1; }
+  .band { margin: 0 -16px; padding: 18px 16px 0; border-radius: 0; }
+  .dbs { margin: 16px -16px 0; padding: 0 16px; }
   .row { grid-template-columns: minmax(0, 1fr) 62px 62px; gap: 2px 10px; padding: 8px 16px; }
   .row > .name { grid-column: 1 / 3; grid-row: 1; }
   .row > .id { grid-column: 3; grid-row: 1; grid-template-columns: 1fr; }

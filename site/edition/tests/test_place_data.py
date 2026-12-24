@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 import place_data  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
-OLD, NEW = {"names": ["Indiana", "Ohio"], "sites": [[1, 2]]}, {"names": ["Indiana", "Ohio"], "sites": [[1, 2], [3, 4]]}
+OLD, NEW = {"names": ["Indiana", "Ohio"], "sites": [[1, 2]]}, {"names": ["Indiana", "Ohio"], "sites": [[1, 2], [3, 4]], "states": [["USA", "Indiana", 9], ["Costa Rica", "Costa Rica", 5]]}
 CURVE = {"ITS2": {"soil": {"r": {}}}, "ITS1": {}}
 
 
@@ -76,11 +76,19 @@ def test_the_leads_come_along_and_stay_when_the_next_data_has_none(tmp_path):
     assert json.loads((second / "pages/lead-studies.json").read_text()) == STUDIES
 
 
+def test_leads_can_name_a_country_that_is_listed_whole(tmp_path):
+    leads = LEADS | {"places": [*LEADS["places"], ["Costa Rica", "Costa Rica", 27, 4437, 44, 0, "CR"]]}
+    place_data.add(edition(tmp_path), with_leads(tmp_path, leads), tmp_path / "new")
+    assert json.loads((tmp_path / "new/pages/leads.json").read_text()) == leads
+
+
 @pytest.mark.parametrize("wrong, said", [
     ({"studies": None}, "only one of"),
     ({"studies": STUDIES | {"leads": [[0, 3]]}}, "not made together"),
     ({"studies": STUDIES | {"leads": []}}, "not made together"),
-    ({"leads": LEADS | {"places": LEADS["places"][::-1]}}, "other states"),
+    ({"leads": LEADS | {"places": LEADS["places"][::-1]}}, "other places"),
+    ({"leads": LEADS | {"places": [*LEADS["places"], ["Peru", "Peru"]]}}, "other places"),
+    ({"leads": LEADS | {"paths": ["M0 0"]}}, "other places"),
 ])
 def test_leads_that_do_not_fit_are_refused(tmp_path, wrong, said):
     with pytest.raises(SystemExit, match=said):

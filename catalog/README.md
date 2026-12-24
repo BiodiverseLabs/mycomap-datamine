@@ -128,8 +128,10 @@ update has succeeded. Without it, everything is downloaded and built from the st
 2. NCBI offers its run metadata only as one full copy, so its files are downloaded one by one and reduced to the rows `build.py` uses.
 3. `build.py` runs, `screen.py` opens runs in new groups, then runs `build.py` lists in `to_sort.csv`, up to `--max-open`.
    Runs opened before are not opened again. Recent runs whose reads could not be opened are tried again for 60 days.
-   NCBI's copy can be older than the last one: that of 2026-12-23 ended on December 8. Runs it does not reach yet are kept from the
-   last update (`raw/ncbi_recent.parquet`), and the notes say when the copy is more than a week behind.
+   A copy can be older than the last one, or lack runs that are public: that of 2026-12-23 ended on December 8 and lacked about 1 in 200
+   older runs. The rows of all runs in the catalog, and of recent ones, are therefore kept from update to update (`raw/ncbi_kept.parquet`).
+   A run missing from the copy stays if it is later than the copy reaches or ENA still lists it. The notes say when the copy is more
+   than a week behind.
 4. The new tables are compared with the last ones.
 
 An update stops without replacing anything if NCBI changes its files during the download, or if more than 2% of the runs seem to have gone.

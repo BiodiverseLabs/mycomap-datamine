@@ -187,28 +187,55 @@ def copy_of_ncbi(folder, runs):
     con.execute(f"copy t to '{folder}/one' (format parquet)")
 
 
-def test_an_older_copy_of_ncbi_does_not_make_new_runs_look_withdrawn(tmp_path, monkeypatch):
+def test_runs_missing_from_ncbis_copy_are_not_taken_for_withdrawn(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "COMMON_DAY", 2)
     monkeypatch.setattr(update, "FIRST_ROWS", tmp_path / "none")
+    monkeypatch.setattr(update, "still_public", lambda runs, work: {r for r in runs if r != "A3"})
     raw, today = tmp_path / "raw", dt.date.today()
     day = lambda n: today - dt.timedelta(n)
     held = lambda: {r for (r,) in duckdb.execute(f"select acc from read_parquet('{raw}/ncbi/*')").fetchall()}
+    seen = lambda: {r for (r,) in duckdb.execute(f"select acc from read_parquet('{tmp_path}/seen/*')").fetchall()}
     (tmp_path / "seen").mkdir()
-    old = {"A1": day(20), "A2": day(20), "A3": day(20)}
-    copy_of_ncbi(raw / "ncbi", {**old, "B1": day(3), "B2": day(3)})
-    assert update.carry_over(raw, tmp_path) == day(3)
-    assert duckdb.execute(f"select distinct center_name, attributes from '{raw}/ncbi_recent.parquet'").fetchall() == [
+
+    def next_update(runs):
+        copy_of_ncbi(raw / "ncbi", runs)
+        reach = update.carry_over(raw, tmp_path)
+        found = held()
+        duckdb.execute(f"copy (select acc as run from read_parquet('{raw}/ncbi/*')) to '{tmp_path}/runs.parquet' (format parquet)")
+        update.save_rows(raw, tmp_path / "runs.parquet", raw / "ncbi_kept.parquet")
+        return reach, found
+
+    old = {f"A{i}": day(500) for i in range(1, 5)}
+    assert next_update({**old, "B1": day(3), "B2": day(3)}) == (day(3), {*old, "B1", "B2"})
+    assert duckdb.execute(f"select distinct center_name, attributes from '{raw}/ncbi_kept.parquet'").fetchall() == [
         (None, [{"k": "host", "v": "oak"}])]
-    # An older copy, with one stray later date. A3 was withdrawn: the copy covers its day and does not hold it.
-    copy_of_ncbi(raw / "ncbi", {"A1": day(20), "A2": day(20), "C1": day(1)})
+    # An older copy that also lacks A2, which is public, and A3, which was withdrawn. C1 is a stray later date.
     for _ in range(2):  # and again the week after
-        assert update.carry_over(raw, tmp_path) == day(20)
-        assert held() == {"A1", "A2", "C1", "B1", "B2"}
-    assert {r for (r,) in duckdb.execute(f"select acc from read_parquet('{tmp_path}/seen/*')").fetchall()} == {"B1", "B2"}
-    # The copy catches up: B1 is in it, B2 has been withdrawn.
-    copy_of_ncbi(raw / "ncbi", {**old, "B1": day(3), "D1": day(3)})
-    assert update.carry_over(raw, tmp_path) == day(3)
-    assert held() == {*old, "B1", "D1", "C1"}  # C1 is still later than the copy reaches
+        assert next_update({"A1": day(500), "A4": day(500), "C1": day(1)}) == (day(500), {"A1", "A2", "A4", "B1", "B2", "C1"})
+    assert seen() == {"A2", "B1", "B2"}
+
+
+def test_a_copy_that_lacks_very_much_stops_the_update(tmp_path, monkeypatch):
+    monkeypatch.setattr(update, "MANY_MISSING", 1000)
+    monkeypatch.setattr(update, "FIRST_ROWS", tmp_path / "none")
+    day = dt.date.today() - dt.timedelta(100)
+    copy_of_ncbi(tmp_path / "raw/ncbi", {f"A{i}": day for i in range(200)})
+    copy_of_ncbi(tmp_path / "k", {f"B{i}": day for i in range(1500)})
+    (tmp_path / "k/one").rename(tmp_path / "raw/ncbi_kept.parquet")
+    with pytest.raises(RuntimeError, match="too many to believe"):
+        update.carry_over(tmp_path / "raw", tmp_path)
+
+
+def test_ena_is_asked_twice_about_runs_it_leaves_out(tmp_path, monkeypatch):
+    answers = ["run_accession\nSRR1\n", "run_accession\nSRR2\n"]
+    asked = []
+
+    def curl(*args):
+        asked.append((tmp_path / "ask.txt").read_text().rsplit("=", 1)[1])
+        return answers.pop(0)
+    monkeypatch.setattr(update, "curl", curl)
+    assert update.still_public(["SRR1", "SRR2", "SRR3"], tmp_path) == {"SRR1", "SRR2"}
+    assert asked == ["SRR1,SRR2,SRR3", "SRR2,SRR3"]
 
 
 def test_notes_say_when_ncbi_is_behind():
@@ -230,3 +257,10 @@ def test_a_cut_off_answer_from_ena_is_asked_again(tmp_path, monkeypatch):
     answers[:] = [20] * 4
     with pytest.raises(RuntimeError, match="part of its answer"):
         update.ena("read_run", "q", "run_accession,title", tmp_path / "a.tsv")
+
+
+def test_runs_are_kept_when_ena_does_not_answer(tmp_path, monkeypatch):
+    def curl(*args):
+        raise RuntimeError("504")
+    monkeypatch.setattr(update, "curl", curl)
+    assert update.still_public(["SRR1", "SRR2"], tmp_path) == {"SRR1", "SRR2"}

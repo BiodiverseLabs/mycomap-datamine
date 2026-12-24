@@ -105,9 +105,8 @@ const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', none: t 
 
 const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /** The state, province or country that a text names, as DataMine writes it. */
-const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas'.split(','); // no specimen or pilot sample yet, so not in names.json
-let countries = ['USA', 'Canada', 'Mexico'];
-const placeOf = text => [...countries, ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
+const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas,Barbados,British Virgin Islands,Curacao,Dominica,El Salvador,Greenland,Guatemala,Jan Mayen,Montserrat,Nicaragua'.split(','); // no specimen or pilot sample yet, so not in names.json
+const placeOf = text => ['USA', 'Canada', 'Mexico', ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
 const WORD = /^[\p{L}-]{2,40}$/u;
 
 /** What is in the box: a genus or species, a place, a number, some other words, or bases. */
@@ -150,11 +149,11 @@ async function record(id) {
 function search() {
   const r = read(), say = text => { $('msg').textContent = text; };
   if (r.genus) { box.set(r.species || r.genus); return pick(r.genus, undefined, r.species); }
-  if (r.place) return location.assign(countries.includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
+  if (r.place) return location.assign(['USA', 'Canada', 'Mexico'].includes(r.place) ? `/studies#${new URLSearchParams({ place: r.place })}` : `/places#${new URLSearchParams({ state: r.place })}`);
   if (r.study) return location.assign(`/studies/${r.study}`);
   if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA575004.');
   if (r.record) return record(r.record);
-  if (r.word) return say(names ? `No genus, state or province called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
+  if (r.word) return say(names ? `No genus or place called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
   if (r.id !== undefined) return /^[0-9a-f]{12,64}$/.test(r.id) ? location.assign(`/sequences/${r.id}`) : say('A DataMine ID has at least 12 characters, 0 to 9 and a to f.');
   if (!r.bases) { $('q').focus(); return say('Type a genus or paste a sequence first.'); }
   if (r.bad) return hint();
@@ -208,7 +207,6 @@ function asvs({ complete, repeated, bins }) {
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
 function catalog(facts) {
-  countries = [...new Set([...countries, ...(facts.countries || []).map(c => c[0])])];
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
@@ -289,7 +287,7 @@ json('/data/names.json').then(n => {
   names = n;
   genera = Object.entries(n.genera).map(([g, [byName]]) => [g, Object.values(byName).flatMap(v => v.filter((_, i) => i % 2)).reduce((a, b) => a + b, 0)]);
   box.update(genera);
-  $('pl').innerHTML += ['USA', 'Canada', 'Mexico'].map(c => `<optgroup label="${c}">${n.places.map((p, i) => [...p, i]).filter(p => p[1] === c).sort((a, b) => a[0].localeCompare(b[0])).map(p => `<option value="${p[2]}">${E(p[0])}</option>`).join('')}</optgroup>`).join('');
+  $('pl').innerHTML += ['USA', 'Canada', 'Mexico', ...(n.places.some(p => p[0] === p[1]) ? ['Other countries and territories'] : [])].map(c => `<optgroup label="${c}">${n.places.map((p, i) => [...p, i]).filter(p => c === 'Other countries and territories' ? p[0] === p[1] : p[1] === c).sort((a, b) => a[0].localeCompare(b[0])).map(p => `<option value="${p[2]}">${E(p[0])}</option>`).join('')}</optgroup>`).join('');
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'pill', innerHTML: '<i>Psathyrella</i> in Indiana' });
   b.dataset.g = 'Psathyrella';
   b.onclick = () => { box.set('Psathyrella'); pick('Psathyrella', n.places.findIndex(p => p[0] === 'Indiana')); };

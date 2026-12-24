@@ -1,7 +1,8 @@
 // The lists at the top of the Places page: species whose DNA turned up in a state or province where MycoMap has no specimen of them.
 // /data/leads.json holds:
-//   places   [name, country, species with a specimen from there, DNA samples, studies, molds and other fungi that DNA adds but nobody lists]
-//   paths    the outline of each place
+//   places   [name, country, species with a specimen from there, DNA samples, studies, molds and other fungi that DNA adds but nobody lists]: the
+//            states and provinces of places.json, in its order, then other countries whole, with the name twice and the two-letter code at the end
+//   paths    the outline of each state and province. The map does not draw the other countries
 //   species  [name, source of the name (1 MycoMap, 2 a GenBank type, 3 UNITE), names that fit as well, [[place, specimens]], specimens elsewhere, GBIF's number]
 //   leads    one line each, as in COLUMN below, the best evidence first
 //   mats     what was sampled
@@ -41,7 +42,8 @@
     all = false,
     shown = [],
     studies;
-  const known = (s) => s.held.length > 0 || s.elsewhere > 0,
+  const whole = (i) => i >= D.paths.length, // a country listed whole, which has no outline
+    known = (s) => s.held.length > 0 || s.elsewhere > 0,
     specimens = (s) => s.held.reduce((t, x) => t + x[1], 0) + s.elsewhere,
     fits = (l) =>
       l.studies >= +$('evidence').value && ({ new: l.gbifSpecimens === 0 && !l.gbifSeen, seen: l.gbifSpecimens > 0 || l.gbifSeen > 0 }[$('gbif').value] ?? true);
@@ -71,7 +73,8 @@
     if (l.gbifSpecimens === -1) return 'Temporary name, so GBIF has nothing to compare.';
     if (l.gbifSpecimens === -2) return 'GBIF does not list this name.';
     if (!l.gbifSpecimens && !l.gbifSeen) return `<span class="tag new">No GBIF record from ${E(p)} either</span>`;
-    const q = new URLSearchParams({ taxon_key: D.species[l.species].gbif, state_province: p });
+    const code = D.places[l.place][6],
+      q = new URLSearchParams({ taxon_key: D.species[l.species].gbif, ...(code ? { country: code } : { state_province: p }) });
     return `<a href="https://www.gbif.org/occurrence/search?${E(q)}">GBIF</a> has ${list([l.gbifSpecimens && pl(l.gbifSpecimens, 'specimen record'), l.gbifSeen && pl(l.gbifSeen, 'observation')].filter(Boolean))} from ${E(p)}.`;
   };
   const line = (l, key, value, title, more = '') =>
@@ -107,7 +110,7 @@
 
   const CSV = {
     species: (l, s) => s.name,
-    state_or_province: (l) => D.places[l.place][0],
+    state_or_province: (l) => (whole(l.place) ? '' : D.places[l.place][0]),
     country: (l) => D.places[l.place][1],
     name_from: (l, s) => SOURCE[s.source].replace(/^a /, ''),
     also_fits: (l, s) => s.ties.join('; '),
@@ -196,7 +199,7 @@
   function drawPlace() {
     const count = D.places.map(() => 0);
     for (const l of D.leads) if (fits(l)) count[l.place]++;
-    const most = Math.max(...count) || 1,
+    const most = Math.max(...count.slice(0, D.paths.length)) || 1,
       [name, , held, samples, from, others] = D.places[place],
       here = D.leads.filter((l) => l.place === place && fits(l)),
       elsewhere = here.filter((l) => known(D.species[l.species])).length,
@@ -210,7 +213,7 @@
       place,
     );
     $('key').innerHTML =
-      `<span><i style="background:${shade(most * 0.02, most)}"></i>Few leads</span><span><i style="background:${shade(most, most)}"></i>Most leads, ${F(most)}</span><span>Places with more samples and fewer specimens get more leads.</span>`;
+      `<span><i style="background:${shade(most * 0.02, most)}"></i>Few leads</span><span><i style="background:${shade(most, most)}"></i>Most leads, ${F(most)}</span><span>Places with more samples and fewer specimens get more leads.${whole(place) ? ` ${E(D.places[place][0])} is not on this map.` : ''}</span>`;
     $('card').innerHTML =
       `<h2>New for ${E(name)}</h2><div class="tri"><div><b>${F(elsewhere)}</b>known from MycoMap specimens elsewhere</div><div><b>${F(here.length - elsewhere)}</b>with no placed MycoMap specimen</div><div><b>${F(held)}</b>species already have a specimen from here</div></div><p class="small">Out of ${pl(samples, 'DNA sample')} in ${pl(from, 'study', 'studies')}.${others ? ` DNA also adds ${pl(others, 'mold, yeast or other fungus', 'molds, yeasts and other fungi')}, not listed.` : ''}</p>
 <div class="bar"><label for="leads-genus">Genus<select id="leads-genus">${options([['', 'All'], ...genera.map((g) => [g, g])], genus)}</select></label><label for="leads-sort">Show first<select id="leads-sort">${options(
@@ -314,6 +317,8 @@
         `${F(new Set(placed.map((l) => l.species)).size)} species that MycoMap has specimens of also turn up in soil, wood, roots and leaves in places where it has none, ${F(placed.length)} new places in all. Each is a lead to go and check, not a confirmed record.`;
       $('asof').textContent = `MycoMap’s specimens are those of ${day(d.asof.specimens)}, and GBIF’s records those of ${day(d.asof.gbif)}. A specimen added since may already confirm a lead.`;
       $('test').innerHTML = TEST.map((t, i) => `<div class="ev"><span>${t}</span><i class="${i > 3 ? 'w' : 'b'}" style="width:${d.test[i]}%"></i><span>${d.test[i]}%</span></div>`).join('');
+      for (const p of D.places) leadPlaces.add(p[0]);
+      document.dispatchEvent(new Event('leads'));
       $('map').innerHTML = d.paths.map((p, i) => `<path d="${p}" data-i="${i}"><title></title></path>`).join('');
       $('map').onclick = (e) => {
         const p = e.target.closest('path');
@@ -338,7 +343,7 @@
         (q) =>
           D.places
             .filter((p) => fold(p[0]).startsWith(fold(q)))
-            .map((p) => [p[0], p[1]])
+            .map((p) => [p[0], p[0] === p[1] ? 'Country or territory' : p[1]])
             .sort((a, b) => a[0].localeCompare(b[0])),
         (v) => {
           const i = D.places.findIndex((p) => p[0] === v);
