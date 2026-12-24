@@ -8,7 +8,6 @@ body{margin:0;overflow-x:clip}
 a{color:var(--deep)}:focus-visible{outline:3px solid var(--green);outline-offset:2px}
 .wide{max-width:1240px;margin:auto;padding:0 max(16px,3vw)}
 .skip{position:absolute;left:8px;top:-60px;background:#fff;padding:10px 14px;z-index:20}.skip:focus{top:8px}
-.preview{background:#4a3728;color:#fff;font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif}.preview p{margin-block:0;padding-block:8px}
 .site-head,.site-foot{font:14px/1.55 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
 .site-head{position:sticky;top:0;z-index:10;background:#fff;border-bottom:1px solid #a871461a}
 .site-head>.wide{display:flex;align-items:center;justify-content:space-between;gap:16px;height:64px}

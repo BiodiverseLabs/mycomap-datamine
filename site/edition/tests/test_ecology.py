@@ -1,6 +1,7 @@
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 
 import duckdb
@@ -76,3 +77,9 @@ def test_a_file_counted_from_other_runs_is_refused_and_one_that_fits_makes_a_new
     was = os.stat(new / "ecology.sqlite")
     ecology.add(new, tmp_path / "ecology.sqlite", tmp_path / "again")
     assert (os.stat(new / "ecology.sqlite").st_ino, os.stat(new / "ecology.sqlite").st_nlink) == (was.st_ino, 1)
+
+
+def test_the_server_can_run_it_isolated(tmp_path):
+    made(tmp_path, {})
+    run = subprocess.run([sys.executable, "-I", f"{HERE}/../ecology.py", "make", tmp_path, tmp_path / "again.sqlite"], capture_output=True, text=True)
+    assert run.returncode == 0, run.stderr

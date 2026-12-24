@@ -45,21 +45,26 @@ impl Caller {
     }
 }
 
-/// So many requests a minute for each name.
+/// So many requests for each name, in a minute or another time.
 pub struct Rate {
     most: usize,
+    time: Duration,
     seen: Mutex<(Instant, HashMap<String, usize>)>,
 }
 
 impl Rate {
     pub fn new(most: usize) -> Rate {
-        Rate { most, seen: Mutex::new((Instant::now(), HashMap::new())) }
+        Rate::per(most, Duration::from_secs(60))
     }
 
-    /// Counts one more, if there is room for it in this minute.
+    pub fn per(most: usize, time: Duration) -> Rate {
+        Rate { most, time, seen: Mutex::new((Instant::now(), HashMap::new())) }
+    }
+
+    /// Counts one more, if there is room for it.
     pub fn allows(&self, who: &str) -> bool {
         let mut seen = self.seen.lock().expect("no thread stops while holding it");
-        if seen.0.elapsed() >= Duration::from_secs(60) {
+        if seen.0.elapsed() >= self.time {
             *seen = (Instant::now(), HashMap::new());
         }
         let n = seen.1.entry(who.to_owned()).or_default();

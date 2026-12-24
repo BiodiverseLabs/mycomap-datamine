@@ -28,8 +28,10 @@ import tempfile
 
 import duckdb
 
-from layout import write_manifest
-from refresh import link
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python -I leaves it out
+from layout import write_manifest  # noqa: E402
+from refresh import link  # noqa: E402
 
 SCHEMA = """
 create table ecology (region int, id blob, facts text, primary key (region, id)) without rowid;

@@ -16,7 +16,7 @@
 #
 # The health directory is /var/lib/datamine/health. DATAMINE_HEALTH_DIR moves it, for tests.
 #
-# The box has no mailer, and this sends nothing anywhere: an alert that must
+# The box itself has no mailer (the site emails feedback, and only that), and this sends nothing anywhere: an alert that must
 # reach someone who is not signing in needs a mail relay or a webhook, which
 # is a new outside service (README.md, "When something fails").
 #
