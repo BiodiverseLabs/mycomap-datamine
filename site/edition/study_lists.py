@@ -36,7 +36,6 @@ RECORD = struct.Struct("<16sBHI")  # the first half of the ID, region, tenths of
 def names(folders, out):
     """Writes names.json and named.bin from what closest_names.py found."""
     con = duckdb.connect()
-    con.create_function("plain", plain, ["varchar"], "varchar")
     # Whole tenths of a percent, never rounded up: 100 is only for no difference at all.
     con.execute("create table hit (k uuid, region tinyint, alike int, source varchar, names varchar[])")
     for folder in folders:
@@ -47,7 +46,8 @@ def names(folders, out):
     twice = con.execute("select count(*) - count(distinct (k, region)) from hit").fetchone()[0]
     if twice:
         sys.exit(f"{twice} sequences have two names: the folders overlap")
-    con.execute("create table called as select raw, plain(raw) as name from (select distinct unnest(names) as raw from hit)")
+    raw = [r for r, in con.execute("select distinct unnest(names) from hit").fetchall()]
+    con.execute("create table called as select unnest(?::varchar[]) as raw, unnest(?::varchar[]) as name", [raw, [plain(r) for r in raw]])  # a DuckDB function in Python would need numpy
     con.execute("""create table spelled as select names, list_sort(list(distinct name)) as plain from (select names, unnest(names) as raw from (select distinct names from hit)) join called using (raw) group by names""")
     con.execute("""create table grp as select row_number() over (order by lower(plain[1]), plain, source) as n, source, plain from (select distinct source, plain from hit join spelled using (names))""")
     with open(f"{out}/names.json", "w") as f:
