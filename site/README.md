@@ -46,7 +46,8 @@ up a whole server in a container and uses it.
   close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the
   matching and `edition/place_names.py add` makes a new edition with the lists. An edition without them shows the specimens alone.
 - **Raw data and sources.** The home page says how large the original files are and what each source brought. `edition/catalog.py` works both out; a column `source` in runs.parquet names
-  the source, and without it a run is from the SRA. `edition/facts_data.py` puts newly made figures in a finished edition, if they count the same studies, samples and reads. The weekly refresh takes
+  the source, and without it a run is from the SRA. The totals leave out data deposited twice, also
+  under another study (`edition/copies.csv`, to be made again from the confirmed copies with each count). `edition/catalog_data.py` puts a newly made catalog in a finished edition, if it lists the same studies. The weekly refresh takes
   its tables from the catalog release, so a source that isn't in there drops out of the totals.
 - **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
   species: say so, and never that a place is well sampled. The USA, Canada and Mexico are listed by state or province. Any other country is one

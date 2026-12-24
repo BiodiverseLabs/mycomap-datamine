@@ -142,8 +142,8 @@ def test_the_pages_say_what_is_its_and_what_is_not(made):
     count = lambda x: (x["studies"], x["samples"], x["reads"])  # noqa: E731
     assert count(facts["regions"]["all"]) == (2, 2, 30), "ITS alone"
     # A is one sample of ITS and 18S, read in two runs.
-    assert (count(facts["loci"]["all"]), count(facts["loci"]["ribosomal"]), count(facts["loci"]["other"])) == ((3, 6, 530), (3, 5, 430), (1, 1, 100))
-    assert {k: count(v) for k, v in facts["loci"]["each"].items()} == {"ITS": (2, 2, 30), "18S": (3, 4, 400), "28S": (1, 1, 100), "TEF1": (1, 1, 100)}
+    assert (count(facts["loci"]["all"]), count(facts["loci"]["ribosomal"]), count(facts["loci"]["other"])) == ((3, 5, 530), (3, 4, 430), (1, 1, 100)), "the control E is no sample, and its reads count"
+    assert {k: count(v) for k, v in facts["loci"]["each"].items()} == {"ITS": (2, 2, 30), "18S": (3, 3, 400), "28S": (1, 1, 100), "TEF1": (1, 1, 100)}
     assert facts["loci_date"] == "2020-01-01"
     assert facts["raw_bytes"] == 7 * 1.5 * 1048576, "seven files, those of ITS and those of 18S"
     studies = {s["id"]: s["loci"] for s in json.loads((made[0] / "pages/studies.json").read_text())}
