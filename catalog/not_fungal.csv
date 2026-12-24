@@ -1,0 +1,8 @@
+study,status,why
+ERP187184,other organisms,"Barcodes of orchid bees. 91% of reads match insects, 1% fungi (142 runs opened)"
+SRP699260,other organisms,"Coral reef DNA with coral markers. 80% of reads match corals, sponges and other sea life, 3% fungi (130 runs opened)"
+SRP166770,other organisms,"ITS2 of the algae in corals. 96% of reads match them, 0.2% fungi (10 runs opened)"
+SRP172980,other organisms,"A plant genus, Lachemilla (Rosaceae). No read matches fungi (1 run opened)"
+SRP175110,other organisms,"Long ribosomal DNA of insects, spiders and their relatives. 90% of reads match animals, 6% fungi (1 run opened)"
+SRP325660,not ITS by its reads,"A bacterial genome put together from a sponge metagenome (1 run opened)"
+SRP762744,not ITS by its reads,"The whole genome of a bacterium from a pine root (1 run opened)"

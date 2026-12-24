@@ -84,6 +84,8 @@ them out of the catalog it was 70% of 6,389, so these runs are opened as well.
   In a mixed study it takes 15 or more opened runs, at least 95% of them ITS.
 - `ITS, organism unclear`: its reads are ITS, but neither they nor the labels point to fungi.
 - `other organisms`: ITS of plants, coral algae, parasites or oomycetes.
+  `not_fungal.csv` lists studies put here (or under `not ITS by its reads`) by hand, with the reason: made to study something else, and under a tenth
+  of the reads match fungi. Studies that looked for fungi and mostly found their host stay `ready`.
 - `labelled ITS, reads unclear`: opened, or 15 or more of its group were, but neither the motifs nor the spacers of named
   fungi were found.
 - `not ITS by its reads`: opened, and it is 16S or something else.
