@@ -714,6 +714,105 @@ async fn a_study_lists_the_same_sequences_with_and_without_a_table_of_them() {
     assert_eq!((&page["total"], page["sequences"].as_array().unwrap().len(), &page["sequences"][0]["reads_here"]), (&json!(2), 1, &json!(2)));
 }
 
+/// Gives an edition the columns that site/edition/study_lists.py has the server make. `named` lists sequences with how alike they are, in tenths of a percent,
+/// and their place in `groups`, from 1.
+fn with_lists(folder: &Path, groups: Value, named: &[(&str, u16, u32)]) {
+    let names = folder.join("names-made");
+    std::fs::create_dir_all(&names).unwrap();
+    std::fs::write(names.join("names.json"), groups.to_string()).unwrap();
+    let mut rows: Vec<Vec<u8>> = named.iter().map(|(bases, alike, name)| [&identify(bases)[..16], &[2], &alike.to_le_bytes(), &name.to_le_bytes()].concat()).collect();
+    rows.sort();
+    std::fs::write(names.join("named.bin"), rows.concat()).unwrap();
+    Edition::open(folder).unwrap().write_lists(Some(&names), &folder.join("studied")).unwrap();
+}
+
+#[tokio::test]
+async fn a_study_s_sequences_are_the_same_from_columns_and_can_be_filtered_and_sorted() {
+    let (folder, s) = (edition("columns"), sequences());
+    let ask_all = |app: Router| async move {
+        let mut said = Vec::new();
+        for options in ["", "?limit=1", "?limit=1&offset=1", "?offset=9", "?region=ITS1", "?region=ITS2", "?limit=0"] {
+            said.push(json_of(&app, &format!("/api/v1/studies/SRP1/sequences{options}")).await.1);
+        }
+        said
+    };
+    let before = ask_all(site_at(&folder, "open")).await;
+    with_lists(&folder, json!([]), &[]);
+    assert_eq!(before, ask_all(site_at(&folder, "open")).await, "the columns say what the table says");
+    let app = site_at(&folder, "open");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["filters"], json!(["columns"]));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?q=Psathyrella").await.0, 400, "nobody looked for names, so none is not an answer");
+
+    std::fs::remove_dir_all(folder.join("studied")).unwrap();
+    with_lists(&folder, json!([["genbank", ["Psathyrella candolleana", "Psathyrella typica"]], ["nearest", ["Russula emetica"]]]), &[(&s.shared, 996, 1), (&s.neighbour, 971, 2), (&s.partial, 1000, 1)]);
+    let app = site_at(&folder, "open");
+    let ids = |options: &'static str| { let app = app.clone(); async move {
+        let (status, found) = json_of(&app, &format!("/api/v1/studies/SRP1/sequences{options}")).await;
+        assert_eq!(status, 200, "{options}: {found}");
+        let ids: Vec<String> = found["sequences"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(found["total"], ids.len(), "{options}");
+        ids
+    } };
+    let (common, rare) = (hex(&identify(&s.shared)), hex(&identify(&s.neighbour)));
+    let (both, first, second, none) = (vec![common.clone(), rare.clone()], vec![common.clone()], vec![rare.clone()], Vec::<String>::new());
+    let all = json_of(&app, "/api/v1/studies/SRP1/sequences").await.1;
+    assert_eq!((&all["sequences"][0]["closest_names"], &all["sequences"][0]["closest_identity"], &all["sequences"][0]["closest_source"]), (&json!(["Psathyrella candolleana", "Psathyrella typica"]), &json!(99.6), &json!("genbank")));
+    for (options, expected) in [
+        ("?q=psathyrella", &first), ("?q=typica", &first), ("?q=psath%20cand", &first), ("?q=candolleana%20typica", &none), ("?q=russula", &none), ("?q=russula&min_identity=95", &second), ("?q=russula&min_identity=97.2", &none),
+        ("?named=species", &first), ("?named=genbank", &first), ("?named=mycomap", &none), ("?named=nearest", &second), ("?named=none", &second), ("?min_identity=99.7", &none),
+        ("?min_reads_here=200", &first), ("?min_reads_here=201", &none), ("?min_samples_here=2", &first), ("?min_samples=3", &first), ("?min_studies=2", &first), ("?min_studies=1", &both),
+        ("?negative_controls=hide", &second), ("?own_controls=hide", &second), ("?mock_communities=hide", &both), ("?region=ITS1&named=species", &none),
+        ("?order=ascending", &vec![rare.clone(), common.clone()]), ("?sort=samples&order=ascending", &vec![rare.clone(), common.clone()]), ("?sort=studies", &both), ("?sort=samples_here", &both),
+        ("?sort=name", &both), ("?sort=name&order=descending", &vec![rare.clone(), common.clone()]),
+    ] {
+        assert_eq!(&ids(options).await, expected, "{options}");
+    }
+    let one = json_of(&app, &format!("/api/v1/studies/SRP1/sequences?q=DM%20{}", short(&s.neighbour))).await.1;
+    assert_eq!((&one["total"], &one["sequences"][0]["id"]), (&json!(1), &json!(rare)));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?q=0123456789ab").await.1["total"], 0);
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?sort=samples&offset=1&limit=1").await.1["sequences"][0]["id"], json!(rare));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?sort=samples&offset=7").await.1["sequences"], json!([]));
+    for wrong in ["?sort=age", "?order=up", "?named=me", "?min_identity=12", "?own_controls=yes", "?min_reads=1"] {
+        assert_eq!(json_of(&app, &format!("/api/v1/studies/SRP1/sequences{wrong}")).await.0, 400, "{wrong}");
+    }
+    let tsv = ask(&app, "GET", "/api/v1/studies/SRP1/sequences?q=typica&format=tsv", "").await.2;
+    assert!(tsv.lines().nth(1).unwrap().ends_with("Psathyrella candolleana; Psathyrella typica\t99.6\tgenbank"), "{tsv}");
+    let names = json_of(&app, "/api/v1/studies/SRP1/names?q=psa").await.1;
+    assert_eq!((&names["total"], &names["names"]), (&json!(2), &json!([{"name": "Psathyrella", "rank": "genus", "sequences": 1}, {"name": "Psathyrella candolleana", "rank": "species", "sequences": 1}, {"name": "Psathyrella typica", "rank": "species", "sequences": 1}])));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/names?q=russula").await.1["total"], 0, "a nearest relative is no species found");
+}
+
+#[tokio::test]
+async fn lists_of_another_edition_are_left_out() {
+    let folder = edition("lists-of-another");
+    with_lists(&folder, json!([]), &[]);
+    let index = folder.join("studied/index.json");
+    let mut said: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    said["of"] = "another".into();
+    std::fs::write(&index, said.to_string()).unwrap();
+    let app = site_at(&folder, "open");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["filters"], json!([]));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences").await.1["total"], 2, "the page still has its plain list");
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1/sequences?min_studies=2").await.0, 400);
+}
+
+#[tokio::test]
+async fn a_study_says_why_some_of_its_samples_cannot_be_searched() {
+    let folder = edition("not-searched");
+    assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/studies/SRP1").await.1["not_searched"], Value::Null, "an edition that doesn't know says nothing");
+    let mut studies: Value = serde_json::from_slice(&std::fs::read(folder.join("pages/studies.json")).unwrap()).unwrap();
+    (studies[0]["samples"], studies[1]["samples"]) = (9.into(), 1.into());
+    std::fs::write(folder.join("pages/studies.json"), studies.to_string()).unwrap();
+    let why = |said: Value| std::fs::write(folder.join("pages/not-searched.json"), said.to_string()).unwrap();
+    why(json!({"SRP1": {"copies": 3, "copied_from": [["SRP2", 3]], "negative": 1}}));
+    let app = site_at(&folder, "open");
+    // Nine samples, two of them searched: three copies, one control, and three that nobody has collected.
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP1").await.1["not_searched"], json!({"samples": 7, "copies": 3, "copied_from": [{"study": "SRP2", "samples": 3, "title": "Oak leaves"}], "repeats": 0, "negative": 1, "mock": 0, "unclear": 0, "waiting": 3}));
+    assert_eq!(json_of(&app, "/api/v1/studies/SRP2").await.1["not_searched"], Value::Null, "all are searched");
+    why(json!({"SRP1": {"copies": 8}}));
+    assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/studies/SRP1").await.1["not_searched"], Value::Null, "reasons that don't add up are not shown");
+}
+
 #[tokio::test]
 async fn studies_samples_and_specimens_can_be_listed_and_filtered() {
     let app = site("lists", "open");
@@ -2229,7 +2328,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
-        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
+        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
     expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
     assert_eq!(open, expected, "only open: {:?}, only expected: {:?}", open.difference(&expected).collect::<Vec<_>>(), expected.difference(&open).collect::<Vec<_>>());

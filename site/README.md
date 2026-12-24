@@ -63,6 +63,12 @@ up a whole server in a container and uses it.
   (`web/assets/samples.js`). In the same test the commonest species' page opened in 2 seconds with 6 MB; sending every sample in full took 6 seconds and 64 MB.
   On a map of more than 2,000 samples, dots hidden under others of the same size and place are left out. The first step, 0.7 to 1.5 seconds, still grows with the samples.
 - **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
+- **Filters, sorting and page numbers on a study's page read columns,** the folder `studied/` of an edition: one file for each fact, with every study's rows together (`server/src/edition/lists.rs`).
+  SQLite would take seconds for a filter on a study with 9 million sequences. `edition/study_lists.py make` writes them from a finished edition, on a machine of its own, with the names that
+  [`../sequences/closest_names.py`](../sequences/README.md) found, and `add` makes a new edition with them, which the daily and weekly editions keep. They only fit the very `datamine.sqlite` they were made from. Without them the
+  page filters by region and likely errors. The page filters the samples itself, because it has them all.
+- **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels) from the catalog and the lists of counted runs and
+  confirmed copies. What no reason covers has not been collected yet; the program works that out from the catalog as it is now, so a weekly catalog needs no new count. If the reasons no longer add up, the page says nothing.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST, FungAI,
