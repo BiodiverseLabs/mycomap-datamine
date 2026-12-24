@@ -552,7 +552,7 @@ function samplesTable(h, p, key) {
   if (!now) { loadSamples(h, p); return '<p class="soft">Loading the samples…</p>'; }
   if (now.error) return `<p class="soft">${E(now.error)} <button type="button" class="lk" data-samples="${E(key)}">Try again</button></p>`;
   return `<table class="stack"><thead><tr><th>Sampled</th><th>Place</th><th>Collected</th><th>Copies</th><th>Study</th></tr></thead><tbody>${now.map(s =>
-    `<tr><td>${E([s.material, s.habitat, s.host].filter(Boolean).join(', ') || 'Not stated')}</td><td>${E(placeOf(s.state, s.country))}</td><td>${E((s.collected_from || '').slice(0, 7))}</td><td>${many(s.reads, 'copy', 'copies')}</td><td>${E(s.study_title)} <a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.study)}">${E(s.study)}</a></td></tr>`).join('')}</tbody></table>${h.samples > now.length ? `<p class="soft">And ${F(h.samples - now.length)} more samples.</p>` : ''}`;
+    `<tr><td>${E([s.material, s.habitat, s.host].filter(Boolean).join(', ') || 'Not stated')}</td><td>${E(placeOf(s.state, s.country))}</td><td>${E((s.collected_from || '').slice(0, 7))}</td><td>${many(s.reads, 'copy', 'copies')}</td><td>${E(s.study_title)} <a href="${ARCHIVE.study(s.study)}">${E(s.study)}</a></td></tr>`).join('')}</tbody></table>${h.samples > now.length ? `<p class="soft">And ${F(h.samples - now.length)} more samples.</p>` : ''}`;
 }
 const listedSamples = new Map(); // region and ID → its first samples, or why they could not be loaded
 const asked = new Set();

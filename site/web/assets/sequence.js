@@ -190,7 +190,7 @@ function sampleDetails(r) {
   return `${item('Study', `${E(x.title || r.study)}<br><small>${x.center ? `${E(x.center)}, ` : ''}<a href="${studyLink(r.study)}">${E(r.study)}</a></small>`)}${item(found.length > 1 ? 'Papers' : 'Paper', found.map(p => `<a href="${E(paperLink(p))}">${byline(p)}</a>${p.confirmed ? '' : ' (probable)'}`).join('<br>') || 'None found yet')}
 ${item('Reads', `${F(r.reads)} of ${F(r.region_reads)}, ${E(r.instrument || 'sequencer not stated')}`)}${item('In the submitter’s words', E(r.submitted_words || 'Nothing stated'))}
 ${item('Host', r.host ? `${r.host_common_name ? `${E(capital(r.host_common_name))}, ` : ''}<i>${E(r.host)}</i>${r.host_relation === 'associated' ? ' (growing with it)' : ''}` : NONE)}${item('Collected', `${when(r) || 'Date not stated'}${r.ecoregion ? `<br><small>${E(r.ecoregion)}</small>` : ''}${grown(r) ? '<br><small>Greenhouse or laboratory</small>' : ''}`)}
-${item('Archive records', `${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a>, ` : ''}<a href="${ncbi('sra', r.run)}">${E(r.run)}</a>`)}${fromStudy.length ? item('How we know', `The ${and(fromStudy)} comes from the study’s description, so it may not fit this sample.`) : ''}`;
+${item('Archive records', `${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a>, ` : ''}${ARCHIVE.run(r.run, E(r.run))}`)}${fromStudy.length ? item('How we know', `The ${and(fromStudy)} comes from the study’s description, so it may not fit this sample.`) : ''}`;
 }
 function sampleRow(r, most) {
   const x = study[r.study] || {};

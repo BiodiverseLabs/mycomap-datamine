@@ -15,3 +15,10 @@ const LOCI = {
   color: l => ({ ITS: 'l-its', '18S': 'l-18s', '28S': 'l-28s' })[l] || 'l-other',
   chip: (l, n) => `<span class="locus ${LOCI.color(l)}">${LOCI.name(l).replace(/[&<>"]/g, '')}${n === undefined ? '' : ` ${Number(n).toLocaleString('en-US')}`}</span>`,
 };
+// Where a study and a run are kept. Most are at NCBI. Studies of NEON are named NEON- and its data product, and their runs, NEON_, have no page of their own.
+const ARCHIVE = {
+  name: study => /^NEON-/.test(study) ? 'NEON' : 'NCBI',
+  study: study => /^NEON-/.test(study) ? `https://data.neonscience.org/data-products/${encodeURIComponent(study.slice(5))}` : `https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(study)}`,
+  /** The run's name, already escaped, as a link where it has a page. */
+  run: (run, escaped) => /^NEON_/.test(run) ? escaped : `<a href="https://www.ncbi.nlm.nih.gov/sra/${encodeURIComponent(run)}">${escaped}</a>`,
+};
