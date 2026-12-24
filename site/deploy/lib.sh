@@ -11,6 +11,12 @@ one_at_a_time() {
   fi
 }
 
+# Reads an edition's search files into memory, so that searches don't wait for the disk. Linux gives up a file that was read once before one
+# that was read again, and a compile, a check or the site's start reads far more than fits. So: twice.
+load_search_files() { # edition folder
+  for _ in 1 2; do cat "$1"/*.seg > /dev/null || true; done
+}
+
 # Points a link at a new target in one step, so it never points nowhere.
 point() { # link, target
   ln -sfn "$2" "$1.next"
