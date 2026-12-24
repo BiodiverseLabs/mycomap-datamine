@@ -593,9 +593,17 @@ pub fn credits_of(e: &Edition, q: &Query, body: &[u8]) -> Result<Answer, Refusal
     credited(e.name(), &e.credits(&e.studies_holding(&listed(&object(body)?)?.1, &Narrow::default())?)?, q)
 }
 
+/// The page of a study at the archive that keeps it, as ARCHIVE in loci.js has it. Studies of NEON are named NEON- and its data product.
+fn archive_page(study: &str) -> String {
+    match study.strip_prefix("NEON-") {
+        Some(product) => format!("https://data.neonscience.org/data-products/{product}"),
+        None => format!("https://www.ncbi.nlm.nih.gov/sra/?term={study}"),
+    }
+}
+
 /// A list of credits in the format asked for.
 pub fn credited(edition: &str, studies: &[Value], q: &Query) -> Result<Answer, Refusal> {
-    let link = |s: &Value| format!("https://www.ncbi.nlm.nih.gov/sra/?term={}", cell(&s["study"]));
+    let link = |s: &Value| archive_page(&cell(&s["study"]));
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(json!({"edition": edition, "license": LICENSE, "datamine": format!("MycoMap DataMine, data edition {edition}. {SITE}"), "total": studies.len(), "studies": studies}))),
         "tsv" => {
@@ -622,7 +630,7 @@ pub fn credited(edition: &str, studies: &[Value], q: &Query) -> Result<Answer, R
             let mut told = std::collections::HashSet::new();
             for s in studies {
                 let id = cell(&s["study"]);
-                out += &format!("\n@misc{{{id},\n  title = {{{}}},\n  author = {{{{{}}}}},\n  howpublished = {{NCBI Sequence Read Archive, {id}}},\n  url = {{{}}}\n}}\n", text(&s["title"]), text(&s["submitter"]), link(s));
+                out += &format!("\n@misc{{{id},\n  title = {{{}}},\n  author = {{{{{}}}}},\n  howpublished = {{{}, {id}}},\n  url = {{{}}}\n}}\n", text(&s["title"]), text(&s["submitter"]), if id.starts_with("NEON-") { "NEON data portal" } else { "NCBI Sequence Read Archive" }, link(s));
                 for (i, p) in s["papers"].as_array().into_iter().flatten().enumerate() {
                     if !p["doi"].is_null() && !told.insert(p["doi"].to_string().to_lowercase()) {
                         continue;
@@ -806,6 +814,12 @@ pub fn place(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_study_links_to_the_archive_that_keeps_it() {
+        assert_eq!(archive_page("SRP1"), "https://www.ncbi.nlm.nih.gov/sra/?term=SRP1");
+        assert_eq!(archive_page("NEON-DP1.10108.001"), "https://data.neonscience.org/data-products/DP1.10108.001");
+    }
 
     #[test]
     fn pasted_text_is_read_as_fasta_with_or_without_names() {

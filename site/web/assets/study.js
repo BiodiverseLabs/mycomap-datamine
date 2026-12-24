@@ -26,7 +26,7 @@ function searchedRow(r) {
   return `<tr><td>${E(where || 'Place not stated')}${r.ecoregion ? `<small>${E(r.ecoregion)}</small>` : ''}</td><td data-l="Collected">${E(day(r) || 'Not stated')}</td>
 <td data-l="Sampled from">${E(capital([r.material || r.material_group, r.habitat, r.host_common_name || r.host].filter(Boolean).join(', ')) || 'Not stated')}${r.submitted_words ? `<small>Submitted as “${E(r.submitted_words)}”</small>` : ''}</td>
 ${onlyITS() ? regions.map(g => `<td class="r" data-l="${g} reads">${readsOf(r, g) ? F(readsOf(r, g)) : '–'}</td>`).join('') : `<td data-l="Reads by region">${regions.filter(g => readsOf(r, g)).map(g => `<span class="rr">${LOCI.region(g)} <b>${F(readsOf(r, g))}</b></span>`).join(' ') || '–'}</td>`}
-<td data-l="Archive">${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a> ` : ''}<a href="${ncbi('sra', r.run)}">${E(r.run)}</a></td></tr>`;
+<td data-l="Archive">${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a> ` : ''}${ARCHIVE.run(r.run, E(r.run))}</td></tr>`;
 }
 /** A sample's reads of one region. */
 const readsOf = (r, g) => r[`${g.toLowerCase()}_reads`] || 0;
@@ -46,7 +46,7 @@ function controlRow(c) {
   const count = n => read(c) ? F(n || 0) : '<small>Not read</small>';
   return `<tr><td>${KINDS[c.kind]}${c.step ? `<small>Checks: ${E(c.step)}</small>` : ''}</td><td data-l="Labelled">${c.words ? `“${E(c.words)}”` : 'Not stated'}${c.doubt ? `<small>Uncertain. ${E(c.doubt)}.</small>` : ''}</td>
 <td class="r" data-l="Reads opened">${count(c.reads_opened)}</td><td class="r" data-l="With a complete ITS1">${count(c.its1_reads)}</td><td class="r" data-l="With a complete ITS2">${count(c.its2_reads)}</td>
-<td data-l="Archive">${/^SAM/.test(c.biosample) ? `<a href="${ncbi('biosample', c.biosample)}">${E(c.biosample)}</a> ` : ''}<a href="${ncbi('sra', c.run)}">${E(c.run)}</a>${c.runs > 1 ? `<small>and ${many(c.runs - 1, 'other')}</small>` : ''}</td></tr>`;
+<td data-l="Archive">${/^SAM/.test(c.biosample) ? `<a href="${ncbi('biosample', c.biosample)}">${E(c.biosample)}</a> ` : ''}${ARCHIVE.run(c.run, E(c.run))}${c.runs > 1 ? `<small>and ${many(c.runs - 1, 'other')}</small>` : ''}</td></tr>`;
 }
 /** The study's own controls, one row each. Nothing here says what a sequence in a control means: that is for the reader. */
 function controlList() {
@@ -285,7 +285,7 @@ function draw() {
   ask = ASK();
   if (location.pathname.split('/').pop() !== s.id) history.replaceState(null, '', `/studies/${encodeURIComponent(s.id)}${location.search}${location.hash}`);
   $('top').innerHTML = `<div class="hero"><div class="in"><p class="kind"><a href="/studies">Studies</a> › ${E(s.id)}</p><h1>${E(s.title || s.id)}</h1>
-<p class="by">${s.center ? `${E(s.center)}, released ` : 'Released '}${E(s.released)}. At NCBI: <a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.id)}</a>${s.bioproject ? `, <a href="${ncbi('bioproject', s.bioproject)}">${E(s.bioproject)}</a>` : ''}</p>
+<p class="by">${s.center ? `${E(s.center)}, released ` : 'Released '}${E(s.released)}. At ${ARCHIVE.name(s.id)}: <a href="${ARCHIVE.study(s.id)}">${E(s.id)}</a>${s.bioproject ? `, <a href="${ncbi('bioproject', s.bioproject)}">${E(s.bioproject)}</a>` : ''}</p>
 <p class="state${n ? '' : ' no'}">${n ? `<b>${F(n)} of its ${many(s.samples, 'sample')} ${n === 1 ? 'has' : 'have'} been searched.</b> <a href="#sequences">See the sequences found</a>` : why() && !unread() ? '<b>None of its samples are searched under this study.</b>' : `<b>Not searched yet.</b> The study is in the catalog, but its sequences ${unread() ? 'are not searchable. DataMine compares only ITS, 18S and 28S so far, so it' : 'have not been collected. DataMine'} can’t say which fungi are in it.`}</p>${unread() ? '' : why()}
 <dl class="about"><div><dt>Samples</dt><dd>${F(s.samples)}</dd></div>${controls()}<div><dt>Reads</dt><dd>${reads}</dd></div>${s.loci ? `<div><dt>Loci, with samples</dt><dd>${Object.entries(s.loci).sort((a, b) => b[1] - a[1]).map(([l, k]) => LOCI.chip(l, k)).join(' ') || '<small>Not settled</small>'}</dd></div>` : ''}${!s.loci || s.loci.ITS ? `<div><dt>ITS region</dt><dd>${E(s.region) || '<small>Not read</small>'}</dd></div>` : ''}<div><dt>Platform</dt><dd>${list(s.platforms)}</dd></div>
 <div><dt>Status</dt><dd>${STATUS[s.status] || E(s.status)}</dd></div><div><dt>Where</dt><dd>${s.places.length ? folded(s.places.map(placeLink), 6) : unknown}</dd></div><div><dt>Sampled from</dt><dd>${list(s.sampled)}</dd></div><div><dt>Habitat</dt><dd>${list(s.habitats)}</dd></div>${s.hosts?.length ? `<div><dt>Host</dt><dd>${list(s.hosts)}</dd></div>` : ''}</dl>

@@ -122,7 +122,8 @@ function read() {
     return { genus: of[0], species: names.names.find(n => n.toLowerCase() === typed.toLowerCase()) || typed };
   }
   if (/^([SED]RP\d+|PRJ[A-Z]{2}\d+)$/i.test(raw)) return { study: raw.toUpperCase() };
-  if (/^([SED]R[RSX]\d+|SAM[A-Z]+\d+)$/i.test(raw)) return { file: raw };
+  if (/^NEON-DP\d\.\d{5}\.\d{3}$/i.test(raw)) return { study: raw.toUpperCase() };
+  if (/^([SED]R[RSX]\d+|SAM[A-Z]+\d+|NEON_[\w-]+)$/i.test(raw)) return { file: raw };
   if (/^(MM ?\d+|(?!DM)[A-Z]{1,2}_?\d{5,8}(\.\d+)?)$/i.test(raw)) return { record: raw.replace(' ', '').replace(/\.\d+$/, '').toUpperCase() };
   // Words, unless every letter could be a base.
   if (first && [first, ...rest].every(w => /^[\p{L}.'’-]+$/u.test(w)) && /[^ACGTUN\s]/i.test(raw) && (rest.length || WORD.test(raw)) && !(raw.length > 40 && /^[ACGTURYSWKMBDHVN\s-]+$/i.test(raw))) return { word: raw };
