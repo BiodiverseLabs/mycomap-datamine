@@ -77,8 +77,14 @@ def ena_links(web, studies):
     links, submissions = [], {}
     def one(part):
         return web.get("https://www.ebi.ac.uk/ena/browser/api/xml/" + ",".join(part), None, "ena")
+    parts = list(chunks(sorted(studies), 50))
+    try:
+        first = one(parts[0]) if parts else None
+    except RuntimeError as e:  # this service is sometimes down for hours, and the other searches do not need it
+        print("ENA's study records are not answering, so their links are left out:", str(e)[:200], flush=True)
+        return links, submissions
     with ThreadPoolExecutor(4) as pool:
-        for body in pool.map(one, chunks(sorted(studies), 50)):
+        for body in [first] * bool(parts) + list(pool.map(one, parts[1:])):
             for s in ET.fromstring(body).iter("STUDY"):
                 acc = s.get("accession")
                 for x in s.iter("XREF_LINK"):
