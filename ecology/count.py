@@ -40,7 +40,7 @@ def connect(work, memory=None):
 def samples(con, runs, terms, papers, out):
     """Outdoor samples of a material the labels cover, one row each, and `run_sample` for the runs they were read in."""
     con.execute("""create table run_sample as select r.run, r.sample, r.study, r.study_group, t.material, t.habitat, t.host_family, t.biome
-        from read_csv($runs, all_varchar = true) r join (select distinct on (sample) * from read_parquet($terms || '/sample_terms.parquet')) t on t.sample = r.biosample
+        from read_csv($runs, all_varchar = true) r join (select distinct on (sample) * from read_parquet($terms || '/sample_terms.parquet')) t on t.sample = coalesce(nullif(r.biosample, ''), r.sample)
         where r.control_role = 'sample' and list_contains($materials, t.material)
           and not list_contains($indoors, coalesce(t.setting, '')) and not list_contains($indoors, coalesce(t.habitat, ''))""",
                 {"runs": runs, "terms": terms, "materials": [*MATERIALS, *OTHER_MATERIALS], "indoors": list(INDOORS)})
