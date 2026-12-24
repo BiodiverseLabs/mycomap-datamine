@@ -55,5 +55,5 @@ $('new-key').onsubmit = async e => {
   } catch (e) { says.textContent = e.message; }
   button.disabled = false;
 };
-fetch('/auth/me').then(r => r.json()).then(me => { if (me.signed_in) return Promise.all([showKeys(), showJobs()]); }).catch(() => {});
+fetch('/auth/me').then(r => r.json()).then(me => { $('files-need').hidden = me.files; if (me.signed_in) return Promise.all([showKeys(), showJobs()]); }).catch(() => {});
 }
