@@ -1,0 +1,24 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. Without its settings it does nothing.
+# systemd reads the settings as root, so neither the site nor its account can read the key.
+[Unit]
+Description=Send the copies of DataMine's saved searches, keys and feedback to private storage
+OnFailure=datamine-alert@%N.service
+After=network-online.target datamine-backup.service
+Wants=network-online.target
+ConditionPathExists=/etc/datamine/offsite.env
+
+[Service]
+Type=oneshot
+User=datamine
+EnvironmentFile=/etc/datamine/offsite.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -s /usr/local/lib/datamine/offsite.py
+# "+" runs it as root, which owns the health directory.
+ExecStartPost=+/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=2h
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

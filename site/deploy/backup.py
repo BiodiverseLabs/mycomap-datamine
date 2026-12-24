@@ -6,7 +6,8 @@
     backup.py list                 shows the copies
 
 datamine-backup.timer makes them once a day. Results of background jobs are left out: people can start those again.
-The copies are on the same disk as the originals, so they help against a mistake or a damaged file, and not when the server is lost.
+The copies are on the same disk as the originals, so they help against a mistake or a damaged file. offsite.py sends them
+to private storage too, for when the server is lost.
 """
 import contextlib
 import datetime
@@ -20,7 +21,7 @@ import sys
 FOLDER = os.environ.get("DATAMINE_BACKUPS", "/var/lib/datamine-backups")
 STATE = os.environ.get("DATAMINE_STATE", "/var/lib")
 FILES = {"searches": "datamine-searches/searches.sqlite", "account": "datamine-account/account.sqlite", "feedback": "datamine-feedback/feedback.sqlite"}
-KEEP = 14  # days. The search page says so: change both.
+KEEP = 14  # days. The search page says so, and offsite-setup.sh keeps to it: change all three.
 
 
 def check(file):
