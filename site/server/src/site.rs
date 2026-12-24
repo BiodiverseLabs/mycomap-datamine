@@ -5,11 +5,13 @@ use crate::api::{self, Answer, Query};
 use crate::auth::{now, Access, Reply};
 use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
+use crate::feedback::Feedback;
 use crate::fungai::{self, Fungai};
 use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
 use crate::mycoblast::{MycoBlast, Refused};
+use crate::numbers::Numbers;
 use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
@@ -42,15 +44,19 @@ pub struct Site {
     searches: Searches,
     fungai: Arc<Fungai>,
     account: Account,
+    feedback: Feedback,
     /// Requests of each person's keys, and of each address without one.
     by_key: Rate,
     by_address: Rate,
+    by_visitor: Rate,
     about: Bytes,
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
     /// Searches and look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
     turns: Semaphore,
+    /// How many of those can be for people who are not signed in, while they may only browse.
+    visitors: Semaphore,
 }
 
 type Shared = Arc<Site>;
@@ -68,6 +74,8 @@ const EMBED: &str = "/embed/search";
 /// Requests in a minute with the keys of one person, and from one address without a key once the site is open.
 const WITH_KEY: usize = 120;
 const WITHOUT_KEY: usize = 60;
+/// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8.
+const VISITORS: usize = 240;
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
@@ -101,8 +109,9 @@ impl Assets {
             let path = file?.path();
             let (text, name) = (std::fs::read_to_string(&path)?, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
             let (head, _) = head_of(&text, &path)?;
-            // base.css comes first, as every page uses it. A line of its own and a semicolon keep the end of one script out of the next.
-            for (kind, first, between) in [("css", "base.css", "\n"), ("js", "", "\n;\n")] {
+            // base.css comes first, as every page uses it, and the feedback panel's where the shared layout is. A line of its own and a semicolon keep the end of one script out of the next.
+            let shared = if said(head, "layout") == "bare" { "base.css" } else { "base.css feedback.css" };
+            for (kind, first, between) in [("css", shared, "\n"), ("js", "", "\n;\n")] {
                 let parts = first.split_whitespace().chain(said(head, kind).split_whitespace())
                     .map(|f| files.get(f).map(|b| &b[..]).ok_or_else(|| format!("{} names {f}, which is not in web/assets", path.display()))).collect::<Result<Vec<_>, _>>()?;
                 if !parts.is_empty() {
@@ -150,8 +159,8 @@ fn said<'a>(head: &'a str, name: &str) -> &'a str {
 }
 
 /// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
-/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
+/// A page starts with "title:", "section:", "css:" and "js:" lines, then "---". Its `{{total:…}}` are the edition's (numbers.rs).
+fn read_pages(web: &Path, assets: &Assets, edition: &str, numbers: &Numbers, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
@@ -167,6 +176,7 @@ fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Res
             .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
             .replace("{{version}}", &assets.version).replace("{{share-text}}", SHARE_TEXT)
             .replace("{{edition}}", edition);
+        let html = numbers.fill(&html).map_err(|e| format!("{}: {e}", path.display()))?;
         pages.insert(name.into_owned(), html);
     }
     Ok(pages)
@@ -184,6 +194,7 @@ pub struct Services {
     pub fungai: Fungai,
     pub news: Option<News>,
     pub account: Account,
+    pub feedback: Feedback,
 }
 
 /// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
@@ -208,9 +219,9 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account, feedback } = services;
     let assets = Assets::read(web)?;
-    let pages = read_pages(web, &assets, edition.name(), access.issuer())?;
+    let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
@@ -219,7 +230,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let about = Bytes::from(std::fs::read(web.join("openapi.json"))?);
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), about, access, pages, assets, turns: Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())) });
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -240,6 +252,17 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         let (site, runtime) = (Arc::downgrade(&site), tokio::runtime::Handle::current());
         std::thread::spawn(move || work_on_jobs(&site, &woken, &runtime));
     }
+    if site.feedback.emails() {
+        let (sender, woken) = mpsc::channel();
+        site.feedback.wake_with(sender);
+        let site = Arc::downgrade(&site);
+        std::thread::spawn(move || loop {
+            let Some(wait) = site.upgrade().map(|s| s.feedback.send_waiting(now)) else { return };
+            if woken.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                return;
+            }
+        });
+    }
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition(), &body))))
         .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition(), &body))))
@@ -252,9 +275,10 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/searches", post(save_search))
         .route("/searches/{id}", get(saved_search))
         .route("/mycoblast", post(run_mycoblast))
+        .route("/feedback", post(send_feedback))
         .route("/fungai", get(about_fungai).post(ask_fungai))
         .route("/fungai/{answer}/feedback", post(rate_fungai))
-        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence(&s.edition(), &s.library, &id, &q))))
+        .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, Extension(who): Extension<Caller>| answer(s, move |s| api::sequence(&s.edition(), &s.library, &id, &q, who != Caller::Nobody || matches!(s.access, Access::Open)))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition(), &id, &q))))
         .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition(), &id, &q, &body))))
         .route("/sequences/{id}/samples/saying", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples_saying(&s.edition(), &id, &q))))
@@ -291,7 +315,12 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
-            if matches!(s.access, Access::Open) { "User-agent: *\nDisallow: /api/\n".to_owned() } else { format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /\n") }
+            match s.access {
+                Access::Open => "User-agent: *\nDisallow: /api/\n".to_owned(),
+                // /search/ is not here on purpose: a search engine that may not read an address can still list it, and one that reads it is told not to.
+                Access::Browse(_) => format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /sequences/\nDisallow: /files/\nDisallow: /api/\nAllow: /api/v1/studies\n"),
+                Access::SignedIn(_) => format!("{LINK_PREVIEWS}User-agent: *\nDisallow: /\n"),
+            }
         }))
         .route("/healthz", get(|State(s): State<Shared>| async move { axum::Json(json!({"ok": true, "edition": s.edition().name(), "specimens_read": s.edition().specimens_read()})) }))
         .route("/auth/me", get(me)).route("/auth/logout", post(sign_out))
@@ -337,17 +366,41 @@ fn cookies(headers: &HeaderMap) -> &str {
     headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-/// What a person can open before signing in: the sign-in page and what it needs, and the health check.
+/// What a person can open before signing in: the sign-in page and what it needs, feedback, as signing in may be what fails, and the health check.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/robots.txt", "/healthz", EMBED].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+}
+
+/// What opens without signing in while the access is "browse", besides `is_public`: the pages, and what they show without a search of all sequences.
+/// Nothing else of the API does. MycoMap.org's answers about its records stay closed too, because it lets this server ask only so often.
+fn for_visitors(method: &Method, path: &str) -> bool {
+    let read = matches!(*method, Method::GET | Method::HEAD);
+    if let Some(rest) = path.strip_prefix("/api/v1/") {
+        return match rest.split('/').collect::<Vec<_>>()[..] {
+            ["sequences", _, "samples", "rows"] => *method == Method::POST,
+            ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches"]
+            | ["studies"] | ["studies", _] | ["studies", _, "sequences"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
+            _ => false,
+        };
+    }
+    read && !["/api", "/search", "/files"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+}
+
+/// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
+fn may_be_listed(path: &str) -> bool {
+    ["/", "/places", "/studies", "/results", "/downloads", "/methods"].contains(&path) || ["/studies/", "/results/", "/methods/"].iter().any(|p| path.starts_with(p))
 }
 
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
 async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut request: Request, next: Next) -> Response {
-    let (path, open) = (uri.path().to_owned(), matches!(site.access, Access::Open));
+    let (path, open, browse) = (uri.path().to_owned(), matches!(site.access, Access::Open), matches!(site.access, Access::Browse(_)));
     let api = path.starts_with("/api/v1/");
     let (caller, too_many) = if api { who_asks(&site, request.headers()) } else { (Some(Caller::Nobody), false) };
-    let may = is_public(&path) || site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
+    let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
+    let may = known || is_public(&path) || browse && for_visitors(request.method(), &path);
+    // Visitors share some of the turns, so that people who signed in never wait for all of them.
+    let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/vouchers/", "/api/v1/checked", "/data/names"].iter().any(|p| path.starts_with(p));
+    let visitor = if browse && !known && may && !too_many && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
     let mut response = if open && api && request.method() == Method::OPTIONS {
         // A browser asks this before a script on another site may send JSON or a key.
         (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, DELETE"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type"), (header::ACCESS_CONTROL_MAX_AGE, "86400")]).into_response()
@@ -355,18 +408,21 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
         let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "That is too many requests in a minute. Try again in a minute. A key allows more than no key.");
         wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         wait
-    } else if let Some(caller) = caller.filter(|_| may) {
+    } else if let Some(Err(_)) = visitor {
+        busy()
+    } else if let Some(caller) = caller.clone().filter(|_| may) {
         request.extensions_mut().insert(caller);
         next.run(request).await
-    } else if open {
-        error(StatusCode::UNAUTHORIZED, "bad_key", "This key is not known here. It may have been removed. Send no key, or make a new one at /downloads#keys.")
+    } else if open || browse && caller.is_none() {
+        error(StatusCode::UNAUTHORIZED, "bad_key", "This key is not known here. It may have been removed. Make a new one at /downloads#keys.")
     } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
-        error(StatusCode::UNAUTHORIZED, "sign_in", "This preview needs a MycoMap account. Sign in at /signin first. A script needs a key, from /downloads#keys.")
+        error(StatusCode::UNAUTHORIZED, "sign_in", "This needs a MycoMap account. Sign in at /signin first. A script needs a key, from /downloads#keys.")
     } else {
         let to = uri.path_and_query().map_or("/", |p| p.as_str());
         let to: String = to.bytes().map(|c| if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
         (StatusCode::FOUND, [(header::LOCATION, format!("/signin?to={to}"))]).into_response()
     };
+    drop(visitor);
     let headers = response.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
@@ -381,7 +437,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
         headers.insert(header::LINK, HeaderValue::from_static("<https://creativecommons.org/licenses/by/4.0/>; rel=\"license\""));
         headers.extend(HeaderValue::from_str(site.edition().name()).ok().map(|name| (header::HeaderName::from_static("datamine-edition"), name)));
     }
-    if !open {
+    if if open { path.starts_with("/search/") } else { !(browse && may_be_listed(&path)) } {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     if !headers.contains_key(header::CACHE_CONTROL) {
@@ -409,8 +465,12 @@ fn who_asks(site: &Site, headers: &HeaderMap) -> (Option<Caller>, bool) {
     }
     // The site's own pages ask several questions each, and nginx has a limit for them.
     let own_page = headers.get("sec-fetch-site").is_some_and(|v| v == "same-origin");
-    let too_many = matches!(site.access, Access::Open) && !own_page
-        && headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).is_some_and(|address| !site.by_address.allows(&network(address)));
+    let limit = match site.access {
+        Access::SignedIn(_) => None,
+        Access::Open => (!own_page).then_some(&site.by_address),
+        Access::Browse(_) => Some(if own_page { &site.by_visitor } else { &site.by_address }),
+    };
+    let too_many = limit.is_some_and(|limit| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).is_some_and(|address| !limit.allows(&network(address))));
     (Some(Caller::Nobody), too_many)
 }
 
@@ -492,13 +552,17 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, axum::Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
 
+fn busy() -> Response {
+    let mut busy = error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Too many searches are running. Try again in a moment.");
+    busy.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
+    busy
+}
+
 /// Works out an answer on a thread of its own, when a turn is free.
 async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal> + Send + 'static) -> Response {
     let s = site.clone();
     let Ok(Ok(turn)) = tokio::time::timeout(WAIT, s.turns.acquire()).await else {
-        let mut busy = error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Too many searches are running. Try again in a moment.");
-        busy.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
-        return busy;
+        return busy();
     };
     let result = tokio::task::spawn_blocking(move || work(&site)).await;
     drop(turn);
@@ -581,6 +645,15 @@ async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes
     saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())).await
 }
 
+/// Only this site's own pages send feedback: another site can't have its visitors do it.
+async fn send_feedback(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    if headers.get("sec-fetch-site").is_some_and(|v| v != "same-origin") {
+        return error(StatusCode::FORBIDDEN, "other_site", "Feedback is sent from DataMine's own pages.");
+    }
+    let from = network(headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).unwrap_or(""));
+    saved(site, move |s| s.feedback.save(&from, &body, s.edition().name(), now())).await
+}
+
 async fn saved_search(State(site): State<Shared>, InPath(id): InPath<String>) -> Response {
     saved(site, move |s| s.searches.find(&id, s.edition().name())).await
 }
@@ -644,7 +717,7 @@ async fn about_species(State(site): State<Shared>, InPath(name): InPath<String>)
 
 async fn me(State(site): State<Shared>, headers: HeaderMap) -> Response {
     let person = site.access.person(cookies(&headers), now());
-    axum::Json(json!({"signed_in": person.is_some(), "name": person.and_then(|p| p.name)})).into_response()
+    axum::Json(json!({"signed_in": person.is_some(), "can_sign_in": site.access.can_sign_in(), "files": person.is_some() || matches!(site.access, Access::Open), "name": person.and_then(|p| p.name)})).into_response()
 }
 
 async fn sign_out(State(site): State<Shared>, headers: HeaderMap) -> Response {

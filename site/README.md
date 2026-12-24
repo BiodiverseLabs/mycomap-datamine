@@ -67,6 +67,10 @@ up a whole server in a container and uses it.
 - **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
+- **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST, FungAI,
+  jobs, `/files` and every API address that no page needs. `for_visitors` in `server/src/site.rs` lists what opens, and a test tries every address signed out, so a new one stays closed until it
+  is added to both. Visitors have at most half of the turns (`visitors`), and a limit for each address: 240 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
+  list the pages, but not sequences, searches or files. Visitors see the edition's copy of specimen records, with the changes that `datamine-changes` brings, and not the live check.
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
@@ -113,6 +117,10 @@ up a whole server in a container and uses it.
   tab until it is cleared or the person signs out. When they leave, MycoMap.org is told within 15 seconds, so that it stops writing. Without the key the page shows no box.
 - **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
   `/api/v1/samples/totals`, `/api/v1/names/{name}`, `/api/v1/genera` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
+- **The Feedback panel needs no account.** It is on every page with the beta line, also the sign-in page (`web/assets/feedback.js`). `server/src/feedback.rs` saves each message in the
+  file that `DATAMINE_FEEDBACK` names and then emails it to info@mycomap.org. While email is not set up or fails, messages wait and are tried again every 10 minutes. Limits: 10 an hour from one network, 300 a day in all, 50
+  emails a day (the rest go the next day). A message from a program that fills in the field people don't see is kept with `spam` and not emailed. Only what someone typed and the page they
+  were on is kept, never their network address or account. Messages have no end date: to remove one, delete its row.
 - **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
   A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
   minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
@@ -172,6 +180,10 @@ MycoMap.org answers from DataMine for everyone as soon as it has `DATAMINE_READ_
 To switch on trees: make a token at https://dikarya.us/user/tokens with `jobs:read` and `jobs:write`, put it in `/etc/datamine/datamine.env` as
 `DATAMINE_DIKARYA_TOKEN`, and restart.
 
+To have feedback emailed: make an app password for the mailbox that will send it (for Google, https://myaccount.google.com/apppasswords), put the mailbox's address and that password in
+`/etc/datamine/datamine.env` as `DATAMINE_MAIL_USER` and `DATAMINE_MAIL_PASSWORD`, and restart. What was sent before then goes out too. Whoever holds the password can send and read that mailbox's mail,
+so use a password made for DataMine alone, which can be taken back by itself. If a message can't be emailed, `journalctl -u datamine` says why.
+
 To let another server read the API: make a key with `openssl rand -hex 32`, give it to them, put its SHA-256
 (`printf %s KEY | sha256sum`) in `DATAMINE_API_KEYS` as `name:hash`, and restart. To take it back, remove the entry and restart.
 
@@ -186,7 +198,8 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
-| Open the site to everyone | `DATAMINE_ACCESS=open`, then `sudo systemctl restart datamine` |
+| Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
+| Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
@@ -194,5 +207,5 @@ message, because the newer one is still there: remove that folder, or wait for t
 ### When something fails
 
 The site is checked every 5 minutes and the refresh and the request to Library report on themselves. A failure is in the login banner and in
-`journalctl -t datamine-alert` until it passes. Nothing is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
+`journalctl -t datamine-alert` until it passes. Nothing about it is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
 missing.

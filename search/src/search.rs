@@ -9,7 +9,7 @@
 //! That can miss a match whose overlap has nearly as many edits as whole blocks.
 
 use crate::adjusted::{adjust, Adjusted};
-use crate::align::{align, align_to, Alignment, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use crate::align::{align, align_to, Alignment, Pattern, LEFT_OPEN, QUICK, RIGHT_OPEN, WIDEST};
 use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
 #[cfg(not(target_arch = "wasm32"))]
@@ -159,8 +159,6 @@ pub struct Close {
 /// A search by it looks this much farther by plain count, and at least as far as `LOOK`.
 const FARTHER: f64 = 0.05;
 const LOOK: f64 = 0.1;
-/// Most edits that `Pattern` counts quickly.
-const QUICK: usize = 31;
 
 /// How far to look by plain count for what lies within `limit` by adjusted identity. No bound is certain, because a gap of any length is
 /// one difference. See README.md for how many are missed.
@@ -449,7 +447,7 @@ fn compare_shared<B: Deref<Target = [u8]>>(s: &Segment<B>, q: &[u8], [q_open, ov
             bands.push((center, (k + (high - low + 1) / 2) as usize));
         }
         compared += bands.len();
-        if plain_query && bands.iter().all(|b| b.1 <= 31) && !s.is_ambiguous(id) {
+        if plain_query && bands.iter().all(|b| b.1 <= WIDEST) && !s.is_ambiguous(id) {
             // Counting the edits is many times faster than lining up, and settles nearly every sequence.
             let packed = s.packed(class, id);
             let (mut near, mut unsure) = (Vec::new(), false);
