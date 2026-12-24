@@ -210,7 +210,8 @@ const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3,
 // ---------------------------------------------------------------- where the data comes from
 
 /** Each source of public reads: its name, and what it is. One that isn't here goes by its key. */
-const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'] };
+const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'],
+  Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'] };
 /** What each source brought, as a row of the table, and all of it. `sources` counts the ASVs of each, as the box of ASVs does. */
 function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
@@ -238,7 +239,7 @@ function asvs({ complete, repeated, bins, fungal }) {
       : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
-const terabytes = n => `${(n / 1e12).toFixed(1)} TB`;
+const terabytes = n => n >= 1e11 ? `${(n / 1e12).toFixed(1)} TB` : `${(n / 1e9).toFixed(1)} GB`;
 
 function catalog(facts) {
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
