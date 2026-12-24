@@ -69,6 +69,9 @@ jobs:
           for t in papers study_papers recovered_values study_status; do
             for e in parquet csv; do [ ! -e "state/$t.$e" ] || mv "state/$t.$e" state/papers/; done
           done
+          mkdir -p state/recovery
+          rm -f state/recovery_update.json
+          for e in parquet csv; do [ ! -e "state/recovery.$e" ] || mv "state/recovery.$e" state/recovery/; done
           if gh release download $COPY --pattern ena.tar --output - | tar x -C state; then
             echo "Found ENA's records from $(cat state/raw/ena/date.txt)"
           else
@@ -90,6 +93,20 @@ jobs:
           print(f"\n## Papers\n\nSearched for {p['new_studies_searched']} new studies and again for {p['searched_again']} without a paper; "
                 f"found one for {p['papers_found_for']}. Not searched yet: {p['never_searched']}.")
           PY
+      - name: Look for missing places
+        id: places
+        if: matrix.scope == 'world'
+        continue-on-error: true  # the old table is kept
+        run: |
+          cp -r state/recovery recovery-new
+          python3 recover/update.py --catalog state --tables recovery-new --work work-recovery --raw state/raw --date "$(python3 -c 'import json; print(json.load(open("state/update.json"))["date"])')"
+          rm -r work-recovery state/recovery && mv recovery-new state/recovery  # work-recovery holds names and addresses
+          python3 - <<'PY' >> state/changes.md
+          import json
+          p = json.load(open("state/recovery/recovery_update.json"))
+          print(f"\n## Missing places\n\n{p['studies_without_place']} studies have samples whose record gives no place. Searched for {p['new_studies_searched']} new ones and again for "
+                f"{p['searched_again']}; found the place of {p['places_found_for']}, {p['found_so_far']} so far. Not searched yet: {p['never_searched']}. See recovery.csv.")
+          PY
       - name: Put habitat, host and location into consistent terms
         id: terms
         if: matrix.scope == 'north-america'
@@ -103,6 +120,7 @@ jobs:
       - name: Publish
         run: |
           [ "${{ steps.papers.outcome }}" != failure ] || printf '\n## Papers\n\nThe paper search failed this week, so the paper links are those of the last update.\n' >> state/changes.md
+          [ "${{ steps.places.outcome }}" != failure ] || printf '\n## Missing places\n\nThis search failed this week, so recovery.csv is that of the last update.\n' >> state/changes.md
           [ "${{ steps.terms.outcome }}" != failure ] || printf '\n## Sample terms\n\nThis step failed this week, so new samples have no cleaned habitat or host yet.\n' >> state/changes.md
           printf '\n## License\n\nData: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Please credit MycoMap DataMine and the original studies; see DATA_LICENSE.md.\n' >> state/changes.md
           cat state/changes.md >> "$GITHUB_STEP_SUMMARY"
@@ -114,7 +132,7 @@ jobs:
             gh release create $COPY --prerelease --title "Copy of ENA's records" --notes "Used by the weekly update. Not the catalog: see the newest catalog release."
           gh release upload $COPY ena.tar --clobber
           gh release delete "$TAG-$today" --yes --cleanup-tag 2> /dev/null || true
-          gh release create "$TAG-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* DATA_LICENSE.md \
+          gh release create "$TAG-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* state/recovery/* DATA_LICENSE.md \
             --title "$NAME, $today" --notes-file state/changes.md --latest="$([ "$TAG" = catalog ] && echo true || echo false)"
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity
