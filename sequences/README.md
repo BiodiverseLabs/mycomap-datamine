@@ -89,7 +89,12 @@ looked at, those 15 bases were 5.8S that the flank list had missed. Of the copie
 It finds only sequences whose ends are already known. With the genes gone nothing else shows that a read is ITS, so new
 lineages are undercounted in these runs, and a low count there means less than elsewhere. A longer list finds more:
 `python ends.py learn 'observations/*.parquet'`. With all 975,906 ends of the same four fifths, seen in any run, 69% were cut whole and
-12% not at all, still with fewer than 1 in 10,000 in the wrong place. The list can be a `.tsv`, `.tsv.gz` or `.parquet` file of boundary, bases and the number of
+12% not at all, still with fewer than 1 in 10,000 in the wrong place. For North America's
+runs use a list made from all of its complete sequences, keeping ends that 2 or more different unflagged sequences share (1,764,761 ends, too
+large for this repository). In 65 studies from elsewhere in the world that it never saw, 87% of whole copies were cut whole, 8% on one side
+and 5% not at all; 0.003% were taken for the other region. With no minimum, 90% were cut whole, but 0.07% wrongly, and about twice as many reads that stop short were
+taken for complete, because they end where some false end is listed. With the minimum that still happens to about 1 in 80 such reads (without ERP152493, whose reads do run past the boundary).
+The list can be a `.tsv`, `.tsv.gz` or `.parquet` file of boundary, bases and the number of
 different sequences with that end. The 20,000 commonest ends show where a run's boundaries are, and all of them are used to cut. Runs with too few reads to agree on a distance are left as they were.
 
 ## Nanopore
