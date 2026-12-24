@@ -21,6 +21,7 @@ import geo_world
 import rules
 
 CORE = ("USA", "Canada", "Mexico")
+NOT_FUNGAL = Path(__file__).with_name("not_fungal.csv")
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 
 
@@ -255,6 +256,10 @@ def catalog(con, raw, out, calls, world):
           if(evidence[1] in ('1', '2', '4') and group_read_call = 'unclear', 'labelled ITS, reads unclear', 'probably not ITS')
         when evidence[1] in ('3', '5') and group_read_call = 'unclear' then 'probably not ITS'
         else 'check each run' end""")
+    # Studies of other life whose names mention ITS, checked by hand. The motifs of fungal ITS also occur in some animals, and by
+    # chance in long reads of a genome, so one opened run can mislead.
+    con.execute(f"""update runs set status = n.status from read_csv('{NOT_FUNGAL}', header = true, all_varchar = true) n
+        where n.study = runs.study and runs.status = 'ready'""")
     # Runs to open next in mixed studies: up to 20 per group, then every run where those 20 disagree.
     # Runs already tried are left out, so that ones with too few reads don't use up a group's 20.
     con.execute(f"""copy (select run from (select run, group_opened_runs opened,
