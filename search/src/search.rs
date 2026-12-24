@@ -216,9 +216,17 @@ fn complete<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], words: &[O
     }
 }
 
+/// How many threads one search may use. Asking the system reads several files, so it is asked once.
+static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// For a program that runs many searches at once: each stays on its own thread. Call it before the first search.
+pub fn stay_on_one_thread() {
+    CORES.set(1).expect("no search has run yet");
+}
+
 /// Does the work on slices of the list, in the same order, on as many threads as there are cores. Each gets at least `fewest`. A browser has one.
 pub fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
-    let cores = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    let cores = *CORES.get_or_init(|| if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) });
     let threads = cores.min(list.len() / fewest);
     if threads < 2 {
         return vec![work(list)];

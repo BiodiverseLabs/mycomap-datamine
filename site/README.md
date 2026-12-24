@@ -33,6 +33,10 @@ up a whole server in a container and uses it.
 - **Measured ecology and predicted lifestyle stay apart.** `edition/ecology.py` puts both in a file of an edition's own, `ecology.sqlite`, for sequences found by five or more
   studies, and the sequence page then shows them in place of "Where it turns up most". `ecology.py add` makes a new edition with it, and the daily editions keep it. Without a readable file the page looks as before. Where a sequence stands out is
   counted from its samples. Its lifestyle is a prediction from the genus of its closest relatives, with FungalTraits 1.2 and FUNGuild each named. Say where DNA was found, never that a fungus lives there.
+- **Closest names are not identifications.** "Species of a genus in a place" on the Places page counts the species on MycoMap's specimens, and adds those whose DNA is
+  99.2% or more like a named reference: MycoMap's specimens first, then GenBank's types, then UNITE. The page shows which. One name is one species, and a sequence just as
+  close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the
+  matching and `edition/place_names.py add` makes a new edition with the lists. An edition without them shows the specimens alone.
 - **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
   species: say so, and never that a place is well sampled.
 - **The catalog refreshes itself.** Once a day the server looks for a newer

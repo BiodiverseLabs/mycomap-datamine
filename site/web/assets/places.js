@@ -419,59 +419,157 @@
   let GEN,
     genus = 'Psathyrella',
     place = 'Indiana';
+  const DNA = { places: [], genera: {} }, // the species that DNA adds; an edition made without them shows the specimens alone
+    shards = {};
   const asked = new URLSearchParams(location.hash.slice(1)),
     given = (k, was) => (asked.get(k) === 'any' ? '' : asked.get(k) || (asked.get('genus') ? '' : was));
   [genus, place] = [given('genus', genus), given('place', place)];
+  const SOURCE = ['MycoMap specimen', 'GenBank type', 'UNITE'],
+    isCode = (n) => n.startsWith("sp. '"),
+    called = (n) => (isCode(n) ? `<i>${E(genus)}</i> ${E(n)}` : `<i>${E(genus + ' ' + n)}</i>`),
+    // Genera with the same first two letters share a file, which is fetched once.
+    shard = (kind) => (shards[kind + genus.slice(0, 2)] ??= fetch(`/data/place-names/${kind}/${genus.slice(0, 2)}.json`).then((r) => (r.ok ? r.json() : r.status === 404 ? {} : Promise.reject())));
+  const box = Object.assign(document.createElement('dialog'), { className: 'seqs' });
+  box.setAttribute('aria-labelledby', 'seqs-t');
+  box.addEventListener('click', (e) => (e.target === box || e.target.closest('.x')) && box.close());
+  document.body.append(box);
+  const show = (title, body) => {
+    box.innerHTML = `<div><button type="button" class="x" aria-label="Close">×</button><h2 id="seqs-t">${title}</h2>${body}</div>`;
+    box.showModal();
+    box.scrollTop = 0;
+  };
+  const sequence = (id, region) => `<a href="/sequences/${id}?region=ITS${region}">${id.slice(0, 12)}</a>`;
+  // A whole name in italics, except a provisional code.
+  const named = (n) => {
+    const [g, ...rest] = n.split(' ');
+    return isCode(rest.join(' ')) ? `<i>${E(g)}</i> ${E(rest.join(' '))}` : `<i>${E(n)}</i>`;
+  };
+  const others = (names, more) => {
+    const some = [...names.map(named), ...(more ? [`${F(more)} more`] : [])];
+    return some.length > 1 ? `${some.slice(0, -1).join(', ')} or ${some.at(-1)}` : some[0];
+  };
   function species() {
     if (!GEN || !D) return;
     remember();
-    const spec = GEN.genera[genus],
+    const of = genus,
+      where = place;
+    if (!genus || !(genus in DNA.genera)) return listed();
+    shard('names')
+      .then((f) => of === genus && where === place && listed(f[genus]))
+      .catch(() => of === genus && where === place && listed({}, true));
+  }
+  function listed(dna = {}, failed) {
+    const spec = GEN.genera[genus] || {},
       P = GEN.places.findIndex((p) => p[1] === place),
+      Q = place ? DNA.places.findIndex((p) => p[1] === place) : -1,
       st = D.states.find((s) => s[1] === place),
       where = place || 'North America',
-      known = !place || P >= 0 || st;
+      known = !place || P >= 0 || Q >= 0 || st,
+      held = GEN.genera[genus] || genus in DNA.genera;
     $('gn').innerHTML =
-      (st ? `DataMine's catalog has ${F(st[2])} outdoor samples from ${E(place)}, in ${pl(st[3], 'study', 'studies')}, whose sequences have not been named yet. ` : '') +
-      `Once replicated sequences have names, this count will add species known only from DNA in soil, roots, leaves and wood, and show which source found each one.`;
-    if (!genus || !spec || !known) {
+      `<p>${st ? `DataMine has ${pl(st[2], 'outdoor sample')} cataloged from ${E(place)}, in ${pl(st[3], 'study', 'studies')}. ` : ''}Each sequence found in at least two samples takes the name of its closest match, if they are at least 99.2% alike: MycoMap’s specimens first, then GenBank’s type specimens, then UNITE.</p><p>These are closest matches, not identifications. Some species share the same ITS, and some names in UNITE are wrong.</p>` +
+      (genus in DNA.genera && known ? `<p><button type="button" class="pill" id="ge">Everything not named to species</button></p>` : '');
+    if (!genus || !held || !known) {
       $('gr').innerHTML =
-        `<h3>${!genus ? 'Pick a genus to start' : !spec ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !spec ? `MycoMap has no sequenced specimen from North America with that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a state or province from the suggestions, or clear the box for all of North America.'}</p>`;
+        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a state or province from the suggestions, or clear the box for all of North America.'}</p>`;
       return;
     }
-    const L = Object.entries(spec)
-      .map(([n, a]) => [n, a.reduce((t, [p, c]) => t + (!place || p === P ? c : 0), 0)])
-      .filter((s) => s[1])
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const code = L.filter((s) => s[0].startsWith("sp. '")).length,
-      once = L.filter((s) => s[1] === 1).length,
-      tot = L.reduce((t, s) => t + s[1], 0),
-      none = L.length - code;
+    const all = new Map();
+    for (const [n, a] of Object.entries(spec)) {
+      const c = a.reduce((t, [p, c]) => t + (!place || p === P ? c : 0), 0);
+      if (c) all.set(n, { n, c, s: 0 });
+    }
+    for (const [n, a] of place && Q < 0 ? [] : Object.entries(dna)) {
+      const r = a.find((r) => r[0] === Q);
+      if (r) all.set(n, { ...(all.get(n) || { n, c: 0 }), s: r[1], studies: r[2], source: r[3], asvs: r[4], ids: r[5], unsure: r[6], or: r[7], more: r[8] });
+    }
+    const L = [...all.values()].sort((a, b) => b.c - a.c || b.s - a.s || a.n.localeCompare(b.n)),
+      added = L.filter((s) => !s.c),
+      both = L.filter((s) => s.c && s.s).length,
+      code = L.filter((s) => isCode(s.n)).length,
+      tot = L.reduce((t, s) => t + s.c, 0),
+      late = failed ? ' The names from DNA did not load. Reload the page to try again.' : '';
+    if ($('ge')) $('ge').onclick = everythingElse;
     if (!L.length) {
-      $('gr').innerHTML =
-        `<h3>No ${E(genus)} from ${E(where)} so far</h3><p>${P < 0 ? `MycoMap has no sequenced specimens from ${E(where)} yet, so this says nothing about whether the genus lives there.` : `MycoMap has ${pl(GEN.places[P][2], 'sequenced specimen')} from ${E(where)}, none of them ${E(genus)}. It could still be there and not collected yet.`}</p>`;
+      $('gr').innerHTML = `<h3>No species of <i>${E(genus)}</i> named from ${E(where)} so far</h3><p>It could still be there and not found yet.${late}</p>`;
       return;
     }
     $('gr').innerHTML =
-      `<h3>${F(L.length)} species of <i>${E(genus)}</i> found in ${E(where)} so far</h3><p>${none && code ? `${F(none)} with published names and ${F(code)} with MycoMap's temporary code names` : code ? "All with MycoMap's temporary code names" : 'All with published names'}, from ${pl(tot, 'sequenced specimen')}. ${once ? `${F(once)} ${once === 1 ? 'has' : 'have'} been found only once, a sign that more are still to be found.` : ''}</p><ul class="sp">${L.slice(
-        0,
-        GEN.all ? 1e4 : 24,
-      )
-        .map(([n, c]) => `<li><span>${n.startsWith("sp. '") ? `<i>${E(genus)}</i> ${E(n)}` : `<i>${E(genus + ' ' + n)}</i>`}</span><span>${F(c)}</span></li>`)
-        .join('')}</ul>${L.length > 24 ? `<p><button type="button" class="pill" id="gm">${GEN.all ? 'Show fewer' : `Show all ${F(L.length)}`}</button></p>` : ''}`;
+      `<h3>${F(L.length)} species of <i>${E(genus)}</i> found in ${E(where)} so far</h3><p>${[
+        tot ? `${F(L.length - added.length)} from ${pl(tot, 'sequenced specimen')}${both ? `, ${F(both)} of them also found as DNA in samples` : ''}.` : '',
+        added.length ? `${F(added.length)} ${tot ? 'more ' : ''}only from DNA in samples, by closest match.` : '',
+        code ? `${F(code)} ${code === 1 ? 'has a temporary code name' : 'have temporary code names'}.` : '',
+      ].join(' ')}${late}</p>
+<table class="names"><thead><tr><th>Species</th><th class="r">Specimens</th><th class="r">DNA samples</th></tr></thead><tbody>${L.slice(0, GEN.all ? 1e4 : 24)
+        .map(
+          (s, i) =>
+            `<tr><td>${called(s.n)}${!s.c && s.unsure === s.s ? `<small>or ${others(s.or, s.more)}</small>` : ''}${s.s && !s.c ? `<small>${s.source ? `Name from ${s.source === 1 ? 'a ' : ''}${SOURCE[s.source]}` : 'Name from a MycoMap specimen elsewhere'}</small>` : ''}</td><td class="r">${s.c ? F(s.c) : '–'}</td><td class="r">${s.s ? `<button type="button" class="link" data-i="${i}" aria-label="${pl(s.s, 'sample')} with ${E(genus + ' ' + s.n)}: show the sequences">${F(s.s)}</button>` : '–'}</td></tr>`,
+        )
+        .join('')}</tbody></table>${L.length > 24 ? `<p><button type="button" class="pill" id="gm">${GEN.all ? 'Show fewer' : `Show all ${F(L.length)}`}</button></p>` : ''}${asvs(L, where)}`;
+    $('gr')
+      .querySelectorAll('[data-i]')
+      .forEach((b) => (b.onclick = () => found(L[b.dataset.i], where)));
+    if ($('gv'))
+      $('gv').onclick = () => {
+        GEN.asvs = !GEN.asvs;
+        species();
+      };
     if ($('gm'))
       $('gm').onclick = () => {
         GEN.all = !GEN.all;
         species();
       };
   }
-  fetch('/data/place-genera.json')
-    .then((r) => {
+  /** The sequences behind the names, those in the most studies first. */
+  function asvs(L, where) {
+    const list = L.flatMap((s) => (s.ids || []).map((x) => [s, ...x])).sort((a, b) => b[3] - a[3] || b[4] - a[4]),
+      total = L.reduce((t, s) => t + (s.asvs || 0), 0);
+    if (!total) return '';
+    return `<h3 class="asvs">${pl(total, 'ASV')} of <i>${E(genus)}</i> in ${E(where)}</h3><p>ASVs are exact DNA sequences. These have one of the names above as their closest match, 99.2% alike or more.${list.length < total ? ` Listed are the ones of each species in the most studies.` : ''}</p>
+<table class="names"><thead><tr><th>ASV</th><th>Closest name</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${list
+      .slice(0, GEN.asvs ? 1e4 : 12)
+      .map(([s, id, region, studies, samples, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td>${called(s.n)}<small>${alike.toFixed(1)}% alike</small></td><td class="r">${F(studies)}</td></tr>`)
+      .join('')}</tbody></table>${list.length > 12 ? `<p><button type="button" class="pill" id="gv">${GEN.asvs ? 'Show fewer ASVs' : `Show ${list.length < total ? 'more' : 'all'} ASVs`}</button></p>` : ''}`;
+  }
+  /** The sequences behind the DNA count of a name. */
+  function found(s, where) {
+    show(
+      `${called(s.n)} as DNA in ${E(where)}`,
+      `<p>In ${pl(s.s, 'sample')} from ${pl(s.studies, 'study', 'studies')}, by closest match at 99.2% or more. The name comes from ${s.source === 2 ? 'UNITE' : `a ${SOURCE[s.source]}`}.${s.unsure ? ` In ${s.unsure === s.s ? 'all of these samples' : `${F(s.unsure)} of these samples`}, the DNA is just as close to ${others(s.or, s.more)}. It counts as one species here.` : ''}</p>
+<table class="names"><thead><tr><th>${s.ids.length < s.asvs ? `ASVs in the most studies, of ${F(s.asvs)}` : 'ASV'}</th><th>Region</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${s.ids.map(([id, region, n]) => `<tr><td>${sequence(id, region)}</td><td>ITS${region}</td><td class="r">${F(n)}</td></tr>`).join('')}</tbody></table>`,
+    );
+  }
+  /** What stays out of the count: sequences whose closest match is named only to genus, or is less than 99.2% alike. */
+  function everythingElse() {
+    const of = genus,
+      where = place || 'North America',
+      Q = place ? DNA.places.findIndex((p) => p[1] === place) : -1;
+    shard('others')
+      .then((f) => {
+        const [, n, only, list] = f[of]?.find((r) => r[0] === Q) || [Q, 0, 0, []],
+          title = `<i>${E(of)}</i> in ${E(where)}, not named to species`;
+        if (!n || (place && Q < 0)) return show(title, '<p>No such sequences so far.</p>');
+        show(
+          title,
+          `<p>${pl(n, 'sequence')} found in two or more studies ${n === 1 ? 'has' : 'have'} <i>${E(of)}</i> as the closest match and ${n === 1 ? 'is' : 'are'} not in the species count. ${only ? `${F(only)} match${only === 1 ? 'es' : ''} a specimen named only to genus. ` : ''}${n - only ? `${F(n - only)} ${n - only === 1 ? 'is' : 'are'} 95% to 99.2% like the closest name: ${n - only === 1 ? 'it' : 'they'} may be species without a name here, or variants of a named one.` : ''} One species can have many sequences, so this is not a number of species.</p>
+<table class="names"><thead><tr><th>${list.length < n ? 'Those in the most studies' : 'Sequence'}</th><th>Closest name</th><th class="r">Studies${place ? ' here' : ''}</th></tr></thead><tbody>${list.map(([id, region, samples, studies, name, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td>${named(name)}<small>${alike.toFixed(1)}% alike</small></td><td class="r">${F(studies)}</td></tr>`).join('')}</tbody></table>`,
+        );
+      })
+      .catch(() => show('This list did not load', '<p>Try again in a moment.</p>'));
+  }
+  Promise.all([
+    fetch('/data/place-genera.json').then((r) => {
       if (!r.ok) throw 0;
       return r.json();
-    })
-    .then((g) => {
+    }),
+    fetch('/data/place-names/index.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null),
+  ])
+    .then(([g, dna]) => {
       GEN = g;
-      const ks = Object.keys(g.genera),
+      Object.assign(DNA, dna);
+      const ks = [...new Set([...Object.keys(g.genera), ...Object.keys(DNA.genera)])].sort(),
         fold = (s) =>
           s
             .normalize('NFD')
@@ -481,7 +579,7 @@
         terr = ['Yukon', 'Nunavut', 'Northwest Territories'];
       const pls = () => {
         const m = new Map(g.places.map((p) => [p[1], T[p[0]]]));
-        for (const s of D?.states || []) if (!m.has(s[1])) m.set(s[1], T[s[0]]);
+        for (const s of [...(D?.states || []), ...DNA.places]) if (!m.has(s[1])) m.set(s[1], T[s[0]]);
         return [...m].map(([n, t]) => [n, terr.includes(n) ? 'Territory' : n === 'District of Columbia' ? 'District' : t]).sort((a, b) => a[0].localeCompare(b[0]));
       };
       complete(
