@@ -145,7 +145,7 @@ fn said<'a>(head: &'a str, name: &str) -> &'a str {
 
 /// Puts each page into the shared layout, or into bare.html, without the site's header and footer, if it says "layout: bare".
 /// A page starts with "title:", "section:", "css:" and "js:" lines, then "---".
-fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
+fn read_pages(web: &Path, assets: &Assets, edition: &str, shown_by: &str) -> Result<HashMap<String, String>, Failure> {
     let layout = std::fs::read_to_string(web.join("layout.html"))?;
     let bare = std::fs::read_to_string(web.join("bare.html"))?.replace("{{shown_by}}", shown_by);
     let mut pages = HashMap::new();
@@ -159,7 +159,7 @@ fn read_pages(web: &Path, assets: &Assets, edition: &str, preview: bool, shown_b
         let html = if of("layout") == "bare" { &bare } else { &layout }.replace("{{title}}", of("title")).replace("{{css}}", &css).replace("{{js}}", &js).replace("{{main}}", main)
             .replace(&format!("data-section=\"{}\"", of("section")), "aria-current=\"page\"")
             .replace("\"/assets/", &format!("\"/assets/{}/", assets.version))
-            .replace("{{preview}}", if preview { "" } else { "hidden" }).replace("{{edition}}", edition);
+            .replace("{{edition}}", edition);
         pages.insert(name.into_owned(), html);
     }
     Ok(pages)
@@ -202,9 +202,8 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
     let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account } = services;
-    let preview = matches!(access, Access::SignedIn(_));
     let assets = Assets::read(web)?;
-    let pages = read_pages(web, &assets, edition.name(), preview, access.issuer())?;
+    let pages = read_pages(web, &assets, edition.name(), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());

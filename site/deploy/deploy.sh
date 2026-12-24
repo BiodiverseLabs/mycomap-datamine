@@ -25,7 +25,8 @@ if [ ! -d "$release" ]; then
   build git -C "$source" fetch -q origin
   build git -C "$source" checkout -q --force --detach "$sha"
   echo "== compiling (several minutes the first time)"
-  build env RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet --manifest-path "$source/site/server/Cargo.toml"
+  # In the program's own folder, because its .cargo/config.toml says how SQLite is built.
+  build env -C "$source/site/server" RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet
   build env RUSTC=rustc-1.97 cargo-1.97 build --release --locked --quiet --manifest-path "$source/search/Cargo.toml"
   rm -rf "$release.next"
   install -d -m 755 "$release.next"

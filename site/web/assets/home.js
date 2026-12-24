@@ -180,7 +180,7 @@ function histogram(region) {
   $('hist').classList.toggle('both', !!kept);
   $('hist').innerHTML = `<span class="h">Studies</span><span class="h">Share of sequences</span><span class="h">Sequences</span>${kept ? '<span class="h">Without likely errors</span>' : ''}` + bins.map(([from, to, n], i) =>
     `<span>${from === to ? from : to === null ? `${from} or more` : `${from} to ${to}`}</span><i${i ? '' : ' class="one"'} style="width:${62 * n / total}%${n / total < .01 ? ';visibility:hidden' : ''}" data-s="${percent(n)}%"></i><span>${F(n)}</span>${kept ? `<span>${F(kept[i][2])}</span>` : ''}`).join('');
-  $('hn').textContent = `${F(repeated)} of ${F(total)} ${LOCI.region(region)} sequences, about 1 in ${Math.round(total / repeated)}, were observed in more than one study. ${kept ? `Without likely one-base machine errors, ${F(kept.slice(1).reduce((n, b) => n + b[2], 0))} were. A likely error has another sequence one base away with at least 200 times its reads, and some are real close relatives. ` : ''}${LOCI.of(region) === 'ITS' ? '' : 'Those of animals, plants and protists are among them. '}From the ${F(LOCI.of(region) === 'ITS' ? pilot.its?.samples ?? pilot.runs : pilot.checked[region].samples)} ordinary samples ${LOCI.of(region) === 'ITS' ? 'searched so far' : 'that read it'}, counted by exact match, with control samples left out. ${kept ? 'Other errors repeat too' : 'Some are errors that repeat'}, so seen again does not mean real.`;
+  $('hn').textContent = `${F(repeated)} of ${F(total)} ${LOCI.region(region)} sequences, about 1 in ${Math.round(total / repeated)}, were observed in more than one study. ${kept ? `Without likely one-base machine errors, ${F(kept.slice(1).reduce((n, b) => n + b[2], 0))} were. A likely error has another sequence one base away with at least 200 times its reads, and some are real close relatives. ` : ''}${LOCI.of(region) === 'ITS' ? '' : 'Those of animals, plants and protists are among them. '}From the ${F(LOCI.of(region) === 'ITS' ? pilot.its?.samples ?? pilot.runs : pilot.checked[region].samples)} ordinary samples ${LOCI.of(region) === 'ITS' ? 'searched' : 'that read it'}, counted by exact match, with control samples left out. ${kept ? 'Other errors repeat too' : 'Some are errors that repeat'}, so seen again does not mean real.`;
 }
 
 /** Every region of the edition in one table, those inside another right below it. */
@@ -199,7 +199,7 @@ function country(facts, name) {
   const row = s => `<div class="b"><span>${E(s[1])}</span><span>${F(s[2])}</span>${s[2] / most > .02 ? `<i style="width:${100 * s[2] / most}%"></i>` : ''}</div>`;
   $('hi').innerHTML = list.slice(0, 6).map(row).join('');
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
-  $('pn').textContent = `These count samples in the catalog, most of them not processed yet. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
+  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
 }
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what, more = '') => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>${more}`; };
@@ -239,7 +239,7 @@ function catalog(facts) {
   const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
   total('studies', F(studies), 'found and screened in North America', lociOf('studies', loci, 'studies'));
   total('samples', F(samples), 'in those studies', lociOf('samples', loci, 'samples'));
-  total('reads', rounded(reads), loci ? 'in their public files' : 'in their public files, waiting to be processed', lociOf('reads', loci, 'reads'));
+  total('reads', rounded(reads), 'in their public files', lociOf('reads', loci, 'reads'));
   regions = facts.regions;
   if (loci) {
     Object.assign(regions, { all: loci.all, S18: loci.each['18S'], S28: loci.each['28S'], other: loci.other });

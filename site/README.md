@@ -144,7 +144,7 @@ up a whole server in a container and uses it.
 
 ## The server
 
-Ubuntu 24.04, 8 GB of memory, behind Cloudflare (proxied, SSL mode Full (strict)). nginx passes everything to the program on 127.0.0.1:5200.
+Ubuntu 24.04, 32 GB of memory, behind Cloudflare (proxied, SSL mode Full (strict)). nginx passes everything to the program on 127.0.0.1:5200.
 
 ### First setup
 

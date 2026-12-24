@@ -65,3 +65,8 @@ def test_region(text, expected):
 ])
 def test_fungal(text, expected):
     assert ask("is_fungal", text) is expected
+
+
+@pytest.mark.parametrize("text,expected", [("SOMEONE@EXAMPLE.COM", None), ("UC Berkeley", "UC Berkeley"), ("Lab @ Field Station", "Lab @ Field Station")])
+def test_no_email_as_center(text, expected):
+    assert ask("not_email", text) == expected
