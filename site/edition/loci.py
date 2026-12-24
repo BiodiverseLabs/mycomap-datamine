@@ -132,7 +132,7 @@ def describe(con, db, tables, papers):
     return listed
 
 
-def totals(con, counted, before, held, listed, fungal):
+def totals(con, counted, before, held, listed, fungal, tables):
     """pages/pilot.json with the windows beside ITS1 and ITS2. Its lists of regions say nothing of ITS that they did not say before."""
     with open(f"{counted}/bins.json") as f:
         bins = json.load(f)
@@ -147,6 +147,10 @@ def totals(con, counted, before, held, listed, fungal):
             from counted_runs join '{counted}/totals.parquet' using (run) where region = ?""", [r]).fetchone()))
         if fungal:
             said.setdefault("fungal", {})[region] = dict(zip(MARKS, con.execute(f"select {', '.join(f'count(*) filter (mark = {m})' for m in (1, 2, 3))} from fungal where region = ?", [r]).fetchone()))
+    # Of the windows, the sources count only what is likely fungal, as the home page does. An edition made before 2026-12-25 doesn't count ITS by source.
+    if fungal and "sources" in before:
+        for source, found in build.by_source(con, tables, held, "open_ends = 0", fungal=True).items():
+            said["sources"].setdefault(source, {}).update(found)
     new = [s for s in listed if s["number"] >= len(before["samples"])]
     said["samples"] += [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), 0, 0] for s in new]
     said["runs"] = len(said["samples"])
@@ -185,7 +189,7 @@ def add(edition, target, a):
         listed = describe(con, db, a.catalog, a.papers)
         with open(f"{edition}/pages/pilot.json") as f:
             before = json.load(f)
-        catalog.dump(f"{made}/pages/pilot.json", totals(con, a.counted, before, held, listed, a.fungal))
+        catalog.dump(f"{made}/pages/pilot.json", totals(con, a.counted, before, held, listed, a.fungal, a.catalog))
         catalog.main(a.its_catalog, f"{work}/catalog", f"{made}/loci")
         place_catalog(f"{work}/catalog", made)
         map_places(con, made, a.its_catalog, a.its_runs)
