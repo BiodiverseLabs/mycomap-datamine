@@ -5,7 +5,7 @@
 
 MATCHED  what sequences/closest_names.py made: named, samples, groups, group_sample, group_place and other_place (parquet)
 GENERA   genera.json, the species on MycoMap's sequenced specimens by state (the same file build.py takes)
-PLACES   places.json that closest_names.py used: [country, state] for each number
+PLACES   places.json that closest_names.py used: [country, state] for each number, or a country's name twice if it is listed whole
 
 The new edition shares every other file with the old one, which does not change, and those made from it later (refresh.py, update_specimens.py) keep
 the names. Without them the page lists the species on specimens only.
@@ -44,7 +44,7 @@ from refresh import link
 EVERYWHERE = -1
 SOURCES = "MTU"
 LISTED = 10  # sequences listed for a name, at most
-COUNTRY = {"US": "USA", "CA": "Canada", "MX": "Mexico"}
+COUNTRY = {"US": "USA", "CA": "Canada", "MX": "Mexico"}  # the countries listed by state; any other is one place, by its name
 COMPARED = 2000  # sequences that `add` looks for in the edition
 
 
@@ -132,7 +132,7 @@ def make(matched, genera, places, out):
     base = merged(json.load(open(genera)))
     dump(f"{out}/genera.json", base)
     numbers = {tuple(p): i for i, p in enumerate(places)}
-    at = [numbers[COUNTRY[c], s] for c, s, _ in base["places"]]
+    at = [numbers[COUNTRY.get(c, s), s] for c, s, _ in base["places"]]
     specimens = defaultdict(lambda: defaultdict(int))
     for genus, species in base["genera"].items():
         for name, held in species.items():

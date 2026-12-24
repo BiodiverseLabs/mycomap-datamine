@@ -41,8 +41,10 @@ def add(edition, places, target):
             sys.exit("the states and provinces are in another order than the edition has; nothing changed")
     if leads:
         said, found = new["leads.json"], new["lead-studies.json"]
-        if [p[0] for p in said["places"]] != new["places.json"]["names"] or len(said["paths"]) != len(said["places"]):
-            sys.exit("leads.json has other states and provinces than places.json; nothing changed")
+        names = new["places.json"]["names"]
+        whole = {s[1] for s in new["places.json"].get("states", []) if s[0] == s[1]}  # countries, after the states and without an outline
+        if [p[0] for p in said["places"][:len(names)]] != names or len(said["paths"]) != len(names) or not {p[0] for p in said["places"][len(names):]} <= whole:
+            sys.exit("leads.json has other places than places.json; nothing changed")
         if [line[11] for line in said["leads"]] != [len(line) // 2 for line in found["leads"]]:
             sys.exit("leads.json and lead-studies.json were not made together; nothing changed")
     with open(f"{edition}/manifest.json") as f:

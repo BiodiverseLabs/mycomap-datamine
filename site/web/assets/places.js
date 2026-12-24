@@ -20,6 +20,8 @@
       'Tropical & Subtropical Moist Broadleaf Forests': 'Tropical moist forest',
     },
     bn = (b) => BN[b] || b;
+  const BY_STATE = ['USA', 'Canada', 'Mexico'], // the other countries are one row each, with the name twice
+    OTHERS = 'Other countries and territories';
   let D,
     country = 'USA',
     all = false;
@@ -44,7 +46,7 @@
       mx = Math.max(...L.map((b) => per(b[1]))) || 1,
       dn = (x) => (!x ? '0' : x < 0.1 ? '<0.1' : x < 10 ? x.toFixed(1) : F(Math.round(x)));
     $('bs').textContent =
-      `Sites with ${w} samples for every 100,000 km² of land, an area about the size of Kentucky. The highest density of mapped sites comes first. It does not say how evenly the sites are spread.`;
+      `Sites with ${w} samples for every 100,000 km² of land, an area about the size of Kentucky. The highest density of mapped sites comes first. These are the biomes of the USA, Canada and Mexico. It does not say how evenly the sites are spread.`;
     $('bl').innerHTML = L.map(
       ([b, v]) =>
         `<div class="bi"><span>${E(bn(b))}<small>${(v.land / 1e6).toFixed(1)} million km²</small></span><div class="t" aria-hidden="true"><i class="w" style="width:${(100 * per(v)) / mx}%"></i></div><span>${dn(per(v))}<small>${pl(v.si, 'site')}, ${pl(v.sm, 'sample')}</small></span></div>`,
@@ -58,15 +60,15 @@
   function states() {
     const m = mat(),
       q = $('find').value.trim().toLowerCase(),
-      L = D.states.filter((s) => (q ? s[1].toLowerCase().includes(q) : s[0] === country));
+      L = D.states.filter((s) => (q ? s[1].toLowerCase().includes(q) : country === OTHERS ? !BY_STATE.includes(s[0]) : s[0] === country));
     for (const b of $('cc').children) b.setAttribute('aria-pressed', !q && b.dataset.c === country);
     $('mh').textContent = D.mats[m];
     const V = all || q ? L : L.slice(0, 10);
     $('tb').innerHTML =
       V.map(
         (s) =>
-          `<tr><td><a href="#${E(new URLSearchParams({ state: s[1] }))}">${E(s[1])}</a></td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies"><a href="/studies#${E(new URLSearchParams({ place: s[1] }))}" aria-label="${pl(s[3], 'study', 'studies')} in ${E(s[1])}">${F(s[3])}</a></td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
-      ).join('') || '<tr><td colspan="5">No sampled state or province has that name.</td></tr>';
+          `<tr><td>${leadPlaces.has(s[1]) ? `<a href="#${E(new URLSearchParams({ state: s[1] }))}">${E(s[1])}</a>` : E(s[1])}</td><td class="r" data-l="Samples">${F(s[2])}</td><td class="r" data-l="${E(D.mats[m])}">${F(s[4][m])}</td><td class="r" data-l="Studies"><a href="/studies#${E(new URLSearchParams({ place: s[1] }))}" aria-label="${pl(s[3], 'study', 'studies')} in ${E(s[1])}">${F(s[3])}</a></td><td class="r" data-l="Sites with coordinates">${F(s[5])}</td></tr>`,
+      ).join('') || '<tr><td colspan="5">No sampled place has that name.</td></tr>';
     $('more').hidden = q || L.length <= 10;
     $('more').textContent = all ? 'Show the top 10' : `Show all ${L.length}`;
   }
@@ -125,7 +127,7 @@
       (genus in DNA.genera && known ? `<p><button type="button" class="pill" id="ge">Everything not named to species</button></p>` : '');
     if (!genus || !held || !known) {
       $('gr').innerHTML =
-        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a state or province from the suggestions, or clear the box for all of North America.'}</p>`;
+        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a place from the suggestions, or clear the box for all of North America.'}</p>`;
       return;
     }
     const all = new Map();
@@ -232,8 +234,8 @@
       const T = { US: 'State', MX: 'State', CA: 'Province', USA: 'State', Mexico: 'State', Canada: 'Province' },
         terr = ['Yukon', 'Nunavut', 'Northwest Territories'];
       const pls = () => {
-        const m = new Map(g.places.map((p) => [p[1], T[p[0]]]));
-        for (const s of [...(D?.states || []), ...DNA.places]) if (!m.has(s[1])) m.set(s[1], T[s[0]]);
+        const m = new Map(g.places.map((p) => [p[1], T[p[0]] || 'Country']));
+        for (const s of [...(D?.states || []), ...DNA.places]) if (!m.has(s[1])) m.set(s[1], T[s[0]] || 'Country');
         return [...m].map(([n, t]) => [n, terr.includes(n) ? 'Territory' : n === 'District of Columbia' ? 'District' : t]).sort((a, b) => a[0].localeCompare(b[0]));
       };
       complete(
@@ -365,7 +367,7 @@
         .slice(0, 9)
         .map((t, i) => `<option value="${i}">${E(t)}</option>`)
         .join('');
-      $('cc').innerHTML = ['USA', 'Canada', 'Mexico'].map((c) => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
+      $('cc').innerHTML = [...BY_STATE, ...(d.states.some((s) => !BY_STATE.includes(s[0])) ? [OTHERS] : [])].map((c) => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
       for (const b of $('cc').children)
         b.onclick = () => {
           country = b.dataset.c;
@@ -381,6 +383,7 @@
         states();
       };
       $('find').addEventListener('input', states);
+      document.addEventListener('leads', states);
       $('more').onclick = () => {
         all = !all;
         states();

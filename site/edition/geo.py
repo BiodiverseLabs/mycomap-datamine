@@ -2,7 +2,9 @@
 import math
 
 SCALE, X, Y = 640, 530, 430
-LEFT, TOP, RIGHT, BOTTOM = 110, 10, 880, 780  # what the pages show of it
+LEFT, TOP, RIGHT, BOTTOM = 110, -75, 980, 850  # what the pages show of it: Alaska to Barbados, and the north of Greenland to Panama
+# Countries and territories as specimens name them (ISO 3166), as in the catalog's region_group.
+NORTH_AMERICA = set("US CA MX GL PM BM BZ GT HN SV NI CR PA CU JM HT DO PR VI VG BS TC KY AG AI AW BB BL BQ CW DM GD GP KN LC MF MQ MS SX TT VC".split())
 P1, P2, P0, L0 = (math.radians(v) for v in (20, 60, 45, -98))
 N = (math.sin(P1) + math.sin(P2)) / 2
 C = math.cos(P1) ** 2 + 2 * N * math.sin(P1)

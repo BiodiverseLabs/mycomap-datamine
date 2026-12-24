@@ -94,3 +94,5 @@ function keepInAddress(values) {
   for (const [k, v] of Object.entries(values)) v ? q.set(k, v) : q.delete(k);
   if (`#${q}` !== (location.hash || '#')) history.replaceState(null, '', q.size ? `#${q}` : location.pathname);
 }
+/** The places that the lists at the top of the Places page know, filled by leads.js, which then sends the document a "leads" event. */
+const leadPlaces = new Set();

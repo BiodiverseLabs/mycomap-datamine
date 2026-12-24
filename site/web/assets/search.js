@@ -890,7 +890,7 @@ ${section('No difference counted', p.region === 'both' ? `${many(rest.length - a
 ${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
-    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: a search covers public samples of the United States, Canada and Mexico only, and sequences found in at least two of them.</p></div>`}`;
+    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit < .05 ? 'Try allowing more difference.' : 'Nothing here is that close.'} That does not mean the fungus is new: a search covers public samples of North America only, and sequences found in at least two of them.</p></div>`}`;
 }
 
 /** The samples that hold any match up to so many differences, each counted once, as the server added them up. */
@@ -1109,22 +1109,32 @@ function tellShown({ count, box }) {
 function write(one, r) {
   const picker = results.length > 1 ? `<label>Result for <select class="b" id="which">${results.map((s, i) =>
     `<option value="${i}"${i === shown ? ' selected' : ''}>${E(s.name)}${s.result ? s.result.error ? ' (not searched)' : `: ${many(Math.max(0, ...s.result.pieces.map(p => seen(p).total)), 'match', 'matches')}` : ''}</option>`).join('')}</select></label>` : '';
-  const top = text => `${batch()}<div class="wrap" id="one"><div class="top"><div>${shownBy ? '' : `<h2>${E(one.name)}</h2>`}${text}${fromNote()}</div>${picker}</div>`;
-  if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div>`; return; }
+  // The site has a dark band here, with the databases as tabs along its foot. Inside MycoBLAST, mycomap.org draws the band around these results.
+  const top = text => `${batch()}<div class="wrap" id="one"><div class="${shownBy ? '' : 'band'}"><div class="top"><div>${shownBy ? '' : `<h2>${E(one.name)}</h2>`}${text}${fromNote()}${shownBy ? '' : picker}</div>${shownBy ? picker : ''}`;
+  if (!r) { $('out').innerHTML = `${top('<p>Searching…</p>')}</div></div></div>`; return; }
   if (r.error && r.code !== 'sign_in') tell({ type: 'failed', message: r.error });
-  if (r.error) { $('out').innerHTML = `${top('')}<p class="warn">${E(r.error)}</p></div>`; return; }
+  if (r.error) { $('out').innerHTML = `${top('')}</div><p class="warn">${E(r.error)}</p></div></div>`; return; }
   // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
   const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: [loci ? 'No region found' : 'No ITS region', ''] } : summary(one, r);
-  const box = (key, name, count, answer, note, place = '') => `<button type="button" class="db ${place}" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
+  const box = (key, name, count, answer, note) => `<button type="button" class="db" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
+  const group = (label, boxes) => `<div role="group" aria-label="${label}"><span>${label}</span><div>${boxes}</div></div>`;
   tellShown(s);
-  $('out').innerHTML = `${top(shownBy ? '' : `<p>${s.text}</p>`)}${shownBy ? '' : linkTools()}
-${none ? `<p class="warn">${loci ? 'No region of ITS, 18S or 28S that DataMine compares was found in this sequence, or it is shorter than 40 bases,' : 'No ITS1 or ITS2 of 40 bases or more was found in this sequence,'} so DataMine can’t compare it. MycoBLAST still can.</p>` : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear boundary of a region was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with ${loci ? 'every region' : 'both regions'}, on both strands.</p>`}
-${none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`}
-${shownBy ? '</div>' : `<div class="dbs" role="group" aria-label="Database"><span>DataMine</span><span>Built by Dikarya</span><span>MycoBLAST</span>
-${box('datamine', none || isITS(piecesOf(r).p) ? 'All fungal sequences' : 'All sequences', F(s.count), s.box[0], s.box[1], 'first')}
-${box('tree', 'Tree', ...tree.box(one), 'first')}
-${DATABASES.map(([key, name], i) => box(key, name, ...blastBox(one.blast?.[key], key), !i ? 'second' : i === DATABASES.length - 1 ? 'last' : '')).join('')}</div></div>`}
+  const facts = none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`;
+  const pasted = none ? `<p class="warn">${loci ? 'No region of ITS, 18S or 28S that DataMine compares was found in this sequence, or it is shorter than 40 bases,' : 'No ITS1 or ITS2 of 40 bases or more was found in this sequence,'} so DataMine can’t compare it. MycoBLAST still can.</p>` : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear boundary of a region was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with ${loci ? 'every region' : 'both regions'}, on both strands.</p>`;
+  const tabs = () => `<div class="dbs">${group('DataMine', box('datamine', none || isITS(piecesOf(r).p) ? 'All fungal sequences' : 'All sequences', F(s.count), s.box[0], s.box[1]))}
+${group('Built by Dikarya', box('tree', 'Tree', ...tree.box(one)))}
+${group('MycoBLAST', DATABASES.map(([key, name]) => box(key, name, ...blastBox(one.blast?.[key], key))).join(''))}</div>`;
+  const across = $('out').querySelector('.dbs')?.scrollLeft || 0;
+  $('out').innerHTML = `${shownBy ? `${top('')}</div>${pasted}${facts}` : `${top(`<p>${s.text}</p>`)}${facts}</div>${pasted}${linkTools()}${tabs()}`}</div></div>
 <section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+  if (!shownBy) keepInSight($('out').querySelector('.dbs'), across);
+}
+
+/** The row of tabs swipes on a narrow screen: it stays where it was, unless the chosen tab would then be cut off. */
+function keepInSight(row, across) {
+  const on = row.querySelector('[aria-pressed=true]').getBoundingClientRect(), all = row.getBoundingClientRect();
+  const from = on.left - all.left, to = on.right - all.left; // before any scrolling, because the row was just drawn
+  row.scrollLeft = from - 16 < across ? from - 16 : to + 16 > across + all.width ? to + 16 - all.width : across;
 }
 
 /** One region of one pasted sequence in a line: its closest match, how far its matches reach, and the closest name on a specimen. */

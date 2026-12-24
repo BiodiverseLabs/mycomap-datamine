@@ -65,13 +65,16 @@ def groups(con, studies, filters=FILTERS):
     return {"values": {n: [list(v) for v in known[n]] for n in names}, "studies": list(out.values())}
 
 
+THREE = "('USA', 'Canada', 'Mexico')"  # shown by state and province
+
+
 def runs_of(tables, columns):
     """The runs of a folder of catalog tables, with their samples and what is known of those."""
     return f"""select r.* exclude (reads) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {columns}, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
-         where r.region_group like 'USA%' and r.study is not null"""
+         where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null"""
 
 
 def main(tables, out, loci=None):
@@ -168,7 +171,9 @@ def main(tables, out, loci=None):
         "reads": one(f"select sum(reads)::bigint {ready}")[0],
         "coordinates_dates_states": shares("coordinates", "dated", "state"),
         "terms": shares("sampled", "habitat", "host"),
-        "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null group by all order by n desc, state").fetchall(),
+        "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null and country in {THREE} group by all order by n desc, state").fetchall(),
+        # The other countries and territories are listed whole: few of their samples name a part.
+        "countries": con.execute(f"select country, count(distinct sample) as n {ready} and country not in {THREE} group by all order by n desc, country").fetchall(),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
         "regions": {"all": of_region(None), **{g: of_region(g) for g in REGIONS}},
         # The other loci come from a search of their own, which can be older than that of ITS.

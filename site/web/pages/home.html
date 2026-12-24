@@ -13,7 +13,7 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <p id="msg" role="status"></p></form>
 <div class="try">Or try a real example<div id="ex"></div></div>
 </div>
-<figure><p id="scope"></p><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of the USA, Canada and Mexico with the samples that hold the example sequence marked"></svg>
+<figure><p id="scope"></p><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of North America with the samples that hold the example sequence marked"></svg>
 <figcaption><h2 id="ct">Loading an example</h2><div class="res" id="res" aria-live="polite"></div><p><span class="dot"></span>Found here<span class="dot s"></span> Not detected in the reads sampled</p><div id="sp"></div><p id="cap"></p></figcaption></figure>
 </div></div>
 
@@ -35,11 +35,11 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 
 <section id="regions" hidden><div class="in"><h2>Every region, side by side</h2><p class="sub">Regions are kept apart, because an 18S sequence can’t be compared with an ITS one. 18S and 28S change more slowly, so different species often share one sequence, and finding the same one in many studies means less there.</p><table class="stack"><thead><tr><th>Region</th><th class="r">Samples that read it</th><th class="r">Distinct sequences</th><th class="r">In 2 or more samples</th><th class="r">Likely fungal</th><th class="r">In 2 or more studies</th></tr></thead><tbody id="rt"></tbody></table><p class="small" id="rn"></p></div></section>
 
-<section id="places"><div class="in two"><div><h2>Places</h2><p>An empty spot on a map can mean the fungus isn't there, or that nobody has looked. The Places map shows each site where people have sampled soil, leaves, wood and other materials.</p>
-<div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open the Places map</a></p></div>
+<section id="places"><div class="in two"><div><h2>Places</h2><p>An empty spot on a map can mean the fungus isn't there, or that nobody has looked. The Places page lists, for each state and province, species whose DNA was found where MycoMap has no specimen of them yet, and how many samples were taken there.</p>
+<div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open Places</a></p></div>
 <div class="lists"><div><h3>Most samples</h3><div id="hi"></div></div><div><h3>Fewest samples</h3><div id="lo"></div></div></div></div></section>
 
-<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog covers the USA, Canada and Mexico. Most of its samples can be searched now, and the rest are being added.</p>
+<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog covers North America. Most of its samples can be searched now, and the rest are being added.</p>
 <div class="seg" id="ir" role="group" aria-label="Locus or region"></div><ul class="big" id="big" aria-live="polite"></ul>
 <div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Samples</th><th class="r">Share</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
 <p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can some samples.</p></div>

@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -247,9 +248,28 @@ def test_every_voucher_record_links_to_its_own_page(record, page):
     assert found == (page,)
 
 
+def test_the_rest_of_north_america_is_listed_by_country_and_other_continents_are_left_out(tmp_path):
+    row = "('SRR{0}', 'SRP{0}', 'PRJNA1', 'SAMN{0}', 'ready', '{1}', 'ITS2', 'ILLUMINA', '{2}', {3}, 8.6, -80.1, null, true, '2020-05-01', date '2021-01-01', 10.0, 7)"
+    rows = [row.format(1, "USA, Canada, Mexico", "USA", "'Indiana'"), row.format(2, "Rest of North America", "Panama", "'Chiriquí'"), row.format(3, "Rest of North America", "Panama", "null"),
+            row.format(4, "Europe", "Spain", "null")]
+    catalog.main(tables(tmp_path / "t", re.sub(r"values.*\) t\(", lambda _: "values " + ", ".join(rows) + ") t(", RUNS, flags=re.S)), str(tmp_path / "out"))
+    facts = json.loads((tmp_path / "out" / "facts.json").read_text())
+    assert facts["states"] == [["USA", "Indiana", 1]] and facts["countries"] == [["Panama", 2]]
+    assert sorted(s["id"] for s in json.loads((tmp_path / "out" / "studies.json").read_text())) == ["SRP1", "SRP2", "SRP3"]
+
+
+def test_every_place_in_north_america_is_inside_the_maps_frame():
+    land = json.loads(open(f"{build.HERE}/land.json").read())
+    left, top, width, height = land["view"]
+    for lon, lat in [(-78.4, 8.0), (-59.6, 13.1), (-32, 83.6), (-168, 65.6), (-159.5, 22), (-52.7, 47.5)]:
+        x, y = xy(lon, lat)
+        assert left < x < left + width and top < y < top + height, (lon, lat)
+
+
 @pytest.mark.parametrize("record, spot", [
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": False}, {"map": list(xy(-86.4, 39.3))}),
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": True}, {"map": list(xy(-86.4, 39.3)), "approximate": True}),
+    ({"country": "CR", "latitude": 9.7, "longitude": -83.8, "approximate": False}, {"map": list(xy(-83.8, 9.7))}),
     ({"country": "US", "approximate": True}, {}),  # its source hides the place altogether
     ({"country": "ES", "latitude": 40.4, "longitude": -3.7, "approximate": False}, {}),
     ({"country": "US", "latitude": -72.8, "longitude": -72.8, "approximate": False}, {})])  # a mistyped latitude

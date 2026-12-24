@@ -37,7 +37,7 @@ async function showExample(i, asked) {
   $('map').innerHTML = land + checked.spots.map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
-  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in the USA, Canada and Mexico`;
+  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in North America`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
@@ -105,7 +105,7 @@ const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', none: t 
 
 const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /** The state, province or country that a text names, as DataMine writes it. */
-const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas'.split(','); // no specimen or pilot sample yet, so not in names.json
+const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas,Barbados,British Virgin Islands,Curacao,Dominica,El Salvador,Greenland,Guatemala,Jan Mayen,Montserrat,Nicaragua'.split(','); // no specimen or pilot sample yet, so not in names.json
 const placeOf = text => ['USA', 'Canada', 'Mexico', ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
 const WORD = /^[\p{L}-]{2,40}$/u;
 
@@ -153,7 +153,7 @@ function search() {
   if (r.study) return location.assign(`/studies/${r.study}`);
   if (r.file) return say('That is one sample or sequencing file. Search for its study instead, such as SRP223765 or PRJNA575004.');
   if (r.record) return record(r.record);
-  if (r.word) return say(names ? `No genus, state or province called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
+  if (r.word) return say(names ? `No genus or place called ${r.word} here. Check the spelling, or pick a genus from the list as you type.` : 'The list of names is still loading. Try again in a moment.');
   if (r.id !== undefined) return /^[0-9a-f]{12,64}$/.test(r.id) ? location.assign(`/sequences/${r.id}`) : say('A DataMine ID has at least 12 characters, 0 to 9 and a to f.');
   if (!r.bases) { $('q').focus(); return say('Type a genus or paste a sequence first.'); }
   if (r.bad) return hint();
@@ -193,13 +193,14 @@ function sideBySide({ bins, repeated, complete, fungal, checked }) {
 
 // ---------------------------------------------------------------- the catalog
 
+const OTHERS = 'Other countries and territories';
 function country(facts, name) {
   press($('seg'), b => b.dataset.c === name);
-  const list = facts.states.filter(s => s[0] === name), most = list[0][2];
+  const others = name === OTHERS, list = others ? facts.countries.map(c => [name, ...c]) : facts.states.filter(s => s[0] === name), most = list[0][2];
   const row = s => `<div class="b"><span>${E(s[1])}</span><span>${F(s[2])}</span>${s[2] / most > .02 ? `<i style="width:${100 * s[2] / most}%"></i>` : ''}</div>`;
   $('hi').innerHTML = list.slice(0, 6).map(row).join('');
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
-  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`;
+  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. ${others ? `The samples come from ${list.length} other countries and territories, from Greenland to Panama.` : `Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`}`;
 }
 /** One of the panels under the search: a total, and what it counts. */
 const total = (name, n, what, more = '') => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>${more}`; };
@@ -233,7 +234,7 @@ function asvs({ complete, repeated, bins, fungal }) {
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 
 function catalog(facts) {
-  $('seg').innerHTML = ['USA', 'Canada', 'Mexico'].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
+  $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
   const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
@@ -308,7 +309,7 @@ function usage() {
 // ---------------------------------------------------------------- loading
 
 const noExample = () => { $('ct').textContent = 'The example did not load. Reload the page to try again.'; };
-const ground = json('/data/land.json').then(g => { land = `<path class="land" d="${g.paths.join('')}"/>`; });
+const ground = json('/data/land.json').then(g => { view.frame(g.view); land = `<path class="land" d="${g.paths.join('')}"/>`; });
 Promise.all([json('/data/pilot.json'), ground]).then(async ([p]) => {
   pilot = p;
   $('ex').insertAdjacentHTML('beforeend', p.examples.map((x, i) => `<button type="button" class="pill" data-i="${i}">${E(x.label)}</button>`).join(''));
@@ -331,7 +332,7 @@ json('/data/names.json').then(n => {
   names = n;
   genera = Object.entries(n.genera).map(([g, [byName]]) => [g, Object.values(byName).flatMap(v => v.filter((_, i) => i % 2)).reduce((a, b) => a + b, 0)]);
   box.update(genera);
-  $('pl').innerHTML += ['USA', 'Canada', 'Mexico'].map(c => `<optgroup label="${c}">${n.places.map((p, i) => [...p, i]).filter(p => p[1] === c).sort((a, b) => a[0].localeCompare(b[0])).map(p => `<option value="${p[2]}">${E(p[0])}</option>`).join('')}</optgroup>`).join('');
+  $('pl').innerHTML += ['USA', 'Canada', 'Mexico', ...(n.places.some(p => p[0] === p[1]) ? ['Other countries and territories'] : [])].map(c => `<optgroup label="${c}">${n.places.map((p, i) => [...p, i]).filter(p => c === 'Other countries and territories' ? p[0] === p[1] : p[1] === c).sort((a, b) => a[0].localeCompare(b[0])).map(p => `<option value="${p[2]}">${E(p[0])}</option>`).join('')}</optgroup>`).join('');
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'pill', innerHTML: '<i>Psathyrella</i> in Indiana' });
   b.dataset.g = 'Psathyrella';
   b.onclick = () => { box.set('Psathyrella'); pick('Psathyrella', n.places.findIndex(p => p[0] === 'Indiana')); };
