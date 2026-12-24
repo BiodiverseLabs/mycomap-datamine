@@ -38,7 +38,8 @@ up a whole server in a container and uses it.
   close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the
   matching and `edition/place_names.py add` makes a new edition with the lists. An edition without them shows the specimens alone.
 - **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
-  species: say so, and never that a place is well sampled.
+  species: say so, and never that a place is well sampled. The USA, Canada and Mexico are listed by state or province. Any other country is one
+  place: in places.json its name stands for the country and the state, and in genera.json it follows the two-letter code. The maps by state and the biomes leave it out.
 - **A new place for a species is a lead, not a record.** The lists at the top of Places (`web/assets/leads.js`) show species whose DNA was found where MycoMap has no specimen
   of them. The data, `leads.json` and `lead-studies.json`, comes in with `edition/place_data.py`; the scripts that make it are not in this repository yet. MycoMap's specimens in
   it are those of the date the page gives: the daily update of specimens does not change it.
