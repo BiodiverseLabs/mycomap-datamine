@@ -17,7 +17,11 @@ HOST_MATERIALS = ("root", "leaf", "stem or bark", "flower, fruit or seed")
 LEAST_HOST_STUDIES = 8  # host families sampled by fewer studies are counted together as "other hosts"
 
 # The archive gives these studies the wrong sample type (their titles and papers say so).
-WRONG_TYPE = ("SRP622593", "SRP532943", "SRP612157", "SRP379617", "SRP345299", "SRP385575", "SRP356455")
+WRONG_TYPE = ("SRP622593", "SRP532943", "SRP612157", "SRP379617", "SRP345299", "SRP385575", "SRP356455",
+              "SRP168348",  # filed as flowers and fruit, is the gut of butterflies
+              "SRP429211",  # filed as soil and wood, is mushrooms and other specimens
+              "SRP714764",  # filed as wood, is lichens
+              "SRP219480")  # filed as litter, is decaying wood
 # Air studies filed as outdoor that were indoors, and the one study of dust or surfaces that was outdoors.
 INDOOR_AIR = ("SRP144641", "SRP049464", "SRP693398", "SRP337130", "SRP706884", "ERP157029", "SRP335292", "SRP396880", "SRP339465", "SRP149187")
 OUTDOOR_DUST = ("SRP356047",)

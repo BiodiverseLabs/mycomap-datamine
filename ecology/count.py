@@ -31,7 +31,7 @@ LEAST_SAMPLES, LEAST_STUDIES, LEAST_READS = 3, 2, 10
 
 def connect(work, memory=None):
     con = duckdb.connect()
-    con.execute(f"set temp_directory = '{work}/spill'; set preserve_insertion_order = false; set partitioned_write_max_open_files = {PARTS}")
+    con.execute(f"set temp_directory = '{work}/spill'; set preserve_insertion_order = false; set partitioned_write_max_open_files = {2 * PARTS}; set partitioned_write_flush_threshold = 2000000")
     if memory:
         con.execute(f"set memory_limit = '{memory}'")
     return con
@@ -53,10 +53,11 @@ def samples(con, runs, terms, papers, out):
 
 
 def split(con, observations, folder):
-    """The whole sequences of the listed runs, in parts that hold every row of a sequence. A pair whose two reads both cover it counts once."""
-    con.execute(f"""copy (select right(o.region::varchar, 1)::tinyint as r, o.sequence, s.sid, sum(o.copies - o.copies_mate)::int as reads, md5_number_lower(o.sequence) % {PARTS} as part
+    """The whole sequences of the listed runs, in parts that hold every row of a sequence. A pair whose two reads both cover it counts once.
+    Runs of one sample are added up later, part by part: doing it here would hold every sequence at once."""
+    con.execute(f"""copy (select right(o.region::varchar, 1)::tinyint as r, o.sequence, s.sid, o.copies - o.copies_mate as reads, md5_number_lower(o.sequence) % {PARTS} as part
           from read_parquet({observations!r}) o join run_sample using (run) join samples s using (sample)
-          where o.region::varchar in ('ITS1', 'ITS2') and o.left_edge::varchar = 'closed' and o.right_edge::varchar = 'closed' and o.copies > o.copies_mate group by all)
+          where o.region::varchar in ('ITS1', 'ITS2') and o.left_edge::varchar = 'closed' and o.right_edge::varchar = 'closed' and o.copies > o.copies_mate)
         to '{folder}' (format parquet, compression zstd, partition_by (r, part), overwrite_or_ignore)""")
 
 
