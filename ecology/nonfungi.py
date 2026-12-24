@@ -27,7 +27,7 @@ SITE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
 RECORDS = {"Viridiplantae": 20000, "Chlorophyta": 3000, "Metazoa": 5000, "Stramenopiles": 3000, "Alveolata": 3000, "Rhizaria": 2000, "Amoebozoa": 1000, "Rhodophyta": 1000}
 YEARS = ("1990:2004", "2005:2009", "2010:2012", "2013:2015", "2016:2018", "2019:2021", "2022:2100")  # NCBI lists at most 9,999 records for one question
 WAIT = 0.4  # seconds between requests: NCBI allows three a second
-LEAST_IDENTITY, MARGIN = 80, 2  # at 70% five to ten times as many known fungi were marked
+LEAST_IDENTITY, MARGIN = 80, 2  # at 70%, 16 of 1,200 known fungi were marked instead of 1 to 3
 
 
 def ask(what, **said):
