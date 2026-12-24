@@ -10,6 +10,7 @@ pub mod fungai;
 pub mod jobs;
 pub mod keys;
 pub mod library;
+pub mod members;
 pub mod mycoblast;
 pub mod numbers;
 pub mod searches;

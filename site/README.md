@@ -125,9 +125,13 @@ up a whole server in a container and uses it.
   file that `DATAMINE_FEEDBACK` names and then emails it to info@mycomap.org. While email is not set up or fails, messages wait and are tried again every 10 minutes. Limits: 10 an hour from one network, 300 a day in all, 50
   emails a day (the rest go the next day). A message from a program that fills in the field people don't see is kept with `spam` and not emailed. Only what someone typed and the page they
   were on is kept, never their network address or account. Messages have no end date: to remove one, delete its row.
-- **People make keys for their own scripts** on the Downloads page (`server/src/account.rs`). Only a key's SHA-256 is kept, in `DATAMINE_ACCOUNT`, never in the settings file.
-  A key opens what the keys below open, for the person who made it: 5 keys each, 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
+- **Members' API keys are managed on MycoMap.org,** like those of Atlas and Vision: people ask for them at `mycomap.org/profile?tab=api-keys` and administrators approve them. `server/src/members.rs` asks
+  MycoMap.org whether a key is good, with `DATAMINE_MYCOBLAST_KEY`, and gets its owner's account number. It keeps a yes for 60 seconds and a no for 10. While MycoMap.org can't be reached, a key that was good in the last 10
+  minutes goes on working. The two sides are described in `docs/datamine-keys.md` of MycoMap.org's code.
+  A key opens what the keys below open, for its owner: 120 requests a minute for all of one person's keys together. Once the site is open, a script without a key has 60 a
   minute for each address; the pages are told apart by `Sec-Fetch-Site` and have only nginx's limit.
+- **People made keys here until December 2026.** At its start the program sends their SHA-256s (`DATAMINE_ACCOUNT`) to MycoMap.org, until it takes them, and then checks them there and never here again. A key whose
+  owner has no account there stays here and goes on working. The table `carried` holds the ones that were taken. A program from before this change ignores that table, so it would accept a key again that was revoked on MycoMap.org.
 - **Background jobs make files** (`server/src/jobs.rs`): every sequence that fits some filters, or the matches of up to 2,000 sequences, with the studies to credit. One runs at a time, and it gives its turn
   back at every step, so people waiting for a search go first. It keeps the edition it started with. Someone can start 5 a day; results stay 30 days, up to 5 GB in all. A job that was running when the server
   stopped starts again once.
@@ -171,8 +175,8 @@ sudo bash site/deploy/setup-box.sh
 Open the server's ports 80 and 443 to [Cloudflare's addresses](https://www.cloudflare.com/ips/) only, and 22 for yourself.
 
 To switch on MycoBLAST: make a key with `openssl rand -hex 32`, set it on MycoMap.org as `DATAMINE_API_KEY`, put the same key in
-`/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. Whoever holds it can start MycoBLAST
-searches as any MycoMap member, so keep it on the two servers only.
+`/etc/datamine/datamine.env` as `DATAMINE_MYCOBLAST_KEY`, and `sudo systemctl restart datamine`. The same key
+checks members' API keys. Whoever holds it can start MycoBLAST searches as any MycoMap member, so keep it on the two servers only.
 
 To switch on FungAI, once MycoMap.org answers DataMine's questions: make two keys with `openssl rand -hex 32`. The first goes on both servers as
 `DATAMINE_FUNGAI_KEY`; whoever holds it can ask FungAI questions as any MycoMap member. The second lets FungAI read this API: it goes on MycoMap.org as
