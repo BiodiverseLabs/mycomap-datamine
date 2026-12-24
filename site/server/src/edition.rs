@@ -1285,11 +1285,11 @@ impl Edition {
             return Value::Null;
         }
         let known = &self.not_searched[study["id"].as_str().unwrap_or("")];
-        let mut why = json!({"samples": left, "copies": 0, "copied_from": [], "repeats": 0, "negative": 0, "mock": 0, "unclear": 0});
+        let mut why = json!({"samples": left, "copies": 0, "copied_from": [], "repeats": 0, "negative": 0, "mock": 0, "unclear": 0, "unread": 0});
         for (field, value) in known.as_object().into_iter().flatten() {
             why[field] = value.clone();
         }
-        let covered: i64 = ["copies", "repeats", "negative", "mock", "unclear"].iter().filter_map(|f| why[f].as_i64()).sum();
+        let covered: i64 = ["copies", "repeats", "negative", "mock", "unclear", "unread"].iter().filter_map(|f| why[f].as_i64()).sum();
         if covered > left {
             return Value::Null; // the catalog has changed so much that the reasons no longer add up
         }
