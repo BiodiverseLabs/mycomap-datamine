@@ -709,6 +709,26 @@ pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     Ok(Answer::Json(found))
 }
 
+/// How far a saved result can look: what the search page's own list offers, because it has to show the one that was used.
+const SAVED_LIMITS: [f64; 5] = [0.0, 0.01, 0.02, 0.03, 0.05];
+
+/// A search to save as a result: one sequence, and how far to look.
+pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
+    let ask = Value::Object(object(body)?);
+    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, difference"));
+    }
+    let mut sequences = read(&ask["sequence"])?;
+    if sequences.len() > 1 {
+        return bad("a result is saved for one sequence at a time");
+    }
+    let difference = share(&ask["difference"], 0.03)?;
+    if !SAVED_LIMITS.contains(&difference) {
+        return bad("the difference of a saved result is 0, 0.01, 0.02, 0.03 or 0.05");
+    }
+    e.whole(&sequences.remove(0).1, difference)
+}
+
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.
 pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = Value::Object(object(body)?);

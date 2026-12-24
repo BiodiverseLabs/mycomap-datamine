@@ -13,6 +13,7 @@ pub mod library;
 pub mod members;
 pub mod mycoblast;
 pub mod numbers;
+pub mod results;
 pub mod searches;
 pub mod site;
 pub mod species;

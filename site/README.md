@@ -167,6 +167,10 @@ up a whole server in a container and uses it.
   follows in the address, so changing it saves nothing. `server/src/searches.rs` keeps the pasted text with its names and the edition, in the file that `DATAMINE_SEARCHES` names. On `/embed/search` a search is saved only when someone asks for a link. Results are not kept: a link searches again, and the page says
   if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A search whose link nobody copied or opened
   is deleted 90 days after it was last made; the others have no end date. To remove one, delete its row.
+- **A result can be saved whole, to be cited.** MycoBLAST on mycomap.org keeps numbered versions of its results, and DataMine's part of one is a file that `server/src/edition/whole.rs` makes and
+  `server/src/results.rs` keeps, in the file that `DATAMINE_RESULTS` names. [saved-results.md](saved-results.md) is the agreement with mycomap.org: ask that project before changing it. A saved result needs no edition, and `web/assets/saved.js`
+  has to go on reading every `format` there ever was. When the search page asks the server something new, add the answer to the file and to `saved.js`, or it will be missing there. Saving
+  one needs a sign-in; anyone who has its ID can open it, whatever `DATAMINE_ACCESS` says (Stephen, 2026-12-24). They are not in the daily copies, because they can be many gigabytes: mycomap.org keeps a copy of each.
 - **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
   time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
@@ -239,7 +243,7 @@ message, because the newer one is still there: remove that folder, or wait for t
 
 ### Copies
 
-Saved searches, keys, the list of background jobs and feedback exist only on this server. They are copied once a day to `/var/lib/datamine-backups` and kept
+Saved searches, keys, the list of background jobs and feedback exist only on this server. (Saved results are not copied: see Rules.) They are copied once a day to `/var/lib/datamine-backups` and kept
 14 days, which the search page tells people. An hour later they are also sent to a private bucket on Amazon S3, which keeps them as long, for the day the
 server is lost. `offsite-setup.sh` makes the bucket and a key that can only add new files to it; how to run it is in its first lines. Try it with
 `sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in

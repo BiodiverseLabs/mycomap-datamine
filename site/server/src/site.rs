@@ -13,6 +13,7 @@ use crate::library::Library;
 use crate::members::{Members, Verdict};
 use crate::mycoblast::{MycoBlast, Refused};
 use crate::numbers::Numbers;
+use crate::results::{self, Results};
 use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
@@ -43,6 +44,7 @@ pub struct Site {
     trees: Arc<Trees>,
     keys: Keys,
     searches: Searches,
+    results: Results,
     fungai: Arc<Fungai>,
     account: Account,
     members: Arc<Members>,
@@ -195,6 +197,7 @@ pub struct Services {
     pub trees: Trees,
     pub keys: Keys,
     pub searches: Searches,
+    pub results: Results,
     pub fungai: Fungai,
     pub news: Option<News>,
     pub account: Account,
@@ -224,7 +227,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account, members, feedback } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
@@ -236,7 +239,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -292,6 +295,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/tree/{key}", get(look_at_tree))
         .route("/searches", post(save_search))
         .route("/searches/{id}", get(saved_search))
+        .route("/saved-results", post(save_result))
+        .route("/saved-results/{id}", get(saved_result))
         .route("/mycoblast", post(run_mycoblast))
         .route("/feedback", post(send_feedback))
         .route("/fungai", get(about_fungai).post(ask_fungai))
@@ -382,9 +387,10 @@ fn cookies(headers: &HeaderMap) -> &str {
     headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-/// What a person can open before signing in: the sign-in page and what it needs, feedback, as signing in may be what fails, and the health check.
+/// What a person can open before signing in: the sign-in page and what it needs, feedback, as signing in may be what fails, the health check, and
+/// a saved result, for anyone who was given its ID (Stephen, 2026-12-24): a cited result has to open for every reader. Saving one is at another address.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || path.starts_with("/auth/") || path.starts_with("/assets/")
+    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || ["/auth/", "/assets/", "/api/v1/saved-results/"].iter().any(|p| path.starts_with(p))
 }
 
 /// What opens without signing in while the access is "browse", besides `is_public`: the pages, and what they show without a search of all sequences.
@@ -678,6 +684,44 @@ fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
 }
 
 /// Saves a search for a link to it.
+/// Searches, saves the result with all that its page can ask for later, and answers with its ID. Everything in it comes from this server and
+/// MycoMap.org's, and nothing but the sequence and the limit from whoever asks, so that it can be cited.
+async fn save_result(State(site): State<Shared>, Extension(who): Extension<Caller>, body: Bytes) -> Response {
+    if let Err(why) = site.results.may_save(who.owner(), now()) {
+        return refused(why);
+    }
+    let made = Arc::new(std::sync::Mutex::new(None));
+    let keep = made.clone();
+    let response = answer(site.clone(), move |s| {
+        *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body)?);
+        Ok(Answer::Json(json!({})))
+    }).await;
+    let result = made.lock().expect("no thread stops while holding it").take();
+    let Some(mut result) = result else { return response };
+    // MycoMap.org is asked, and the file packed, without holding a turn.
+    saved(site, move |s| {
+        result["names"] = s.current.about_search(&result["search"]);
+        s.results.save(who.owner(), result, now())
+    }).await
+}
+
+async fn saved_result(State(site): State<Shared>, headers: HeaderMap, InPath(id): InPath<String>) -> Response {
+    let unpacks = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
+    let found = tokio::task::spawn_blocking(move || site.results.find(&id).and_then(|(sha256, packed)| Ok((sha256, if unpacks { packed } else { results::unpack(&packed)? })))).await;
+    match found {
+        Ok(Ok((sha256, file))) => {
+            // It never changes. "private" keeps Cloudflare from storing it, so that a result that was removed is gone.
+            let mut response = ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "private, max-age=86400"), (header::VARY, "accept-encoding")], [("datamine-sha256", sha256)], file).into_response();
+            if unpacks {
+                response.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
+            response
+        }
+        Ok(Err(why)) => refused(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
 async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     let person = site.access.person(cookies(&headers), now());
     saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())).await
