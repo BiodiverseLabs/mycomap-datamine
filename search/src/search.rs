@@ -219,7 +219,7 @@ fn complete<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], words: &[O
 }
 
 /// Does the work on slices of the list, in the same order, on as many threads as there are cores. Each gets at least `fewest`. A browser has one.
-fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+pub fn in_parts<T: Sync, R: Send>(list: &[T], fewest: usize, work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
     let cores = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
     let threads = cores.min(list.len() / fewest);
     if threads < 2 {

@@ -1,0 +1,4 @@
+# How SQLite is built. The edition's database is far larger than the 2 GB that SQLite maps into memory by default, and the rest would be
+# copied page by page. Keeping count of its memory takes a lock that all threads share.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_MAX_MMAP_SIZE=1099511627776 -DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT"
