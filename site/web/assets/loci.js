@@ -15,10 +15,18 @@ const LOCI = {
   color: l => ({ ITS: 'l-its', '18S': 'l-18s', '28S': 'l-28s' })[l] || 'l-other',
   chip: (l, n) => `<span class="locus ${LOCI.color(l)}">${LOCI.name(l).replace(/[&<>"]/g, '')}${n === undefined ? '' : ` ${Number(n).toLocaleString('en-US')}`}</span>`,
 };
-// Where a study and a run are kept. Most are at NCBI. Studies of NEON are named NEON- and its data product, and their runs, NEON_, have no page of their own.
+// Where a study and a run are kept. Most are at NCBI. Studies of NEON are named NEON- and its data product. A dataset deposited in Dryad, Zenodo or
+// the University of Wyoming's repository is named by the end of its DOI, after dryad., zenodo. or wyoming. Runs that are not NCBI's have no page of their own.
+const DEPOSITS = { dryad: ['Dryad', '10.5061/dryad.'], zenodo: ['Zenodo', '10.5281/zenodo.'], wyoming: ['the University of Wyoming', '10.15786/'] };
 const ARCHIVE = {
-  name: study => /^NEON-/.test(study) ? 'NEON' : 'NCBI',
-  study: study => /^NEON-/.test(study) ? `https://data.neonscience.org/data-products/${encodeURIComponent(study.slice(5))}` : `https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(study)}`,
+  /** The deposit's repository, the start of its DOI, and the rest of it. */
+  deposit: study => { const [, kind, rest] = /^(dryad|zenodo|wyoming)\.(.+)$/.exec(study) || []; return kind && [...DEPOSITS[kind], rest]; },
+  name: study => /^NEON-/.test(study) ? 'NEON' : ARCHIVE.deposit(study)?.[0] || 'NCBI',
+  study: study => {
+    if (/^NEON-/.test(study)) return `https://data.neonscience.org/data-products/${encodeURIComponent(study.slice(5))}`;
+    const [, doi, rest] = ARCHIVE.deposit(study) || [];
+    return doi ? `https://doi.org/${doi}${encodeURIComponent(rest)}` : `https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(study)}`;
+  },
   /** The run's name, already escaped, as a link where it has a page. */
-  run: (run, escaped) => /^NEON_/.test(run) ? escaped : `<a href="https://www.ncbi.nlm.nih.gov/sra/${encodeURIComponent(run)}">${escaped}</a>`,
+  run: (run, escaped) => /^(NEON|DRYAD|ZENODO|WYO)_/.test(run) ? escaped : `<a href="https://www.ncbi.nlm.nih.gov/sra/${encodeURIComponent(run)}">${escaped}</a>`,
 };
