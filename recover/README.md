@@ -13,8 +13,9 @@ python gaps.py        --catalog catalog_dir --out out/gaps.parquet
 python records.py     --runs runs_without_place.parquet --out out --private private --cache cache
 python ../papers/search.py ... && python ../papers/match.py ...      # see papers/README.md, for the studies in gaps.parquet
 python read_papers.py --judged out/judged.parquet --papers out/papers_seen.parquet --raw raw --cache cache --out out --private private
+python globalfungi.py --catalog catalog_dir --terms sample_terms.parquet --out out --cache cache      # once for each GlobalFungi release
 python propose.py     --gaps out/gaps.parquet --records out/records.parquet --links out/judged.parquet --papers out/papers_seen.parquet \
-                      --places out/paper_places.parquet --raw raw --out out --private private --answers answers.csv --searched 2026-12-24
+                      --places out/paper_places.parquet --globalfungi out/globalfungi_samples.parquet --raw raw --out out --private private --answers answers.csv --searched 2026-12-24
 python letters.py     --recovery out/recovery.parquet --gaps out/gaps.parquet --links out/judged.parquet --runs runs.parquet --private private --date 2026-12-24
 python -m pytest tests
 ```
@@ -29,11 +30,15 @@ without a place and every 90 days for those still open.
 - `reason`: what the submitter put in the place field. `left blank`, `field absent`, `said not to apply`, `withheld` (on purpose), or `not passed on`,
   when a copy of a record says the place was left behind in the archive it came from.
 - `status`: `found`; `check` (the paper names several places, or disagrees with the record); `likely` or `hint` (only the submitter's address is known); `open`.
-- `found_in`: `author`, `archive record`, `study text`, `paper` or `submitter's address`. `doi` is the paper. `detail` holds the words that name the place.
+- `found_in`: `author`, `archive record`, `study text`, `paper`, `GlobalFungi` or `submitter's address`. `doi` is the paper. `detail` holds the words that name the place.
 - `country`, and `lat`, `lon` only when the paper gives one point for the whole study. A study with several places gets a country and no point.
 - `trust`: how often that kind of clue named the right country in the test below.
 - `original_record`: the study's page in China's archive (NGDC), when this record is a copy of it.
 - `next_step`: what to do now. `can_ask`: whether there is someone to write to.
+
+`globalfungi_samples.parquet` has one row per sample of ours that GlobalFungi also holds, with its country, coordinates, habitat (`biome`), sampling years and
+the soil pH its paper measured (`ph_study`). `fills_country`, `fills_coordinates`, `fills_date` and `fills_habitat` mark what our record lacked.
+`globalfungi_links.csv` says how each pair of studies was tied. Credit GlobalFungi with its release, and the original study in `doi`.
 
 ## How far to trust it
 
@@ -54,6 +59,10 @@ The three errors named a supplier of tubes, a seed stock center and the origin o
 adjusted after looking at both checks, so expect a little less on new studies.
 
 A point from a paper is good enough for a region, not for a spot. For the test studies it lay within 25 km of every sample in 19 of 37, and within 100 km in 32.
+
+GlobalFungi prints no archive numbers, so its studies are tied to ours by numbers in the papers and by sample names. On 177 pairs whose number is known, names used by few
+studies gave the right study 172 times, and the 5 misses matched few names and shared no wording, which is now not accepted. Where both give coordinates, they lie within
+5 km for 94% of samples and within 50 km for 98%. Coordinates from the 19 studies that usually differ by more than 50 km are not used.
 
 ## Asking authors
 
