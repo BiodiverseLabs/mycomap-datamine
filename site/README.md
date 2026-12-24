@@ -207,13 +207,21 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
+| Copy the saved searches, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |
+| Put a copy back (`searches`, `account` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
 | Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
 message, because the newer one is still there: remove that folder, or wait for the next catalog.
 
+### Copies
+
+Saved searches, keys, the list of background jobs and feedback exist only on this server. They are copied once a day to `/var/lib/datamine-backups` and kept
+14 days, which the search page tells people. The copies are on the server's own disk: they help against a mistake or a damaged file, not when the server is
+lost. The settings in `/etc/datamine/datamine.env` are not copied. The data itself can be installed again from its edition.
+
 ### When something fails
 
-The site is checked every 5 minutes and the refresh and the request to Library report on themselves. A failure is in the login banner and in
+The site is checked every 5 minutes, and the refresh, the request to Library and the daily copies report on themselves. A failure is in the login banner and in
 `journalctl -t datamine-alert` until it passes. Nothing about it is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
 missing.

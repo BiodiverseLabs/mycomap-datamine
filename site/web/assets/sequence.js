@@ -524,7 +524,7 @@ function pick(e) {
 
 function sorry(e) {
   $('top').innerHTML = `<div class="in wait"><h1 class="long">${e.code === 'several' ? 'Several sequences match' : e.code === 'not_found' ? 'No sequence with that ID' : 'This page did not load'}</h1>
-<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'The preview holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
+<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'DataMine holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
 ${(e.ids || []).map(id => `<p><a href="/sequences/${E(id)}">${E(typeof id === 'string' ? short(id) : '')}</a></p>`).join('')}<p><a href="/search">Search with your own sequence</a></p></div>`;
 }
 /** Corrects the specimens' names, validation, flags and places to what MycoMap.org has now, and draws the page again if anything differs. */
