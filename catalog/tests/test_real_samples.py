@@ -43,8 +43,12 @@ def test_no_names():
 
 def test_same_data_deposited_again():
     rows = [("ERR9", "B", 147572, 36), ("ERR10", "B", 147572, 36), ("ERR11", "B", 5000, 1), ("ERR12", "C", 147572, 36)]
-    assert repeats(rows) == {"ERR10": "ERR9"}
-    assert repeats([("R1", "B", 105, 1), ("R2", "B", 105, 1)]) == {}
+    assert repeats([(*r, False) for r in rows]) == {"ERR10": "ERR9"}
+    assert repeats([("R1", "B", 105, 1, False), ("R2", "B", 105, 1, False)]) == {}
+
+
+def test_a_mislabelled_copy_is_the_repeat():
+    assert repeats([("ERR9", "B", 147572, 36, True), ("ERR10", "B", 147572, 36, False)]) == {"ERR9": "ERR10"}
 
 
 def test_read_counts():

@@ -117,9 +117,13 @@ def units(rows):
 
 
 def repeats(rows):
-    """rows: (run, biosample, reads, mbases). Returns {run: earlier run}."""
+    """rows: (run, biosample, reads, mbases, mislabelled). Returns {run: the run it repeats}.
+
+    The earliest run counts as the original, except that one labelled as another marker never does when a
+    copy with a better label exists. `mislabelled` is higher the less the labels fit the reads.
+    """
     first, out = {}, {}
-    for run, bs, reads, mb in sorted(rows, key=lambda r: (len(r[0]), r[0])):
+    for run, bs, reads, mb, _ in sorted(rows, key=lambda r: (r[4], len(r[0]), r[0])):
         if not bs or not reads or reads < MIN_READS or not mb:
             continue
         k = (bs, reads, mb)
@@ -172,7 +176,7 @@ def main():
     def q(cols):
         return c.execute(f"select {cols} from read_parquet(?)", [a.runs]).fetchall()
     u = units(q("run,study,biosample,library_name,experiment_title"))
-    d = repeats(q("run,biosample,reads,mbases"))
+    d = repeats(q("run,biosample,reads,mbases,case evidence[1] when '8' then 2 when '2' then 1 else 0 end"))
     rows, found = q("run,study,layout,reads"), {}
     if not a.no_fetch:
         ask = sorted({study for _, study, _, reads in rows if study and not reads})
