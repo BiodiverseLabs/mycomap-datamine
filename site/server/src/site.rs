@@ -10,6 +10,7 @@ use crate::fungai::{self, Fungai};
 use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
+use crate::members::{Members, Verdict};
 use crate::mycoblast::{MycoBlast, Refused};
 use crate::numbers::Numbers;
 use crate::searches::Searches;
@@ -20,7 +21,7 @@ use axum::extract::{DefaultBodyLimit, Extension, OriginalUri, Path as InPath, Qu
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::Router;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -44,6 +45,7 @@ pub struct Site {
     searches: Searches,
     fungai: Arc<Fungai>,
     account: Account,
+    members: Arc<Members>,
     feedback: Feedback,
     /// Requests of each person's keys, and of each address without one.
     by_key: Rate,
@@ -76,6 +78,8 @@ const WITH_KEY: usize = 120;
 const WITHOUT_KEY: usize = 60;
 /// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8.
 const VISITORS: usize = 240;
+/// Where people get and manage their API keys.
+const KEYS_AT: &str = "https://mycomap.org/profile?tab=api-keys";
 const WAIT: Duration = Duration::from_secs(30);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
@@ -194,6 +198,7 @@ pub struct Services {
     pub fungai: Fungai,
     pub news: Option<News>,
     pub account: Account,
+    pub members: Members,
     pub feedback: Feedback,
 }
 
@@ -219,7 +224,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account, feedback } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, fungai, news, account, members, feedback } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
@@ -231,7 +236,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -251,6 +256,19 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         site.account.wake_with(sender);
         let (site, runtime) = (Arc::downgrade(&site), tokio::runtime::Handle::current());
         std::thread::spawn(move || work_on_jobs(&site, &woken, &runtime));
+    }
+    if site.members.is_on() {
+        let site = Arc::downgrade(&site);
+        std::thread::spawn(move || {
+            for tries in 0.. {
+                let Some(wait) = site.upgrade().and_then(|s| {
+                    let why = s.members.carry_over(&s.account).err()?;
+                    eprintln!("the API keys that were made here are not on mycomap.org yet: {why}. They go on working here until they are");
+                    Some(s.members.wait(tries))
+                }) else { return };
+                std::thread::sleep(wait);
+            }
+        });
     }
     if site.feedback.emails() {
         let (sender, woken) = mpsc::channel();
@@ -300,9 +318,6 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
         .route("/credits", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::credits(&s.edition(), &q)))
             .post(|State(s): State<Shared>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::credits_of(&s.edition(), &q, &body))))
-        .route("/keys", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.keys(&who)))
-            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.account.make_key(&who, &body, now()))))
-        .route("/keys/{id}", delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_key(&who, &id))))
         .route("/jobs", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.account.jobs(&who))).post(start_job))
         .route("/jobs/{id}", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.job(&who, &id)))
             .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_job(&who, &id))))
@@ -396,28 +411,33 @@ fn may_be_listed(path: &str) -> bool {
 async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut request: Request, next: Next) -> Response {
     let (path, open, browse) = (uri.path().to_owned(), matches!(site.access, Access::Open), matches!(site.access, Access::Browse(_)));
     let api = path.starts_with("/api/v1/");
-    let (caller, too_many) = if api { who_asks(&site, request.headers()) } else { (Some(Caller::Nobody), false) };
+    let asks = if api { who_asks(&site, request.headers()).await } else { Asks::As(Caller::Nobody) };
+    let caller = if let Asks::As(caller) = &asks { Some(caller.clone()) } else { None };
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     let may = known || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
     let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/vouchers/", "/api/v1/checked", "/data/names"].iter().any(|p| path.starts_with(p));
-    let visitor = if browse && !known && may && !too_many && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
+    let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
     let mut response = if open && api && request.method() == Method::OPTIONS {
         // A browser asks this before a script on another site may send JSON or a key.
         (StatusCode::NO_CONTENT, [(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, DELETE"), (header::ACCESS_CONTROL_ALLOW_HEADERS, "authorization, content-type"), (header::ACCESS_CONTROL_MAX_AGE, "86400")]).into_response()
-    } else if too_many {
+    } else if matches!(asks, Asks::TooOften) {
         let mut wait = error(StatusCode::TOO_MANY_REQUESTS, "too_many", "That is too many requests in a minute. Try again in a minute. A key allows more than no key.");
         wait.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         wait
     } else if let Some(Err(_)) = visitor {
         busy()
-    } else if let Some(caller) = caller.clone().filter(|_| may) {
+    } else if let Asks::BadKey(why) = asks {
+        error(StatusCode::UNAUTHORIZED, "bad_key", &format!("{why} Your keys are at {KEYS_AT}."))
+    } else if matches!(asks, Asks::CannotTell) {
+        let mut later = error(StatusCode::SERVICE_UNAVAILABLE, "keys_unavailable", "MycoMap.org can't be asked about your key right now. Try again in a moment.");
+        later.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("10"));
+        later
+    } else if let Some(caller) = caller.filter(|_| may) {
         request.extensions_mut().insert(caller);
         next.run(request).await
-    } else if open || browse && caller.is_none() {
-        error(StatusCode::UNAUTHORIZED, "bad_key", "This key is not known here. It may have been removed. Make a new one at /downloads#keys.")
     } else if path.starts_with("/api/") || path.starts_with("/data/") || request.method() != Method::GET {
-        error(StatusCode::UNAUTHORIZED, "sign_in", "This needs a MycoMap account. Sign in at /signin first. A script needs a key, from /downloads#keys.")
+        error(StatusCode::UNAUTHORIZED, "sign_in", "This needs a MycoMap account. Sign in at /signin first. A script needs a key: see /downloads#keys.")
     } else {
         let to = uri.path_and_query().map_or("/", |p| p.as_str());
         let to: String = to.bytes().map(|c| if c.is_ascii_alphanumeric() || b"/-_.~".contains(&c) { (c as char).to_string() } else { format!("%{c:02X}") }).collect();
@@ -448,20 +468,38 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     response
 }
 
-/// Who sent a request to the API, if they are known or need not be, and whether it is one too many. None: the key they sent is not one.
-fn who_asks(site: &Site, headers: &HeaderMap) -> (Option<Caller>, bool) {
+/// Who sent a request to the API.
+enum Asks {
+    As(Caller),
+    TooOften,
+    /// They sent a key that is not good, and why it isn't.
+    BadKey(&'static str),
+    /// They sent a key that can't be checked right now.
+    CannotTell,
+}
+
+async fn who_asks(site: &Site, headers: &HeaderMap) -> Asks {
     if let Some(person) = site.access.person(cookies(headers), now()) {
-        return (Some(Caller::Person(person.id)), false);
+        return Asks::As(Caller::Person(person.id));
     }
+    let address = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).map(network);
     if let Some(sent) = headers.get(header::AUTHORIZATION) {
         let sent = sent.to_str().unwrap_or("");
-        return match site.keys.check(sent) {
-            Pass::Yes(name) => (Some(Caller::Key(format!("server:{name}"))), false),
-            Pass::TooMany => (None, true),
-            Pass::No => match sent.split_once(' ').filter(|x| x.0.eq_ignore_ascii_case("bearer")).and_then(|x| site.account.whose(x.1.trim())) {
-                Some(person) if !site.by_key.allows(&person) => (None, true),
-                person => (person.map(Caller::Key), false),
-            },
+        match site.keys.check(sent) {
+            Pass::Yes(name) => return Asks::As(Caller::Key(format!("server:{name}"))),
+            Pass::TooMany => return Asks::TooOften,
+            Pass::No => {}
+        }
+        let key = sent.split_once(' ').filter(|x| x.0.eq_ignore_ascii_case("bearer")).map_or("", |x| x.1.trim());
+        let verdict = match site.account.whose(key) {
+            Some(person) => Verdict::Good(person),
+            None => site.members.whose(key, address.as_deref().unwrap_or("")).await,
+        };
+        return match verdict {
+            Verdict::Good(person) if site.by_key.allows(&person) => Asks::As(Caller::Key(person)),
+            Verdict::Good(_) | Verdict::TooMany => Asks::TooOften,
+            Verdict::Bad(why) => Asks::BadKey(why),
+            Verdict::Unsure => Asks::CannotTell,
         };
     }
     // The site's own pages ask several questions each, and nginx has a limit for them.
@@ -471,8 +509,7 @@ fn who_asks(site: &Site, headers: &HeaderMap) -> (Option<Caller>, bool) {
         Access::Open => (!own_page).then_some(&site.by_address),
         Access::Browse(_) => Some(if own_page { &site.by_visitor } else { &site.by_address }),
     };
-    let too_many = limit.is_some_and(|limit| headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).is_some_and(|address| !limit.allows(&network(address))));
-    (Some(Caller::Nobody), too_many)
+    if limit.is_some_and(|limit| address.is_some_and(|address| !limit.allows(&address))) { Asks::TooOften } else { Asks::As(Caller::Nobody) }
 }
 
 /// An address as limits count it. One household has a whole /64 of IPv6 addresses.

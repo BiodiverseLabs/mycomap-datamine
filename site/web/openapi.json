@@ -1488,7 +1488,7 @@
    "key": {
     "type": "http",
     "scheme": "bearer",
-    "description": "A key from https://datamine.mycomap.org/downloads#keys"
+    "description": "A key from https://mycomap.org/profile?tab=api-keys"
    }
   },
   "responses": {
