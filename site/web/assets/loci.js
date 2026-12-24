@@ -15,18 +15,20 @@ const LOCI = {
   color: l => ({ ITS: 'l-its', '18S': 'l-18s', '28S': 'l-28s' })[l] || 'l-other',
   chip: (l, n) => `<span class="locus ${LOCI.color(l)}">${LOCI.name(l).replace(/[&<>"]/g, '')}${n === undefined ? '' : ` ${Number(n).toLocaleString('en-US')}`}</span>`,
 };
-// Where a study and a run are kept. Most are at NCBI. Studies of NEON are named NEON- and its data product. A dataset deposited in Dryad, Zenodo or
-// the University of Wyoming's repository is named by the end of its DOI, after dryad., zenodo. or wyoming. Runs that are not NCBI's have no page of their own.
-const DEPOSITS = { dryad: ['Dryad', '10.5061/dryad.'], zenodo: ['Zenodo', '10.5281/zenodo.'], wyoming: ['the University of Wyoming', '10.15786/'] };
+// Where a study and a run are kept. Most are at NCBI. Studies of NEON are named NEON- and its data product. A dataset deposited in Dryad, Zenodo,
+// figshare or the University of Wyoming's repository is named by the end of its DOI, after dryad., zenodo., figshare. or wyoming., and a study of Qiita by its
+// number there, after qiita. Runs that are not NCBI's have no page of their own.
+const DEPOSITS = { dryad: ['Dryad', 'https://doi.org/10.5061/dryad.'], zenodo: ['Zenodo', 'https://doi.org/10.5281/zenodo.'], figshare: ['figshare', 'https://doi.org/10.6084/m9.figshare.'],
+  wyoming: ['the University of Wyoming', 'https://doi.org/10.15786/'], qiita: ['Qiita', 'https://qiita.ucsd.edu/public/?study_id='] };
 const ARCHIVE = {
-  /** The deposit's repository, the start of its DOI, and the rest of it. */
-  deposit: study => { const [, kind, rest] = /^(dryad|zenodo|wyoming)\.(.+)$/.exec(study) || []; return kind && [...DEPOSITS[kind], rest]; },
+  /** The deposit's repository, the start of its page's address, and the rest of it. */
+  deposit: study => { const [, kind, rest] = /^(dryad|zenodo|figshare|wyoming|qiita)\.(.+)$/.exec(study) || []; return kind && [...DEPOSITS[kind], rest]; },
   name: study => /^NEON-/.test(study) ? 'NEON' : ARCHIVE.deposit(study)?.[0] || 'NCBI',
   study: study => {
     if (/^NEON-/.test(study)) return `https://data.neonscience.org/data-products/${encodeURIComponent(study.slice(5))}`;
-    const [, doi, rest] = ARCHIVE.deposit(study) || [];
-    return doi ? `https://doi.org/${doi}${encodeURIComponent(rest)}` : `https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(study)}`;
+    const [, page, rest] = ARCHIVE.deposit(study) || [];
+    return page ? `${page}${encodeURIComponent(rest)}` : `https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(study)}`;
   },
   /** The run's name, already escaped, as a link where it has a page. */
-  run: (run, escaped) => /^(NEON|DRYAD|ZENODO|WYO)_/.test(run) ? escaped : `<a href="https://www.ncbi.nlm.nih.gov/sra/${encodeURIComponent(run)}">${escaped}</a>`,
+  run: (run, escaped) => /^(NEON|DRYAD|ZENODO|FIGSHARE|WYO|QIITA)_/.test(run) ? escaped : `<a href="https://www.ncbi.nlm.nih.gov/sra/${encodeURIComponent(run)}">${escaped}</a>`,
 };

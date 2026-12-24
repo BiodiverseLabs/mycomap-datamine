@@ -123,8 +123,8 @@ function read() {
   }
   if (/^([SED]RP\d+|PRJ[A-Z]{2}\d+)$/i.test(raw)) return { study: raw.toUpperCase() };
   if (/^NEON-DP\d\.\d{5}\.\d{3}$/i.test(raw)) return { study: raw.toUpperCase() };
-  if (/^(dryad|zenodo|wyoming)\.[\w-]+$/i.test(raw)) return { study: /^wyoming/i.test(raw) ? raw.replace(/^wyoming/i, 'wyoming') : raw.toLowerCase() };
-  if (/^([SED]R[RSX]\d+|SAM[A-Z]+\d+|(NEON|DRYAD|ZENODO|WYO)_[\w.-]+)$/i.test(raw)) return { file: raw };
+  if (/^(dryad|zenodo|figshare|wyoming|qiita)\.[\w-]+$/i.test(raw)) return { study: /^wyoming/i.test(raw) ? raw.replace(/^wyoming/i, 'wyoming') : raw.toLowerCase() };
+  if (/^([SED]R[RSX]\d+|SAM[A-Z]+\d+|(NEON|DRYAD|ZENODO|FIGSHARE|WYO|QIITA)_[\w.-]+)$/i.test(raw)) return { file: raw };
   if (/^(MM ?\d+|(?!DM)[A-Z]{1,2}_?\d{5,8}(\.\d+)?)$/i.test(raw)) return { record: raw.replace(' ', '').replace(/\.\d+$/, '').toUpperCase() };
   // Words, unless every letter could be a base.
   if (first && [first, ...rest].every(w => /^[\p{L}.'’-]+$/u.test(w)) && /[^ACGTUN\s]/i.test(raw) && (rest.length || WORD.test(raw)) && !(raw.length > 40 && /^[ACGTURYSWKMBDHVN\s-]+$/i.test(raw))) return { word: raw };
@@ -212,7 +212,7 @@ const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3,
 
 /** Each source of public reads: its name, and what it is. One that isn't here goes by its key. */
 const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'],
-  Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'] };
+  Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], figshare: ['figshare', 'Open research repository'], Qiita: ['Qiita', 'Microbiome studies, University of California San Diego'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'] };
 /** What each source brought, as a row of the table, and all of it. `sources` counts the ASVs of each, as the box of ASVs does. */
 function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
