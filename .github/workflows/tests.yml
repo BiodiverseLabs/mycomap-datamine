@@ -30,6 +30,7 @@ jobs:
       - run: pip install --user --break-system-packages -r chimeras/requirements.txt
       - run: python3 -m pytest -q sequences/tests
       - run: python3 -m pytest -q -W ignore chimeras/tests
+      - run: pip install --user --break-system-packages -r ecology/requirements.txt && python3 -m pytest -q ecology/tests
   site:
     runs-on: ubuntu-24.04
     defaults:

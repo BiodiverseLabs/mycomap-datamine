@@ -8,6 +8,7 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 - [`recover/`](recover/README.md): finding the place of samples whose record does not give one, from papers and their authors.
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
 - [`controls/`](controls/README.md): each study's labelled blanks and mock communities, and what was found in them.
+- [`ecology/`](ecology/README.md): where each sequence turns up more often than usual, and the lifestyle predicted from its closest relatives.
 - [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.
 - [`site/`](site/README.md): the website, its search and API, and the server it runs on.
 
