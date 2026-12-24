@@ -33,6 +33,8 @@ up a whole server in a container and uses it.
 - **Measured ecology and predicted lifestyle stay apart.** `edition/ecology.py` puts both in a file of an edition's own, `ecology.sqlite`, for sequences found by five or more
   studies, and the sequence page then shows them in place of "Where it turns up most". `ecology.py add` makes a new edition with it, and the daily editions keep it. Without a readable file the page looks as before. Where a sequence stands out is
   counted from its samples. Its lifestyle is a prediction from the genus of its closest relatives, with FungalTraits 1.2 and FUNGuild each named. Say where DNA was found, never that a fungus lives there.
+- **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
+  species: say so, and never that a place is well sampled.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
   [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
   public sequences change only when `build.py` is run again.
