@@ -28,7 +28,6 @@ Place -1 is all of North America. Sources are 0 for a MycoMap specimen, 1 for a 
 import heapq
 import json
 import os
-import re
 import shutil
 import sqlite3
 import sys
@@ -39,6 +38,7 @@ import duckdb
 import numpy as np
 
 from layout import write_manifest
+from names import plain
 from refresh import link
 
 EVERYWHERE = -1
@@ -46,13 +46,6 @@ SOURCES = "MTU"
 LISTED = 10  # sequences listed for a name, at most
 COUNTRY = {"US": "USA", "CA": "Canada", "MX": "Mexico"}
 COMPARED = 2000  # sequences that `add` looks for in the edition
-
-
-def plain(name):
-    """A name without its authors, and with one way to write a subspecies. Provisional names stay as they are."""
-    if "'" not in name and "sensu" not in name:
-        name = re.sub(r"(?<=[a-zë]) (\(?[A-ZÀ-Ý]|&).*$", "", name)
-    return re.sub(r" ssp\. ", " subsp. ", name)
 
 
 def merged(base):
