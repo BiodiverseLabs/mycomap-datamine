@@ -137,7 +137,6 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .chart { padding-bottom: 14px; }
 .bins { position: relative; display: flex; align-items: end; gap: 3px; height: 100px; }
 .bins.marked { margin-top: 62px; }
-.bins.lined { margin-top: 106px; }
 .bins > button, .bins > div { position: relative; flex: 1 1 0; max-width: 56px; min-width: 0; height: 100%; border: 0; background: none; padding: 0; display: flex; flex-direction: column; justify-content: end; align-items: stretch; text-align: center; font-size: 12.5px; color: var(--soft); }
 .bins b { font-weight: inherit; white-space: nowrap; }
 .bins i { display: block; background: var(--close-valid); border-radius: 3px 3px 0 0; margin-top: 2px; }
@@ -164,12 +163,11 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .bins small { position: absolute; z-index: 1; top: -20px; left: calc(100% + 5px); padding: 0 2px; background: #fff; font-size: 12px; font-weight: 400; line-height: 16px; white-space: nowrap; color: #73736b; }
 .bins small.back { left: auto; right: 2px; }
 .bins .high small { top: -40px; }
-.bins .cluster { position: absolute; bottom: calc(100% + 62px); margin: 0; max-width: 100%; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
-.bins .cluster i { display: inline; background: none; }
-.bins .cluster b { display: block; font-weight: 600; color: #8a5216; }
+.cluster { margin: 0 0 6px; font-size: 12.5px; line-height: 1.4; color: var(--soft); }
+.cluster b { display: block; font-weight: 600; color: #8a5216; }
 .bins span { border-top: 1px solid var(--rule); padding-top: 2px; }
 @media (max-width: 640px) {
-  .bins.tight > :not(.cluster) > b, .bins.dense > :not(.cluster) > b { display: none; }
+  .bins.tight b, .bins.dense b { display: none; }
   .bins.dense > * > span { font-size: 0; line-height: 19px; }
   .bins.dense > .five > span { font-size: 12px; white-space: nowrap; }
 }
