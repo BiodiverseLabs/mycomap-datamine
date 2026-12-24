@@ -62,7 +62,8 @@ fn main() -> Result<(), Failure> {
             }
         }
         Some("pack") => {
-            let old = segment::open_file(arg(1)?.as_ref())?;
+            // Read at once: `open_file` is for reading here and there, and would go through all of it 4 KB at a time.
+            let old = segment::Segment::open(std::fs::read(arg(1)?)?)?;
             let bytes = old.repacked()?;
             let new = segment::Segment::open(&bytes[..])?;
             let end = old.seek(u64::MAX);
