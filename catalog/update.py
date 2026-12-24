@@ -2,7 +2,7 @@
 
     python update.py --state state --work work --date 2026-12-29
 
-STATE is what one update hands to the next: ENA records (raw/ena), NCBI's newest rows, calls.csv, the last catalog tables
+STATE is what one update hands to the next: ENA records (raw/ena), NCBI's rows of the runs we know, calls.csv, the last catalog tables
 and withdrawn.parquet. Without earlier ENA records, everything is downloaded once.
 WORK can be deleted afterwards. Nothing in STATE is replaced until the whole update has succeeded.
 
@@ -29,14 +29,16 @@ import duckdb
 import rules
 
 HERE = Path(__file__).resolve().parent
-FIRST_ROWS = HERE.parent / "seed/ncbi_recent.parquet"  # for the first update, from NCBI's copy of 2026-12-22
+FIRST_ROWS = HERE.parent / "seed/ncbi_kept.parquet"  # for the first update, from NCBI's copy of 2026-12-22
 BUCKET = "https://sra-pub-metadata-us-east-1.s3.amazonaws.com"
 ENA = "https://www.ebi.ac.uk/ena/portal/api/search"
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 EMAIL = r"[^\s@]+@[^\s@]+\.[A-Za-z]{2,}"
 OVERLAP_DAYS = 7       # ENA is asked again for the days before the last update,
 LATE_DAYS = 60         # and for everything released this recently, because it copies NCBI's records with a delay
-CARRY_DAYS = 90        # rows of runs released this recently are kept, in case NCBI's next copy is an older one
+CARRY_DAYS = 60        # rows of all runs released this recently are kept, in case NCBI's next copy is an older one
+MAX_MISSING = 0.05     # more than this share of the runs we know absent from NCBI's copy means a broken download,
+MANY_MISSING = 50_000  # if it is also more than this many; the seed holds only such runs
 LATE_COPY_DAYS = 7     # say so in the notes when NCBI's copy ends longer ago than this
 COMMON_DAY = 100       # NCBI's copy reaches as far as the last day with this many releases; single dates can be wrong
 ROUNDS = 8             # most times to open runs of mixed groups and rebuild
@@ -119,33 +121,61 @@ def fetch_ncbi(raw, work, previous, jobs):
 
 
 def carry_over(raw, work):
-    """Add runs that an earlier copy of NCBI's files held and this one does not reach yet. Returns the last day this copy covers.
+    """Add runs we know that this copy of NCBI's files lacks although they are public. Returns the last day the copy covers.
 
-    The copy of 2026-12-23 ended on December 8, although the one of the day before had later runs. Without this,
-    those runs would look withdrawn. Their rows wait in raw/ncbi_recent.parquet, which goes from update to update with raw/ena.
+    Being absent does not mean being withdrawn. The copy of 2026-12-23 ended on December 8, although the one of the day before
+    had later runs, and it lacked about 1 in 200 older runs, too. Rows of the runs we know wait in raw/ncbi_kept*.parquet, from
+    save_rows, and in the seed. Runs later than the copy reaches are added; for the others ENA says whether they are still public.
     """
-    con, recent, extra = duckdb.connect(), raw / "ncbi_recent.parquet", raw / "ncbi/carried_over"
-    if not recent.exists() and FIRST_ROWS.exists():
-        shutil.copy(FIRST_ROWS, recent)
+    con, extra = duckdb.connect(), raw / "ncbi/carried_over"
     extra.unlink(missing_ok=True)
     reach = con.execute(f"""select max(day) from (select releasedate::date as day from read_parquet('{raw}/ncbi/*')
         where releasedate::date <= current_date group by 1 having count(*) >= {COMMON_DAY})""").fetchone()[0]
-    if recent.exists() and reach:
-        con.execute(f"""create table missing as select * from read_parquet('{recent}')
-            where releasedate::date > date '{reach}' and acc not in (select acc from read_parquet('{raw}/ncbi/*'))""")
-        n = con.execute("select count(*) from missing").fetchone()[0]
-        if n:
-            con.execute(f"copy missing to '{extra}' (format parquet, compression zstd)")
-            con.execute(f"copy (select acc, consent from missing) to '{work}/seen/carried_over.parquet' (format parquet)")
-            print(f"NCBI's copy ends on {reach}; kept {n:,} later runs from an earlier copy", flush=True)
-    part = work / "ncbi_recent.parquet"
-    # The workflow publishes this file with ENA's records, so submitters' email addresses are taken out.
-    con.execute(f"""copy (select * replace (if(regexp_matches(center_name, '{EMAIL}'), null, center_name) as center_name,
-          list_filter(attributes, lambda a: not a.k like '%email%' and not regexp_matches(coalesce(a.v, ''), '{EMAIL}')) as attributes)
-        from read_parquet('{raw}/ncbi/*') where releasedate::date >= current_date - {CARRY_DAYS})
-        to '{part}' (format parquet, compression zstd)""")
-    shutil.move(part, recent)
+    kept = [str(f) for f in (*sorted(raw.glob("ncbi_kept*.parquet")), FIRST_ROWS) if f.exists()]
+    if not kept or not reach:
+        return reach
+    con.execute(f"""create table missing as select * from read_parquet({kept}, union_by_name=true)
+        where acc not in (select acc from read_parquet('{raw}/ncbi/*')) qualify row_number() over (partition by acc) = 1""")
+    older = [r for (r,) in con.execute(f"select acc from missing where releasedate::date <= date '{reach}'").fetchall()]
+    known = con.execute(f"select count(distinct acc) from read_parquet({kept}, union_by_name=true)").fetchone()[0]
+    if len(older) > max(MANY_MISSING, MAX_MISSING * known):
+        raise RuntimeError(f"NCBI's copy lacks {len(older):,} of {known:,} runs, which is too many to believe. Nothing was replaced.")
+    public = still_public(older, work)
+    con.execute("create table public as select unnest(?::varchar[]) acc", [sorted(public)])
+    con.execute(f"delete from missing where releasedate::date <= date '{reach}' and acc not in (from public)")
+    n = con.execute("select count(*) from missing").fetchone()[0]
+    print(f"NCBI's copy ends on {reach}. Added {n - len(public):,} later runs, and {len(public):,} of {len(older):,} others it lacks, "
+          "which ENA says are public", flush=True)
+    if n:
+        # NCBI may have added or dropped a column since
+        con.execute(f"create table rows as select * from read_parquet('{raw}/ncbi/*') limit 0")
+        both = [c for (c,) in con.execute("""select column_name from duckdb_columns() where table_name in ('rows', 'missing')
+            group by 1 having count(*) = 2""").fetchall()]
+        con.execute(f"insert into rows by name select {', '.join(both)} from missing")
+        con.execute(f"copy rows to '{extra}' (format parquet, compression zstd)")
+        con.execute(f"copy (select acc, consent from rows) to '{work}/seen/carried_over.parquet' (format parquet)")
     return reach
+
+
+def still_public(runs, work):
+    """Those of `runs` that ENA lists. Asked twice about the ones it leaves out, because its answers can be cut short."""
+    found = set()
+    for _ in range(2):
+        ask = [r for r in runs if r not in found]
+        for i in range(0, len(ask), 1000):
+            (work / "ask.txt").write_text("result=read_run&fields=run_accession&format=tsv&limit=0&includeAccessionType=run"
+                                          "&includeAccessions=" + ",".join(ask[i:i + 1000]))
+            found.update(curl("-m", 300, ENA, "-d", f"@{work}/ask.txt").split()[1:])
+    return found & set(runs)
+
+
+def save_rows(raw, runs, target):
+    """Keep NCBI's rows of the runs in the parquet file `runs`, and of all recent ones, for carry_over in the next update."""
+    # The workflow publishes this file, so submitters' email addresses are taken out.
+    duckdb.execute(f"""copy (select * replace (if(regexp_matches(center_name, '{EMAIL}'), null, center_name) as center_name,
+          list_filter(attributes, lambda a: not a.k like '%email%' and not regexp_matches(coalesce(a.v, ''), '{EMAIL}')) as attributes)
+        from read_parquet('{raw}/ncbi/*') where releasedate::date >= current_date - {CARRY_DAYS} or acc in (select run from read_parquet('{runs}')))
+        to '{target}' (format parquet, compression zstd)""")
 
 
 # ---------------------------------------------------------------- ENA
@@ -423,7 +453,6 @@ def main():
         return n
 
     build("load")
-    shutil.rmtree(raw / "ncbi")  # now in the database; frees about 3 GB
     say("built from labels")
     first = open_reads("to_open.csv", 10**9)
     say(f"opened {first} runs in new groups")
@@ -468,7 +497,7 @@ def main():
     shutil.rmtree(state / "raw", ignore_errors=True)
     shutil.copytree(raw / "ena", state / "raw/ena")
     shutil.copytree(raw / "geo", state / "raw/geo")
-    shutil.copy(raw / "ncbi_recent.parquet", state / "raw")
+    save_rows(raw, out / "runs.parquet", state / "raw/ncbi_kept.parquet")
     for t in TABLES:
         shutil.copy(out / f"{t}.parquet", state)
     shutil.copy(calls, state)
