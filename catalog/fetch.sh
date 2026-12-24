@@ -55,6 +55,15 @@ halves() {
 # Three requests at a time, to be polite to ENA.
 months | xargs -P 3 -L1 bash -c 'runs "$@"' _
 halves | xargs -P 3 -L1 bash -c 'studies "$@"' _
+# Names of the submitted files that hold "ITS". Some say what the labels of a run get wrong. ENA can search the run's
+# alias, which often is the file name, but not the names of files sent through its own web form, whose runs are "ena...".
+file_names() {
+  ena "$RAW/ena/$1.all" read_run "$2" run_accession,run_alias,submitted_ftp
+  { head -1 "$RAW/ena/$1.all"; tail -n +2 "$RAW/ena/$1.all" | grep -i its || true; } > "$RAW/ena/$1.tsv"
+  rm "$RAW/ena/$1.all"
+}
+[ -s "$RAW/ena/file_names_1.tsv" ] || file_names file_names_1 'run_alias="*ITS*"'
+[ -s "$RAW/ena/file_names_2.tsv" ] || file_names file_names_2 'run_alias="ena*" AND library_strategy="AMPLICON" AND NOT tax_id=2697049'
 ena "$RAW/ena/fungal_taxa.tsv" read_run 'library_strategy="AMPLICON" AND tax_tree(4751)' run_accession,scientific_name
 
 NE=https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson

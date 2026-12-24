@@ -1,0 +1,5 @@
+# How SQLite is built. Counting its memory, and one page cache for all connections, take locks that all threads share.
+# It still maps only the first 2 GB of a database: pages read through a map bring their neighbours along, and with a database twice as large
+# as memory those push out the search files.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT"

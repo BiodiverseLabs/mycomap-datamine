@@ -4,7 +4,7 @@
 use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks};
 use its_search::adjusted::Adjusted;
-use its_search::search::{search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
+use its_search::search::{in_parts, search_adjusted_parts, search_parts, Close, Hit, OVERRUNS};
 use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
 use memmap2::Mmap;
@@ -914,24 +914,38 @@ impl Edition {
     fn similar(&self, region: usize, bases: &[u8], open: u8, id: &[u8; 32], samples: &[InSample]) -> Result<(Value, usize), Refusal> {
         let hits = search_parts(&self.samples[region], bases, open, 3.0 / bases.len() as f64, usize::MAX).hits;
         let here: HashMap<usize, i64> = samples.iter().map(|s| (s.number, s.reads)).collect();
-        let (mut list, mut apart, mut errors) = (Vec::new(), BTreeMap::from([(1, 0), (2, 0), (3, 0)]), HashSet::new());
-        let mut t = Vec::new();
-        for h in hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)) {
-            *apart.get_mut(&h.alignment.edits).unwrap() += 1;
-            if h.alignment.edits == 1 {
+        let near: Vec<&Hit> = hits.iter().filter(|h| (1..=3).contains(&h.alignment.edits)).collect();
+        // A widespread sequence has tens of thousands, and each takes a look at the database.
+        let looked_up = in_parts(&near, 500, |part| {
+            let (mut list, mut errors, mut t) = (Vec::new(), HashSet::new(), Vec::new());
+            for h in part.iter().filter(|h| h.alignment.edits == 1) {
                 errors.extend(self.samples_with(region, h.id)?.iter().filter(|s| here.get(&s.0).is_some_and(|n| s.1 >= 10 * n)).map(|s| s.0));
             }
-            let (studies, in_samples): (usize, usize) = self.with(|db| db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?
-                .query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?))))?;
-            self.samples[region].read(h.id, &mut t);
-            let other = identify(&dna::to_string(&t));
-            if other != *id {
-                list.push((studies, in_samples, h.alignment.edits, other));
-            }
+            self.with(|db| {
+                let mut one = db.prepare_cached("select studies, samples from summary where region = ? and number = ?")?;
+                for h in part {
+                    let (studies, in_samples): (usize, usize) = one.query_row(params![region + 1, h.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    list.push((studies, in_samples, h.alignment.edits, h.id));
+                }
+                Ok(())
+            })?;
+            let mut list: Vec<_> = list.into_iter().map(|(studies, in_samples, edits, number)| {
+                self.samples[region].read(number, &mut t);
+                (studies, in_samples, edits, identify(&dna::to_string(&t)))
+            }).collect();
+            list.retain(|x| x.3 != *id);
+            Ok::<_, Refusal>((list, errors))
+        });
+        let (mut list, mut errors) = (Vec::new(), HashSet::new());
+        for part in looked_up {
+            let (some, wrong) = part?;
+            list.extend(some);
+            errors.extend(wrong);
         }
+        let apart = |edits: usize| near.iter().filter(|h| h.alignment.edits == edits).count();
         list.sort_by_key(|x| (std::cmp::Reverse(x.0), x.2, x.3));
         let nearest: Vec<Value> = list.iter().take(6).map(|(studies, samples, edits, id)| json!({"id": hex(id), "differences": edits, "samples": samples, "studies": studies})).collect();
-        Ok((json!({"by_differences": {"1": apart[&1], "2": apart[&2], "3": apart[&3]}, "most_widespread": nearest}), errors.len()))
+        Ok((json!({"by_differences": {"1": apart(1), "2": apart(2), "3": apart(3)}, "most_widespread": nearest}), errors.len()))
     }
 
     /// The numbers of the samples a sequence was found in, and its reads in each.
