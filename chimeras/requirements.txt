@@ -5,3 +5,4 @@ duckdb
 pandas
 edlib
 scipy
+pyarrow
