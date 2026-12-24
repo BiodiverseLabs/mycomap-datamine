@@ -330,6 +330,21 @@ def home_genera(con, place_genera, listed):
             "genera": {g: [voucher.get(g, {}), public.get(g, [])] for g in sorted(set(voucher) | set(public))}}
 
 
+def by_source(con, tables, regions, whole, fungal=False):
+    """{source: {region: whole sequences in two or more samples that some sample of the source has}}, for the regions of the table by_study. Sequences that
+    two sources share count under both, so these don't add up to the total. `whole` picks the whole ones
+    from the table numbered. With `fungal`, only those marked as likely fungal."""
+    names = {NUMBERS[r]: r for r in regions}
+    said = {}
+    for source, region, n in con.execute(f"""select source, region, count(*) from (
+            select distinct s.source, b.region, b.number from by_study b
+              join (select study, any_value({catalog.source_of(con, f"{tables}/runs.parquet")}) as source from '{tables}/runs.parquet' r group by 1) s using (study)
+              semi join (from numbered where {whole}) w on w.region = b.region and w.number = b.number
+              {"semi join (from fungal where mark = 1) f on f.region = b.region and f.number = b.number" if fungal else ""}) group by all order by all""").fetchall():
+        said.setdefault(source, {})[names[region]] = n
+    return said
+
+
 def pilot_facts(con, listed, examples, counted, likely_errors=None):
     """The samples whose sequences have been counted, for the maps and for "found in n of N"."""
     def binned(counts):
@@ -390,7 +405,8 @@ def main(a):
         if not of_example(db, x):
             sys.exit(f"example {x['id']} is not in this edition: choose another in examples.json")
     pages = f"{a.out}/pages"
-    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples, a.counted or f"{work}/s", a.likely_errors))
+    catalog.dump(f"{pages}/pilot.json", pilot_facts(con, listed, examples, a.counted or f"{work}/s", a.likely_errors)
+                 | {"sources": by_source(con, a.catalog, REGIONS, f"collection = {SAMPLES} and open_ends = 0")})
     catalog.dump(f"{pages}/names.json", home_genera(con, f"{a.places}/genera.json", listed))
     shutil.copy(f"{HERE}/land.json", pages)
     for source, target in (("places.json", "places.json"), ("genera.json", "place-genera.json"), ("accumulation.json", "accumulation.json")):

@@ -11,7 +11,11 @@ given for each locus. Then studies.json, groups.json, facts.json and the downloa
 
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
 Control samples count as samples, and are also counted by themselves, by the role that terms/ read from the submitters' labels.
-Reads leave out runs that repeat_of marks as the same data deposited again.
+Reads and sizes leave out runs that repeat_of marks as the same data deposited again.
+
+Every study comes from one source. runs.parquet can name it in a column `source`, such as NEON; without the column, or where it is empty, that is SRA,
+which stands for NCBI, ENA and DDBJ together. A run of another source has no sra_mb: its fastq_bytes is the size of its original files. What two sources
+hold should be listed once, from the first of them. facts.json gives the totals of each source in `sources`.
 
 Writes studies.json, groups.json, facts.json, map.json, datamine-studies.csv and datamine-runs.csv.gz.
 """
@@ -29,6 +33,9 @@ STATUS = """case when status = 'ready' then 0
     when status = 'other organisms' then 2 else 3 end"""
 # What a run's opened reads covered. "full" is ITS1, 5.8S and ITS2 from one molecule, in one read or as the two ends of a pair.
 REGION = """case read_region when 'ITS1' then 'ITS1' when 'ITS2' then 'ITS2' when 'ITS1-5.8S-ITS2' then 'full' else 'unknown' end"""
+# Bytes of a run's original file. NCBI gives whole mebibytes, rounded down (397 of 400 files measured 2026-12-24), so half of one is added.
+# A run without that, as one from another archive would be, has the size of its FASTQ files.
+SIZE = "case when r.repeat_of is null then coalesce((r.sra_mb + .5) * 1048576, r.fastq_bytes) end"
 REGIONS = ["ITS1", "ITS2", "full", "unknown"]
 KEYS = ["ready", "check", "other", "not"]
 LABELS = ["Ready for processing", "Still unclear", "Likely not fungal", "Likely another marker"]
@@ -68,9 +75,16 @@ def groups(con, studies, filters=FILTERS):
 THREE = "('USA', 'Canada', 'Mexico')"  # shown by state and province
 
 
-def runs_of(tables, columns):
+def source_of(con, runs):
+    """What says where a run of a table comes from, for a query that calls the table r."""
+    named = any(d[0] == "source" for d in con.execute(f"from '{runs}' limit 0").description)
+    return "coalesce(nullif(r.source, ''), 'SRA')" if named else "'SRA'"
+
+
+def runs_of(con, tables, columns):
     """The runs of a folder of catalog tables, with their samples and what is known of those."""
-    return f"""select r.* exclude (reads) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {columns}, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
+    source = source_of(con, f"{tables}/runs.parquet")
+    return f"""select r.* exclude (reads{", source" if "r.source" in source else ""}) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {source} as source, {columns}, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
@@ -80,10 +94,10 @@ def runs_of(tables, columns):
 def main(tables, out, loci=None):
     os.makedirs(out, exist_ok=True)
     con = duckdb.connect()
-    con.execute("create table r as " + runs_of(tables, f"{STATUS} as k, case when k = 3 then [] else ['ITS'] end as loci"))
+    con.execute("create table r as " + runs_of(con, tables, f"{STATUS} as k, case when k = 3 then [] else ['ITS'] end as loci"))
     con.execute(f"create table about as select study, bioproject, title, center_name from '{tables}/studies.parquet'")
     if loci:
-        con.execute("create table other as " + runs_of(loci, "0 as k, u.loci as loci"))
+        con.execute("create table other as " + runs_of(con, loci, "0 as k, u.loci as loci"))
         # A run of the ITS list that is not ready there holds the other locus only.
         con.execute("update r set loci = ['ITS'] || other.loci from other where other.run = r.run and r.k = 0")
         con.execute("delete from r where k > 0 and run in (select run from other)")
@@ -166,9 +180,12 @@ def main(tables, out, loci=None):
     dump(f"{out}/facts.json", {
         "date": one("select max(released) from r")[0],
         "status": [[KEYS[k], *v] for k, *v in con.execute(
-            "select k, count(distinct study), count(distinct sample), round(sum(sra_mb) / 1e6, 2) from r group by 1 order by 1").fetchall()],
+            f"select k, count(distinct study), count(distinct sample), round(coalesce(sum({SIZE}), 0) / 1e12, 2) from r group by 1 order by 1").fetchall()],
         # Pairs count once. About 1 run in 100 comes without a count, so this is a little low.
         "reads": one(f"select sum(reads)::bigint {ready}")[0],
+        "raw_bytes": one(f"select sum({SIZE})::bigint {ready}")[0],
+        "sources": [dict(zip(("source", "studies", "samples", "reads", "raw_bytes"), row)) for row in con.execute(f"""select source, count(distinct study), count(distinct sample),
+            coalesce(sum(reads), 0)::bigint, coalesce(sum({SIZE}), 0)::bigint {ready} group by 1 order by 3 desc, 1""").fetchall()],
         "coordinates_dates_states": shares("coordinates", "dated", "state"),
         "terms": shares("sampled", "habitat", "host"),
         "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null and country in {THREE} group by all order by n desc, state").fetchall(),
@@ -186,11 +203,11 @@ def main(tables, out, loci=None):
         said_loci = " (select loci from read_for where read_for.study = s.id) as loci,"
     con.execute("alter table s add column submitter varchar")
     con.executemany("update s set submitter = ? where id = ?", [(s["center"], s["id"]) for s in studies])
-    con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, array_to_string(places, '; ') as places, region as its_region,{said_loci}
+    con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, (select any_value(source) from r where r.study = s.id) as source, array_to_string(places, '; ') as places, region as its_region,{said_loci}
         array_to_string(platforms, '; ') as platforms, array_to_string(sampled, '; ') as sampled_from, array_to_string(habitats, '; ') as habitats,
         array_to_string(hosts, '; ') as hosts, samples, negative_controls, mock_communities, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
         {LABELS}[k + 1] as status, released as first_released from s order by samples desc, id) to '{out}/datamine-studies.csv' (header)""")
-    con.execute(f"""copy (select run, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region,{" array_to_string(loci, '; ') as loci," if loci else ""} platform, country, state,
+    con.execute(f"""copy (select run, source, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region,{" array_to_string(loci, '; ') as loci," if loci else ""} platform, country, state,
         round(lat, 4) as latitude, round(lon, 4) as longitude, {SAFE.format("collection_date")} as collection_date, released, sra_mb, material_group as sampled_from,
         material, habitat_term as habitat, {SAFE.format("host_term")} as host, sample_role from r order by study, run)
         to '{out}/datamine-runs.csv.gz' (header, compression gzip)""")
