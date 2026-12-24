@@ -5,6 +5,7 @@ pub mod api;
 pub mod auth;
 pub mod current;
 pub mod edition;
+pub mod feedback;
 pub mod fungai;
 pub mod jobs;
 pub mod keys;

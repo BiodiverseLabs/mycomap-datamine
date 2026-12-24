@@ -1,0 +1,63 @@
+/* The beta line and its feedback panel: feedback.js. */
+.preview{background:#4a3728;color:#fff;font:14px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+.preview .wide{display:flex;align-items:center;gap:12px;min-height:46px;padding-block:6px}
+.preview p{margin:0;flex:1}.preview b{display:inline-block;background:var(--green);color:#2a1e14;border-radius:99px;padding:1px 10px;margin-right:8px;font-size:13px}
+.fb-open{font:600 14px/1 ui-sans-serif,system-ui,"Segoe UI",sans-serif;display:inline-flex;align-items:center;gap:8px;min-height:34px;padding:0 14px;border:1px solid #ffffff59;border-radius:99px;background:#ffffff14;color:#fff;cursor:pointer;position:relative;white-space:nowrap;transition:background .15s,border-color .15s}
+.fb-open::before{content:"";position:absolute;inset:-6px 0}.fb-open:hover{background:#ffffff29;border-color:#ffffff99}
+.fb-open svg,.fb-float svg{width:16px;height:16px}
+.fb svg,.fb-open svg,.fb-float svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.fb svg *,.fb-open svg *,.fb-float svg *{fill:inherit;stroke:inherit;stroke-width:inherit;opacity:1}
+.draft-kept::after{content:"";position:absolute;right:-1px;top:-1px;width:10px;height:10px;border-radius:50%;background:var(--green);border:2px solid #4a3728}
+/* Once the beta line has scrolled away */
+.fb-float{position:fixed;right:max(20px,env(safe-area-inset-right));bottom:max(20px,env(safe-area-inset-bottom));z-index:11;display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 18px;border:0;border-radius:99px;background:var(--head);color:#fff;font:600 14px/1 ui-sans-serif,system-ui,"Segoe UI",sans-serif;box-shadow:0 6px 20px #4a372840;cursor:pointer;transition:transform .2s,opacity .2s,visibility .2s}
+.fb-float:not(.on){opacity:0;visibility:hidden;transform:translateY(12px)}.fb-float:hover{background:#5d4634}
+
+.fb{position:fixed;z-index:30;right:20px;top:var(--fb-top,126px);width:404px;max-height:calc(100dvh - var(--fb-top,126px) - 20px);display:flex;flex-direction:column;background:#fff;color:var(--ink);border-radius:18px;box-shadow:0 0 0 1px #4a372814,0 4px 12px #4a372814,0 24px 64px #4a372838;font:15px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif;overflow:hidden;transition:transform .28s cubic-bezier(.2,.9,.3,1),opacity .2s,visibility .28s;transform-origin:calc(100% - 70px) 0}
+.fb:not(.on){opacity:0;visibility:hidden;transform:translateY(-10px) scale(.97)}
+/* A little sequence along the top. It fills with color while a message is on its way. */
+.fb-seq{display:flex;gap:2px;height:20px;padding:0;align-items:flex-start;flex:none;background:#fff}
+.fb-seq i{flex:1;height:var(--h);background:#e6dccf;border-radius:0 0 2px 2px;transition:background .25s,height .25s}
+.fb-seq i.lit{background:var(--c)}.fb.error .fb-seq i.lit{background:#d6a08f}
+/* Pages style forms and buttons of their own. */
+.fb form{display:block;margin:0;padding:0;border:0;background:none}.fb button,.fb-open,.fb-float{margin:0}.fb .fb-send{margin-top:18px}.fb .fb-x{margin:-2px -12px 0 0}.fb input[type=email]{max-width:none;box-shadow:none}
+.fb-body{padding:6px 22px 20px;overflow:auto;overscroll-behavior:contain}
+.fb-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.fb h2{font:600 23px/1.2 "Libre Franklin",ui-sans-serif,sans-serif;color:var(--head);margin:6px 0 0}
+.fb-head p{margin:4px 0 0;color:var(--dim)}
+.fb-x{all:unset;box-sizing:border-box;display:grid;place-items:center;width:44px;height:44px;margin:-2px -12px 0 0;border-radius:50%;color:var(--dim);cursor:pointer;flex:none}.fb-x:hover{background:var(--cream);color:var(--head)}.fb-x svg{width:20px;height:20px}
+.fb :focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.fb fieldset{border:0;margin:18px 0 0;padding:0}
+.fb-kinds{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px;background:var(--cream);border-radius:12px}
+.fb-kinds label{position:relative;display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;border-radius:9px;font-weight:600;font-size:14px;color:var(--dim);cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
+.fb-kinds input{position:absolute;opacity:0;inset:0;cursor:pointer;margin:0;width:100%;height:100%}
+.fb-kinds svg{width:18px;height:18px}.fb-kinds label:hover{color:var(--head)}
+.fb-kinds label:has(:checked){background:#fff;color:var(--deep);box-shadow:0 1px 3px #4a372833}
+.fb-kinds label:has(:focus-visible){outline:3px solid var(--green);outline-offset:1px}
+.fb-l{display:block;font-weight:600;color:var(--head);margin:18px 0 6px}.fb-l span{font-weight:400;color:var(--dim)}
+.fb textarea,.fb input[type=email]{display:block;width:100%;margin:0;border:1.5px solid #cbbdae;border-radius:11px;background:#fff;color:var(--ink);font:16px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif;transition:border-color .15s,box-shadow .15s}
+.fb textarea{min-height:124px;max-height:38vh;padding:11px 13px;resize:none;field-sizing:content}.fb input[type=email]{height:46px;padding:0 13px}
+.fb textarea::placeholder,.fb input::placeholder{color:#7a6c60;font-family:inherit}
+.fb textarea:hover,.fb input[type=email]:hover{border-color:#8b7565}
+.fb textarea:focus,.fb input[type=email]:focus{outline:0;border-color:var(--deep);box-shadow:0 0 0 4px #96c43f40}
+.fb [aria-invalid=true]{border-color:#a8412a!important}.fb-why{margin:6px 0 0;font-size:14px;color:#8f3320}.fb-left{margin:4px 0 0;font-size:13px;color:var(--dim);text-align:end}
+.fb-page{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:10px;padding:0 0 0 2px;color:var(--dim);font-size:14px;cursor:pointer}
+.fb-page>span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fb-page b{color:var(--head);font-weight:600}
+.fb .fb-page input{appearance:none;min-height:0;padding:0;border:0;box-shadow:none;flex:none;width:40px;height:24px;margin:0;border-radius:99px;background:#8b7565;position:relative;cursor:pointer;transition:background .18s}.fb .fb-page input::before{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px #0003;transition:transform .18s}.fb .fb-page input:checked{background:var(--deep)}.fb .fb-page input:checked::before{transform:translateX(16px)}
+.fb-link{margin:0 0 4px 2px;font-size:13px;color:var(--dim)}
+.fb-send{font:600 16px/1 ui-sans-serif,system-ui,"Segoe UI",sans-serif;display:flex;align-items:center;justify-content:center;gap:9px;width:100%;min-height:48px;margin-top:18px;border:0;border-radius:11px;background:var(--deep);color:#fff;cursor:pointer;transition:background .15s,transform .1s}.fb-send:hover{background:#3f6310}.fb-send:active{transform:scale(.985)}.fb-send svg{width:18px;height:18px}
+.fb-fine{margin:10px 0 0;font-size:13px;color:var(--dim);text-align:center}
+.fb.sending fieldset,.fb.sending .fb-fields{opacity:.55;pointer-events:none}.fb.sending .fb-send{background:#6d8f3b;cursor:default}
+.fb.error .fb-head p{display:none}.fb-bad{display:flex;gap:11px;margin:16px 0 0;padding:12px 14px;border-radius:11px;background:#fbeee9;color:#6f2817;font-size:14px}.fb-bad svg{width:20px;height:20px;margin-top:1px}.fb-bad strong{display:block}.fb-bad button{all:unset;cursor:pointer;font-weight:600;text-decoration:underline;padding:8px 0 4px}
+.fb-done{text-align:center;padding:14px 0 4px}.fb-done h2{font-size:25px;margin-top:16px}.fb-done h2:focus{outline:0}.fb-done>p{margin:8px auto 0;color:var(--dim);max-width:32ch}
+.fb-tick{margin:auto;width:76px;height:76px;color:var(--deep)}.fb-tick circle{fill:var(--pale);stroke:var(--green);stroke-width:1.2}.fb-tick path{stroke-width:2;stroke-dasharray:16;stroke-dashoffset:0}
+.fb.sent .fb-tick path{animation:tick .45s .15s both}.fb.sent .fb-tick circle{transform-origin:center;animation:pop .35s both cubic-bezier(.3,1.5,.5,1)}
+@keyframes tick{from{stroke-dashoffset:16}}@keyframes pop{from{transform:scale(.6);opacity:0}}
+.fb-said{margin:18px 0 0!important;max-width:none!important;text-align:start;background:var(--cream);border-radius:12px;padding:12px 14px;color:var(--ink)!important;font-size:14px;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.fb-next{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:18px}.fb-next button{font:600 15px/1 ui-sans-serif,system-ui,"Segoe UI",sans-serif;min-height:46px;border-radius:11px;border:1.5px solid #cbbdae;background:#fff;color:var(--head);cursor:pointer}.fb-next button:hover{background:var(--cream)}.fb-next button+button{background:var(--deep);border-color:var(--deep);color:#fff}.fb-next button+button:hover{background:#3f6310}
+.fb-veil{position:fixed;inset:0;z-index:29;background:#2f241b80;opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s}
+@media(max-width:600px){
+.preview .wide{padding-block:7px}.preview p{font-size:13px}.preview b{padding:0 8px}.preview .fb-open{padding:0 12px}
+.fb{inset:auto 0 0;width:auto;max-height:92dvh;border-radius:20px 20px 0 0;transition:transform .32s cubic-bezier(.2,.9,.3,1),visibility .32s}.fb:not(.on){opacity:1;transform:translateY(102%)}
+.fb-body{padding:4px 18px max(18px,env(safe-area-inset-bottom))}.fb textarea{min-height:104px}.fb-veil.on{opacity:1;visibility:visible}}
+@media(prefers-reduced-motion:reduce){.fb,.fb *,.fb-float,.fb-veil{transition:none!important;animation:none!important}}
+.fb-hide{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
