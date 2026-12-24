@@ -10,8 +10,10 @@ run's `loci`. A run in both holds ITS and other genes together. A sample and a r
 given for each locus. Then studies.json, groups.json, facts.json and the downloads say which locus each study was read for.
 
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
-Control samples count as samples, and are also counted by themselves, by the role that terms/ read from the submitters' labels.
+Control samples count as samples of their study, and are also counted by themselves, by the role that terms/ read from the submitters' labels. The totals
+in facts.json and the map count ordinary samples alone, but the reads and sizes there hold those of the controls too.
 Reads and sizes leave out runs that repeat_of marks as the same data deposited again.
+The totals in facts.json and the map leave out every run whose data another ready run holds, so they can be lower than the studies of studies.json add up to.
 
 Every study comes from one source. runs.parquet can name it in a column `source`, such as NEON; without the column, or where it is empty, that is SRA,
 which stands for NCBI, ENA and DDBJ together. A run of another source has no sra_mb: its fastq_bytes is the size of its original files. What two sources
@@ -28,6 +30,7 @@ import duckdb
 from geo import xy
 from names import center
 
+COPIES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "copies.csv")  # confirmed by comparing all their reads (catalog/copied_studies.py)
 STATUS = """case when status = 'ready' then 0
     when status in ('check each run', 'ITS, organism unclear', 'labelled ITS, reads unclear') then 1
     when status = 'other organisms' then 2 else 3 end"""
@@ -86,7 +89,7 @@ def runs_of(con, tables, columns):
     source = source_of(con, f"{tables}/runs.parquet")
     return f"""select r.* exclude (reads{", source" if "r.source" in source else ""}) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {source} as source, {columns}, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
-               t.host_group, t.host as host_term, t.sample_role
+               t.host_group, t.host as host_term, t.sample_role, coalesce(t.sample_role, 'sample') = 'sample' as ordinary
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
          where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null"""
 
@@ -105,6 +108,12 @@ def main(tables, out, loci=None):
         con.execute(f"insert into about select study, bioproject, title, center_name from '{loci}/studies.parquet' where study not in (select study from about)")
     if not con.execute("select count(*) from r where k = 0").fetchone()[0]:
         sys.exit("the catalog has no run ready for processing: these are not catalog tables")
+
+    # Data deposited twice: a run that repeats a ready one, directly or by way of another, in its own study or, as copies.csv says, under another.
+    # Its study lists it, and the totals leave it out. sequences/run_list.py leaves out the same ones.
+    con.execute(f"""create table again as with recursive first as (select run, repeat_of::varchar as original from r where k = 0 and repeat_of is not null union select run, copy_of from read_csv('{COPIES}', header = true, all_varchar = true)),
+        far as (from first union select far.run, first.original from far join first on first.run = far.original)
+        select distinct run from far where original in (select run from r where k = 0)""")
 
     con.execute("""create table s as
         with a as (select *, min(k) over (partition by study) as best from r)
@@ -138,12 +147,13 @@ def main(tables, out, loci=None):
     dump(f"{out}/studies.json", studies)
     dump(f"{out}/groups.json", groups(con, studies, FILTERS + [("locus", "loci")] if loci else FILTERS))
 
-    ready = "from r where k = 0"
+    once = "run not in (from again)"
+    ready = f"from r where k = 0 and {once}"
     # Each dot: x, y, samples, place, and its studies as [position in studies.json, samples there], the largest first.
     at = {s["id"]: i for i, s in enumerate(studies)}
     points = con.execute(f"""select x, y, sum(n)::int, arg_max(place, n), list([study, n::varchar] order by n desc, study) from (
-        select round(lat * 3) / 3 as y, round(lon * 3) / 3 as x, study, count(distinct sample) as n, mode(coalesce(state, country)) as place
-          {ready} and location_flag is null and lat is not null group by all) group by x, y order by 3 desc, y, x""").fetchall()
+        select round(lat * 3) / 3 as y, round(lon * 3) / 3 as x, study, count(distinct sample) filter (ordinary) as n, mode(coalesce(state, country)) as place
+          {ready} and location_flag is null and lat is not null group by all having n > 0) group by x, y order by 3 desc, y, x""").fetchall()
     dump(f"{out}/map.json", [[*xy(lon, lat), n, place, [[at[s], int(m)] for s, m in found]] for lon, lat, n, place, found in points])
     one = lambda q: con.execute(q).fetchone()
 
@@ -154,8 +164,8 @@ def main(tables, out, loci=None):
 
     def usage(runs):
         """Some of the ready runs: totals, samples per year of their first run's release, and the studies with the most samples."""
-        n = one(f"select count(distinct study), count(distinct sample), coalesce(sum(reads), 0)::bigint {runs}")
-        years = con.execute(f"select year, count(distinct sample) {runs} and year is not null group by 1 order by 1").fetchall()
+        n = one(f"select count(distinct study), count(distinct sample) filter (ordinary), coalesce(sum(reads), 0)::bigint {runs}")
+        years = con.execute(f"select year, count(distinct sample) filter (ordinary) {runs} and year is not null group by 1 order by 1").fetchall()
         largest = con.execute(f"""select s.id, s.title, s.places, s.region, s.released, a.samples
             from (select study, count(distinct sample)::int as samples {runs} group by 1) a join s on s.id = a.study order by a.samples desc, s.id limit 5""")
         names = [d[0] for d in largest.description]
@@ -175,22 +185,22 @@ def main(tables, out, loci=None):
 
     # Of the ready samples, not of their runs: a sample counts if any of its runs has the value.
     con.execute(f"""create view held as select bool_or(lat is not null) as coordinates, bool_or(has_date) as dated, bool_or(state is not null) as state,
-        bool_or(material_group is not null) as sampled, bool_or(habitat_term is not null) as habitat, bool_or(host_group is not null) as host {ready} group by sample""")
+        bool_or(material_group is not null) as sampled, bool_or(habitat_term is not null) as habitat, bool_or(host_group is not null) as host {ready} and ordinary group by sample""")
     shares = lambda *of: one("select " + ", ".join(f"round(100 * avg(coalesce({x}, false)::int))::int" for x in of) + " from held")
     dump(f"{out}/facts.json", {
         "date": one("select max(released) from r")[0],
         "status": [[KEYS[k], *v] for k, *v in con.execute(
-            f"select k, count(distinct study), count(distinct sample), round(coalesce(sum({SIZE}), 0) / 1e12, 2) from r group by 1 order by 1").fetchall()],
+            f"select k, count(distinct study), count(distinct sample) filter (ordinary), round(coalesce(sum({SIZE}), 0) / 1e12, 2) from r where {once} group by 1 order by 1").fetchall()],
         # Pairs count once. About 1 run in 100 comes without a count, so this is a little low.
         "reads": one(f"select sum(reads)::bigint {ready}")[0],
         "raw_bytes": one(f"select sum({SIZE})::bigint {ready}")[0],
-        "sources": [dict(zip(("source", "studies", "samples", "reads", "raw_bytes"), row)) for row in con.execute(f"""select source, count(distinct study), count(distinct sample),
+        "sources": [dict(zip(("source", "studies", "samples", "reads", "raw_bytes"), row)) for row in con.execute(f"""select source, count(distinct study), count(distinct sample) filter (ordinary),
             coalesce(sum(reads), 0)::bigint, coalesce(sum({SIZE}), 0)::bigint {ready} group by 1 order by 3 desc, 1""").fetchall()],
         "coordinates_dates_states": shares("coordinates", "dated", "state"),
         "terms": shares("sampled", "habitat", "host"),
-        "states": con.execute(f"select country, state, count(distinct sample) as n {ready} and state is not null and country in {THREE} group by all order by n desc, state").fetchall(),
+        "states": con.execute(f"select country, state, count(distinct sample) filter (ordinary) as n {ready} and state is not null and country in {THREE} group by all having n > 0 order by n desc, state").fetchall(),
         # The other countries and territories are listed whole: few of their samples name a part.
-        "countries": con.execute(f"select country, count(distinct sample) as n {ready} and country not in {THREE} group by all order by n desc, country").fetchall(),
+        "countries": con.execute(f"select country, count(distinct sample) filter (ordinary) as n {ready} and country not in {THREE} group by all having n > 0 order by n desc, country").fetchall(),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
         "regions": {"all": of_region(None), **{g: of_region(g) for g in REGIONS}},
         # The other loci come from a search of their own, which can be older than that of ITS.

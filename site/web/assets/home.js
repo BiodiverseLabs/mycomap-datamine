@@ -232,7 +232,7 @@ function bySource(facts, { complete, fungal, sources }) {
   const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)], ['Raw data', terabytes(x.raw_bytes)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
   const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
   $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
-  $('sn').textContent = `Raw data is the size of the original files. ASVs are distinct sequences in two or more samples${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
+  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. ASVs are distinct sequences in two or more samples${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
   $('sources').hidden = false;
 }
 
@@ -261,7 +261,7 @@ function catalog(facts) {
   total('samples', F(samples), 'in those studies', lociOf('samples', loci, 'samples'));
   // An edition made before 2026-12-25 doesn't say how large the files are.
   total('reads', rounded(reads), facts.raw_bytes ? `Represents ${terabytes(facts.raw_bytes)} of raw data` : 'in their public files', lociOf('reads', loci, 'reads'));
-  if (facts.raw_bytes) $('t-reads').querySelector('span').title = 'The size of the original files in the public archives. Data deposited twice counts once.';
+  if (facts.raw_bytes) $('t-reads').querySelector('span').title = 'The size of the original files in the public archives. Data deposited twice counts once. Reads and raw data include those of control samples, which are not counted as samples.';
   regions = facts.regions;
   if (loci) {
     Object.assign(regions, { all: loci.all, S18: loci.each['18S'], S28: loci.each['28S'], other: loci.other });
