@@ -5,12 +5,14 @@
 //   paths    the outline of each state and province. The map does not draw the other countries
 //   species  [name, source of the name (1 MycoMap, 2 a GenBank type, 3 UNITE), names that fit as well, [[place, specimens]], specimens elsewhere, GBIF's number]
 //   leads    one line each, as in COLUMN below, the best evidence first
+//            onlyNeon is 1 when every study with 5 or more reads is a NEON site. Files made before NEON was added do not have it
 //   mats     what was sampled
 //   test     the percentages of the evidence test, in the order of the page
 //   asof     {specimens, gbif}: the dates of those records
 // /data/lead-studies.json holds the studies behind each lead, in the same order: {studies: [[ID, title]], leads: [[study, samples, study, samples, ...]]}.
+// Each NEON site counts as a study there, with the ID of NEON's product.
 {
-  const COLUMN = ['species', 'place', 'samples', 'studies', 'reads', 'regions', 'km', 'closest', 'mats', 'from', 'to', 'allStudies', 'gbifSpecimens', 'gbifSeen', 'alike', 'shared'];
+  const COLUMN = ['species', 'place', 'samples', 'studies', 'reads', 'regions', 'km', 'closest', 'mats', 'from', 'to', 'allStudies', 'gbifSpecimens', 'gbifSeen', 'alike', 'shared', 'onlyNeon'];
   const $ = (i) => document.getElementById(i),
     F = (v) => Number(v).toLocaleString('en-US'),
     E = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';'),
@@ -78,7 +80,7 @@
     return `<a href="https://www.gbif.org/occurrence/search?${E(q)}">GBIF</a> has ${list([l.gbifSpecimens && pl(l.gbifSpecimens, 'specimen record'), l.gbifSeen && pl(l.gbifSeen, 'observation')].filter(Boolean))} from ${E(p)}.`;
   };
   const line = (l, key, value, title, more = '') =>
-    `<li><div class="t"><button type="button" data-${key}="${value}">${title}</button><span class="n">${pl(l.studies, 'study', 'studies')}, ${pl(l.samples, 'sample')}</span></div><p>${closest(l)}${more} ${inGbif(l)}</p><details data-lead="${shown.push(l) - 1}"><summary>The evidence</summary><div></div></details></li>`;
+    `<li><div class="t"><button type="button" data-${key}="${value}">${title}</button><span class="n">${pl(l.studies, 'study', 'studies')}, ${pl(l.samples, 'sample')}</span></div><p>${closest(l)}${more} ${inGbif(l)}${l.onlyNeon && l.studies > 1 ? ' <span class="tag">Only at NEON sites, which share one lab process</span>' : ''}</p><details data-lead="${shown.push(l) - 1}"><summary>The evidence</summary><div></div></details></li>`;
   function evidence(details) {
     const l = shown[details.dataset.lead],
       box = details.querySelector('div');
@@ -118,6 +120,7 @@
     fits_another_name_equally: (l) => (l.shared ? 'yes' : 'no'),
     studies_with_5_reads: (l) => l.studies,
     studies: (l) => l.allStudies,
+    only_neon_sites: (l) => (l.onlyNeon ? 'yes' : 'no'),
     samples: (l) => l.samples,
     reads: (l) => l.reads,
     its_regions: (l) => l.regions,
