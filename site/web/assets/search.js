@@ -864,13 +864,14 @@ function datamine(one, r) {
   const length = one.bases.length, { pieces, p, widest, upTo, inside } = piecesOf(r), limit = searched, classic = view === 'classic';
   const checked = p.checked || addedUp(inside, p, true)?.checked, bins = Array.from({ length: widest + 1 }, () => 0);
   const taking = [...bins];
-  p.hits.forEach(h => bins[h.edits]++);
+  const best = []; // how alike the closest match with each number of differences is
+  p.hits.forEach(h => { bins[h.edits]++; best[h.edits] = Math.max(best[h.edits] || 0, alike(h)); });
   const { group, rest } = merged(inside), listed = (classic ? sorted(rest, COLUMNS.datamine, 'datamine') : rest).slice(0, page);
   group.forEach(h => taking[h.edits]++);
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => rowOf(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
-  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
+  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, best, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
 <div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
@@ -1089,7 +1090,10 @@ function draw() {
   tree.before($('out'));
   tree.start(one, tab === 'tree');
   framed = null;
+  const tall = $('out').querySelector('.sum')?.offsetHeight;
   write(one, r);
+  const adding = tall && $('out').querySelector('.sum:has(.adding)');
+  if (adding) adding.style.minHeight = `${tall}px`; // so that the page doesn't shrink and grow again while the totals are added up
   followLink();
   theirs.show(...(framed || []));
   tree.after($('out'));
@@ -1194,8 +1198,12 @@ async function copy(button, text, done) {
 function redraw(selector) {
   const on = $('out').contains(document.activeElement) ? document.activeElement : null, [name] = on ? on.getAttributeNames().filter(x => x.startsWith('data-')) : [];
   const back = selector || (name ? `[${name}="${CSS.escape(on.getAttribute(name))}"]` : on?.id && `#${on.id}`);
+  // The merged result above the chart changes height, also later, when its totals arrive. The bar that was chosen stays where it is on the screen.
+  const top = on?.closest('.bins') && on.getBoundingClientRect().top;
   draw();
-  if (back) $('out').querySelector(back)?.focus({ preventScroll: true });
+  const now = back && $('out').querySelector(back);
+  now?.focus({ preventScroll: true });
+  if (now && typeof top === 'number') scrollBy({ top: now.getBoundingClientRect().top - top, behavior: 'instant' });
 }
 
 $('out').addEventListener('click', e => {
@@ -1205,7 +1213,7 @@ $('out').addEventListener('click', e => {
   if (pasted !== undefined) { choose(Number(pasted)); redraw(`[data-pasted="${pasted}"]`); $('one').scrollIntoView(); }
   if (row !== undefined) { if (!open.delete(row)) open.set(row, ''); redraw(`[data-row="${CSS.escape(row)}"]`); }
   if (!b) return;
-  const { detail, of, tab: next, region: spacer, cut: upTo, blast: again, view: look } = b.dataset;
+  const { detail, of, tab: next, region: spacer, mergeTo, at, blast: again, view: look } = b.dataset;
   if (detail) { open.set(of, detail); redraw(`[data-of="${CSS.escape(of)}"][data-detail="${detail}"]`); }
   if (next) {
     const one = results[shown];
@@ -1226,7 +1234,12 @@ $('out').addEventListener('click', e => {
   if ('errors' in b.dataset) { hideErrors = !hideErrors; page = PAGE; redraw('[data-errors]'); }
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
-  if (upTo) { cut = Number(upTo); page = PAGE; redraw(`[data-cut="${upTo}"]`); }
+  if (mergeTo) {
+    // The list is not cut short any more, as a link from before could still do.
+    merge = { on: true, at: Number(at) }; cut = null; page = PAGE;
+    b.focus({ preventScroll: true }); // Safari doesn't focus a button that is clicked, and redraw keeps the one in focus in its place
+    redraw();
+  }
   if (b.dataset.samples) { listedSamples.delete(b.dataset.samples.split(':').slice(-2).join(':')); redraw(`[data-of="${CSS.escape(b.dataset.samples)}"][data-detail="samples"]`); }
   tree.act(results[shown], b);
   if (b.dataset.file) save(b.dataset.file);

@@ -1,4 +1,4 @@
-"""The labels on the search page's distance chart. Needs node, which runs the page's own function."""
+"""The search page's distance chart: its labels, and what its bars set merging to. Needs node, which runs the page's own function."""
 import json
 import pathlib
 import subprocess
@@ -19,3 +19,15 @@ def test_no_percentage_covers_another_or_leaves_the_chart():
             for i, line in zip(steps, lines, strict=True):
                 x = (i + 1) * bar
                 assert (x - LABEL >= 0) if line["left"] else (x + LABEL <= (last + 1) * bar), f"{i} of {last} at {width}: outside the chart"
+
+
+def test_a_bar_sets_merging_to_a_percentage_that_takes_it_in():
+    cases = [(0, 354, 100), (1, 354, 99.72), (3, 374, 99.2), (5, 354, 97.37), (7, 354, None), (40, 60, 33.3)]
+    program = CHART.read_text() + ";console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0)).map(x => mergeFor(x[0], x[1], x[2] ?? undefined))))"
+    answers = json.loads(subprocess.run(["node", "-e", program], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout)
+    assert answers[0] == 100, "no difference is 100%"
+    assert answers[1] == 99.7, "rounded down, so that the bar is taken in"
+    assert answers[2] == 99.1, "matches compared over more bases don't make it stricter"
+    assert answers[3] == 97.3, "when all were compared over fewer bases, the closest of them decides"
+    assert answers[4] == 98, "an empty bar counts over the whole length"
+    assert answers[5] == 50, "never less than the box allows"
