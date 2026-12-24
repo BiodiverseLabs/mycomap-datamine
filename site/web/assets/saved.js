@@ -24,7 +24,7 @@ function savedResult(file) {
     for (const s of found) { const m = samples.material.at[s]; if (m !== null) materials.set(m, (materials.get(m) || 0) + 1); }
     return {
       regions, sequences: Object.values(ids).flat().length, checked: file.checked[regions.length > 1 ? 'both' : regions[0]], samples: found.length,
-      studies: new Set(found.map(s => studies[valueOf('study', s)].group)).size, // the same samples deposited again are one study
+      studies: new Set(found.map(s => samples.group ? valueOf('group', s) : studies[valueOf('study', s)].group)).size, // the same samples deposited again are one study, and so is each NEON site
       materials: [...materials].map(([m, n]) => [samples.material.values[m], n]).sort((a, b) => b[1] - a[1]),
     };
   }

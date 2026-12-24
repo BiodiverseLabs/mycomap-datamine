@@ -154,7 +154,7 @@ impl Edition {
                 let s = &self.sampled[*n];
                 let c = counts.entry(self.field(field, s)).or_default();
                 c.samples += 1;
-                c.studies.insert(self.group[s.study]);
+                c.studies.insert(s.group);
             }
             by.insert(field.into(), largest_first(counts, |v| self.text_of(field, *v)));
         }
@@ -162,11 +162,11 @@ impl Edition {
         for n in &fit {
             let c = set.entry(settings.1[*n]).or_default();
             c.samples += 1;
-            c.studies.insert(self.group[self.sampled[*n].study]);
+            c.studies.insert(self.sampled[*n].group);
             *studies.entry(self.sampled[*n].study).or_default() += 1;
         }
         by.insert("setting".into(), largest_first(set, |v| v.map_or(Value::Null, |v| settings.0[v as usize].clone().into())));
-        let total = self.count_studies(studies.keys().copied());
+        let total = count_studies(fit.iter().map(|n| &self.sampled[*n]));
         let mut studies: Vec<_> = studies.into_iter().collect();
         studies.sort_by_key(|s| (std::cmp::Reverse(s.1), &self.studied[s.0]));
         by.insert("study".into(), studies.iter().take(MOST_STUDIES).map(|(s, n)| {
@@ -275,7 +275,7 @@ impl Edition {
             if there.is_empty() {
                 continue;
             }
-            let studies = self.count_studies(there.iter().map(|n| self.sampled[*n].study));
+            let studies = count_studies(there.iter().map(|n| &self.sampled[*n]));
             sequences.push((studies, there.len(), hex(&id), region));
             let called = if let Some(s) = species { vec![s.to_owned()] } else { species_among(named()?) };
             under.entry(called).or_default().extend(&there);
@@ -292,13 +292,13 @@ impl Edition {
             for s in holding.iter().map(|n| &self.sampled[*n]) {
                 let c = counts.entry(self.field(field, s)).or_default();
                 c.samples += 1;
-                c.studies.insert(self.group[s.study]);
+                c.studies.insert(s.group);
             }
             largest_first(counts, |v| self.text_of(field, *v))
         };
         let specimens_there: HashMap<&str, i64> = by_name.iter().copied().collect();
         let mut under: Vec<_> = under.into_iter().filter(|u| !u.0.is_empty()).map(|(names, samples)| {
-            let studies = self.count_studies(samples.iter().map(|n| self.sampled[*n].study));
+            let studies = count_studies(samples.iter().map(|n| &self.sampled[*n]));
             (samples.len(), studies, names)
         }).collect();
         under.sort_by(|a, b| (b.0, b.1, &a.2).cmp(&(a.0, a.1, &b.2)));
@@ -309,7 +309,7 @@ impl Edition {
             "by_place": by_place.iter().map(|(p, n)| json!([places[*p][0], places[*p][1], n])).collect::<Vec<_>>(),
             "sequences": {"total": sequences.len(), "shared_with_other_names": shared,
                 "list": sequences.iter().take(MOST_OF_NAME).map(|(studies, samples, id, region)| json!({"id": id, "region": REGIONS[*region], "samples": samples, "studies": studies})).collect::<Vec<_>>()},
-            "found": {"samples": found.samples, "studies": found.studies(self), "searched": {"samples": could.samples, "studies": could.studies(self)},
+            "found": {"samples": found.samples, "studies": found.studies(), "searched": {"samples": could.samples, "studies": could.studies()},
                 "places": most_first(&found.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&found.materials).into_iter().map(|(m, n)| json!([self.materials[m], n])).collect::<Vec<_>>(),
                 "by_study": studies.into_iter().map(|(s, n)| json!([self.studied[s], n])).collect::<Vec<_>>(),
@@ -352,11 +352,11 @@ impl Edition {
         let fits: HashSet<usize> = self.fitting(only).into_iter().collect();
         let mut list: Vec<_> = self.by_genus().iter().filter_map(|(genus, held)| {
             let there: Vec<usize> = held.iter().map(|n| *n as usize).filter(|n| fits.contains(n)).collect();
-            let studies = self.count_studies(there.iter().map(|n| self.sampled[*n].study));
+            let studies = count_studies(there.iter().map(|n| &self.sampled[*n]));
             (!there.is_empty()).then_some((genus, there.len(), studies))
         }).collect();
         list.sort_by_key(|x| (std::cmp::Reverse((x.1, x.2)), x.0));
-        let studies = self.count_studies(fits.iter().map(|n| self.sampled[*n].study));
+        let studies = count_studies(fits.iter().map(|n| &self.sampled[*n]));
         Ok(json!({"edition": self.name(), "searched": {"samples": fits.len(), "studies": studies}, "total": list.len(),
             "genera": list.iter().take(limit).map(|(genus, samples, studies)| json!({"name": genus, "samples": samples, "studies": studies})).collect::<Vec<_>>(),
             "note": "The public samples that hold, base for base, a sequence that only this genus's named specimens carry. The specimens are MycoMap's from the USA, Canada and Mexico, mostly mushrooms, so molds, yeasts and other fungi few people collect are missing or too low. It is not a list of the most common fungi."}))

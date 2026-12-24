@@ -935,6 +935,23 @@ async fn studies_that_hold_the_same_samples_count_as_one_but_are_listed_apart() 
     assert_eq!(all["by"]["state"], json!([["Ohio", 2, 1], ["Indiana", 1, 1]]));
 }
 
+#[tokio::test]
+async fn a_study_whose_samples_are_at_several_sites_counts_once_for_each_but_is_listed_once() {
+    let folder = edition("study-sites");
+    let id = short(&sequences().shared);
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    // All three samples in one study, the first two at one site and the third at another.
+    db.execute("update sample set facts = json_set(facts, '$.study', 'SRP1', '$.study_group', 'NEON-' || (number / 2)), study = 'SRP1'", []).unwrap();
+    drop(db);
+    let app = site_at(&folder, "open");
+    let (_, page) = json_of(&app, &format!("/api/v1/sequences/{id}")).await;
+    assert_eq!((&page["counts"]["studies"], page["studies"].as_array().unwrap().len()), (&json!(2), 1), "{page}");
+    let (_, all) = json_of(&app, "/api/v1/samples/totals").await;
+    assert_eq!((&all["studies"], all["by"]["study"].as_array().unwrap().len()), (&json!(2), 1));
+    let narrowed = ask_json(&app, "/api/v1/sequences/together", &json!({"ITS2": [page["id"]]})).await.2;
+    assert_eq!(narrowed["studies"], json!(2), "{narrowed}");
+}
+
 /// A site that asks for a sign-in, and the cookies of three people who have signed in to it.
 fn signed_in(name: &str, mycoblast: MycoBlast) -> (Router, [String; 3]) {
     signed_in_to(name, Services { mycoblast, ..alone() })

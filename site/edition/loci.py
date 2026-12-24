@@ -65,7 +65,8 @@ def same_samples(con, db, counted, runs, its_runs):
         fresh as (select number as was, (select max(number) from had) + row_number() over (order by id) as number from s where number not in (select was from matched))
         select coalesce(m.number, f.number)::int as number, m.number is not null as old, s.number as was,
                case when s.id in (select id from had) then s.run else s.id end as id, s.run, s.study, coalesce(g.study_group, s.study_group) as study_group, s.biosample
-          from s left join matched m on m.was = s.number left join fresh f on f.was = s.number left join (select distinct study, study_group from had) g on g.study = s.study""")
+          from s left join matched m on m.was = s.number left join fresh f on f.was = s.number 
+               left join (select study, any_value(study_group) as study_group from had group by study having count(distinct study_group) = 1) g on g.study = s.study""")
     con.execute("create table totals as select s.number as sample, region, reads from reads_of r join samples s on s.was = r.sample")
 
 
@@ -90,13 +91,11 @@ def sequences(con, db, counted, out, work, most):
     con.execute(f"""create table found as select n.region, n.number, s.number as sample, s.study, s.study_group, f.reads
         from '{counted}/found/*.parquet' f join samples s on s.was = f.sample join keyed n using (key)""")
     build.copy(con, db, "found", "select region, number, sample, reads from found order by region, number, sample")
-    con.execute("create table by_study as select region, number, study, any_value(study_group) as study_group, count(*) as samples, sum(reads)::bigint as reads from found group by all")
+    build.count_studies(con)
     # A study goes by the number of its first sample, which it keeps if the edition had it.
-    build.copy(con, db, "studied", """select f.first, reads, region, b.number, samples, 0 from by_study b
+    build.copy(con, db, "studied", f"""select f.first, reads, region, b.number, samples, 0 from {build.EACH_STUDY} b
         join (select study, min(number) as first from (select study, number from had union all select study, number from samples) group by study) f using (study)
         order by f.first, reads desc, region, b.number""")
-    con.execute("""create table summary as
-        select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads from by_study group by all""")
     con.execute(f"create table in_controls as select region, number, negatives, mocks from '{counted}/controls/*.parquet' join keyed using (key)")
     build.copy(con, db, "summary", """select region, number, samples, studies, reads, coalesce(negatives, 0), coalesce(mocks, 0)
         from summary left join in_controls using (region, number) order by region, number""")

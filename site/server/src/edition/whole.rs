@@ -36,13 +36,18 @@ impl Edition {
         let mut columns = self.columns(&samples);
         columns.insert("id".into(), json!({"values": samples.iter().map(|s| &s.id).collect::<Vec<_>>(), "at": (0..samples.len()).collect::<Vec<_>>()}));
 
-        // Studies that deposited the same samples again count as one: `group` is the first of them.
+        // What counts as one study: `group` of the samples, and of a study when all its samples here have the same. A NEON study has one for each site.
+        let mut named = Listed::new();
+        let at: Vec<usize> = samples.iter().map(|s| named.number(s.group)).collect();
+        columns.insert("group".into(), json!({"values": named.list.iter().map(|g| &self.groups[*g]).collect::<Vec<_>>(), "at": at}));
+        let mut groups: HashMap<usize, std::collections::BTreeSet<usize>> = HashMap::new();
+        samples.iter().for_each(|s| { groups.entry(s.study).or_default().insert(s.group); });
         let studied: std::collections::BTreeSet<usize> = samples.iter().map(|s| s.study).collect();
         let studies = self.with(|db| {
             let mut title = db.prepare_cached("select json_extract(facts, '$.title') from study where id = ?")?;
             studied.iter().map(|s| {
                 let title = title.query_row([&self.studied[*s]], |r| r.get::<_, Option<String>>(0)).optional()?.flatten();
-                Ok((self.studied[*s].clone(), json!({"title": title, "group": self.studied[self.group[*s]]})))
+                Ok((self.studied[*s].clone(), json!({"title": title, "group": if groups[s].len() == 1 { groups[s].first().map(|g| &self.groups[*g]) } else { None }})))
             }).collect::<rusqlite::Result<Map<String, Value>>>()
         })?;
 

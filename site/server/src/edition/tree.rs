@@ -129,7 +129,7 @@ impl Edition {
             if only.holds(s) {
                 counts.samples += 1;
                 counts.reads += reads;
-                studies.insert(self.group[s.study]);
+                studies.insert(s.group);
             }
         }
         counts.studies = studies.len();
