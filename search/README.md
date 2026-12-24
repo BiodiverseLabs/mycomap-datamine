@@ -103,6 +103,9 @@ MycoMap specimens. AWS c7g.4xlarge held to four cores, each search using four th
 - Many of a common species' public sequences are cut short. Their differences are now counted 64 diagonals at a time (`Pattern::overlap`) and only the closest are lined up.
   On the website's first tenth of North America (21.6 million sequences, 2 cores, 6.6 GB), a search with 191,600 matches within 3% went from 6-10 s to 0.7 s, and the slowest of
   72 public sequences from 2.2 to 0.5 s. A pasted sequence with ambiguity codes is still lined up with every match, and can take 6 s.
+- By adjusted identity every match within 10% has to be lined up before it can be scored. Its edits and its end are known by then, so
+  `align_to` follows only the furthest place that each number of edits reaches (`Waves`), and `gather` looks only at paths with the fewest edits. The answers are
+  the same as from the full tables. For a *Penicillium* ITS2 with 106,000 matches within 10% in the first tenth (4 cores) this took 0.8 to 1.2 s instead of 5.
 - Of the sequences, 6.9 million ITS2 and 8.8 million ITS1 were in two or more samples. From an eighth of the studies to all of them, that
   number grew in step with the number of studies, or a little faster lately.
 

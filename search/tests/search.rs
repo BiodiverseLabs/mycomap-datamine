@@ -1,4 +1,4 @@
-use its_search::align::{align, distance, Pattern, LEFT_OPEN, RIGHT_OPEN};
+use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::search::{edits_allowed, search, search_closest, search_parts, within, OVERRUNS};
 use its_search::segment::{build, Parts, Segment};
 use its_search::{cut, dna};
@@ -90,6 +90,28 @@ fn a_quick_overlap_ends_where_the_alignment_does() {
         found += usize::from(slow.is_some_and(|a| a.0 < 8));
     }
     assert!(found > 5000, "{found}");
+}
+
+#[test]
+fn an_alignment_with_a_known_end_is_the_same() {
+    let (mut r, mut gaps) = (Random(11), 0);
+    for i in 0..20_000 {
+        let whole = r.bases(60 + i % 200);
+        let (edits, ambiguous) = (r.below(16), r.below(4) == 0);
+        let (from, to) = (r.below(20), whole.len() - r.below(20));
+        let q = whole[r.below(10)..whole.len() - r.below(10)].to_vec();
+        let t = r.edited(&whole[from..to], edits, ambiguous);
+        let (q_open, t_open, center, k) = (r.below(4) as u8, r.below(4) as u8, r.below(30) as i64 - 15, r.below(36));
+        let Some(a) = align(&q, q_open, &t, t_open, center, k) else { continue };
+        let b = align_to(&q, q_open, &t, t_open, center, k, (a.edits, a.q_end, a.t_end));
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "open {q_open} and {t_open}, center {center}, band {k}");
+        gaps += a.ops.chunk_by(|x, y| x == y).filter(|o| o[0] == Op::OnlyQuery || o[0] == Op::OnlyTarget).count();
+        if q_open | t_open == 0 && center == 0 {
+            let half = (a.edits + q.len().abs_diff(t.len())) / 2;
+            assert_eq!(format!("{a:?}"), format!("{:?}", align_to(&q, 0, &t, 0, 0, half, (a.edits, a.q_end, a.t_end))), "half the band is enough");
+        }
+    }
+    assert!(gaps > 10_000, "only {gaps} gaps");
 }
 
 #[test]

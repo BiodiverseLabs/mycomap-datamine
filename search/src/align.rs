@@ -295,3 +295,80 @@ pub fn align(q: &[u8], q_open: u8, t: &[u8], t_open: u8, center: i64, k: usize) 
     ops.reverse();
     Some(Alignment { edits: edits as usize, compatible, q_start: i, t_start: column(i, x) as usize, q_end, t_end, ops })
 }
+
+/// How far a path with few edits can get. Along a diagonal the edits up to a place never fall, so the furthest row reached with each number of
+/// edits says what every place costs, without a table of all places.
+pub(crate) struct Waves {
+    width: usize,
+    reach: Vec<i32>, // by edits and diagonal, with an empty diagonal on both sides
+}
+
+impl Waves {
+    /// Up to `edits`, inside the band that `align` uses.
+    pub(crate) fn new(q: &[u8], q_open: u8, t: &[u8], t_open: u8, center: i64, k: usize, edits: usize) -> Self {
+        const NEVER: i32 = -2; // still below every row after one step more
+        let (n, m, width) = (q.len() as i32, t.len() as i32, 2 * k + 3);
+        let mut reach = vec![NEVER; (edits + 1) * width];
+        for d in 0..=edits {
+            for x in 1..width - 1 {
+                let diagonal = (center + x as i64 - 1 - k as i64) as i32; // target position minus query position
+                let mut i = if d == 0 {
+                    let free = diagonal == 0 || (if diagonal > 0 { q_open } else { t_open }) & LEFT_OPEN != 0;
+                    let start = (-diagonal).max(0);
+                    if free && start <= n && diagonal <= m { start } else { NEVER }
+                } else {
+                    let before = &reach[(d - 1) * width..];
+                    let furthest = [(before[x], 1), (before[x + 1], 1), (before[x - 1], 0)].into_iter().filter(|b| b.0 >= 0).map(|b| b.0 + b.1).max();
+                    furthest.map_or(NEVER, |i| i.min(n).min(m - diagonal))
+                };
+                if i >= 0 {
+                    while i < n && i + diagonal < m && q[i as usize] & t[(i + diagonal) as usize] != 0 {
+                        i += 1;
+                    }
+                }
+                reach[d * width + x] = i;
+            }
+        }
+        Waves { width, reach }
+    }
+
+    /// Whether at most `edits` lead to this row of a diagonal, counted from the band's lowest. The place must lie inside both sequences.
+    #[inline]
+    pub(crate) fn within(&self, edits: usize, i: usize, x: i64) -> bool {
+        self.reach[edits * self.width + (x + 1) as usize] >= i as i32
+    }
+}
+
+/// What a step over these two bases is.
+pub(crate) fn both(b: u8, c: u8) -> Op {
+    if b & c == 0 { Op::Changed } else if b == c && crate::dna::is_plain(b) { Op::Same } else { Op::Compatible }
+}
+
+/// The alignment that `align` finds, many times faster, when its edits and its end (in the query and in the target) are known.
+#[allow(clippy::too_many_arguments)]
+pub fn align_to(q: &[u8], q_open: u8, t: &[u8], t_open: u8, center: i64, k: usize, (edits, q_end, t_end): (usize, usize, usize)) -> Alignment {
+    let waves = Waves::new(q, q_open, t, t_open, center, k, edits);
+    let (mut i, mut j, mut left) = (q_end, t_end, edits);
+    let mut x = t_end as i64 - q_end as i64 - center + k as i64;
+    let mut ops = Vec::with_capacity(q_end + k);
+    loop {
+        // The same order of choices as in `align`.
+        if i > 0 && j > 0 && (q[i - 1] & t[j - 1] != 0 || left > 0 && waves.within(left - 1, i - 1, x)) {
+            let op = both(q[i - 1], t[j - 1]);
+            left -= usize::from(op == Op::Changed);
+            ops.push(op);
+            (i, j) = (i - 1, j - 1);
+        } else if left > 0 && i > 0 && waves.within(left - 1, i - 1, x + 1) {
+            ops.push(Op::OnlyQuery);
+            (i, x, left) = (i - 1, x + 1, left - 1);
+        } else if left > 0 && j > 0 && waves.within(left - 1, i, x - 1) {
+            ops.push(Op::OnlyTarget);
+            (j, x, left) = (j - 1, x - 1, left - 1);
+        } else {
+            break;
+        }
+    }
+    ops.reverse();
+    let compatible = ops.iter().filter(|o| **o == Op::Compatible).count();
+    Alignment { edits, compatible, q_start: i, t_start: j, q_end, t_end, ops }
+}
