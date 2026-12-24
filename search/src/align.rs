@@ -6,6 +6,10 @@ pub const RIGHT_OPEN: u8 = 2;
 
 const FAR: u16 = u16::MAX / 2;
 
+/// Most edits that `Pattern` counts in one 64-bit word, and in one of 128 bits.
+pub const QUICK: usize = 31;
+pub const WIDEST: usize = 63;
+
 /// Edits between two complete sequences if there are at most `k`. Codes that share a base count as equal.
 pub fn distance(q: &[u8], t: &[u8], k: usize) -> Option<usize> {
     let (n, m) = (q.len(), t.len());
@@ -73,117 +77,146 @@ impl<'a> Pattern<'a> {
         bits[at / 64] >> (at % 64) | (bits[at / 64 + 1] << 1) << (63 - at % 64)
     }
 
-    /// Same answer as `distance`. Computes the whole band one target base at a time (Hyyro 2003) while it fits in 64 bits.
+    /// The same for 128 positions.
+    #[inline(always)]
+    fn slice_wide(&self, start: i64, base: usize) -> u128 {
+        self.slice(start, base) as u128 | (self.slice(start + 64, base) as u128) << 64
+    }
+
+    /// Same answer as `distance`. Computes the whole band one target base at a time (Hyyro 2003) while it fits in 64 bits, or in 128,
+    /// which takes about twice as long.
     pub fn distance(&self, t: &[u8], k: usize) -> Option<usize> {
-        if k > 31 || self.q.len() <= k {
+        if k > WIDEST || self.q.len() <= k {
             return distance(self.q, t, k);
         }
-        self.band(t.len(), k, |start, i| (0..4).filter(|b| t[i] >> b & 1 == 1).fold(0, |same, b| same | self.slice(start, b)))
+        let bases = |i: usize| (0..4).filter(move |b| t[i] >> b & 1 == 1);
+        if k <= QUICK {
+            self.band(t.len(), k, |start, i| bases(i).fold(0, |same, b| same | self.slice(start, b)))
+        } else {
+            self.band_wide(t.len(), k, |start, i| bases(i).fold(0, |same, b| same | self.slice_wide(start, b)))
+        }
     }
 
     /// The same for a target of `m` plain bases packed four to a byte, as a segment stores them.
     pub fn distance_packed(&self, packed: &[u8], m: usize, k: usize) -> Option<usize> {
-        if k > 31 || self.q.len() <= k {
-            let t: Vec<u8> = (0..m).map(|i| 1 << (packed[i / 4] >> (6 - i % 4 * 2) & 3)).collect();
+        let base = |i: usize| (packed[i / 4] >> (6 - i % 4 * 2) & 3) as usize;
+        if k > WIDEST || self.q.len() <= k {
+            let t: Vec<u8> = (0..m).map(|i| 1 << base(i)).collect();
             return distance(self.q, &t, k);
         }
-        self.band(m, k, |start, i| self.slice(start, (packed[i / 4] >> (6 - i % 4 * 2) & 3) as usize))
-    }
-
-    #[inline(always)]
-    fn band(&self, m: usize, k: usize, same: impl Fn(i64, usize) -> u64) -> Option<usize> {
-        let n = self.q.len();
-        if n.abs_diff(m) > k {
-            return None;
-        }
-        let (mut plus, mut minus) = (u64::MAX << (63 - k), 0u64); // where the cost rises or falls by one down the band
-        let mut cost = k as i64;
-        let hopeless = 2 * k as i64 + m as i64 - n as i64; // the last row can still take this much back
-        let mut last_row = 1u64 << 62;
-        for i in 0..m {
-            let same = same(i as i64 + k as i64 - 63, i);
-            let level = ((same & plus).wrapping_add(plus) ^ plus) | same | minus;
-            let up = minus | !(level | plus);
-            let down = level & plus;
-            if i < n - k {
-                cost += i64::from(level >> 63 == 0);
-                if cost > hopeless {
-                    return None;
-                }
-            } else {
-                cost += i64::from(up & last_row != 0) - i64::from(down & last_row != 0);
-                last_row >>= 1;
-            }
-            plus = down | !(level >> 1 | up);
-            minus = level >> 1 & up;
-        }
-        (cost <= k as i64).then_some(cost as usize)
+        if k <= QUICK { self.band(m, k, |start, i| self.slice(start, base(i))) } else { self.band_wide(m, k, |start, i| self.slice_wide(start, base(i))) }
     }
 
     /// The edits and the end that `align` would find, as (edits, q_end, t_end), many times faster and without the alignment.
-    /// For a target of `m` plain bases packed four to a byte. `k` can be at most 31.
+    /// For a target of `m` plain bases packed four to a byte. `k` can be at most `WIDEST`.
     pub fn overlap(&self, q_open: u8, packed: &[u8], m: usize, t_open: u8, center: i64, k: usize) -> Option<(usize, usize, usize)> {
-        debug_assert!(k <= 31);
-        let (n, m, k) = (self.q.len() as i64, m as i64, k as i64);
-        let (low, high) = (center - k, center + k); // the band's diagonals, target position minus query position
-        // An alignment starts at both beginnings, or along the beginning of one sequence if the other's left end is open.
-        if (high < 0 && t_open & LEFT_OPEN == 0) || (low > 0 && q_open & LEFT_OPEN == 0) {
-            return None;
-        }
-        // Bit 63 is the band's lowest diagonal, so the furthest row of the query. Each column moves the word one row down.
-        let band = u64::MAX << (63 - 2 * k);
-        // Bits of the query's rows after `row`, when bit 63 stands for row `last`.
-        let after = |row: i64, last: i64| match last - row {
-            ..=0 => 0,
-            1..=63 => u64::MAX << (64 - (last - row)),
-            _ => u64::MAX,
-        };
-        let mut plus = if t_open & LEFT_OPEN == 0 { after(0, 1 - low) } else { 0 };
-        let mut minus = 0u64;
-        let mut cost = if t_open & LEFT_OPEN == 0 { (-low).max(0) } else { 0 }; // on the lowest diagonal
-        let (mut best, mut row_n) = ((i64::MAX, 0, 0), None);
-        if q_open & RIGHT_OPEN != 0 && (low..=high).contains(&-n) {
-            let here = if t_open & LEFT_OPEN == 0 { n } else { 0 };
-            row_n = Some(here);
-            best = (here, n, 0);
-        }
-        for j in 1..=m {
-            let last = j - low;
-            let i = (j - 1) as usize;
-            let mut same = self.slice(last - 64, (packed[i / 4] >> (6 - i % 4 * 2) & 3) as usize);
-            if q_open & LEFT_OPEN != 0 {
-                same |= !after(0, last); // no cost for the target's bases before the query
-            }
-            same &= band;
-            let level = ((same & plus).wrapping_add(plus) ^ plus) | same | minus;
-            let up = minus | !(level | plus);
-            let down = level & plus;
-            cost += i64::from(level >> 63 == 0);
-            if q_open & RIGHT_OPEN != 0 && (low..=high).contains(&(j - n)) {
-                let bit = 63 - (last - n);
-                let here = match row_n {
-                    Some(before) => before + (up >> bit & 1) as i64 - (down >> bit & 1) as i64,
-                    None => cost, // the query's last row enters the band on its lowest diagonal
-                };
-                row_n = Some(here);
-                if here <= best.0 {
-                    best = (here, n, j);
-                }
-            }
-            plus = down | !(level >> 1 | up);
-            minus = level >> 1 & up & band;
-        }
-        // Up the last column. The word already stands one row further down.
-        let mut here = cost;
-        for (row, bit) in ((m - high).max(0)..=m - low).rev().zip((0..63).rev()) {
-            if row <= n && (t_open & RIGHT_OPEN != 0 || row == n) && (here < best.0 || here == best.0 && (row, m) >= (best.1, best.2)) {
-                best = (here, row, m);
-            }
-            here += (minus >> bit & 1) as i64 - (plus >> bit & 1) as i64;
-        }
-        (best.0 != i64::MAX).then_some((best.0 as usize, best.1 as usize, best.2 as usize))
+        if k <= QUICK { self.overlap_narrow(q_open, packed, m, t_open, center, k) } else { self.overlap_wide(q_open, packed, m, t_open, center, k) }
     }
 }
+
+/// The two ways to compute a band, for a word of either size.
+macro_rules! bands {
+    ($word:ty, $slice:ident, $band:ident, $overlap:ident) => {
+        impl Pattern<'_> {
+            #[inline(always)]
+            fn $band(&self, m: usize, k: usize, same: impl Fn(i64, usize) -> $word) -> Option<usize> {
+                const TOP: usize = <$word>::BITS as usize - 1; // the highest bit
+                let n = self.q.len();
+                if n.abs_diff(m) > k {
+                    return None;
+                }
+                let (mut plus, mut minus) = (<$word>::MAX << (TOP - k), 0 as $word); // where the cost rises or falls by one down the band
+                let mut cost = k as i64;
+                let hopeless = 2 * k as i64 + m as i64 - n as i64; // the last row can still take this much back
+                let mut last_row = (1 as $word) << (TOP - 1);
+                for i in 0..m {
+                    let same = same(i as i64 + k as i64 - TOP as i64, i);
+                    let level = ((same & plus).wrapping_add(plus) ^ plus) | same | minus;
+                    let up = minus | !(level | plus);
+                    let down = level & plus;
+                    if i < n - k {
+                        cost += i64::from(level >> TOP == 0);
+                        if cost > hopeless {
+                            return None;
+                        }
+                    } else {
+                        cost += i64::from(up & last_row != 0) - i64::from(down & last_row != 0);
+                        last_row >>= 1;
+                    }
+                    plus = down | !(level >> 1 | up);
+                    minus = level >> 1 & up;
+                }
+                (cost <= k as i64).then_some(cost as usize)
+            }
+
+            #[allow(clippy::unnecessary_cast)]
+            fn $overlap(&self, q_open: u8, packed: &[u8], m: usize, t_open: u8, center: i64, k: usize) -> Option<(usize, usize, usize)> {
+                const TOP: i64 = <$word>::BITS as i64 - 1; // the highest bit
+                debug_assert!(k as i64 <= TOP / 2);
+                let (n, m, k) = (self.q.len() as i64, m as i64, k as i64);
+                let (low, high) = (center - k, center + k); // the band's diagonals, target position minus query position
+                // An alignment starts at both beginnings, or along the beginning of one sequence if the other's left end is open.
+                if (high < 0 && t_open & LEFT_OPEN == 0) || (low > 0 && q_open & LEFT_OPEN == 0) {
+                    return None;
+                }
+                // The highest bit is the band's lowest diagonal, so the furthest row of the query. Each column moves the word one row down.
+                let band = <$word>::MAX << (TOP - 2 * k);
+                // Bits of the query's rows after `row`, when the highest bit stands for row `last`.
+                let after = |row: i64, last: i64| match last - row {
+                    ..=0 => 0,
+                    1..=TOP => <$word>::MAX << (TOP + 1 - (last - row)),
+                    _ => <$word>::MAX,
+                };
+                let mut plus = if t_open & LEFT_OPEN == 0 { after(0, 1 - low) } else { 0 };
+                let mut minus: $word = 0;
+                let mut cost = if t_open & LEFT_OPEN == 0 { (-low).max(0) } else { 0 }; // on the lowest diagonal
+                let (mut best, mut row_n) = ((i64::MAX, 0, 0), None);
+                if q_open & RIGHT_OPEN != 0 && (low..=high).contains(&-n) {
+                    let here = if t_open & LEFT_OPEN == 0 { n } else { 0 };
+                    row_n = Some(here);
+                    best = (here, n, 0);
+                }
+                for j in 1..=m {
+                    let last = j - low;
+                    let i = (j - 1) as usize;
+                    let mut same = self.$slice(last - TOP - 1, (packed[i / 4] >> (6 - i % 4 * 2) & 3) as usize);
+                    if q_open & LEFT_OPEN != 0 {
+                        same |= !after(0, last); // no cost for the target's bases before the query
+                    }
+                    same &= band;
+                    let level = ((same & plus).wrapping_add(plus) ^ plus) | same | minus;
+                    let up = minus | !(level | plus);
+                    let down = level & plus;
+                    cost += i64::from(level >> TOP == 0);
+                    if q_open & RIGHT_OPEN != 0 && (low..=high).contains(&(j - n)) {
+                        let bit = TOP - (last - n);
+                        let here = match row_n {
+                            Some(before) => before + (up >> bit & 1) as i64 - (down >> bit & 1) as i64,
+                            None => cost, // the query's last row enters the band on its lowest diagonal
+                        };
+                        row_n = Some(here);
+                        if here <= best.0 {
+                            best = (here, n, j);
+                        }
+                    }
+                    plus = down | !(level >> 1 | up);
+                    minus = level >> 1 & up & band;
+                }
+                // Up the last column. The word already stands one row further down.
+                let mut here = cost;
+                for (row, bit) in ((m - high).max(0)..=m - low).rev().zip((0..TOP).rev()) {
+                    if row <= n && (t_open & RIGHT_OPEN != 0 || row == n) && (here < best.0 || here == best.0 && (row, m) >= (best.1, best.2)) {
+                        best = (here, row, m);
+                    }
+                    here += (minus >> bit & 1) as i64 - (plus >> bit & 1) as i64;
+                }
+                (best.0 != i64::MAX).then_some((best.0 as usize, best.1 as usize, best.2 as usize))
+            }
+        }
+    };
+}
+bands!(u64, slice, band, overlap_narrow);
+bands!(u128, slice_wide, band_wide, overlap_wide);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Op {
