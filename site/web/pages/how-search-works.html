@@ -1,7 +1,7 @@
 title: How DataMine’s search works
 section: methods
 css: plain.css chimeras.css how-search-works.css
-js:
+js: with-loci.js
 ---
 <main class="chim how"><p class="up"><a href="/methods">Methods</a></p><h1>How DataMine’s search works</h1>
 <p class="lead">Paste an ITS sequence, and DataMine finds the sequences it holds within the difference you choose, up to 5%. It compares the whole of ITS1 and the whole of ITS2, and leaves out the kinds of difference that sequencing often gets wrong. It is not BLAST, but it scores matches by the same rules as MycoBLAST.</p>
@@ -24,6 +24,11 @@ js:
 <p><b>So 100% does not always mean the same bases.</b> The results call a sequence identical only when every base is the same. Open any other match to see what was left out, marked in gray.</p>
 <p>A match that rests on unclear bases, such as N, for more than a tenth of its length is left out.</p></li>
 <li><h3>Show the closest first</h3><p>If your sequence holds both regions, the list opens with them combined. An ITS1 and an ITS2 from the same specimen become one line, counted over both: here, 3 + 2 differences in 184 + 188 places, or 98.7% identical. Reads from public samples hold only one region, so nothing ties theirs together, and they stay on lines of their own.</p><p>The page lists up to 1,000 matches for each region, and counts any beyond that. Everything at least 99.2% identical to your sequence is shown as one result. You can change that number or turn it off. It changes only the view: every sequence keeps its own ID and page.</p></li></ol>
+<section data-loci hidden><h2 id="loci">Searching with 18S or 28S</h2>
+<p>These genes have no clear start and end, and studies read different parts of them. So DataMine cuts fixed windows, such as V4 of 18S or D1 of 28S, and compares each window only with the same one. Paste a longer piece, and every window it holds is searched. A piece that holds no whole window is not found.</p>
+<ul><li><b>The closest come first, by plain differences.</b> These genes are so alike between fungi that one window can have thousands of matches. DataMine gathers them with every difference counted, lines up the closest 1,000, and gives those their adjusted identity. A match whose extra differences are all in repeats can be missed.</li>
+<li><b>An exact match is weaker evidence than in ITS.</b> Different species, and often different genera, share the same window.</li>
+<li><b>Not everything is a fungus.</b> The primers also copy animals, plants and protists, so each sequence says whether it is <a href="/methods#loci">likely fungal</a>.</li></ul></section>
 <h2>How it differs from BLAST</h2>
 <p>BLAST looks for the stretches where two sequences agree best, and gives the identity of that stretch. It was made to find related sequences of any gene, near or far. DataMine answers a narrower question: how far apart are these two ITS regions, leaving out likely sequencing errors?</p>
 <h3>The same two fungi, measured both ways</h3>

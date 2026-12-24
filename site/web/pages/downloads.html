@@ -1,14 +1,14 @@
 title: Downloads and API
 section: downloads
 css: plain.css downloads.css
-js: downloads.js
+js: downloads.js with-loci.js
 ---
 <main class="text"><h1>Downloads and API</h1>
 <p class="lead">DataMine's data is free to use under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Please also credit the studies that made the reads. The raw reads stay in the public archives.</p>
 <p class="draft"><b>This is a preview.</b> Files, columns and addresses can still change, and there is no version to cite yet. The first numbered release will have one.</p>
 <h2 id="files">Files</h2>
 <table class="stack"><thead><tr><th>File</th><th>What is in it</th></tr></thead><tbody>
-<tr><td><a href="/files/datamine-studies.csv" download>Study catalog (CSV)</a></td><td>Every screened study from the USA, Canada and Mexico: submitter, place, ITS region, platform, what was sampled, samples, reads and status.</td></tr>
+<tr><td><a href="/files/datamine-studies.csv" download>Study catalog (CSV)</a></td><td>Every screened study from the USA, Canada and Mexico: submitter, place, <span data-loci hidden>loci, </span>ITS region, platform, what was sampled, samples, reads and status.</td></tr>
 <tr><td><a href="/files/datamine-runs.csv.gz" download>All sequencing files (CSV, compressed)</a></td><td>Every sequencing file in those studies, with its sample, reads, place, date and status.</td></tr>
 <tr><td><a href="/files/preview-repeated_sequences.parquet" download>Repeated sequences (Parquet)</a></td><td>ITS1, ITS2 and whole-ITS sequences found in two or more samples of the first pilot, a small part of what the site now searches, with their counts of reads, samples and studies.</td></tr>
 <tr><td><a href="/files/preview-repeated_counts.parquet" download>Counts by sample (Parquet)</a></td><td>How many reads of each of those sequences each of the pilot's sequencing files holds.</td></tr>
@@ -54,6 +54,8 @@ while (job$state %in% c("waiting", "running")) {
 }
 datamine |&gt; req_url_path_append("jobs", job$id, "results") |&gt; req_perform(path = "michigan.tsv.gz")
 found &lt;- read.delim("michigan.tsv.gz")</pre>
+<div data-loci hidden><h3 id="regions">Regions</h3>
+<p><code>region</code> is <code>ITS1</code>, <code>ITS2</code>, or a window of 18S or 28S: <code>18S_V2</code>, <code>18S_V4</code>, <code>18S_V5</code>, <code>18S_V5S</code>, <code>18S_V7V8</code>, <code>18S_V9</code>, <code>28S_D1</code>, <code>28S_D2</code> or <code>28S_AGF</code>. Don’t add the counts of <code>18S_V5S</code> to <code>18S_V5</code>, or of <code>28S_AGF</code> to <code>28S_D2</code>: the first of each pair lies inside the second. A sequence of 18S or 28S says in <code>fungal</code> whether it is <code>fungal</code>, <code>unclear</code> or <code>not fungal</code>. That is <a href="/methods#loci">a prediction</a>. The pilot files under <a href="#files">Files</a> hold ITS only.</p></div>
 <h3 id="addresses">Addresses</h3>
 <table class="stack"><thead><tr><th>Address</th><th>What it answers</th></tr></thead><tbody>
 <tr><td><a href="/api/v1/sequences/a11a9e76e9fd"><code>GET /api/v1/sequences/{id}</code></a></td><td>One sequence: its first 100 samples, and its studies, checks, matching specimens and nearest relatives. An ID is <code>DM</code> and 12 characters, or the first 12 to 64 characters of the SHA-256 of its bases. <code>format=tsv</code> gives the table of all its samples and <code>format=fasta</code> its bases.</td></tr>
