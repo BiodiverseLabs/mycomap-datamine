@@ -33,6 +33,9 @@ pip install -r requirements.txt        # and vsearch 2.27 or later
 # 1. Count. This reads every observation, so run it where they are
 python count.py WORK --runs runs.csv --terms TERMS --papers PAPERS --observations 'packed/*.parquet' --likely-errors likely_errors.parquet --memory 24GB
 
+#    or, if the edition is counted already (../site/edition/public.py), from that count. This reads far less
+python count.py WORK --runs runs.csv --terms TERMS --papers PAPERS --counted COUNTED --likely-errors likely_errors.parquet --memory 24GB
+
 # 2. The references. Only when UNITE, the vouchers or the types changed
 for r in ITS1 ITS2; do python lifestyles.py reference REF $r --unite UNITE --vouchers VOUCHERS --leave-out leave_out.txt; done
 python nonfungi.py reference REF
@@ -62,7 +65,7 @@ showing them.
 On 4 processors with 16 GB, `links.py` takes one or two minutes for each kind and `nonfungi.py mark` under two for each region. `lifestyles.py predict` keeps every match in memory: use a
 machine with 128 GB. For 1.74 million sequences, both regions at once took about 3 minutes on 64 processors (a c7g.16xlarge).
 
-`count.py` took 30 minutes for all of North America (260 files, 238 GB) on 16 processors with 32 GB (a c7g.4xlarge) and `--memory 22GB`. The disk needs room for the
+`count.py --counted` took about a minute on 64 processors, after copying 43 GB. From the observations `count.py` took 30 minutes for all of North America (260 files, 238 GB) on 16 processors with 32 GB (a c7g.4xlarge) and `--memory 22GB`. The disk needs room for the
 observations and about 100 GB more.
 
 ## How a link is made
@@ -72,6 +75,10 @@ What is usual comes from sequences that about as many studies found, and is work
 habitats. Without that, a sequence of one region or primer looks tied to whatever was sampled there. Primers are known only for the studies whose papers name
 them, 488 of 1,669 in December 2026, so that part is incomplete.
 
+One lab can be many studies: each NEON site counts as a study, but one lab reads the samples of them all, with one protocol. So `classes.py` gives the sites a stratum
+of their own, and the test on unseen studies keeps them on one side. A stratum that was sampled for one class only can't tell classes apart, so its studies are in the counts that the
+page shows, but not in the test. NEON's soils are such a stratum for material, and change no material link.
+
 Each link is then looked at inside single studies that sampled the class and something else. Samples are compared only with others from the same biome: one study
 sampled forests in Panama and grasslands in the USA, and a sequence that is in only one of those may just need the climate.
 
@@ -80,24 +87,24 @@ sampled forests in Panama and grasslands in the USA, and a sequence that is in o
 | `material_within` | The same pattern in most of 3 or more studies | Yes |
 | `material_across_only` | Fewer than 3 such studies | Yes |
 | `material_mixed` | No clear pattern | Yes |
-| `material_conflicting` | The opposite, or a link to flower, fruit or seed, or to desert, without support inside single studies | No |
+| `material_conflicting` | The opposite, or a link to flower, fruit or seed, or to desert, shrubland or wetland, without support inside single studies | No |
 | `material_raw_only` | Gone after the correction | No |
 
 `habitat_` and `host_` columns are the same. Almost no link to a host plant survives the correction, so hosts are not shown.
 
 ## How well it works
 
-All of North America, December 2026:
+All of North America with NEON, December 2026:
 
 | Check | Result |
 | --- | --- |
-| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Materials: 46% agree, 47% unclear, 6% opposite. Habitats: 35%, 54%, 11%. With the classes dealt out at random: 8% and 7% agree |
-| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 53% agree, 31% by chance. Habitats: 72%, 53% by chance |
+| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Materials: 40% agree, 52% unclear, 8% opposite. Habitats: 30%, 64%, 6%. With the classes dealt out at random: 10% and 4% agree |
+| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 53% agree, 29% by chance. Habitats: 72%, 51% by chance |
 | Lifestyle, species hidden from the reference | About 98% right |
 | Lifestyle, whole genus hidden | About 72 to 83% right, however close the match |
 | Known fungi marked as maybe not fungi, 1,200 for each region | None with their species hidden from the reference; 1 and 3 with their genus hidden |
 
-Weakest: habitats, more than materials; air, which specimens can't confirm; wetland and tundra, which agreed least with specimens; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
+Weakest: habitats, more than materials; air, which specimens can't confirm; tundra, which agreed least with specimens; wetland and shrubland, which failed on unseen studies; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
 
 ## Known limits
 

@@ -79,6 +79,21 @@ def test_count(work):
     assert not (work / "split").exists()
 
 
+def test_count_from_the_edition(work, tmp_path):
+    d = work.parent
+    subprocess.run([sys.executable, HERE.parent / "site" / "edition" / "public.py", "--observations", d / "observations.parquet", "--runs", d / "runs.csv", "--out", tmp_path / "counted", "--parts", "4"], check=True)
+    subprocess.run([sys.executable, HERE / "count.py", tmp_path / "work", "--runs", d / "runs.csv", "--terms", d, "--papers", d, "--counted", tmp_path / "counted", "--likely-errors", d / "errors.parquet"], check=True)
+    con = duckdb.connect()
+    for region in classes.REGIONS:
+        rows = lambda folder: con.execute(f"""select sequence_id128, sequence, s.samples, s.study_groups, s.reads, list(sid order by sid) from '{folder}/{region}/sequences.parquet' s join '{folder}/{region}/found.parquet' using (k)
+            where sequence <> '{SEQUENCES['rare']}' group by all order by 1""").fetchall()
+        assert rows(tmp_path / "work") == rows(work) and rows(work)
+    # Whole in two samples and cut short in the rest: the edition counts it in all of them.
+    assert con.execute(f"select samples from '{tmp_path}/work/ITS1/sequences.parquet' where sequence = '{SEQUENCES['rare']}'").fetchall() == [(300,)]
+    # Here depth holds the reads that miss an end too.
+    assert con.execute(f"select count(*), min(reads) from '{tmp_path}/work/ITS1/depth.parquet'").fetchone() == (300, 1805)
+
+
 @pytest.fixture(scope="module")
 def linked(work):
     con = duckdb.connect()
@@ -101,6 +116,24 @@ def test_links(linked):
     assert con.execute(f"select count(*) from '{linked}/ITS1/links_material.parquet' where link > 0").fetchone()[0] == 1
     # Everything was in a forest, so being found there says nothing.
     assert con.execute(f"select max(link) from '{linked}/ITS1/links_habitat.parquet'").fetchone()[0] == 0
+
+
+def test_sites_of_one_lab():
+    s = pd.DataFrame({"sid": range(2), "study_group": ["NEON-UKFS", "a"], "study": ["NEON-DP1.10108.001", "a"], "material": "soil", "habitat": "forest", "host_family": None, "biome": None, "primers_found": None})
+    assert links.classify(s, "habitat").sort_values("sid").stratum.tolist() == ["soil|NEON", "soil|unknown"]
+
+
+def test_a_lab_with_one_material_changes_no_link(linked, tmp_path):
+    """Twenty sites of soil only, which hold every sequence, count as studies but don't weaken the link to leaf."""
+    con = duckdb.connect()
+    (tmp_path / "ITS1").mkdir()
+    con.execute(f"""copy (select * from '{linked}/samples.parquet' union all by name select 1000 + x as sid, 'N' || x as sample, 'NEON-' || x as study_group, 'NEON-DP1' as study, 'soil' as material,
+        'forest' as habitat, 'Temperate Broadleaf & Mixed Forests' as biome from range(20) t(x)) to '{tmp_path}/samples.parquet' (format parquet)""")
+    con.execute(f"copy (from '{linked}/ITS1/depth.parquet' union all select 1000 + x, 5000 from range(20) t(x)) to '{tmp_path}/ITS1/depth.parquet' (format parquet)")
+    con.execute(f"copy (from '{linked}/ITS1/found.parquet' union all select k, 1000 + x from (select distinct k from '{linked}/ITS1/found.parquet'), range(20) t(x)) to '{tmp_path}/ITS1/found.parquet' (format parquet)")
+    links.main(str(tmp_path), "ITS1", "material")
+    rows = "select k, link, n_leaf, n_soil from '{}/ITS1/links_material.parquet' order by k"
+    assert con.execute(rows.format(tmp_path)).fetchall() == [(k, link, leaf, soil + 20) for k, link, leaf, soil in con.execute(rows.format(linked)).fetchall()]
 
 
 def test_left_out():
@@ -174,7 +207,7 @@ def test_tables_fit_the_website(linked, databases, tmp_path):
 @pytest.mark.parametrize("bits, tier", [({"within_yes": 1}, "within"), ({}, "across_only"), ({"within_mixed": 1}, "mixed"), ({"within_no": 1}, "conflicting"), ({"link": 0}, "raw_only")])
 @pytest.mark.parametrize("weak", [False, True])
 def test_tiers(bits, tier, weak):
-    name = "desert" if weak else "forest"
+    name = "wetland" if weak else "forest"
     row = {"t": 9, "raw": 1, "link": 1, "within_yes": 0, "within_no": 0, "within_mixed": 0, f"n_{name}": 9, f"x_{name}": 1.0} | bits
     habitat = pd.DataFrame([row])  # noqa: F841
     said = duckdb.sql(f"select {', '.join(tables.columns('habitat', [name]))} from habitat").df().iloc[0]
