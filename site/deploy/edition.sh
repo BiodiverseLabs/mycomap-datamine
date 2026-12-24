@@ -20,6 +20,8 @@ use() {
   before="$(readlink "$root/current" || true)"
   # Files it shares with the edition that is on now were read through when that one was switched on.
   DATAMINE_CHECKED="${before:+$root/current/}" runuser -u datamine -- "$root/release/datamine-server" check "$editions/$1"
+  # Read the search files into memory first, so that the first searches after the switch don't wait for the disk.
+  cat "$editions/$1"/*.seg > /dev/null || true
   switch "$root/current" "$editions/$1"
   echo "edition $1 is switched on"
 }
