@@ -1,0 +1,175 @@
+# Watches datamine.mycomap.org from outside its server, and emails when it goes down, when it is back, and when its data
+# gets old. One CloudFormation stack in the AWS account, apart from the server and in another region. README.md, "The watch from outside".
+#
+#   aws cloudformation deploy --region us-east-2 --stack-name datamine-watch --template-file site/watch/watch.yaml \
+#     --capabilities CAPABILITY_IAM --tags Project=mycomap-datamine --parameter-overrides Email=<address>
+#
+# AWS then emails that address a link to confirm; nothing is sent before someone opens it. Remove it all:
+#   aws cloudformation delete-stack --region us-east-2 --stack-name datamine-watch
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Emails when datamine.mycomap.org is down
+Parameters:
+  Email: {Type: String}
+  Site: {Type: String, Default: "https://datamine.mycomap.org"}
+Resources:
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: MycoMap DataMine
+      Subscription: [{Protocol: email, Endpoint: {Ref: Email}}]
+  # What was last found. "{}" is only where it starts.
+  State:
+    Type: AWS::SSM::Parameter
+    Properties: {Type: String, Value: "{}"}
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]
+      Policies:
+        - PolicyName: watch
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: "sns:Publish", Resource: {Ref: Topic}}
+              - Effect: Allow
+                Action: ["ssm:GetParameter", "ssm:PutParameter"]
+                Resource: {"Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${State}"}
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: {"Fn::GetAtt": [Log, Arn]}}
+  Log:
+    Type: AWS::Logs::LogGroup
+    Properties: {RetentionInDays: 30}
+  Watch:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.13
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 120
+      Role: {"Fn::GetAtt": [Role, Arn]}
+      LoggingConfig: {LogGroup: {Ref: Log}}
+      Environment:
+        Variables: {SITE: {Ref: Site}, TOPIC: {Ref: Topic}, STATE: {Ref: State}}
+      Code:
+        # At most 4,096 characters.
+        ZipFile: |
+          import datetime, json, os, re, urllib.error, urllib.request
+          import boto3
+
+          SITE = os.environ["SITE"]
+          TRIES = 3      # checks in a row, 5 minutes apart, before it counts as down: installs and the daily update restart the site
+          OLD_DAYS = 3   # the edition's date is renewed every day
+
+
+          class Bad(Exception):
+              pass
+
+
+          def get(path):
+              ask = urllib.request.Request(SITE + path, headers={"User-Agent": "MycoMap-DataMine-watch/1"})
+              try:
+                  with urllib.request.urlopen(ask, timeout=20) as answer:
+                      return answer.read().decode("utf-8", "replace")
+              except urllib.error.HTTPError as e:
+                  if e.headers.get("cf-mitigated"):
+                      raise Bad("Cloudflare turned this check away, so the site itself may be fine")
+                  raise Bad(f"{path} answered with error {e.code}")
+              except Exception as e:
+                  raise Bad(f"{path} did not answer ({getattr(e, 'reason', None) or e or type(e).__name__})")
+
+
+          def get_json(path):
+              text = get(path)
+              try:
+                  return json.loads(text)
+              except ValueError:
+                  raise Bad(f"{path} did not answer with data")
+
+
+          def look():
+              """The live edition's name. Raises Bad with what is wrong."""
+              health = get_json("/healthz")
+              if health.get("ok") is not True:
+                  raise Bad("/healthz says the site is not well")
+              if "MycoMap DataMine" not in get("/"):
+                  raise Bad("the home page came without its content")
+              studies = get_json("/api/v1/studies?searched=yes&limit=1").get("studies")
+              if not studies:
+                  raise Bad("the list of studies is empty")
+              # The list is held in memory. A study's sequences are read from the database.
+              if not get_json(f"/api/v1/studies/{studies[0]['id']}/sequences?limit=1").get("sequences"):
+                  raise Bad("a study's sequences are missing")
+              return str(health.get("edition"))
+
+
+          def judge(state, now, edition, problem):
+              """The new state, and the emails to send. One when something breaks and one when it is well again."""
+              state, mails, at = dict(state), [], f"{now:%Y-%m-%d %H:%M} UTC"
+              if problem:
+                  state["failed"] = state.get("failed", 0) + 1
+                  state.setdefault("since", at)
+                  if state["failed"] >= TRIES and not state.get("down"):
+                      state["down"] = True
+                      mails.append(("DataMine is down", f"{SITE} has failed every check since {state['since']}.\n\nLast problem: {problem}.\n\nYou will get one more email when it is back."))
+                  return state, mails
+              if state.get("down"):
+                  mails.append(("DataMine is back", f"{SITE} works again as of {at}. The checks had failed since {state['since']}."))
+              for key in ("failed", "since", "down"):
+                  state.pop(key, None)
+              date = re.match(r"\d{4}-\d\d-\d\d", edition)
+              old = bool(date) and (now.date() - datetime.date.fromisoformat(date[0])).days > OLD_DAYS
+              if old and not state.get("old"):
+                  mails.append(("DataMine's data is not being updated", f"{SITE} is up, but its data is from {date[0]}. It should be renewed every day, around 13:00 UTC."))
+              if state.get("old") and not old:
+                  mails.append(("DataMine's data is up to date again", f"The data on {SITE} is now from {date[0] if date else edition}."))
+              state["old"] = old
+              return state, mails
+
+
+          def handler(event, context):
+              ssm, name = boto3.client("ssm"), os.environ["STATE"]
+              before = json.loads(ssm.get_parameter(Name=name)["Parameter"]["Value"])
+              edition = problem = None
+              try:
+                  edition = look()
+              except Bad as e:
+                  problem = str(e)
+              after, mails = judge(before, datetime.datetime.now(datetime.timezone.utc), edition, problem)
+              for subject, text in mails:
+                  boto3.client("sns").publish(TopicArn=os.environ["TOPIC"], Subject=subject, Message=text)
+              if after != before:
+                  ssm.put_parameter(Name=name, Value=json.dumps(after), Overwrite=True)
+              print(json.dumps({"edition": edition, "problem": problem, "emails": [m[0] for m in mails]}))
+  # A failed run is not run again: the next one is 5 minutes away.
+  Once:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties: {FunctionName: {Ref: Watch}, Qualifier: $LATEST, MaximumRetryAttempts: 0}
+  Every5Minutes:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(5 minutes)
+      Targets: [{Id: watch, Arn: {"Fn::GetAtt": [Watch, Arn]}}]
+  MayRun:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: {Ref: Watch}
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: {"Fn::GetAtt": [Every5Minutes, Arn]}
+  # The watch itself: an email if it fails or doesn't run for half an hour.
+  WatchStopped:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The check of datamine.mycomap.org is not running. The site may be fine, but nobody would hear if it went down.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: {Ref: Watch}}]
+      Statistic: Sum
+      Period: 600
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: breaching
+      AlarmActions: [{Ref: Topic}]
+      OKActions: [{Ref: Topic}]

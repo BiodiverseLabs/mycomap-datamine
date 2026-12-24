@@ -21,7 +21,7 @@ jobs:
           /tmp/site/bin/pip install -q -r site/edition/requirements.txt pytest ruff
           # build.py needs the full data, so no test runs it: at least find names that don't exist
           /tmp/site/bin/ruff check --select F site
-          /tmp/site/bin/python -m pytest -q site/edition/tests
+          /tmp/site/bin/python -m pytest -q site/edition/tests site/watch/tests
       - run: for f in site/deploy/*.sh; do bash -n "$f"; done
   sequences:
     runs-on: ubuntu-24.04
