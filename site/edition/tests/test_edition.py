@@ -406,6 +406,15 @@ def test_studies_of_one_group_count_as_one_study(tmp_path):
         assert con.execute(f"select study, study_group from '{out}/samples.parquet' order by number").fetchall() == [("S1", "S1"), ("S2", "S1"), ("S3", "S3")]
 
 
+def test_a_study_whose_samples_are_in_several_groups_counts_once_for_each_and_is_listed_once():
+    con = duckdb.connect()
+    con.execute("""create table found as select * from (values (1, 0, 1, 'NEON-soil', 'NEON-UKFS', 5), (1, 0, 2, 'NEON-soil', 'NEON-HARV', 7), (1, 0, 3, 'NEON-water', 'NEON-HARV', 1), (1, 0, 4, 'S1', 'S1', 2), (1, 0, 5, 'S2', 'S1', 2))
+        t(region, number, sample, study, study_group, reads)""")
+    build.count_studies(con)
+    assert con.execute("from summary").fetchall() == [(1, 0, 5, 3, 17)], "two sites, and two studies that are one group"
+    assert con.execute(f"select study, samples, reads from {build.EACH_STUDY} order by 1").fetchall() == [("NEON-soil", 2, 12), ("NEON-water", 1, 1), ("S1", 1, 2), ("S2", 1, 2)]
+
+
 def test_an_edition_keeps_the_checksums_of_files_it_shares_with_the_one_it_was_made_from(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
     for d in (old, new):

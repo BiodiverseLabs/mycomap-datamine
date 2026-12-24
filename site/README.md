@@ -260,5 +260,13 @@ server is lost. `offsite-setup.sh` makes the bucket and a key that can only add 
 ### When something fails
 
 The site is checked every 5 minutes, and the refresh, the request to Library and the daily copies report on themselves. A failure is in the login banner and in
-`journalctl -t datamine-alert` until it passes. Nothing about it is sent by mail. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
+`journalctl -t datamine-alert` until it passes. The server sends no mail about it. `[CONFIG-ALERT]` lines in `journalctl -u datamine` say which setting is
 missing.
+
+### The watch from outside
+
+`watch/watch.yaml` is a small AWS function in another region than the server. Every 5 minutes it opens the health address, the home page, the list of studies
+and one study's sequences, as a visitor would. It sends one email when three checks in a row have failed, so a restart sends nothing, and one when the site is
+back. It also sends one when the edition's date is over 3 days old, which is how a daily update that keeps failing shows. If the watch itself stops,
+CloudWatch sends an email. It can't try a search, which needs a sign-in. Its first lines say how to install, change and remove it. Before planned work longer than 10 minutes,
+switch off its rule (`Every5Minutes`) in the EventBridge console, but for less than half an hour: longer, and the email that the watch has stopped goes out.

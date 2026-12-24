@@ -31,3 +31,9 @@ def test_a_bar_sets_merging_to_a_percentage_that_takes_it_in():
     assert answers[3] == 97.3, "when all were compared over fewer bases, the closest of them decides"
     assert answers[4] == 98, "an empty bar counts over the whole length"
     assert answers[5] == 50, "never less than the box allows"
+
+
+def test_bars_past_a_list_that_was_cut_short_cannot_be_merged():
+    program = CHART.read_text() + ";console.log(JSON.stringify([reachOf([0, 0, 0], 5, 6), reachOf([0, 2, 1], 5, 6), reachOf([0, 2, 1], 3, 6), reachOf([], 4, 6)]))"
+    answers = json.loads(subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True).stdout)
+    assert answers == [0, 2, 6, 0], "up to the farthest match listed, or as far as the search looks when all are listed"
