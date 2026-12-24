@@ -20,6 +20,14 @@ cargo run --release -- check EDITION
 DATAMINE_ACCESS=open cargo run --release -- serve EDITION ../web   # http://127.0.0.1:5200
 ```
 
+18S, 28S and the other loci are added to a finished ITS edition, which makes a new one beside it (`edition/loci.py --help`; its tables come from
+`loci/details.py`, `edition/public.py`, `terms/clean.py` and `sequences/fungal_marks.py`):
+
+```bash
+python site/edition/loci.py ITS_EDITION NEW_EDITION --counted COUNTED --runs LOCI_RUNS.csv --its-runs ITS_RUNS.csv \
+  --catalog LOCI_TABLES --its-catalog ITS_TABLES --windows sequences/windows-2026-12-23b.tsv --fungal MARKS
+```
+
 Tests: `cargo test` in `site/server`, `python -m pytest site/edition/tests`, and `bash site/deploy/test-box.sh EDITION TABLES`, which sets
 up a whole server in a container and uses it.
 
@@ -58,11 +66,18 @@ up a whole server in a container and uses it.
 - **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
   saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
   paper it doesn't hold opens at its publisher.
+- **Search files have a packed index** (`search/src/packed.rs`), which halves the memory they take. An edition built before that still works.
+  `edition/pack.py EDITION NEW` makes a new one with its search files packed and everything else shared. A server from before cannot open
+  packed files, so install the program first.
 - **Public sequences can span several search files.** `edition/build.py` puts up to 16.8 million in each (`--segment-size`; a file can hold
   67 million, but building it would take about 40 GB of memory). The rest go on in `samples.ITS2.1.seg` and so on, and all are searched at the
   same time. A search lines up every match, to work out its adjusted identity, and lists 1,000.
   Fewer files are faster: 2 million sequences in 8 files instead of 1 took 11 to 14 instead of 3 to 4 ms for a typical search, so raise
   `--segment-size` on a machine with the memory for it.
+- **Regions have fixed numbers,** in `edition/regions.py` and `server/src/edition.rs`. `18S_V5S` lies inside `18S_V5` and `28S_AGF` inside `28S_D2`: never add those up.
+  An edition without 18S and 28S still opens, and its pages don't mention them (`data-loci` in the HTML, `web/assets/with-loci.js`).
+- **A search of 18S or 28S goes by plain differences first,** and only the closest 1,000 are lined up for their adjusted identity. One window can have tens
+  of thousands of matches within 5%: lining up all of them took 5.7 seconds for a whole 18S gene in a copy with 1/32 of the sequences, and this takes 0.2.
 - **A search answer counts samples and doesn't name them.** The page asks for a match's samples when someone opens it. With the pilot's 252
   samples copied to 299,880, a search for the commonest species took 1.0 to 1.7 seconds and its answer was under 1 MB.
 - **The build keeps the public sequences on disk,** so there can be more of them than fit in memory. With 8 million

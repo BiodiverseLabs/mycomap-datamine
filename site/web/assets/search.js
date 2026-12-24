@@ -88,12 +88,14 @@ function prepare(result, pasted) {
     region: p.region, checked: p.checked, within: p.within, start: p.start, end: p.start + p.bases.length, left: p.left, right: p.right, bases: p.bases, total: p.total,
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
-      likelyError: m.likely_error, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
+      likelyError: m.likely_error, fungal: m.fungal, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
       records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
         marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
     })),
   }));
   const placed = pieces.length > 0 && !['unplaced', 'conflict', 'joined'].includes(result.status);
+  // A read without a boundary was compared with every region. Those of 18S and 28S without a match say nothing.
+  if (!placed) for (const p of pieces.filter(x => !isITS(x) && !x.total)) pieces.splice(pieces.indexOf(p), 1);
   return { status: result.status, reversed: result.reversed, pieces, placed, regions: placed ? regionsOf(pieces, pasted.length) : [] };
 }
 const placeOf = (state, country) => [state, { USA: 'US', Canada: 'CA', Mexico: 'MX' }[country] || country].filter(Boolean).join(', ');
@@ -115,8 +117,8 @@ function read(text) {
   return out;
 }
 
-/** The genes and spacers along a sequence. A stretch whose place is not certain has no name. */
-function regionsOf(pieces, length) {
+/** The genes and spacers around ITS. A stretch whose place is not certain has no name. */
+function itsRegions(pieces, length) {
   const out = [], add = (name, from, to) => { if (to > from) out.push({ name, from, to }); };
   const one = pieces.find(p => p.region === 'ITS1'), two = pieces.find(p => p.region === 'ITS2');
   const gene = (from, to) => (to - from <= GENE_58S ? '5.8S' : null);
@@ -133,12 +135,33 @@ function regionsOf(pieces, length) {
   }
   return out;
 }
+const isITS = p => LOCI.of(p.region) === 'ITS';
+/** The genes, spacers and regions along a sequence: ITS and what is beside it, with the regions of 18S and 28S cut out of that. */
+function regionsOf(pieces, length) {
+  const its = pieces.filter(isITS), others = pieces.filter(p => !isITS(p)).sort((a, b) => a.start - b.start), gene = p => ({ '18S': 'SSU', '28S': 'LSU' })[LOCI.of(p.region)];
+  if (!others.length) return itsRegions(its, length);
+  const base = its.length ? itsRegions(its, length) : [{ name: null, from: 0, to: length }], out = [];
+  for (const b of base) {
+    let at = b.from, before = null;
+    const inside = others.filter(p => p.start < b.to && p.end > b.from);
+    for (const p of inside) {
+      const from = Math.max(at, p.start), to = Math.min(b.to, p.end), g = gene(p);
+      if (to <= from) continue;
+      // What lies between two regions of one gene is that gene.
+      if (from > at) out.push({ name: b.name || (!before || before === g ? g : null), from: at, to: from });
+      out.push({ name: p.region, from, to });
+      at = to; before = g;
+    }
+    if (b.to > at) out.push({ ...b, name: b.name || before, from: at });
+  }
+  return out;
+}
 
 const share = (n, of) => `${(100 * n / of).toFixed(2)}%`;
 const strip = (regions, length, element = 'span') => regions.map((r, i) => {
   const size = r.to - r.from, wide = size / length;
-  return `<${element} class="region" data-name="${r.name || 'none'}" ${element === 'button' ? `type="button" data-pick="${i}" aria-label="Highlight ${r.name || 'unplaced bases'}, bases ${r.from + 1} to ${r.to}"` : ''} title="${r.name || 'Not placed'}: bases ${r.from + 1} to ${r.to}" style="flex:${size} 1 0">${
-    r.name && wide >= (element === 'button' ? .065 : .085) ? `<b${wide < .1 ? ' class="slim"' : ''}>${r.name}</b>${element === 'button' && wide >= .1 ? `<i style="font-style:normal"> ${size}</i>` : ''}` : ''}</${element}>`;
+  return `<${element} class="region" data-name="${r.name || 'none'}" ${element === 'button' ? `type="button" data-pick="${i}" aria-label="Highlight ${r.name ? LOCI.region(r.name) : 'unplaced bases'}, bases ${r.from + 1} to ${r.to}"` : ''} title="${r.name ? LOCI.region(r.name) : 'Not placed'}: bases ${r.from + 1} to ${r.to}" style="flex:${size} 1 0">${
+    r.name && wide >= (element === 'button' ? .065 : .085) ? `<b${wide < .1 ? ' class="slim"' : ''}>${LOCI.region(r.name)}</b>${element === 'button' && wide >= .1 ? `<i style="font-style:normal"> ${size}</i>` : ''}` : ''}</${element}>`;
 }).join('');
 
 let mapJob = 0, mapped = null;
@@ -159,15 +182,15 @@ function drawMap(map) {
   if (map?.error) { $('map').innerHTML = `<div class="facts"><b>${many(length, 'base')}</b><span class="bad">${E(map.error)}</span></div>`; return; }
   const regions = map?.pieces.length ? regionsOf(map.pieces, length) : [];
   const unclear = [...bases].flatMap((c, i) => (/[ACGTU]/i.test(c) ? [] : [map?.reversed ? length - i : i + 1]));
-  const spacers = regions.map(r => r.name).filter(n => n?.startsWith('ITS'));
+  const spacers = regions.map(r => r.name).filter(n => n && !['SSU', 'LSU', '5.8S'].includes(n)).map(LOCI.region);
   const step = [50, 100, 200, 500, 1000, 2000, 5000].find(s => length / s <= 8) || 10000, marks = [1];
   for (let at = step; at < length - step * .45; at += step) marks.push(at);
   marks.push(length);
   mapped.regions = regions; mapped.reversed = map?.reversed;
   $('map').innerHTML = `<div class="facts"><b>${many(length, 'base')}</b>
 <span class="${unclear.length ? 'bad' : 'good'}">${unclear.length ? many(unclear.length, 'unclear base') : '✓ No unclear bases'}</span>
-${!map ? length < SHORTEST ? '' : '<span class="plain">Finding its regions…</span>' : regions.length ? `<span class="${map.reversed ? 'bad' : 'good'}">${map.reversed ? 'Reads backwards, turned around here' : '✓ Reads forward'}</span><span class="good">✓ ${spacers.join(' and ')} found</span>`
-    : `<span class="plain">${map.status === 'joined' ? 'Looks like two ITS copies joined' : 'No ITS boundary found'}</span>`}
+${!map ? length < SHORTEST ? '' : '<span class="plain">Finding its regions…</span>' : regions.length ? `<span class="${map.reversed ? 'bad' : 'good'}">${map.reversed ? 'Reads backwards, turned around here' : '✓ Reads forward'}</span><span class="good">✓ ${spacers.length > 2 ? `${spacers.slice(0, -1).join(', ')} and ${spacers.at(-1)}` : spacers.join(' and ')} found</span>`
+    : `<span class="plain">${map.status === 'joined' ? 'Looks like two ITS copies joined' : loci ? 'No boundary of ITS, 18S or 28S regions found' : 'No ITS boundary found'}</span>`}
 <button type="button" class="lk" data-clear>Clear</button></div>
 <div class="strip"><div class="regions">${strip(regions.length ? regions : [{ name: null, from: 0, to: length }], length, regions.length ? 'button' : 'span')}</div>${unclear.slice(0, 200).map(at => `<span class="unclear" style="left:${share(at - .5, length)}"></span>`).join('')}</div>
 <div class="scale" aria-hidden="true">${marks.map((at, i) => `<span style="left:${i ? share(at, length) : 0}">${F(at)}</span>`).join('')}</div>
@@ -324,7 +347,7 @@ function readSaved({ id, made, edition, current_edition: now, sequences, setting
   const sort = which => { const x = s.sorts?.[which]; return COLUMNS[which].some(c => c.by && c.title === x?.by) ? { by: x.by, down: !!x.down } : FIRST_SORTS[which]; };
   return {
     view: one(s.view, ['modern', 'classic']), text: String(sequences), limit: String(limits.includes(s.limit) ? s.limit : .03), shown: number(s.shown, 0, read(String(sequences)).length - 1) ? Math.floor(s.shown) : 0, tab: one(s.tab, ['datamine', 'tree', ...DATABASES.map(d => d[0])]),
-    region: one(s.region, ['', 'both', 'ITS1', 'ITS2']), cut: number(s.cut, 0, 10_000) ? Math.floor(s.cut) : null, page: PAGE, open: [], hideErrors: s.hideErrors === true,
+    region: one(s.region, ['', 'both', 'ITS1', 'ITS2', ...LOCI.windows]), cut: number(s.cut, 0, 10_000) ? Math.floor(s.cut) : null, page: PAGE, open: [], hideErrors: s.hideErrors === true,
     merge: { on: s.merge?.on !== false, at: number(s.merge?.at, 50, 100) ? s.merge.at : MERGE_AT }, sorts: { datamine: sort('datamine'), blast: sort('blast') },
     from: { id, made: Number(made), edition: String(edition), now: String(now) },
   };
@@ -509,9 +532,12 @@ async function loadSamples(h, p) {
   redraw();
 }
 
-const regionTag = p => `<span class="reg ${p.region}">${p.region}</span>`;
+const regionTag = p => `<span class="reg ${p.region} ${LOCI.color(LOCI.of(p.region))}">${LOCI.region(p.region)}</span>`;
+/** The page of a sequence. The same bases can be a region of 18S and the end of a wider one, so those say which. */
+const pageOf = (h, p) => `/sequences/${h.id}${isITS(p) ? '' : `?region=${p.region}`}`;
+const kindTag = h => (h.fungal ? `<span class="tag">${LOCI.fungal(h.fungal)}</span>` : '');
 /** What people call a region, or both of them together. */
-const named = p => (p.region === 'both' ? 'ITS1 and ITS2' : p.region);
+const named = p => (p.region === 'both' ? 'ITS1 and ITS2' : LOCI.region(p.region));
 
 /** The other records of a record's specimen among a region's matches, each with the sequence it has. */
 function kinOf(x, p) {
@@ -530,7 +556,7 @@ function dataminePanel(h, p, detail, key) {
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
-  return `<div class="panel"><div class="wrap"><h3><a href="/sequences/${h.id}">${short(h.id)}</a>${regionTag(p)}</h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="/sequences/${h.id}">Open its page</a></p>
+  return `<div class="panel"><div class="wrap"><h3><a href="${pageOf(h, p)}">${short(h.id)}</a>${regionTag(p)}${kindTag(h)}</h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="${pageOf(h, p)}">Open its page</a></p>
 ${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
@@ -544,7 +570,7 @@ function datamineRow(h, p, length, kid = false, row = null) {
   const labels = bySpecimen(h.records.filter(r => r.name), 'name'), type = h.records.some(r => r.marks & TYPE), n = specimens(h.records);
   const spots = [...h.places, ...h.records.map(x => ({ ...x, n: 1 }))], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
   return line(row ? row.key : `${p.region}:${h.id}`, {
-    kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: `/sequences/${h.id}`, tag: (row ? regionTag(p) : '') + (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
+    kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: pageOf(h, p), tag: (row ? regionTag(p) : '') + kindTag(h) + (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
     note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => [x.square, x.n]),
@@ -693,11 +719,20 @@ function join(pieces) {
   return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0) };
 }
 
+let loci = false; // whether this edition also has 18S and 28S
+fetch('/data/facts.json').then(x => x.json()).then(f => {
+  if (!f.loci) return;
+  loci = true;
+  if ($('lede')) $('lede').textContent = 'Find every close match to an ITS, 18S or 28S sequence, and exactly where they differ.';
+  $('bases').placeholder = 'Paste raw bases or FASTA, up to 100 sequences. Whole ITS, ITS1 or ITS2 alone, 18S or 28S, either strand. Primers can stay on.';
+  for (const x of document.querySelectorAll('[data-loci]')) x.hidden = false;
+}).catch(() => {});
 let usual = ''; // the region a result opens with
 function piecesOf(r) {
   const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors}`;
-  if (r.placed && alone.length > 1 && r.both?.how !== how) r.both = { how, piece: join(alone) };
-  const pieces = r.placed && alone.length > 1 ? [r.both.piece, ...alone] : alone;
+  const its = alone.filter(isITS); // the only two regions that specimens tie together
+  if (r.placed && its.length > 1 && r.both?.how !== how) r.both = { how, piece: join(its) };
+  const pieces = r.placed && its.length > 1 ? [r.both.piece, ...alone] : alone;
   const first = r.both ? pieces[0] : pieces.reduce((a, b) => b.total > a.total ? b : a), p = pieces.find(x => x.region === region) || first;
   usual = first.region;
   region = p.region;
@@ -837,9 +872,9 @@ function datamine(one, r) {
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
   const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors, bins, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
-<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
+<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}Only sequences found in two or more of them are searched, and they have not been checked for chimeras or contamination yet. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
-  return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : x.region} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
+  return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : LOCI.region(x.region)} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
 ${shownBy && link ? `<div class="wrap">${linkTools()}</div>` : ''}
@@ -873,7 +908,7 @@ function summary(one, r) {
     facts: [
       !found ? [sum ? 'The public samples could not be counted' : 'Counting the public samples…', sum ? `${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>` : ''] : found.samples ? [`Found in ${F(found.samples)} of ${F(checked.samples)} public samples`, `${within}, from ${many(found.studies, 'study', 'studies')}`] : ['Not found in the public samples searched so far', `None of ${F(checked.samples)} samples has a match counted here`],
       ...(found?.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
-      n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : ['No specimen this close', 'Most fungi have no specimen here yet'],
+      n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : isITS(p) ? ['No specimen this close', 'Most fungi have no specimen here yet'] : ['No specimens to compare', `MycoMap’s specimens are sequenced for ITS, not ${LOCI.of(p.region)}`],
     ],
     box: [inside.length ? !found ? sum ? 'Not counted' : 'Counting samples…' : found.samples ? `In ${many(found.samples, 'public sample')}` : `${many(n, 'specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
     count: inside.length,
@@ -1080,13 +1115,13 @@ function write(one, r) {
   if (r.error && r.code !== 'sign_in') tell({ type: 'failed', message: r.error });
   if (r.error) { $('out').innerHTML = `${top('')}</div><p class="warn">${E(r.error)}</p></div></div>`; return; }
   // Without an ITS region DataMine has nothing to compare, and MycoBLAST still does.
-  const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: ['No ITS region', ''] } : summary(one, r);
+  const none = !r.pieces.length, s = none ? { text: '', facts: [], count: 0, box: [loci ? 'No region found' : 'No ITS region', ''] } : summary(one, r);
   const box = (key, name, count, answer, note) => `<button type="button" class="db" data-tab="${key}" aria-pressed="${tab === key}"><span class="h"><span>${name}</span><span>${count ?? ''}</span></span><span class="a cut">${answer}</span><span class="soft cut">${note || '&nbsp;'}</span></button>`;
   const group = (label, boxes) => `<div role="group" aria-label="${label}"><span>${label}</span><div>${boxes}</div></div>`;
   tellShown(s);
   const facts = none ? '' : `<div class="evidence">${s.facts.map(([head, note]) => `<div><b>${head}</b><span class="soft">${note}</span></div>`).join('')}</div>`;
-  const pasted = none ? '<p class="warn">No ITS1 or ITS2 of 40 bases or more was found in this sequence, so DataMine can’t compare it. MycoBLAST still can.</p>' : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear ITS boundary was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with both regions, on both strands.</p>`;
-  const tabs = () => `<div class="dbs">${group('DataMine', box('datamine', 'All fungal sequences', F(s.count), s.box[0], s.box[1]))}
+  const pasted = none ? `<p class="warn">${loci ? 'No region of ITS, 18S or 28S that DataMine compares was found in this sequence, or it is shorter than 40 bases,' : 'No ITS1 or ITS2 of 40 bases or more was found in this sequence,'} so DataMine can’t compare it. MycoBLAST still can.</p>` : r.placed ? '' : `<p class="${r.status === 'joined' ? 'warn' : 'soft'}">${r.status === 'joined' ? 'This looks like two ITS copies joined together.' : 'No clear boundary of a region was found, which is normal for a trimmed read.'} All ${many(one.bases.length, 'base')} were compared with ${loci ? 'every region' : 'both regions'}, on both strands.</p>`;
+  const tabs = () => `<div class="dbs">${group('DataMine', box('datamine', none || isITS(piecesOf(r).p) ? 'All fungal sequences' : 'All sequences', F(s.count), s.box[0], s.box[1]))}
 ${group('Built by Dikarya', box('tree', 'Tree', ...tree.box(one)))}
 ${group('MycoBLAST', DATABASES.map(([key, name]) => box(key, name, ...blastBox(one.blast?.[key], key))).join(''))}</div>`;
   const across = $('out').querySelector('.dbs')?.scrollLeft || 0;
@@ -1111,27 +1146,27 @@ const likeness = h => pct(100 * (1 - h.edits / h.span));
 /** A pasted sequence's regions in short, as the chosen view shows them. */
 const shorts = x => (x.result?.pieces || []).map(seen).map(p => p.short ||= inShort(p));
 /** Why a region shows no match, so that a list emptied by the modern view isn't read as nothing found. */
-const nothing = p => p.hidden ? `Only ${p.region} matches the modern view leaves out` : `No ${p.region} match within ${searched * 100}%`;
+const nothing = p => p.hidden ? `Only ${LOCI.region(p.region)} matches the modern view leaves out` : `No ${LOCI.region(p.region)} match within ${searched * 100}%`;
 /** Every pasted sequence in one table, when there are several. Each shows the region with the closest match. */
 function batch() {
   if (results.length < 2) return '';
   const waiting = results.filter(x => !x.result).length;
   const lines = results.map((x, i) => {
     const r = x.result, all = shorts(x), [best] = [...all].sort((a, b) => !a.closest - !b.closest || (a.closest && b.closest ? a.closest.edits / a.closest.span - b.closest.edits / b.closest.span : 0) || b.total - a.total);
-    const cells = !r ? '<td colspan="6" class="soft">Waiting…</td>' : r.error ? `<td colspan="6">${E(r.error)}</td>` : !best ? '<td colspan="6">No ITS region found</td>' : !best.closest ? `<td colspan="6">${r.placed || best.hidden ? nothing(best) : `No match within ${searched * 100}%`}</td>`
-      : `<td data-l="Region">${best.region}</td><td class="n" data-l="Closest, %">${likeness(best.closest)}</td><td class="n" data-l="Matches">${F(best.total)}</td><td class="n" data-l="Samples">${F(best.samples)}</td><td class="n" data-l="Studies">${F(best.studies)}</td><td data-l="Closest specimen name">${best.named ? `${styled(best.name)} <span class="soft">${likeness(best.named)}%</span>` : 'None'}</td>`;
+    const cells = !r ? '<td colspan="6" class="soft">Waiting…</td>' : r.error ? `<td colspan="6">${E(r.error)}</td>` : !best ? `<td colspan="6">${loci ? 'No region found' : 'No ITS region found'}</td>` : !best.closest ? `<td colspan="6">${r.placed || best.hidden ? nothing(best) : `No match within ${searched * 100}%`}</td>`
+      : `<td data-l="Region">${LOCI.region(best.region)}</td><td class="n" data-l="Closest, %">${likeness(best.closest)}</td><td class="n" data-l="Matches">${F(best.total)}</td><td class="n" data-l="Samples">${F(best.samples)}</td><td class="n" data-l="Studies">${F(best.studies)}</td><td data-l="Closest specimen name">${best.named ? `${styled(best.name)} <span class="soft">${likeness(best.named)}%</span>` : 'None'}</td>`;
     return `<tr data-which="${i}"${i === shown ? ' class="on"' : ''}><td><button type="button" class="lk" data-pasted="${i}" aria-pressed="${i === shown}">${E(x.name)}</button></td>${cells}</tr>`;
   });
   return `<div class="wrap batch"><h2>${many(results.length, 'sequence')}</h2><div class="all" tabindex="0" role="region" aria-label="All pasted sequences"><table class="stack"><thead><tr><th>Yours</th><th>Region</th><th class="n">Closest, %</th><th class="n">Matches</th><th class="n">Samples</th><th class="n">Studies</th><th>Closest specimen name</th></tr></thead><tbody>${lines.join('')}</tbody></table></div>
-<div class="links"><button type="button" class="b" data-file="table"${waiting ? ' disabled' : ''}>Download this table (CSV)</button><button type="button" class="b" data-file="matches"${waiting ? ' disabled' : ''}>Download every match (CSV)</button><span class="soft" style="align-self:center">${waiting ? 'The files are ready when all are searched.' : 'The table shows the region with the closest match. The files hold both. Select a sequence for its details.'}${view === 'modern' ? ' MycoMap records that are not validated, are non-targets or come from the wrong specimen are left out of both.' : ''}</span></div></div>`;
+<div class="links"><button type="button" class="b" data-file="table"${waiting ? ' disabled' : ''}>Download this table (CSV)</button><button type="button" class="b" data-file="matches"${waiting ? ' disabled' : ''}>Download every match (CSV)</button><span class="soft" style="align-self:center">${waiting ? 'The files are ready when all are searched.' : 'The table shows the region with the closest match. The files hold every region. Select a sequence for its details.'}${view === 'modern' ? ' MycoMap records that are not validated, are non-targets or come from the wrong specimen are left out of both.' : ''}</span></div></div>`;
 }
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
 function save(kind) {
   const of = {
-    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || 'No ITS region found' }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), Differences: p.closest?.edits,
+    table: x => !x.result.pieces?.length ? [{ Note: x.result.error || (loci ? 'No region found' : 'No ITS region found') }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), Differences: p.closest?.edits,
       Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
-    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError),
+    matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError), ...(isITS(p) ? {} : { 'Likely fungal': h.fungal || '' }),
       Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];

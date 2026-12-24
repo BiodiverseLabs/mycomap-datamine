@@ -68,7 +68,11 @@ impl Edition {
         let own = identify(&dna::to_string(q));
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
         let (vouchers, samples) = std::thread::scope(|scope| {
-            let samples = scope.spawn(|| search_adjusted_parts(&self.samples[region], q, ends, limits.samples));
+            // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
+            let samples = scope.spawn(|| {
+                let (close, rest) = self.samples_close(region, q, ends, limits.samples, 0);
+                close.iter().map(|c| (c.score.edits, c.hit.id)).chain(rest).collect::<Vec<_>>()
+            });
             (self.specimens_close(region, q, ends, limits.vouchers), samples.join().expect("a search does not fail"))
         });
         for (edits, number, near) in vouchers.iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))) {
@@ -93,14 +97,14 @@ impl Edition {
         let own = at.get(&own).copied();
         // A common species has hundreds of thousands to look up.
         let is_error = in_parts(&samples, 2_000, |part| {
-            part.iter().map(|c| {
-                let i = known.get(&c.hit.id).copied();
-                Ok(hide_errors && c.score.edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(c.hit.id))? == true)
+            part.iter().map(|&(edits, number)| {
+                let i = known.get(&number).copied();
+                Ok(hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true)
             }).collect::<Result<Vec<bool>, Refusal>>()
         }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
         let mut errors = HashSet::new();
-        for (c, is_error) in samples.iter().zip(is_error) {
-            let (edits, i) = (c.score.edits, known.get(&c.hit.id).copied());
+        for (&(edits, number), is_error) in samples.iter().zip(is_error) {
+            let i = known.get(&number).copied();
             if is_error {
                 errors.extend(i);
             } else if let Some(i) = i {
@@ -123,11 +127,11 @@ impl Edition {
     /// how far it is at least, so reads count only as far as a search within `listed` shows them.
     pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, hide_errors: bool) -> Result<Value, Refusal> {
         let s = Self::parse(bases)?;
-        let placed = self.flanks.place(&s);
+        let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
         let mut pieces: Vec<(usize, &[u8], u8)> = {
             let s = if placed.reversed { &turned } else { &s };
-            placed.pieces.iter().map(|p| (usize::from(p.region == "ITS2"), &s[p.start..p.end], open_ends(p.left, p.right))).collect()
+            placed.pieces.iter().map(|p| (number_of(p), &s[p.start..p.end], open_ends(p.left, p.right))).collect()
         };
         if let Some(region) = region {
             if pieces.is_empty() {
@@ -139,6 +143,8 @@ impl Edition {
                 pieces.push((region, if other > 0 && other > fits(&s)? { &turned } else { &s }, ends));
             }
             pieces.retain(|p| p.0 == region);
+        } else {
+            pieces.retain(|p| p.0 < ITS);
         }
         if pieces.len() != if region.is_some() { 1 } else { 2 } {
             return Err(Refusal::Bad("the sequence does not hold the region asked for".into()));

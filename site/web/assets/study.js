@@ -11,6 +11,8 @@ const json = path => fetch(path).then(async r => { const body = await r.json(); 
 const STATUS = { ready: 'Ready for processing', check: 'Still unclear', not: 'Likely another marker', other: 'Likely not fungal' };
 const PAGE = 25, SIZES = [25, 50, 100], KINDS = { negative: 'Negative control', positive: 'Mock community or other positive control' };
 
+const REGIONS = ['ITS1', 'ITS2', ...LOCI.windows];
+let regions = ['ITS1', 'ITS2']; // those with reads in this study's searched samples
 let s;
 
 const paper = p => `<a class="pap" href="${E(paperLink(p))}"><span class="t">${E(p.title)}</span><small>${E((p.authors || []).join(', '))}${p.author_count > (p.authors || []).length ? ` and ${many(p.author_count - p.authors.length, 'other')}` : ''}</small><small>${p.confirmed ? '' : 'Probable match, not confirmed. '}<i>${E(p.journal)}</i>${p.journal ? ', ' : ''}${E(p.year)}</small>${p.library_id ? '<span class="go l"><img src="/assets/library-logo.png" alt="">Library</span>' : '<span class="go">Publisher ↗</span>'}</a>`;
@@ -23,9 +25,12 @@ function searchedRow(r) {
   const where = [r.state, r.country].filter(Boolean).join(', ');
   return `<tr><td>${E(where || 'Place not stated')}${r.ecoregion ? `<small>${E(r.ecoregion)}</small>` : ''}</td><td data-l="Collected">${E(day(r) || 'Not stated')}</td>
 <td data-l="Sampled from">${E(capital([r.material || r.material_group, r.habitat, r.host_common_name || r.host].filter(Boolean).join(', ')) || 'Not stated')}${r.submitted_words ? `<small>Submitted as “${E(r.submitted_words)}”</small>` : ''}</td>
-<td class="r" data-l="ITS1 reads">${r.its1_reads ? F(r.its1_reads) : '–'}</td><td class="r" data-l="ITS2 reads">${r.its2_reads ? F(r.its2_reads) : '–'}</td>
+${onlyITS() ? regions.map(g => `<td class="r" data-l="${g} reads">${readsOf(r, g) ? F(readsOf(r, g)) : '–'}</td>`).join('') : `<td data-l="Reads by region">${regions.filter(g => readsOf(r, g)).map(g => `<span class="rr">${LOCI.region(g)} <b>${F(readsOf(r, g))}</b></span>`).join(' ') || '–'}</td>`}
 <td data-l="Archive">${/^SAM/.test(r.id) ? `<a href="${ncbi('biosample', r.id)}">${E(r.id)}</a> ` : ''}<a href="${ncbi('sra', r.run)}">${E(r.run)}</a></td></tr>`;
 }
+/** A sample's reads of one region. */
+const readsOf = (r, g) => r[`${g.toLowerCase()}_reads`] || 0;
+const onlyITS = () => regions.every(g => LOCI.of(g) === 'ITS');
 /** The control samples the submitter deposited, as far as their labels say. An edition without this count says nothing. */
 function controls() {
   if (s.controls?.length) {
@@ -98,7 +103,7 @@ const NONE = 'Not stated';
 /** Each filter of the samples: its control, its name in the address, what it is about, and a sample's value. */
 const BY = [['sp', 'place', 'place', r => r.state || r.country], ['sm', 'sampled', 'kind of sample', r => capital(r.material || r.material_group)], ['sh', 'habitat', 'habitat', r => capital(r.habitat)],
   ['so', 'host', 'host', r => r.host], ['sy', 'year', 'year', r => r.collected_from?.slice(0, 4)]];
-const ORDERS = { place: r => [r.state, r.country].filter(Boolean).join(', '), collected: r => r.collected_from || '', sampled: r => [r.material || r.material_group, r.habitat, r.host].filter(Boolean).join(', '), its1: r => r.its1_reads || 0, its2: r => r.its2_reads || 0 };
+const ORDERS = { place: r => [r.state, r.country].filter(Boolean).join(', '), collected: r => r.collected_from || '', sampled: r => [r.material || r.material_group, r.habitat, r.host].filter(Boolean).join(', '), its1: r => r.its1_reads || 0, its2: r => r.its2_reads || 0, reads: r => Math.max(...regions.map(g => readsOf(r, g))) };
 let samples = { page: 1, size: PAGE, order: '', listed: [] };
 
 function samplesSection() {
@@ -109,11 +114,11 @@ function samplesSection() {
     const values = [...n].sort((a, b) => (a[0] === NONE) - (b[0] === NONE) || (about === 'year' ? b[0].localeCompare(a[0]) : b[1] - a[1] || a[0].localeCompare(b[0])));
     return values.length < 2 ? '' : choose(id, capital(about), [['', `Any ${about}`], ...values.map(([v, m]) => [v, `${v} (${F(m)})`])]);
   }).join('');
-  const both = s.searched.some(r => r.its1_reads) && s.searched.some(r => r.its2_reads);
-  const form = s.searched.length < 6 ? '' : `<form class="filters" id="sf"><input id="sq" type="search" placeholder="Search places, habitats, hosts, submitted words and accessions" aria-label="Search the samples">${selects}${both ? choose('sr', 'ITS region', [['', 'Any ITS region'], ['its1_reads', 'With ITS1 reads'], ['its2_reads', 'With ITS2 reads']]) : ''}<button type="button" class="btn" id="sc" hidden>Clear filters</button></form>`;
+  const held = regions.filter(g => s.searched.some(r => readsOf(r, g)));
+  const form = s.searched.length < 6 ? '' : `<form class="filters" id="sf"><input id="sq" type="search" placeholder="Search places, habitats, hosts, submitted words and accessions" aria-label="Search the samples">${selects}${held.length > 1 ? choose('sr', 'Region', [['', onlyITS() ? 'Any ITS region' : 'Any region'], ...held.map(g => [`${g.toLowerCase()}_reads`, `With ${LOCI.region(g)} reads`])]) : ''}<button type="button" class="btn" id="sc" hidden>Clear filters</button></form>`;
   return `<section id="samples" class="cream"><div class="in"><h2>${s.searched.length === 1 ? 'The sample searched' : 'Samples searched'}</h2>${form}
 <div class="bar"><p id="sn" role="status"></p><button type="button" class="btn" id="sd">Download these samples (CSV)</button></div>
-<table class="stack" id="st"><thead><tr>${sorter('place', 'Place')}${sorter('collected', 'Collected')}${sorter('sampled', 'Sampled from')}${sorter('its1', 'ITS1 reads', 1)}${sorter('its2', 'ITS2 reads', 1)}<th>Archive</th></tr></thead><tbody></tbody></table><div class="pager" id="sg" data-of="samples"></div></div></section>`;
+<table class="stack" id="st"><thead><tr>${sorter('place', 'Place')}${sorter('collected', 'Collected')}${sorter('sampled', 'Sampled from')}${onlyITS() ? sorter('its1', 'ITS1 reads', 1) + sorter('its2', 'ITS2 reads', 1) : sorter('reads', 'Reads by region')}<th>Archive</th></tr></thead><tbody></tbody></table><div class="pager" id="sg" data-of="samples"></div></div></section>`;
 }
 /** Finds the samples that fit and shows a page of them. */
 function drawSamples(page = 1) {
@@ -135,7 +140,7 @@ function drawSamples(page = 1) {
 }
 /** One cell of a CSV file. A leading = + @ or - could run as a formula in a spreadsheet, so it gets an apostrophe. */
 const cell = v => { let t = String(v ?? ''); if (/^[=+@-]/.test(t)) t = `'${t}`; return /[",\n]/.test(t) ? `"${t.replaceAll('"', '""')}"` : t; };
-const COLUMNS = ['id', 'run', 'country', 'state', 'latitude', 'longitude', 'ecoregion', 'collected_from', 'collected_to', 'material', 'material_group', 'habitat', 'host', 'host_common_name', 'submitted_words', 'its1_reads', 'its2_reads'];
+const COLUMNS = ['id', 'run', 'country', 'state', 'latitude', 'longitude', 'ecoregion', 'collected_from', 'collected_to', 'material', 'material_group', 'habitat', 'host', 'host_common_name', 'submitted_words'];
 function startSamples() {
   for (const r of s.searched) r.words = [r.id, r.run, r.country, r.state, r.ecoregion, r.material, r.material_group, r.habitat, r.host, r.host_common_name, r.submitted_words, r.collected_from].filter(Boolean).join(' ').toLowerCase();
   restore(Object.fromEntries([['sample', $('sq')], ...BY.map(([id, name]) => [name, $(id)]), ['its', $('sr')]].filter(x => x[1])));
@@ -144,9 +149,10 @@ function startSamples() {
   $('sf')?.addEventListener('input', () => drawSamples());
   $('sf')?.addEventListener('submit', e => e.preventDefault());
   if ($('sc')) $('sc').onclick = () => { $('sf').reset(); drawSamples(); $('sq').focus(); };
-  $('st').tHead.onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k) { samples.order = turned(samples.order, k, k.startsWith('its') ? '-' : ''); drawSamples(); } };
+  $('st').tHead.onclick = e => { const k = e.target.closest('button')?.dataset.k; if (k) { samples.order = turned(samples.order, k, /^(its|reads)/.test(k) ? '-' : ''); drawSamples(); } };
   $('sd').onclick = () => {
-    const text = [COLUMNS, ...samples.listed.map(r => COLUMNS.map(c => r[c]))].map(r => r.map(cell).join()).join('\n');
+    const columns = [...COLUMNS, ...regions.map(g => `${g.toLowerCase()}_reads`)];
+    const text = [columns, ...samples.listed.map(r => columns.map(c => r[c]))].map(r => r.map(cell).join()).join('\n');
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: `${s.id}-samples.csv` });
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -161,6 +167,7 @@ const own = q => [['negative', 'negative'], ['positive', 'positive or mock']].fi
   .map(([k, label]) => `${many(q[`own_${k}_reads`], 'read')} in ${F(q[`own_${k}_runs`])} ${label}`).join('<br>') || 'Not seen';
 const hasOwn = () => s.controls?.some(read), can = what => s.filters?.includes(what);
 const outOf = (n, of) => n ? `${F(n)}${of ? ` of ${F(of)}` : ''}` : '–';
+const checked = q => s.checked_against.by_region?.[q.region] || s.checked_against;
 const FROM = { mycomap: 'MycoMap specimen', genbank: 'GenBank type', unite: 'UNITE' };
 const same = q => q.specimen_name ? `Same bases as ${many(q.specimens, 'specimen')}` : '';
 /** The names of the closest reference, and how close it is. Several names can be equally close. */
@@ -172,26 +179,26 @@ function closest(q) {
   const others = names.slice(1);
   return `${styled(names[0])}${others.length ? `<small>or ${others.length < 3 ? others.map(styled).join(' or ') : `<details><summary>${F(others.length)} other names as close</summary>${others.map(styled).join(', ')}</details>`}</small>` : ''}<small>${alike}, ${FROM[q.closest_source]}</small>${extra}`;
 }
-const sequenceRow = q => `<tr><td><a href="/sequences/${q.id}?region=${q.region}">${short(q.id)}</a>${q.likely_error ? '<span class="tag">Likely error</span>' : ''}</td><td data-l="${can('names') ? 'Closest species' : 'Specimens with the same bases'}">${closest(q)}</td><td data-l="Region">${q.region}</td><td class="r" data-l="Reads here">${F(q.reads_here)}</td><td class="r" data-l="Samples here">${F(q.samples_here)}</td>
-<td class="r" data-l="All studies with it">${F(q.studies)}</td><td class="r" data-l="All samples with it">${F(q.samples)}</td>${hasOwn() ? `<td data-l="In this study’s controls">${own(q)}</td>` : ''}<td class="r" data-l="All negative controls with it">${outOf(q.negative_controls, s.checked_against.negative_controls)}</td><td class="r" data-l="All mock communities with it">${outOf(q.mock_communities, s.checked_against.mock_communities)}</td></tr>`;
+const sequenceRow = q => `<tr><td><a href="/sequences/${q.id}?region=${q.region}">${short(q.id)}</a>${q.likely_error ? '<span class="tag">Likely error</span>' : ''}</td><td data-l="${can('names') ? 'Closest species' : 'Specimens with the same bases'}">${closest(q)}</td><td data-l="Region">${LOCI.region(q.region)}${q.fungal ? `<small>${LOCI.fungal(q.fungal)}</small>` : ''}</td><td class="r" data-l="Reads here">${F(q.reads_here)}</td><td class="r" data-l="Samples here">${F(q.samples_here)}</td>
+<td class="r" data-l="All studies with it">${F(q.studies)}</td><td class="r" data-l="All samples with it">${F(q.samples)}</td>${hasOwn() ? `<td data-l="In this study’s controls">${own(q)}</td>` : ''}<td class="r" data-l="All negative controls with it">${outOf(q.negative_controls, checked(q).negative_controls)}</td><td class="r" data-l="All mock communities with it">${outOf(q.mock_communities, checked(q).mock_communities)}</td></tr>`;
 
 /** The choices of each filter: its control, its name in the address, a label, and [value, text, what it asks of the API]. */
 const ASK = () => [
-  ['qr', 'region', 'ITS region', [['', 'Both ITS regions'], ['ITS1', 'ITS1', { region: 'ITS1' }], ['ITS2', 'ITS2', { region: 'ITS2' }]]],
+  ['qr', 'region', 'Region', [['', onlyITS() ? 'Both ITS regions' : 'All regions'], ...regions.map(g => [g, LOCI.region(g), { region: g }])]],
   can('names') && ['qn', 'named', 'Closest species', [['', 'With or without a species name'], ['species', 'With a species name (99.2% or closer)', { named: 'species' }], ['identical', 'With a 100% match', { named: 'species', min_identity: 100 }], ['mycomap', 'Named by a MycoMap specimen', { named: 'mycomap' }],
     ['genbank', 'Named by a GenBank type', { named: 'genbank' }], ['unite', 'Named by UNITE', { named: 'unite' }], ['nearest', 'Nearest species 95 to 99.2% alike', { named: 'nearest' }], ['none', 'Without a species name', { named: 'none' }]]],
   can('columns') && ['qh', 'here', 'Samples here', [['', 'In any number of samples here'], ...[2, 5, 10, 50, 100].filter(n => n <= s.searched.length).map(n => [`${n}`, `In ${n} or more samples here`, { min_samples_here: n }])]],
   can('columns') && ['qd', 'reads', 'Reads here', [['', 'Any number of reads here'], ...[10, 100, 1000, 10000].map(n => [`${n}`, `${F(n)} or more reads here`, { min_reads_here: n }])]],
   can('columns') && ['qs', 'studies', 'Studies', [['', 'In any number of studies'], ...[2, 5, 10, 50, 100].map(n => [`${n}`, `In ${n} or more studies`, { min_studies: n }])]],
   can('columns') && ['qc', 'controls', 'Controls', [['', 'In controls or not'], ...(hasOwn() ? [['own', 'Not in this study’s negative controls', { own_controls: 'hide' }]] : []), ['negative', 'Not in any negative control', { negative_controls: 'hide' }], ['any', 'Not in any control or mock community', { negative_controls: 'hide', mock_communities: 'hide' }]]],
-  ['qe', 'errors', 'Likely errors', [['', 'Likely errors shown'], ['hide', 'Likely errors hidden', { likely_errors: 'hide' }]]],
+  regions.some(g => LOCI.of(g) === 'ITS') && ['qe', 'errors', 'Likely errors', [['', 'Likely errors shown'], ['hide', 'Likely errors hidden', { likely_errors: 'hide' }]]],
 ].filter(Boolean);
 const API_ORDER = { name: 'name', reads: 'reads_here', here: 'samples_here', studies: 'studies', samples: 'samples' };
 let sequences = { page: 1, size: PAGE, order: '-reads', total: 0 }, all = null, job = 0, ask = [];
 
 function sequencesSection() {
   const head = (key, label) => can('columns') ? sorter(key, label, 1) : `<th class="r">${label}</th>`;
-  return `<section id="sequences"><div class="in"><h2>Sequences found</h2><p class="sub">Only sequences also found in at least one other searched sample are listed. They have not been checked for chimeras or contamination yet.${s.checked_against.negative_controls ? ` The last columns say in how many of the ${F(s.checked_against.negative_controls)} negative controls searched (blanks) and ${F(s.checked_against.mock_communities)} mock communities (known mixtures made in a laboratory) each one also turned up, whichever study they belong to.` : ''}${hasOwn() ? ' “In this study’s controls” is about <a href="#controls">its own controls</a>, and counts only the first 10,000 reads of each.' : ''}</p>
+  return `<section id="sequences"><div class="in"><h2>Sequences found</h2><p class="sub">Only sequences also found in at least one other searched sample are listed. ${onlyITS() ? '' : 'Regions are counted apart, because sequences of different regions can’t be compared. '}They have not been checked for chimeras or contamination yet.${s.checked_against.negative_controls ? ` The last columns say in how many of the ${F(s.checked_against.negative_controls)} ${onlyITS() ? '' : 'ITS '}negative controls searched (blanks) and ${F(s.checked_against.mock_communities)} mock communities (known mixtures made in a laboratory) each one also turned up, whichever study they belong to.` : ''}${hasOwn() ? ' “In this study’s controls” is about <a href="#controls">its own controls</a>, and counts only the first 10,000 reads of each.' : ''}</p>
 ${can('names') ? '<p class="sub">The closest species is a match of the DNA, not an identification. It is given at 99.2% or closer: from MycoMap’s specimens first, then GenBank’s types, then UNITE.</p>' : ''}
 <form class="filters" id="qf">${can('names') ? '<input id="qq" type="search" placeholder="Closest species, genus or sequence ID" aria-label="Search by closest species, genus or sequence ID">' : ''}${ask.map(([id, , label, options]) => choose(id, label, options)).join('')}<button type="button" class="btn" id="qx" hidden>Clear filters</button></form>
 <p class="note" id="errornote" hidden>“Likely error” means a sequence one base away has at least 200 times as many reads over all samples searched. Some are real close relatives.</p>
@@ -220,10 +227,10 @@ async function drawSequences(page = 1) {
   sequences = { ...sequences, page, total };
   if (!filtered) all = total;
   $('list').innerHTML = rows.map(sequenceRow).join('');
-  $('found').textContent = total ? `${filtered && all ? `${F(total)} of ${many(all, 'sequence')} fit` : `${many(total, 'sequence')}${filtered ? ' fit' : ''}`}${range(sequences)}` : filtered ? 'No repeated sequence in this study fits all of these filters.' : 'No repeated ITS sequence was found in this study.';
+  $('found').textContent = total ? `${filtered && all ? `${F(total)} of ${many(all, 'sequence')} fit` : `${many(total, 'sequence')}${filtered ? ' fit' : ''}`}${range(sequences)}` : filtered ? 'No repeated sequence in this study fits all of these filters.' : `No repeated ${onlyITS() ? 'ITS ' : ''}sequence was found in this study.`;
   // An edition made without the flags answers null, and then there is nothing to hide.
-  if (rows.length && !rows.some(q => typeof q.likely_error === 'boolean') && !$('qe').value) $('qe').hidden = true;
-  $('errornote').hidden = !$('qe').value && !rows.some(q => q.likely_error);
+  if (rows.some(q => LOCI.of(q.region) === 'ITS') && !rows.some(q => typeof q.likely_error === 'boolean') && !$('qe').value) $('qe').hidden = true;
+  $('errornote').hidden = !$('qe')?.value && !rows.some(q => q.likely_error);
   $('t').hidden = $('file').hidden = !total;
   $('file').href = `${path}?${only}${only.size ? '&' : ''}limit=5000&format=tsv`;
   $('file').textContent = total > 5000 ? 'Download the first 5,000 (TSV)' : 'Download the list (TSV)';
@@ -265,7 +272,12 @@ function why() {
   return `<div class="why-not" id="why"><h2>${s.samples_searched ? `Why the other ${w.samples === 1 ? 'sample is' : `${F(w.samples)} are`} not searched here` : 'Why its samples are not searched here'}</h2><ul>${lines.map(([n, t]) => `<li><b>${F(n)}</b> <span>${t}</span></li>`).join('')}</ul></div>`;
 }
 
+/** Whether the study read only genes that DataMine can't compare yet. */
+const unread = () => s.loci && !['ITS', '18S', '28S'].some(l => s.loci[l]);
+
 function draw() {
+  regions = REGIONS.filter(g => s.searched.some(r => readsOf(r, g)));
+  if (regions.every(g => LOCI.of(g) === 'ITS')) regions = ['ITS1', 'ITS2'];
   const n = s.samples_searched, unknown = '<small>Not stated</small>', list = (values, most = 6) => values?.length ? folded(values.map(E), most) : unknown;
   const reads = s.reads === null ? unknown : `${F(s.reads)}${s.reads_partial ? ' <small>or more</small>' : ''}`;
   document.title = `${s.title || s.id} | MycoMap DataMine`;
@@ -273,8 +285,8 @@ function draw() {
   if (location.pathname.split('/').pop() !== s.id) history.replaceState(null, '', `/studies/${encodeURIComponent(s.id)}${location.search}${location.hash}`);
   $('top').innerHTML = `<div class="hero"><div class="in"><p class="kind"><a href="/studies">Studies</a> › ${E(s.id)}</p><h1>${E(s.title || s.id)}</h1>
 <p class="by">${s.center ? `${E(s.center)}, released ` : 'Released '}${E(s.released)}. At NCBI: <a href="https://www.ncbi.nlm.nih.gov/sra/?term=${encodeURIComponent(s.id)}">${E(s.id)}</a>${s.bioproject ? `, <a href="${ncbi('bioproject', s.bioproject)}">${E(s.bioproject)}</a>` : ''}</p>
-<p class="state${n ? '' : ' no'}">${n ? `<b>${F(n)} of its ${many(s.samples, 'sample')} ${n === 1 ? 'has' : 'have'} been searched.</b> <a href="#sequences">See the sequences found</a>` : why() ? '<b>None of its samples are searched under this study.</b>' : `<b>Not searched yet.</b> The study is in the catalog, but its sequences have not been collected. DataMine can’t say which fungi are in it.`}</p>${why()}
-<dl class="about"><div><dt>Samples</dt><dd>${F(s.samples)}</dd></div>${controls()}<div><dt>Reads</dt><dd>${reads}</dd></div><div><dt>ITS region</dt><dd>${E(s.region) || '<small>Not read</small>'}</dd></div><div><dt>Platform</dt><dd>${list(s.platforms)}</dd></div>
+<p class="state${n ? '' : ' no'}">${n ? `<b>${F(n)} of its ${many(s.samples, 'sample')} ${n === 1 ? 'has' : 'have'} been searched.</b> <a href="#sequences">See the sequences found</a>` : why() && !unread() ? '<b>None of its samples are searched under this study.</b>' : `<b>Not searched yet.</b> The study is in the catalog, but its sequences ${unread() ? 'are not searchable. DataMine compares only ITS, 18S and 28S so far, so it' : 'have not been collected. DataMine'} can’t say which fungi are in it.`}</p>${unread() ? '' : why()}
+<dl class="about"><div><dt>Samples</dt><dd>${F(s.samples)}</dd></div>${controls()}<div><dt>Reads</dt><dd>${reads}</dd></div>${s.loci ? `<div><dt>Loci, with samples</dt><dd>${Object.entries(s.loci).sort((a, b) => b[1] - a[1]).map(([l, k]) => LOCI.chip(l, k)).join(' ') || '<small>Not settled</small>'}</dd></div>` : ''}${!s.loci || s.loci.ITS ? `<div><dt>ITS region</dt><dd>${E(s.region) || '<small>Not read</small>'}</dd></div>` : ''}<div><dt>Platform</dt><dd>${list(s.platforms)}</dd></div>
 <div><dt>Status</dt><dd>${STATUS[s.status] || E(s.status)}</dd></div><div><dt>Where</dt><dd>${s.places.length ? folded(s.places.map(placeLink), 6) : unknown}</dd></div><div><dt>Sampled from</dt><dd>${list(s.sampled)}</dd></div><div><dt>Habitat</dt><dd>${list(s.habitats)}</dd></div>${s.hosts?.length ? `<div><dt>Host</dt><dd>${list(s.hosts)}</dd></div>` : ''}</dl>
 <p class="note">Counts are for the study’s samples from North America${s.negative_controls || s.mock_communities ? ', control samples included' : ''}. <a href="/studies#screen">How studies are screened</a></p></div></div>
 <section id="papers" class="cream"><div class="in"><h2>Papers</h2>${s.papers.length ? `<div class="papers">${s.papers.map(paper).join('')}</div>` : `<p class="sub">${n ? 'No paper found yet. What we know comes from the archive.' : 'This page shows papers only for studies that have been searched so far.'}</p>`}
@@ -289,6 +301,6 @@ ${n ? sequencesSection() + samplesSection() : ''}${controlList()}`;
 
 json(`/api/v1/studies/${encodeURIComponent(decodeURIComponent(location.pathname.split('/').pop()))}`).then(study => { s = study; draw(); }).catch(e => {
   const missing = e.code === 'not_found';
-  $('top').innerHTML = `<div class="in wait"><h1 class="long">${missing ? 'No study with that accession' : 'This page did not load'}</h1><p>${missing ? 'The catalog holds public studies from North America that contain or are likely to contain fungal ITS.' : E(e.message)}</p><p><a href="/studies">Browse all studies</a></p></div>`;
+  $('top').innerHTML = `<div class="in wait"><h1 class="long">${missing ? 'No study with that accession' : 'This page did not load'}</h1><p>${missing ? 'The catalog holds public studies from North America that contain or are likely to contain fungal barcode genes.' : E(e.message)}</p><p><a href="/studies">Browse all studies</a></p></div>`;
 });
 }

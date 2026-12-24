@@ -23,3 +23,4 @@ table{width:100%;border-collapse:collapse;font-size:15px;margin-top:14px}th{text
 th,td{padding:10px 18px 10px 0;border-bottom:1px solid var(--line);vertical-align:top}td small{display:block}td a{white-space:nowrap}
 .r{text-align:end;font-variant-numeric:tabular-nums}
 @media(max-width:700px){.filters select{flex:1 1 40%;padding:0 6px;font-size:15px}.pager .size{margin:0}.about{grid-template-columns:repeat(2,minmax(0,1fr))}.stack thead{display:none}.stack tr{display:block;padding:10px 0;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:1px 0;text-align:start}.stack td:empty{display:none}.stack td[data-l]::before{content:attr(data-l) ': ';color:var(--dim)}}
+.rr{white-space:nowrap;margin-right:10px}

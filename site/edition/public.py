@@ -10,7 +10,7 @@ build.py runs this first. By hand: python public.py --observations 'OBS/*.parque
 
 OUT gets, for the sequences found in two or more samples:
 
-    sequences.parquet   key, region (1 or 2), id (SHA-256 of the bases), open_ends, sequence. Cut at both boundaries anywhere counts as whole.
+    sequences.parquet   key, region (its number in regions.py), id (SHA-256 of the bases), open_ends, sequence. Cut at both boundaries anywhere counts as whole.
     found.parquet       key, sample, reads
     controls.parquet    key, negatives, mocks: how many control runs held it
 
@@ -28,6 +28,8 @@ import shutil
 
 import duckdb
 
+from regions import NUMBERS, number_of
+
 LEAST_SAMPLES = 2
 PARTS = 32
 
@@ -44,8 +46,8 @@ def connect(path, memory=None, parts=PARTS):
 
 def split(con, observations, out, parts=PARTS):
     """The observations of the runs in use, in that many folders. All rows of a sequence are in the same one."""
-    con.execute(f"""copy (select u.n, right(region, 1)::tinyint as r, sequence, left_edge = 'closed' as l, right_edge = 'closed' as e, (copies - copies_mate)::int as c, (hash(sequence) % {parts})::int as b
-          from read_parquet({observations!r}) join used u using (run) where region in ('ITS1', 'ITS2') and copies > copies_mate)
+    con.execute(f"""copy (select u.n, ({number_of('region')})::tinyint as r, sequence, left_edge = 'closed' as l, right_edge = 'closed' as e, (copies - copies_mate)::int as c, (hash(sequence) % {parts})::int as b
+          from read_parquet({observations!r}) join used u using (run) where region::varchar in {tuple(NUMBERS)} and copies > copies_mate)
         to '{out}' (format parquet, compression zstd, partition_by (b), overwrite_or_ignore)""")
 
 
@@ -72,9 +74,9 @@ def count(con, folder, out, parts=PARTS):
         shutil.rmtree(f"{folder}/b={b}")
         print(f"part {b + 1} of {parts}", flush=True)
     con.execute(f"copy (select run, r as region, sum(reads)::bigint as reads from totals join used using (n) group by all) to '{out}/totals.parquet' (format parquet)")
-    bins = {1: {}, 2: {}}
+    bins = {1: {}, 2: {}}  # build.py expects both, even when one is empty
     for r, studies, n in con.execute("select r, studies, sum(sequences)::bigint from bins group by all order by all").fetchall():
-        bins[r][studies] = n
+        bins.setdefault(r, {})[studies] = n
     with open(f"{out}/bins.json", "w") as f:
         json.dump(bins, f)
 

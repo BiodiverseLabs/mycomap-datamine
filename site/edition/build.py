@@ -47,6 +47,7 @@ import public
 from geo import BOTTOM, LEFT, NORTH_AMERICA, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
+from regions import NUMBERS
 from specimens import specimens
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -165,24 +166,57 @@ def sequences(con, db, a, work):
     copy(con, db, "sequence", "select id, region, collection, number, open_ends from numbered order by all")
 
 
+def reads_field(region):
+    """The field of a sample's facts with its reads of a region."""
+    return f"{region.lower()}_reads"
+
+
+def described(con, catalog, terms, samples, regions):
+    """What is known of each sample of a table, with its reads of each region from the table `totals`, in the order of their numbers."""
+    reads = ", ".join(f'(select reads from totals t where t.sample = s.number and t.region = {NUMBERS[r]}) as "{reads_field(r)}"' for r in regions)
+    listed = list(rows(con, f"""
+        select s.number, s.id, s.run, s.study, nullif(s.study_group, s.study) as study_group, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
+               t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
+               case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
+               {reads}
+          from {samples} s join '{catalog}/runs.parquet' k using (run) left join '{terms}/sample_terms.parquet' t on t.sample = s.biosample order by s.number"""))
+    for s in listed:
+        if "latitude" in s:
+            s["map"] = xy(s["longitude"], s["latitude"])
+    return listed
+
+
+def sample_row(s):
+    """A sample as the table `sample` holds it."""
+    return s["number"], s["id"], s["run"], s["study"], text({k: v for k, v in s.items() if k != "number"})
+
+
+def studies(con, db, papers_of, catalog, samples):
+    """Writes the studies of a table of samples. `papers_of` is the folder from papers/, or None when nobody has looked for their papers."""
+    said = json.load(open(f"{HERE}/study_places.json"))
+    papers = {}
+    for p in papers_of and rows(con, f"""select l.study, l.confidence, p.title, p.authors, p.journal, p.published, p.doi, p.library_id, p.full_text_read as read
+            from '{papers_of}/study_papers.parquet' l join '{papers_of}/papers.parquet' p using (paper_key)
+           where p.doi is not null and l.relation in ('made the data', 'probably made the data') and l.study in (select study from {samples})
+           order by l.study, case l.confidence when 'high' then 0 when 'medium' then 1 else 2 end, p.published""") or ():
+        papers.setdefault(p.pop("study"), []).append(paper(p))
+    for s in rows(con, f"select study as id, title, center_name as center, bioproject from '{catalog}/studies.parquet' where study in (select study from {samples}) order by 1"):
+        if "center" in s:
+            s["center"] = center(s["center"])
+        s["papers"] = papers.get(s["id"], [])
+        # Written by hand in our own words. The sentences publishers wrote are never copied here.
+        s["sample_places"] = said.get(s["id"], [])
+        db.execute("insert into study values (?, ?)", (s["id"], text(s)))
+
+
 def samples_and_studies(con, db, a, work):
     counted = a.counted or f"{work}/s"
     con.execute(f"create table samples as select * from '{counted}/samples.parquet'")
     con.execute(f"create table runs as select * from '{counted}/runs.parquet'")
     con.execute(f"create table totals as select sample, region, sum(reads)::bigint as reads from '{counted}/totals.parquet' join runs using (run) where role = 'sample' group by all")
-    listed = list(rows(con, f"""
-        select s.number, s.id, s.run, s.study, nullif(s.study_group, s.study) as study_group, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
-               t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
-               case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
-               x1.reads as its1_reads, x2.reads as its2_reads
-          from samples s join '{a.catalog}/runs.parquet' k using (run) left join '{a.terms}/sample_terms.parquet' t on t.sample = s.biosample
-          left join totals x1 on x1.sample = s.number and x1.region = 1 left join totals x2 on x2.sample = s.number and x2.region = 2 order by s.number"""))
+    listed = described(con, a.catalog, a.terms, "samples", ("ITS1", "ITS2"))
     for s in listed:
-        if "latitude" in s:
-            s["map"] = xy(s["longitude"], s["latitude"])
-        number, sid = s.pop("number"), s["id"]
-        db.execute("insert into sample values (?, ?, ?, ?, ?)", (number, sid, s["run"], s["study"], text(s)))
-        s["number"] = number
+        db.execute("insert into sample values (?, ?, ?, ?, ?)", sample_row(s))
 
     con.execute(f"""create table keyed as select key, n.region, n.number from '{counted}/sequences/*.parquet' k join numbered n using (id, region) where n.collection = {SAMPLES}""")
     con.execute(f"""create table found as select n.region, n.number, f.sample, s.study, s.study_group, f.reads
@@ -206,20 +240,7 @@ def samples_and_studies(con, db, a, work):
     copy(con, db, "summary", """select region, number, samples, studies, reads, coalesce(negatives, 0), coalesce(mocks, 0)
         from summary left join in_controls using (region, number) order by region, number""")
 
-    said = json.load(open(f"{HERE}/study_places.json"))
-    papers = {}
-    for p in rows(con, f"""select l.study, l.confidence, p.title, p.authors, p.journal, p.published, p.doi, p.library_id, p.full_text_read as read
-            from '{a.papers}/study_papers.parquet' l join '{a.papers}/papers.parquet' p using (paper_key)
-           where p.doi is not null and l.relation in ('made the data', 'probably made the data') and l.study in (select study from samples)
-           order by l.study, case l.confidence when 'high' then 0 when 'medium' then 1 else 2 end, p.published"""):
-        papers.setdefault(p.pop("study"), []).append(paper(p))
-    for s in rows(con, f"select study as id, title, center_name as center, bioproject from '{a.catalog}/studies.parquet' where study in (select study from samples) order by 1"):
-        if "center" in s:
-            s["center"] = center(s["center"])
-        s["papers"] = papers.get(s["id"], [])
-        # Written by hand in our own words. The sentences publishers wrote are never copied here.
-        s["sample_places"] = said.get(s["id"], [])
-        db.execute("insert into study values (?, ?)", (s["id"], text(s)))
+    studies(con, db, a.papers, a.catalog, "samples")
     return listed
 
 

@@ -390,3 +390,17 @@ def test_the_second_count_leaves_out_flagged_sequences_and_those_seen_once_too(t
     assert said["unflagged"]["ITS1"][0] == [1, 1, 6]
     assert (said["repeated"], said["complete"]) == ({"ITS1": 0, "ITS2": 4}, {"ITS1": 0, "ITS2": 3})
     assert "unflagged" not in build.pilot_facts(con, [], [], tmp_path), "an edition without flags shows one count"
+
+
+def test_windows_of_other_genes_are_counted_as_regions_of_their_own(tmp_path):
+    (tmp_path / "runs.csv").write_text("run,study,control_role,sample,biosample\nR1,S1,sample,a,A\nR2,S2,sample,b,B\n")
+    con = duckdb.connect()
+    con.execute(f"""copy (select * from (values
+        ('R1', 'ITS2', 'ACGT', 'closed', 'closed', 3, 0), ('R2', 'ITS2', 'ACGT', 'closed', 'closed', 1, 0),
+        ('R1', '18S_V4', 'ACGT', 'closed', 'closed', 5, 1), ('R2', '18S_V4', 'ACGT', 'closed', 'closed', 2, 0),
+        ('R1', '28S_AGF', 'GGGG', 'closed', 'closed', 2, 0), ('R1', 'a region not known here', 'TTTT', 'closed', 'closed', 2, 0))
+        t(run, region, sequence, left_edge, right_edge, copies, copies_mate)) to '{tmp_path}/o.parquet' (format parquet)""")
+    public.main(f"{tmp_path}/o.parquet", f"{tmp_path}/runs.csv", f"{tmp_path}/out", parts=2)
+    assert con.execute(f"select region, open_ends from '{tmp_path}/out/sequences/*.parquet' order by 1").fetchall() == [(2, 0), (4, 0)]
+    assert con.execute(f"select region, sum(reads)::int from '{tmp_path}/out/totals.parquet' group by 1 order by 1").fetchall() == [(2, 4), (4, 6), (11, 2)]
+    assert json.load(open(f"{tmp_path}/out/bins.json")) == {"1": {}, "2": {"2": 1}, "4": {"2": 1}, "11": {"1": 1}}

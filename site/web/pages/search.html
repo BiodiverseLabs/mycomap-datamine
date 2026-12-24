@@ -1,7 +1,7 @@
 title: Search
 section: search
 css: search.css tree.css
-js: examples.js live.js map.js samples.js finds.js distances.js tree.js theirs.js search.js
+js: loci.js examples.js live.js map.js samples.js finds.js distances.js tree.js theirs.js search.js
 ---
 <div class="start" id="top">
 <h1>DataMine search</h1>
@@ -18,6 +18,7 @@ js: examples.js live.js map.js samples.js finds.js distances.js tree.js theirs.j
 <main id="out" aria-live="polite"></main>
 <section class="about"><div class="wrap"><h2>What this searches</h2><ul>
 <li><strong>Public study samples</strong>ITS1 and ITS2 sequences found in two or more of the samples searched so far. Sequences seen in only one sample are left out for now.</li>
+<li data-loci hidden><strong>18S and 28S</strong>DataMine works out which gene a sequence is from, and compares fixed regions of it: V2, V4, V5, V7-V8 and V9 of 18S, and D1 and D2 of 28S. Each region has its own matches, because sequences of different regions can’t be compared. Which sequences are close enough is told by the plain number of differences. Those found in public samples are marked as likely fungal, unclear or likely not fungal, by their closest named reference.</li>
 <li><strong>MycoMap specimens and types</strong>Sequenced MycoMap specimens and GenBank type records. A record with only one of the two regions is searched the same way.</li>
 <li><strong>It isn’t BLAST</strong>Your sequence is cut into ITS1 and ITS2, looked up by short shared pieces, and lined up over the whole region. The percentage is MycoBLAST’s adjusted identity: longer or shorter repeats of one base or a pair don’t count, and a gap counts once. Sequences that differ at all still have their own lines and pages. <a href="/methods/search">How the search works</a></li>
 <li><strong>When to use MycoBLAST</strong>BLAST ranks the best-matching stretches of any gene, so it also finds distant relatives. The DataMine search only looks inside the limit you set. MycoBLAST runs only when you choose one of its tabs, for the sequence you are looking at.</li>

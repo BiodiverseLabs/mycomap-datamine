@@ -157,6 +157,11 @@ clear of the common primer sites. Each window is a region of its own. **Never ad
   reads, except the start of V4 (1.1%) and the end of V2 (1.3%), nearly all in one Nanopore run. No person has checked these cuts, and the
   `likely_errors` rule is untested on these genes.
 
+- **Which are fungal** is worked out by `fungal_marks.py`, because the primers copy animals, plants and protists too. It compares each sequence with the
+  same window of named fungi and of other named eukaryotes, and marks it fungal, not fungal or unclear. The mark is a prediction and changes no count.
+  With a fifth of the genera hidden, at most 0.2% got the wrong mark in any window, and 93 to 99% of the fungi were marked fungal. Hiding whole groups, 90 to 99%.
+  Only sequences cut at both ends get a mark. References filed under the wrong organism are left out first: there were fungi filed as the shrimp they came from.
+
 ## The second count
 
 Machine errors one base from a common sequence recur in many studies, so they look replicated. `likely_errors.py` lists every complete

@@ -79,7 +79,8 @@ def refresh(old, editions, releases_url=RELEASES):
         os.mkdir(f"{work}/tables")
         for t in TABLES:
             download(assets[t], f"{work}/tables/{t}")
-        catalog.main(f"{work}/tables", f"{work}/made")
+        # The releases list ITS. The studies of other genes are those the edition was made with.
+        catalog.main(f"{work}/tables", f"{work}/made", f"{old}/loci" if os.path.isdir(f"{old}/loci") else None)
         before, after = ready(f"{old}/pages"), ready(f"{work}/made")
         if after < SMALLEST_SHARE * before:
             sys.exit(f"the catalog of {date} has {after:,} ready studies, down from {before:,}: look at it before using it")

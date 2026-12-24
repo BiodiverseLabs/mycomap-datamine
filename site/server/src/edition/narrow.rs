@@ -150,7 +150,7 @@ impl Edition {
             }
             Ok(())
         };
-        for region in (0..2).filter(|r| only.looks_at(*r)) {
+        for region in (0..ALL).filter(|r| only.looks_at(*r)) {
             if let Some(first) = study {
                 // One study's sequences are listed in a table of their own.
                 let numbers: Vec<usize> = self.with(|db| db.prepare_cached("select number from studied where study = ? and region = ?")?.query_map(params![first, region + 1], |r| r.get(0))?.collect())?;
@@ -199,7 +199,7 @@ impl Edition {
         }
         if wish.only.is_empty() {
             // Which studies hold them was not looked up one by one, so all that were searched are credited.
-            credited.extend(self.sampled.iter().filter(|s| (0..2).any(|r| only.looks_at(r) && s.reads[r] > 0)).map(|s| s.study));
+            credited.extend(self.sampled.iter().filter(|s| (0..ALL).any(|r| only.looks_at(r) && s.reads[r] > 0)).map(|s| s.study));
         }
         rows.sort_by_key(|r| (std::cmp::Reverse(r.samples), std::cmp::Reverse(r.reads), r.region, r.number));
         Ok((rows, credited))

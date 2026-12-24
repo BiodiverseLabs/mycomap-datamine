@@ -129,6 +129,9 @@ pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], 
 /// The same over several segments that hold different sequences, all at once. The IDs are numbers over all of them (`Parts`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+    if parts.0.is_empty() {
+        return Matches::default();
+    }
     let one = &|i: usize| {
         let mut found = search_closest(&parts.0[i], q, q_open, limit, most);
         found.hits.iter_mut().for_each(|h| h.id = number(i, h.id));
@@ -183,6 +186,9 @@ pub fn search_adjusted<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8],
 /// The same over several segments, as `search_parts`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_adjusted_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    if parts.0.is_empty() {
+        return Vec::new();
+    }
     let one = &|i: usize| {
         let mut found = search_adjusted(&parts.0[i], q, q_open, limit);
         found.iter_mut().for_each(|c| c.hit.id = number(i, c.hit.id));
@@ -311,7 +317,7 @@ fn look_up<B: Deref<Target = [u8]>>(s: &Segment<B>, length: usize, words: &[Opti
         return None;
     }
     s.expect_postings(costs.iter().flat_map(|c| c.1.iter().cloned()));
-    let mut found: Vec<usize> = costs.into_iter().flat_map(|c| c.1).flatten().map(|at| s.posting(at).1).collect();
+    let mut found: Vec<usize> = costs.into_iter().flat_map(|c| c.1).flat_map(|at| s.postings(at)).map(|p| p.1).collect();
     found.extend(s.unindexed.iter().map(|&id| id as usize).filter(|id| ids.contains(id)));
     found.sort_unstable();
     found.dedup();
@@ -392,14 +398,15 @@ fn partial<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], [q_open, ov
         for &w in readings.iter().flatten() {
             let (mut p, end) = (s.seek(entry(w, 0, 0)), s.seek(entry(w, 63, (1 << 26) - 1) + 1));
             work.lookups += 1;
-            while p < end {
-                let (b, id) = s.posting(p);
-                if id < first {
-                    p = s.seek(entry(w, b, first)); // skip the complete sequences under this block
-                    continue;
+            'more: while p < end {
+                for (b, id) in s.postings(p..end) {
+                    if id < first {
+                        p = s.seek(entry(w, b, first)); // skip the complete sequences under this block
+                        continue 'more;
+                    }
+                    shared.push((id, (b * BLOCK) as i64 - at as i64));
                 }
-                shared.push((id, (b * BLOCK) as i64 - at as i64));
-                p += 1;
+                break;
             }
         }
     }

@@ -192,7 +192,7 @@ impl Edition {
             if let Some(totals) = totals.as_object_mut() {
                 totals.remove("samples");
                 let map = SAMPLE_FIELDS.iter().position(|x| *x == "map").expect("it is a field");
-                let checked: Map<String, Value> = REGIONS.iter().enumerate().map(|(r, region)| {
+                let checked: Map<String, Value> = REGIONS.iter().enumerate().filter(|(r, _)| self.has(*r)).map(|(r, region)| {
                     let with: Vec<_> = self.sampled.iter().filter(|s| s.reads[r] > 0).collect();
                     let spots: BTreeSet<u32> = with.iter().filter_map(|s| s.fields[map]).collect();
                     (region.to_string(), json!({"samples": with.len(), "spots": spots.iter().map(|v| &self.values[map][*v as usize]).collect::<Vec<_>>()}))

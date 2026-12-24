@@ -1,5 +1,6 @@
 //! Command line: cut sequences into ITS pieces, build segments, search them.
 
+use its_search::windows::Windows;
 use its_search::align::Op;
 use its_search::cut::{Edge, Flanks};
 use its_search::segment;
@@ -12,6 +13,8 @@ its-search cut FLANKS < sequences.tsv > pieces.tsv
     Input: key, sequence. Output: key, status, region, left edge, right edge, bases.
 its-search build SEGMENT [--no-index] < pieces.tsv > numbers.tsv
     Input: key, open ends (0 none, 1 left, 2 right, 3 both), bases. Output: key, number of the sequence in the segment.
+its-search pack SEGMENT OUT
+    Rewrites a file made before the index was packed. The sequences keep their numbers, so nothing else in an edition changes. Every entry is read back and compared.
 its-search find SEGMENT PERCENT [OPEN] < sequences.tsv
     Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.
 its-search adjusted < pairs.tsv
@@ -26,12 +29,14 @@ fn main() -> Result<(), Failure> {
     let mut out = BufWriter::new(io::stdout().lock());
     match args.first().map(String::as_str) {
         Some("cut") => {
-            let flanks = Flanks::parse(&std::fs::read_to_string(arg(1)?)?)?;
+            // A list of ITS boundaries, or one of 18S and 28S windows.
+            let list = std::fs::read_to_string(arg(1)?)?;
+            let (flanks, windows) = if list.contains("\n18S_") { (None, Some(Windows::parse(&list)?)) } else { (Some(Flanks::parse(&list)?), None) };
             for row in rows {
                 let row = row?;
                 let (key, bases) = row.split_once('\t').ok_or("expected key, sequence")?;
                 let s = parse(key, bases)?;
-                let placement = flanks.place(&s);
+                let placement = flanks.as_ref().map(|f| f.place(&s)).or_else(|| windows.as_ref().map(|w| w.place(&s))).expect("one of the two was read");
                 let s = if placement.reversed { dna::reverse_complement(&s) } else { s };
                 if placement.pieces.is_empty() {
                     writeln!(out, "{key}\t{}\t\t\t\t", placement.status)?;
@@ -55,6 +60,17 @@ fn main() -> Result<(), Failure> {
             for (key, number) in keys.iter().zip(numbers) {
                 writeln!(out, "{key}\t{number}")?;
             }
+        }
+        Some("pack") => {
+            // Read at once: `open_file` is for reading here and there, and would go through all of it 4 KB at a time.
+            let old = segment::Segment::open(std::fs::read(arg(1)?)?)?;
+            let bytes = old.repacked()?;
+            let new = segment::Segment::open(&bytes[..])?;
+            let end = old.seek(u64::MAX);
+            if new.seek(u64::MAX) != end || !new.postings(0..end).eq(old.postings(0..end)) {
+                return Err("the packed index does not hold the same entries".into());
+            }
+            segment::save(Path::new(arg(2)?), &bytes)?;
         }
         Some("find") => {
             let segment = segment::open_file(arg(1)?.as_ref())?;

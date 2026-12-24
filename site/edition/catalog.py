@@ -1,9 +1,13 @@
 """The catalog part of an edition: every study found so far, for the Studies page, the home page and the downloads.
 
-    python catalog.py TABLES_DIR OUT_DIR
+    python catalog.py TABLES_DIR OUT_DIR [LOCI_DIR]
 
 TABLES_DIR holds runs.parquet, studies.parquet, sample_units.parquet and sample_terms.parquet, as a weekly catalog release does
 (https://github.com/BiodiverseLabs/mycomap-datamine/releases). The website's server runs this every week, so it needs only duckdb.
+
+LOCI_DIR holds the same tables for the runs of 18S, 28S and other genes (loci/ in an edition, see loci.py), whose sample_units.parquet also names each
+run's `loci`. A run in both holds ITS and other genes together. A sample and a run count once however many loci they hold, except where a count is
+given for each locus. Then studies.json, groups.json, facts.json and the downloads say which locus each study was read for.
 
 Samples are counted by sample_unit, not by BioSample: some submitters file every sample of a study under one BioSample.
 Control samples count as samples, and are also counted by themselves, by the role that terms/ read from the submitters' labels.
@@ -41,15 +45,16 @@ def dump(path, value):
 
 # What the Studies page filters by, as (name, the value or values of one run). A sample with several runs has the values of all of them.
 FILTERS = [("place", "[state, country]"), ("platform", "[platform]"), ("sampled", "[material_group]"), ("habitat", "[habitat_term]"), ("host", "[host_group]"), ("region", "[nullif(read_region, '')]")]
+RIBOSOMAL = ["ITS", "18S", "28S"]
 
 
-def groups(con, studies):
+def groups(con, studies, filters=FILTERS):
     """How many samples of each study share the same values, so that the Studies page can count those that fit its filters.
 
     {"values": {filter: [[value, ...], ...]}, "studies": [[[samples, position in values.place, in values.platform, ...], ...], ...]}, in the order of studies.json.
     """
-    names = [n for n, _ in FILTERS]
-    held = ", ".join(f"list_sort(list_distinct(list_filter(flatten(list({values})), lambda x: x is not null))) as {n}" for n, values in FILTERS)
+    names = [n for n, _ in filters]
+    held = ", ".join(f"list_sort(list_distinct(list_filter(flatten(list({values})), lambda x: x is not null))) as {n}" for n, values in filters)
     rows = con.execute(f"""with a as (select *, min(k) over (partition by study) as best from r),
         one as (select study, sample, {held} from a where k = best group by study, sample)
         select study, count(*)::int as n, {', '.join(names)} from one group by all order by study, n desc, {', '.join(names)}""").fetchall()
@@ -63,19 +68,31 @@ def groups(con, studies):
 THREE = "('USA', 'Canada', 'Mexico')"  # shown by state and province
 
 
-def main(tables, out):
-    os.makedirs(out, exist_ok=True)
-    con = duckdb.connect()
-    con.execute(f"""create table r as
-        select r.* exclude (reads) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {STATUS} as k, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
+def runs_of(tables, columns):
+    """The runs of a folder of catalog tables, with their samples and what is known of those."""
+    return f"""select r.* exclude (reads) replace (case when r.state = 'Distrito Federal' then 'Ciudad de México' else r.state end as state), {columns}, r.study || ' ' || coalesce(u.sample_unit, r.run) as sample,
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
-         where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null""")
+         where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null"""
+
+
+def main(tables, out, loci=None):
+    os.makedirs(out, exist_ok=True)
+    con = duckdb.connect()
+    con.execute("create table r as " + runs_of(tables, f"{STATUS} as k, case when k = 3 then [] else ['ITS'] end as loci"))
+    con.execute(f"create table about as select study, bioproject, title, center_name from '{tables}/studies.parquet'")
+    if loci:
+        con.execute("create table other as " + runs_of(loci, "0 as k, u.loci as loci"))
+        # A run of the ITS list that is not ready there holds the other locus only.
+        con.execute("update r set loci = ['ITS'] || other.loci from other where other.run = r.run and r.k = 0")
+        con.execute("delete from r where k > 0 and run in (select run from other)")
+        con.execute("insert into r by name select * from other where run not in (select run from r)")
+        con.execute(f"insert into about select study, bioproject, title, center_name from '{loci}/studies.parquet' where study not in (select study from about)")
     if not con.execute("select count(*) from r where k = 0").fetchone()[0]:
         sys.exit("the catalog has no run ready for processing: these are not catalog tables")
 
-    con.execute(f"""create table s as
+    con.execute("""create table s as
         with a as (select *, min(k) over (partition by study) as best from r)
         select a.study as id, any_value(s.bioproject) as bioproject, any_value(s.title) as title, any_value(s.center_name) as center,
                any_value(best) as k, list_sort(list(distinct coalesce(a.state, a.country))) as places, list_sort(list(distinct a.country)) as countries,
@@ -87,7 +104,7 @@ def main(tables, out):
                count(distinct a.sample) filter (sample_role = 'mock')::int as mock_communities, sum(a.reads)::bigint as reads,
                count(a.read_count) < .95 * count(*) as reads_partial, round(100 * avg((lat is not null)::int))::int as coordinates,
                round(100 * avg(has_date::int))::int as dated, year(min(a.released))::int as released
-          from a join '{tables}/studies.parquet' s on s.study = a.study where a.k = best group by a.study""")
+          from a join about s on s.study = a.study where a.k = best group by a.study""")
     rows = con.execute("select * from s order by samples desc, id")
     names = [d[0] for d in rows.description]
     studies = []
@@ -97,8 +114,15 @@ def main(tables, out):
         s["center"] = center(s["center"])
         s["platforms"] = [PLATFORMS.get(p, p) for p in s["platforms"] or []]
         studies.append(s)
+    if loci:
+        held = {}
+        for study, locus, n in con.execute("""with a as (select *, min(k) over (partition by study) as best from r)
+                select study, locus, count(distinct sample)::int as n from (select study, sample, unnest(loci) as locus from a where k = best) group by all order by study, n desc, locus""").fetchall():
+            held.setdefault(study, {})[locus] = n
+        for s in studies:
+            s["loci"] = held.get(s["id"], {})  # none where the reads were of something else
     dump(f"{out}/studies.json", studies)
-    dump(f"{out}/groups.json", groups(con, studies))
+    dump(f"{out}/groups.json", groups(con, studies, FILTERS + [("locus", "loci")] if loci else FILTERS))
 
     ready = "from r where k = 0"
     # Each dot: x, y, samples, place, and its studies as [position in studies.json, samples there], the largest first.
@@ -110,18 +134,30 @@ def main(tables, out):
     one = lambda q: con.execute(q).fetchone()
 
     # A sample's region is unknown only if none of its runs shows one. Its year is that of its first run.
+    of_its = f"{ready} and list_contains(loci, 'ITS')"
     con.execute(f"""create view shown as select *, min(year(released)) over (partition by sample) as year,
-        {REGION} as shows, bool_or({REGION} <> 'unknown') over (partition by sample) as clear {ready}""")
+        {REGION} as shows, bool_or({REGION} <> 'unknown') over (partition by sample) as clear {of_its}""")
 
-    def usage(region):
-        """The ready samples of one region, or of all: totals, samples per year of release, and the studies with the most samples."""
-        runs = "from shown where " + (f"shows = '{region}' and (shows <> 'unknown' or not clear)" if region else "true")
+    def usage(runs):
+        """Some of the ready runs: totals, samples per year of their first run's release, and the studies with the most samples."""
         n = one(f"select count(distinct study), count(distinct sample), coalesce(sum(reads), 0)::bigint {runs}")
         years = con.execute(f"select year, count(distinct sample) {runs} and year is not null group by 1 order by 1").fetchall()
         largest = con.execute(f"""select s.id, s.title, s.places, s.region, s.released, a.samples
             from (select study, count(distinct sample)::int as samples {runs} group by 1) a join s on s.id = a.study order by a.samples desc, s.id limit 5""")
         names = [d[0] for d in largest.description]
         return {"studies": n[0], "samples": n[1], "reads": n[2], "years": years, "largest": [dict(zip(names, row)) for row in largest.fetchall()]}
+
+    def of_region(region):
+        return usage("from shown where " + (f"shows = '{region}' and (shows <> 'unknown' or not clear)" if region else "true"))
+
+    def by_locus():
+        """The same for all loci together, for the ribosomal ones and the others, and for each. The reads of a run count for the ribosomal ones if it holds any."""
+        con.execute(f"create view any_locus as select *, min(year(released)) over (partition by sample) as year, list_has_any(loci, {RIBOSOMAL}) as ribosomal {ready}")
+        others = [n for (n,) in con.execute(f"select locus from (select unnest(loci) as locus, sample from any_locus) where locus not in {tuple(RIBOSOMAL)} group by 1 order by count(distinct sample) desc, 1").fetchall()]
+        said = {"all": usage("from any_locus where true"), "ribosomal": usage("from any_locus where ribosomal"),
+                "other": usage(f"from any_locus where len(list_filter(loci, lambda l: l not in {tuple(RIBOSOMAL)})) > 0")}
+        said["other"]["reads"] = one("select coalesce(sum(reads), 0)::bigint from any_locus where not ribosomal")[0]
+        return said | {"each": {n: usage(f"from any_locus where list_contains(loci, '{n}')") for n in RIBOSOMAL + others}}
 
     # Of the ready samples, not of their runs: a sample counts if any of its runs has the value.
     con.execute(f"""create view held as select bool_or(lat is not null) as coordinates, bool_or(has_date) as dated, bool_or(state is not null) as state,
@@ -139,16 +175,22 @@ def main(tables, out):
         # The other countries and territories are listed whole: few of their samples name a part.
         "countries": con.execute(f"select country, count(distinct sample) as n {ready} and country not in {THREE} group by all order by n desc, country").fetchall(),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
-        "regions": {"all": usage(None), **{g: usage(g) for g in REGIONS}},
+        "regions": {"all": of_region(None), **{g: of_region(g) for g in REGIONS}},
+        # The other loci come from a search of their own, which can be older than that of ITS.
+        **({"loci": by_locus(), "loci_date": one("select max(released) from r where len(list_filter(loci, lambda l: l <> 'ITS')) > 0")[0]} if loci else {}),
     })
 
+    said_loci = ""
+    if loci:
+        con.execute("create table read_for as select study, string_agg(distinct locus, '; ' order by locus) as loci from (select study, unnest(loci) as locus from (select *, min(k) over (partition by study) as best from r) where k = best) group by 1")
+        said_loci = " (select loci from read_for where read_for.study = s.id) as loci,"
     con.execute("alter table s add column submitter varchar")
     con.executemany("update s set submitter = ? where id = ?", [(s["center"], s["id"]) for s in studies])
-    con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, array_to_string(places, '; ') as places, region as its_region,
+    con.execute(f"""copy (select {SAFE.format("coalesce(title, '')")} as title, id as study, bioproject, {SAFE.format("coalesce(submitter, '')")} as submitter, array_to_string(places, '; ') as places, region as its_region,{said_loci}
         array_to_string(platforms, '; ') as platforms, array_to_string(sampled, '; ') as sampled_from, array_to_string(habitats, '; ') as habitats,
         array_to_string(hosts, '; ') as hosts, samples, negative_controls, mock_communities, reads, reads_partial as reads_incomplete, coordinates as percent_with_coordinates, dated as percent_with_date,
         {LABELS}[k + 1] as status, released as first_released from s order by samples desc, id) to '{out}/datamine-studies.csv' (header)""")
-    con.execute(f"""copy (select run, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region, platform, country, state,
+    con.execute(f"""copy (select run, study, bioproject, biosample, sample_unit, repeat_of as same_data_as, read_count, {LABELS}[k + 1] as status, read_region as its_region,{" array_to_string(loci, '; ') as loci," if loci else ""} platform, country, state,
         round(lat, 4) as latitude, round(lon, 4) as longitude, {SAFE.format("collection_date")} as collection_date, released, sra_mb, material_group as sampled_from,
         material, habitat_term as habitat, {SAFE.format("host_term")} as host, sample_role from r order by study, run)
         to '{out}/datamine-runs.csv.gz' (header, compression gzip)""")
@@ -156,6 +198,6 @@ def main(tables, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     print(f"{main(*sys.argv[1:]):,} studies")

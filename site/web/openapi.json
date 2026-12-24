@@ -3,7 +3,7 @@
  "info": {
   "title": "MycoMap DataMine API",
   "version": "1",
-  "summary": "Fungal ITS sequences from public samples: where each was found, and in what.",
+  "summary": "Fungal ITS, 18S and 28S sequences from public samples: where each was found, and in what.",
   "description": "Examples and explanations: https://datamine.mycomap.org/downloads. A sequence that is not found is not shown to be absent: answers say how many samples could have shown it.",
   "license": {
    "name": "CC BY 4.0",
@@ -314,8 +314,18 @@
           "enum": [
            "ITS1",
            "ITS2",
-           "both"
-          ]
+           "both",
+           "18S_V2",
+           "18S_V4",
+           "18S_V5",
+           "18S_V5S",
+           "18S_V7V8",
+           "18S_V9",
+           "28S_D1",
+           "28S_D2",
+           "28S_AGF"
+          ],
+          "description": "An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up."
          },
          "difference": {
           "type": "number",
@@ -358,10 +368,10 @@
   "/place": {
    "post": {
     "operationId": "place",
-    "summary": "Where ITS1 and ITS2 lie in one sequence.",
+    "summary": "Where ITS1, ITS2 and the windows of 18S and 28S lie in one sequence.",
     "responses": {
      "200": {
-      "description": "Where ITS1 and ITS2 lie in one sequence.",
+      "description": "Where ITS1, ITS2 and the windows of 18S and 28S lie in one sequence.",
       "content": {
        "application/json": {
         "schema": {
@@ -1516,12 +1526,21 @@
    "region": {
     "name": "region",
     "in": "query",
-    "description": "The ITS region.",
+    "description": "The region of ITS, or a window of 18S or 28S. An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up.",
     "schema": {
      "type": "string",
      "enum": [
       "ITS1",
-      "ITS2"
+      "ITS2",
+      "18S_V2",
+      "18S_V4",
+      "18S_V5",
+      "18S_V5S",
+      "18S_V7V8",
+      "18S_V9",
+      "28S_D1",
+      "28S_D2",
+      "28S_AGF"
      ]
     }
    },
@@ -1684,9 +1703,19 @@
       "enum": [
        "ITS1",
        "ITS2",
-       "both"
+       "both",
+       "18S_V2",
+       "18S_V4",
+       "18S_V5",
+       "18S_V5S",
+       "18S_V7V8",
+       "18S_V9",
+       "28S_D1",
+       "28S_D2",
+       "28S_AGF"
       ],
-      "default": "both"
+      "default": "both",
+      "description": "An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up."
      },
      "country": {
       "type": "string",
@@ -1762,8 +1791,18 @@
       "enum": [
        "ITS1",
        "ITS2",
-       "both"
-      ]
+       "both",
+       "18S_V2",
+       "18S_V4",
+       "18S_V5",
+       "18S_V5S",
+       "18S_V7V8",
+       "18S_V9",
+       "28S_D1",
+       "28S_D2",
+       "28S_AGF"
+      ],
+      "description": "An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up."
      },
      "include": {
       "type": "array",
@@ -1913,9 +1952,19 @@
       "enum": [
        "ITS1",
        "ITS2",
-       "both"
+       "both",
+       "18S_V2",
+       "18S_V4",
+       "18S_V5",
+       "18S_V5S",
+       "18S_V7V8",
+       "18S_V9",
+       "28S_D1",
+       "28S_D2",
+       "28S_AGF"
       ],
-      "default": "both"
+      "default": "both",
+      "description": "An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up."
      },
      "country": {
       "type": "string",

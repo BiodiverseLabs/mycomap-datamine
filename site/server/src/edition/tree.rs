@@ -180,7 +180,7 @@ impl Edition {
             return self.tree_of(bases, wish);
         }
         let (mut best, mut fits, mut why): (Option<Value>, _, _) = (None, json!({}), None);
-        for region in [1, 0] {
+        for region in [1, 0].into_iter().chain((ITS..ALL).filter(|r| self.has(*r))) {
             wish.regions = vec![region];
             match self.tree_of(bases, wish) {
                 Ok(found) => {
@@ -192,14 +192,14 @@ impl Edition {
                 Err(e) => why = Some(e),
             }
         }
-        let mut best = best.ok_or_else(|| why.expect("one of the two was tried"))?;
+        let mut best = best.ok_or_else(|| why.expect("at least two were tried"))?;
         best["regions"] = fits;
         Ok(best)
     }
 
     fn tree_of(&self, bases: &str, wish: &Wish) -> Result<Value, Refusal> {
         let s = Self::parse(bases)?;
-        let placed = self.flanks.place(&s);
+        let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
         // The pieces of the pasted sequence that are compared: (region, bases, open ends, start).
         let mut pieces: Vec<(usize, &[u8], u8, usize)> = Vec::new();
@@ -216,7 +216,7 @@ impl Edition {
         } else {
             let s = if placed.reversed { &turned } else { &s };
             for p in &placed.pieces {
-                let region = usize::from(p.region == "ITS2");
+                let region = number_of(p);
                 if wish.regions.contains(&region) {
                     pieces.push((region, &s[p.start..p.end], open_ends(p.left, p.right), p.start));
                 }

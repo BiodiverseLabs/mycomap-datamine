@@ -5,9 +5,11 @@
 //!
 //! The index holds each sequence's consecutive 16-base blocks as 64-bit entries, sorted:
 //!   scrambled block (32 bits) | which block (6 bits) | sequence number (26 bits)
-//! The top bits pick a slot in a directory and only the rest is stored. A file without an index can still be scanned.
+//! Neighbouring entries mostly share the block, so only the steps between them are stored: about 1.5 bytes an entry instead of 5.
+//! See `packed`. Files made before that hold every entry (`Plain`), and can still be read. A file without an index can still be scanned.
 
 use crate::dna;
+use crate::packed::{self, Packed};
 use std::io::{self, Write};
 use std::ops::{Deref, Range};
 
@@ -16,6 +18,7 @@ pub const MAX_BLOCKS: usize = 64; // later blocks of a very long sequence are no
 pub const MAX_SEQUENCES: usize = 1 << 26;
 const PAGE: usize = 4096;
 const MAGIC: u64 = u64::from_le_bytes(*b"ITSSEG01");
+const MAGIC_PACKED: u64 = u64::from_le_bytes(*b"ITSSEG02");
 const HEADER: usize = 8;
 const CLASS: usize = 24;
 
@@ -40,7 +43,13 @@ pub struct Segment<B> {
     pub hint: fn(&B, Range<usize>),
 }
 
-struct Index {
+enum Index {
+    Plain(Plain),
+    Packed(Packed),
+}
+
+/// Every entry in full, but for the top bits, which pick a slot in a directory.
+struct Plain {
     bits: u32,
     width: usize,
     directory: usize,
@@ -64,6 +73,36 @@ fn indexed_blocks(length: usize) -> usize {
 
 /// Packs sequences into the bytes of a segment. Duplicates are merged. Returns the number of each input sequence.
 pub fn build(input: &[(Vec<u8>, u8)], with_index: bool) -> Result<(Vec<u8>, Vec<u32>), String> {
+    let (mut out, numbers, entries) = lay_out(input, with_index)?;
+    if with_index {
+        out[..8].copy_from_slice(&MAGIC_PACKED.to_le_bytes());
+        packed::write(&mut out, entries.into_iter())?;
+    }
+    Ok((out, numbers))
+}
+
+/// The same as files made before the index was packed, to test that they are still read.
+#[doc(hidden)]
+pub fn build_plain(input: &[(Vec<u8>, u8)]) -> Result<Vec<u8>, String> {
+    let (mut out, _, entries) = lay_out(input, true)?;
+    let bits: u32 = if entries.len() >= 1 << 26 { 24 } else if entries.len() >= 1 << 16 { 16 } else { 8 };
+    out[56..64].copy_from_slice(&((bits as u64) << 48 | entries.len() as u64).to_le_bytes());
+    let mut at = 0;
+    for slot in 0..=1u64 << bits {
+        while at < entries.len() && entries[at] >> (64 - bits) < slot {
+            at += 1;
+        }
+        out.extend_from_slice(&(at as u32).to_le_bytes());
+    }
+    for e in &entries {
+        out.extend_from_slice(&e.to_le_bytes()[..entry_width(bits)]);
+    }
+    Ok(out)
+}
+
+/// Everything but the index, and the sorted entries for it.
+#[allow(clippy::type_complexity)]
+fn lay_out(input: &[(Vec<u8>, u8)], with_index: bool) -> Result<(Vec<u8>, Vec<u32>, Vec<u64>), String> {
     let mut order: Vec<u32> = (0..input.len() as u32).collect();
     let key = |i: u32| (input[i as usize].1, input[i as usize].0.len(), &input[i as usize].0);
     order.sort_unstable_by(|&a, &b| key(a).cmp(&key(b)));
@@ -110,9 +149,8 @@ pub fn build(input: &[(Vec<u8>, u8)], with_index: bool) -> Result<(Vec<u8>, Vec<
         complete += usize::from(*open == 0);
     }
     entries.sort_unstable();
-    let bits: u32 = if entries.len() >= 1 << 26 { 24 } else if entries.len() >= 1 << 16 { 16 } else { 8 };
-    let header = [MAGIC, n as u64, complete as u64, classes.len() as u64, ambiguous.len() as u64, unindexed.len() as u64,
-        bases.len() as u64, if with_index { (bits as u64) << 48 | entries.len() as u64 } else { 0 }];
+    entries.dedup();
+    let header = [MAGIC, n as u64, complete as u64, classes.len() as u64, ambiguous.len() as u64, unindexed.len() as u64, bases.len() as u64, 0];
     let mut out = Vec::new();
     let mut put = |v: u64| out.extend_from_slice(&v.to_le_bytes());
     header.iter().for_each(|&v| put(v));
@@ -120,20 +158,7 @@ pub fn build(input: &[(Vec<u8>, u8)], with_index: bool) -> Result<(Vec<u8>, Vec<
     ambiguous.iter().for_each(|&v| put(v));
     unindexed.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
     out.extend_from_slice(&bases);
-    if with_index {
-        let width = entry_width(bits);
-        let mut at = 0;
-        for slot in 0..=1u64 << bits {
-            while at < entries.len() && entries[at] >> (64 - bits) < slot {
-                at += 1;
-            }
-            out.extend_from_slice(&(at as u32).to_le_bytes());
-        }
-        for e in &entries {
-            out.extend_from_slice(&e.to_le_bytes()[..width]);
-        }
-    }
-    Ok((out, numbers))
+    Ok((out, numbers, entries))
 }
 
 fn entry_width(bits: u32) -> usize {
@@ -143,7 +168,7 @@ fn entry_width(bits: u32) -> usize {
 impl<B: Deref<Target = [u8]>> Segment<B> {
     pub fn open(bytes: B) -> Result<Self, String> {
         let u = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        if bytes.len() < HEADER * 8 || u(0) != MAGIC {
+        if bytes.len() < HEADER * 8 || ![MAGIC, MAGIC_PACKED].contains(&u(0)) {
             return Err("not a sequence segment".into());
         }
         let h: Vec<usize> = (0..HEADER).map(|i| u(i * 8) as usize).collect();
@@ -151,13 +176,21 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
         let ambiguous_at = HEADER * 8 + h[3] * CLASS;
         let unindexed_at = ambiguous_at + h[4] * 8;
         let bases = unindexed_at + h[5] * 4;
-        let (packed, bits) = (u(7 * 8), (u(7 * 8) >> 48) as u32);
-        let index = (packed > 0).then(|| {
-            let directory = bases + h[6];
-            let entries = directory + ((1 << bits) + 1) * 4;
-            Index { bits, width: entry_width(bits), directory, entries, count: (packed & 0xFFFF_FFFF_FFFF) as usize }
-        });
-        let end = index.as_ref().map_or(bases + h[6], |x| x.entries + x.count * x.width);
+        let (plain, bits) = (u(7 * 8), (u(7 * 8) >> 48) as u32);
+        let after = bases + h[6];
+        let index = if u(0) == MAGIC_PACKED {
+            Some(Index::Packed(Packed::open(&bytes, after)?))
+        } else if plain > 0 {
+            let entries = after + ((1 << bits) + 1) * 4;
+            Some(Index::Plain(Plain { bits, width: entry_width(bits), directory: after, entries, count: (plain & 0xFFFF_FFFF_FFFF) as usize }))
+        } else {
+            None
+        };
+        let end = match &index {
+            None => after,
+            Some(Index::Plain(x)) => x.entries + x.count * x.width,
+            Some(Index::Packed(x)) => x.end(),
+        };
         if bytes.len() != end {
             return Err(format!("segment is {} bytes, expected {end}", bytes.len()));
         }
@@ -224,7 +257,14 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
 
     /// Starts loading what `seek` will read for these keys, first the directory and then the entries it points to.
     pub fn expect(&self, keys: &[u64]) {
-        let Some(x) = &self.index else { return };
+        let x = match &self.index {
+            None => return,
+            Some(Index::Packed(x)) => {
+                self.expect_bytes(keys.iter().map(|&key| x.heads_near(&self.bytes, key)).collect());
+                return self.expect_bytes(keys.iter().map(|&key| x.group_before(&self.bytes, key)).collect());
+            }
+            Some(Index::Plain(x)) => x,
+        };
         let slots = || keys.iter().map(|key| x.directory + (key >> (64 - x.bits)) as usize * 4);
         self.expect_bytes(slots().map(|at| at..at + 8).collect());
         let edge = |at: usize| u32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap()) as usize;
@@ -232,8 +272,11 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
     }
 
     pub fn expect_postings(&self, at: impl Iterator<Item = Range<usize>>) {
-        if let Some(x) = &self.index {
-            self.expect_bytes(at.filter(|r| !r.is_empty()).map(|r| x.entries + r.start * x.width..x.entries + r.end * x.width).collect());
+        let at = at.filter(|r| !r.is_empty());
+        match &self.index {
+            None => {}
+            Some(Index::Plain(x)) => self.expect_bytes(at.map(|r| x.entries + r.start * x.width..x.entries + r.end * x.width).collect()),
+            Some(Index::Packed(x)) => self.expect_bytes(at.map(|r| x.groups(&self.bytes, r)).collect()),
         }
     }
 
@@ -266,7 +309,10 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
 
     /// Position of the first index entry that is not below `key`.
     pub fn seek(&self, key: u64) -> usize {
-        let x = self.index.as_ref().expect("segment has no index");
+        let x = match self.index.as_ref().expect("segment has no index") {
+            Index::Packed(x) => return x.seek(&self.bytes, key),
+            Index::Plain(x) => x,
+        };
         let slot = (key >> (64 - x.bits)) as usize;
         let edge = |s: usize| u32::from_le_bytes(self.bytes[x.directory + s * 4..x.directory + s * 4 + 4].try_into().unwrap()) as usize;
         let (mut low, mut high) = (edge(slot), edge(slot + 1));
@@ -278,21 +324,32 @@ impl<B: Deref<Target = [u8]>> Segment<B> {
         low
     }
 
-    fn stored(&self, x: &Index, at: usize) -> u64 {
+    fn stored(&self, x: &Plain, at: usize) -> u64 {
         let from = x.entries + at * x.width;
         let mut v = [0; 8];
         v[..x.width].copy_from_slice(&self.bytes[from..from + x.width]);
         u64::from_le_bytes(v) << x.bits >> x.bits
     }
 
-    /// Block and sequence number of an index entry.
-    pub fn posting(&self, at: usize) -> (usize, usize) {
-        let v = self.stored(self.index.as_ref().expect("segment has no index"), at);
-        ((v >> 26 & 63) as usize, (v & ((1 << 26) - 1)) as usize)
+    /// Block and sequence number of the index entries at these positions, in order.
+    pub fn postings(&self, at: Range<usize>) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let (plain, packed) = match self.index.as_ref().expect("segment has no index") {
+            Index::Plain(x) => (Some(at.map(move |p| self.stored(x, p))), None),
+            Index::Packed(x) => (None, Some(x.entries(&self.bytes, at))),
+        };
+        plain.into_iter().flatten().chain(packed.into_iter().flatten()).map(|v| ((v >> 26 & 63) as usize, (v & ((1 << 26) - 1)) as usize))
     }
 
-    pub fn postings(&self) -> usize {
-        self.index.as_ref().map_or(0, |x| x.count)
+    /// The bytes of the same segment with a packed index. For files made before it was packed.
+    pub fn repacked(&self) -> Result<Vec<u8>, String> {
+        let Some(Index::Plain(x)) = &self.index else { return Err("the index is packed already, or there is none".into()) };
+        let mut out = self.bytes[..x.directory].to_vec();
+        out[..8].copy_from_slice(&MAGIC_PACKED.to_le_bytes());
+        out[56..64].fill(0);
+        let edge = |s: usize| u32::from_le_bytes(self.bytes[x.directory + s * 4..x.directory + s * 4 + 4].try_into().unwrap()) as usize;
+        let entries = (0..1usize << x.bits).flat_map(|slot| (edge(slot)..edge(slot + 1)).map(move |at| (slot as u64) << (64 - x.bits) | self.stored(x, at)));
+        packed::write(&mut out, entries)?;
+        Ok(out)
     }
 
     pub fn size(&self) -> usize {
