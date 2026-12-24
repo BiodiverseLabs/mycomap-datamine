@@ -630,7 +630,7 @@ pub fn credited(edition: &str, studies: &[Value], q: &Query) -> Result<Answer, R
             let mut told = std::collections::HashSet::new();
             for s in studies {
                 let id = cell(&s["study"]);
-                out += &format!("\n@misc{{{id},\n  title = {{{}}},\n  author = {{{{{}}}}},\n  howpublished = {{NCBI Sequence Read Archive, {id}}},\n  url = {{{}}}\n}}\n", text(&s["title"]), text(&s["submitter"]), link(s));
+                out += &format!("\n@misc{{{id},\n  title = {{{}}},\n  author = {{{{{}}}}},\n  howpublished = {{{}, {id}}},\n  url = {{{}}}\n}}\n", text(&s["title"]), text(&s["submitter"]), if id.starts_with("NEON-") { "NEON data portal" } else { "NCBI Sequence Read Archive" }, link(s));
                 for (i, p) in s["papers"].as_array().into_iter().flatten().enumerate() {
                     if !p["doi"].is_null() && !told.insert(p["doi"].to_string().to_lowercase()) {
                         continue;
