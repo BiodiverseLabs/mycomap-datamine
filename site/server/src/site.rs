@@ -230,7 +230,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -320,6 +320,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/studies/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| api::study(&s.edition(), &s.library, &id))))
         .route("/studies/{id}/sequences", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_sequences(&s.edition(), &id, &q))))
         .route("/studies/{id}/names", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::study_names(&s.edition(), &id, &q))))
+        .route("/neon", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::neon(&s.edition(), &q))))
         .route("/releases", get(|State(s): State<Shared>| answer(s, |s| Ok(api::releases(&s.edition())))))
         .route("/credits", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::credits(&s.edition(), &q)))
             .post(|State(s): State<Shared>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::credits_of(&s.edition(), &q, &body))))
@@ -334,7 +335,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
                 Access::Open => "User-agent: *\nDisallow: /api/\n".to_owned(),
@@ -401,7 +402,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
         return match rest.split('/').collect::<Vec<_>>()[..] {
             ["sequences", _, "samples", "rows"] => *method == Method::POST,
             ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches"]
-            | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
+            | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["neon"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
             _ => false,
         };
     }
@@ -410,7 +411,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
 
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
 fn may_be_listed(path: &str) -> bool {
-    ["/", "/places", "/studies", "/results", "/downloads", "/methods"].contains(&path) || ["/studies/", "/results/", "/methods/"].iter().any(|p| path.starts_with(p))
+    ["/", "/places", "/studies", "/neon", "/results", "/downloads", "/methods"].contains(&path) || ["/studies/", "/results/", "/methods/"].iter().any(|p| path.starts_with(p))
 }
 
 /// Every request passes here: it keeps people out who have not signed in, and gives every answer the same safety headers.
@@ -422,7 +423,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     let may = known || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
-    let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/vouchers/", "/api/v1/checked", "/data/names"].iter().any(|p| path.starts_with(p));
+    let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
     let mut response = if open && api && request.method() == Method::OPTIONS {
         // A browser asks this before a script on another site may send JSON or a key.

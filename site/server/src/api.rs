@@ -1,6 +1,7 @@
 //! The API, version 1. The pages use these same addresses.
 
-use crate::edition::lists::{tenths, Order, Wanted, SOURCES, SPECIES};
+use crate::edition::lists::{tenths, words, Order, Wanted, SOURCES, SPECIES};
+use crate::edition::neon::{Asked, Show, Sort, COMPARED, FACETS, OTHERS, SEASONS};
 use crate::edition::narrow::Narrow;
 use crate::edition::{parse_id, region_of, Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, REGIONS, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
@@ -334,6 +335,67 @@ pub fn study_names(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refusal> 
     known(q, &["q", "limit"])?;
     let (total, names) = e.names_in_study(e.study_id(id)?, q.get("q").map_or("", String::as_str), number(q, "limit", 20, MOST_ROWS)?)?;
     Ok(Answer::Json(json!({"edition": e.name(), "total": total, "names": names})))
+}
+
+/// What NEON's samples hold, for the page /neon: the names or sequences in those that fit, or how two groups of them differ.
+pub fn neon(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &[&FACETS[..], &["of", "least", "q", "named", "compare", "a", "b", "show", "sort", "offset", "limit", "format"]].concat())?;
+    let said = |name: &str| q.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
+    let one = |name: &str, options: &[&str]| match said(name) {
+        None => Ok(0),
+        Some(v) => options.iter().position(|o| *o == v).ok_or_else(|| Refusal::Bad(format!("{name} is one of {}", options.join(", ")))),
+    };
+    // A site, a plot or a year that nobody sampled holds nothing. Of these every value is known, so another one is a mistake.
+    let of_facet = |facet: &str| -> &[&str] {
+        match facet {
+            "kind" => &["soil", "bed", "water"],
+            "layer" => &["organic", "mineral"],
+            "surface" => &["rock", "sand", "silt", "wood", "plants"],
+            "season" => &SEASONS,
+            _ => &[],
+        }
+    };
+    for facet in FACETS {
+        let (options, compared) = (of_facet(facet), said("compare") == Some(facet));
+        for name in [Some(facet), compared.then_some("a"), compared.then_some("b")].into_iter().flatten() {
+            if !options.is_empty() && !(name == "b" && said(name) == Some(OTHERS)) { one(name, options)?; }
+        }
+    }
+    let compare = match said("compare") {
+        None if ["a", "b", "show"].iter().any(|o| said(o).is_some()) => return bad("a, b and show go with compare"),
+        None => None,
+        Some(of) => {
+            one("compare", &COMPARED)?;
+            let a = said("a").ok_or_else(|| Refusal::Bad("compare needs a, the first value".into()))?;
+            let b = said("b").unwrap_or(OTHERS);
+            if a == b || a == OTHERS { return bad("a and b are two different values, and only b can be others"); }
+            Some((FACETS.iter().position(|f| *f == of).expect("a facet"), a.to_owned(), b.to_owned()))
+        }
+    };
+    let text = said("q").unwrap_or("");
+    let id = parse_id(text);
+    let asked = Asked {
+        facets: FACETS.map(|f| said(f).map(str::to_owned)),
+        sequences: one("of", &["names", "sequences"])? == 1,
+        least: one("least", &["any", "0.1", "1"])? as u8,
+        words: if id.is_some() { Vec::new() } else { words(text) },
+        id: id.map(|id| id.chars().take(32).collect()),
+        named: match one("named", &["", "species", "none"])? { 0 => None, n => Some(n == 1) },
+        show: [Show::All, Show::A, Show::B][one("show", &["all", "a", "b"])?],
+        sort: [Sort::Samples, Sort::Sites, Sort::Name][one("sort", &["samples", "sites", "name"])?],
+        offset: number(q, "offset", 0, u32::MAX as usize)?, limit: number(q, "limit", 25, MOST_ROWS)?,
+        compare,
+    };
+    let mut answer = e.neon(&asked)?;
+    match q.get("format").map_or("json", String::as_str) {
+        "json" => { answer["edition"] = e.name().into(); answer["offset"] = asked.offset.into(); Ok(Answer::Json(answer)) }
+        "tsv" => {
+            let mut columns = if asked.sequences { vec!["id", "region", "closest_names", "closest_identity", "closest_source"] } else { vec!["name", "source", "unsure", "commonest_sequence"] };
+            columns.extend(if asked.compare.is_some() { &["samples_a", "samples_b", "expected_a", "expected_b", "sites", "clear"][..] } else { &["samples", "sites", "plots"] });
+            Ok(table(&columns, answer["rows"].as_array().map_or(&[], Vec::as_slice)))
+        }
+        _ => bad("format is json or tsv"),
+    }
 }
 
 pub fn releases(e: &Edition) -> Answer {

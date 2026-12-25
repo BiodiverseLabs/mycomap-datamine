@@ -254,6 +254,8 @@ function aboutNeon({ neon, sources, loci, regions }) {
   $('neon').innerHTML = `<h4>What is NEON?</h4><p>The National Ecological Observatory Network returns to the same places across the United States year after year and samples them all by the same protocols. DataMine holds its fungal ITS1 samples from ${many(neon.sites, 'site')}: ${portion(all.samples, total.samples)} of all samples here and ${portion(all.reads, total.reads)} of all reads, so expect to see it often in results.</p>
 <div class="kinds">${neon.studies.map(s => `<div><h5><a href="/studies/${encodeURIComponent(s.id)}">${E(NAMES[s.id] || s.id)}</a></h5><dl>${facts(s).map(([k, v]) => `<div><dt>${k}</dt><dd>${E(v)}</dd></div>`).join('')}</dl></div>`).join('')}</div>
 <p class="small">Winter is December to February. Control samples are left out here. When DataMine counts how many studies found a sequence, each NEON site counts as one study, although all sites share their protocols. <a href="/methods#neon">How DataMine uses NEON</a></p>`;
+  // Only an edition that holds the numbers of the page about NEON gets a link to it.
+  fetch('/api/v1/neon?limit=0').then(r => { if (r.ok) $('neon').querySelector('p').insertAdjacentHTML('afterend', '<p class="explore"><a class="btn" href="/neon">Explore NEON</a></p>'); }).catch(() => {});
 }
 
 function catalog(facts) {

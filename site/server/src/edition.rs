@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod distances;
 pub mod institutions;
 pub mod lists;
+pub mod neon;
 pub mod narrow;
 pub mod questions;
 pub mod tree;
@@ -130,6 +131,8 @@ pub struct Base {
     has_chimeras: bool,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
+    /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
+    neon: Option<neon::Neon>,
     /// Why some of a study's samples are not searched, by study (site/edition/not_searched.py). Null in an edition made without it.
     not_searched: Value,
     /// How many samples had their reads of each region counted, and how many studies those are from.
@@ -313,12 +316,13 @@ impl Edition {
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
             l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
         });
+        let neon = folder.join("neon").exists().then(|| neon::Neon::open(&folder.join("neon"))).and_then(|n| n.inspect_err(|e| eprintln!("neon/ is left out: {e}")).ok());
         let not_searched = folder.join("pages/not-searched.json");
         let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());

@@ -110,12 +110,12 @@ impl Wanted {
     }
 }
 
-fn words(text: &str) -> Vec<String> {
+pub fn words(text: &str) -> Vec<String> {
     text.to_lowercase().split_whitespace().map(str::to_owned).collect()
 }
 
 /// Whether every word begins some word of the name, so that "psath cand" finds Psathyrella candolleana.
-fn fits(plain: &str, wanted: &[String]) -> bool {
+pub(super) fn fits(plain: &str, wanted: &[String]) -> bool {
     wanted.iter().all(|w| plain.split(' ').any(|p| p.starts_with(w.as_str())))
 }
 
