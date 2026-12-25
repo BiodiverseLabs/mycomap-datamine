@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod distances;
+pub mod institutions;
 pub mod lists;
 pub mod narrow;
 pub mod questions;
@@ -111,6 +112,8 @@ pub struct Base {
     studied: Vec<String>,
     /// What counts as one study: studies that deposited the same samples again together, each NEON site by itself, and otherwise the study.
     groups: Vec<String>,
+    /// The institution behind each group, by number. None: the archive doesn't say.
+    institutions: Vec<Option<usize>>,
     places: Vec<(Option<String>, Option<String>)>,
     materials: Vec<String>,
     /// The values of each of SAMPLE_FIELDS.
@@ -315,7 +318,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -354,6 +357,8 @@ impl Edition {
         base(&mut edition).sampled = sampled;
         base(&mut edition).groups = groups.list;
         (base(&mut edition).studied, base(&mut edition).places, base(&mut edition).materials) = (studied.list, places.list, materials.list);
+        let institutions = edition.read_institutions()?;
+        base(&mut edition).institutions = institutions;
         base(&mut edition).values = values.map(|v| v.list.iter().map(|text| serde_json::from_str(text).expect("it was JSON")).collect());
         let has = |table: &str| edition.with(|db| db.prepare("select 1 from sqlite_master where name = ?")?.exists([table]));
         let (by_study, flags_errors, says_fungal) = (has("studied")?, has("likely_error")?, has("fungal")?);
@@ -375,6 +380,26 @@ impl Edition {
         base(&mut edition).studies = studies;
         edition.read_marks("marks")?;
         Ok(edition)
+    }
+
+    /// Who sent in each group's studies, by the study with the most samples. Institutions are only told apart here, so that they can be counted.
+    fn read_institutions(&self) -> rusqlite::Result<Vec<Option<usize>>> {
+        let sent_by: HashMap<String, String> = self.with(|db| db.prepare("select id, facts from study")?.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+            .map(|row| row.map(|(id, facts)| (id, institutions::of(serde_json::from_str::<Value>(&facts).expect("facts are JSON")["center"].as_str().unwrap_or(""))))).collect())?;
+        let mut sizes = vec![BTreeMap::<usize, usize>::new(); self.groups.len()];
+        self.sampled.iter().for_each(|s| *sizes[s.group].entry(s.study).or_default() += 1);
+        let mut named = Listed::new();
+        Ok(sizes.into_iter().map(|studies| {
+            let (largest, _) = studies.into_iter().max_by_key(|(study, n)| (*n, std::cmp::Reverse(*study)))?;
+            sent_by.get(&self.studied[largest]).filter(|name| !name.is_empty()).map(|name| named.number(name.clone()))
+        }).collect())
+    }
+
+    /// How many institutions sent in the studies of these samples, and how many of the studies don't say.
+    fn count_institutions(&self, samples: &[InSample]) -> (usize, usize) {
+        let groups: HashSet<usize> = samples.iter().map(|s| s.sample.group).collect();
+        let known: Vec<usize> = groups.iter().filter_map(|g| self.institutions[*g]).collect();
+        (known.iter().collect::<HashSet<_>>().len(), groups.len() - known.len())
     }
 
     fn read_marks(&mut self, table: &str) -> Result<(), Failure> {
@@ -903,6 +928,7 @@ impl Edition {
         let near = self.near(region, &bases, open, &exact)?;
         let similar = relatives.then(|| self.similar(region, &bases, open, &id, &samples)).transpose()?.map_or((Value::Null, Value::Null), |(list, errors)| (list, errors.into()));
         let studies = self.studies_of(&samples)?;
+        let (institutions, not_stated) = self.count_institutions(&samples);
         let first = self.describe(region, &samples[..samples.len().min(FIRST_SAMPLES)])?;
         let also: Vec<usize> = self.with(|db| db.prepare_cached("select distinct region - 1 from sequence where id = ? and collection = 1 and region <> ? order by region")?
             .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
@@ -911,7 +937,8 @@ impl Edition {
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
             "fungal": self.fungal(region, in_samples)?,
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
-            "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": count_studies(samples.iter().map(|s| s.sample)), "reads": reads},
+            "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": count_studies(samples.iter().map(|s| s.sample)),
+                "institutions": institutions, "studies_without_institution": not_stated, "reads": reads},
             "checks": {
                 "negative_controls": negatives, "mock_communities": mocks, "possible_copying_error": similar.1,
                 "likely_error": if open == 0 { self.likely_error(region, in_samples)? } else { Value::Null },
