@@ -94,6 +94,31 @@ def runs_of(con, tables, columns):
          where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null"""
 
 
+SURFACES = {"EPILITHON": "rock", "EPIPSAMMON": "sand", "EPIPELON": "silt", "EPIXYLON": "wood", "EPIPHYTON": "plants"}  # what a stream bed sample was taken from
+
+
+def neon(con, ready):
+    """What the largest source holds, for the home page: the sites, dates and kinds of samples of each of NEON's studies, or None without them.
+
+    Their place names the site, and the sample names say the rest: SITE_plot-M or -O (mineral or organic layer) for soil, and the surface for stream beds. Control samples are left out.
+    """
+    con.execute(f"""create temp table neon as select study, sample, nullif(any_value(regexp_extract(geo_text, '^NEON site ([A-Z]{{4}})$', 1)), '') as site,
+            nullif(any_value(regexp_extract(sample_name, '^([A-Z]{{4}}_[0-9]+)-[MO]-', 1)), '') as plot, nullif(any_value(regexp_extract(sample_name, '^[A-Z]{{4}}_[0-9]+-([MO])-', 1)), '') as layer,
+            nullif(any_value(regexp_extract(sample_name, '[.]({"|".join(SURFACES)})[.]', 1)), '') as surface, min(try_cast(collection_date as date)) as collected
+        {ready} and source = 'NEON' and ordinary group by all""")
+    rows = lambda q, *of: con.execute(q, of).fetchall()
+    studies = []
+    for study, sites, samples, first, last, winter in rows("select study, count(distinct site), count(*), year(min(collected)), year(max(collected)), count(*) filter (month(collected) in (12, 1, 2)) from neon group by 1 order by 3 desc, 1"):
+        said = {"id": study, "sites": sites, "samples": samples, "from": first, "to": last, "winter": winter}
+        if layers := dict(rows("select case layer when 'M' then 'mineral' else 'organic' end, count(*) from neon where study = ? and layer is not null group by 1 order by 2 desc", study)):
+            each = [n for (n,) in rows("select count(distinct plot) from neon where study = ? and plot is not null group by site", study)]
+            said |= {"layers": layers, "plots": sum(each), "plots_per_site": [min(each), max(each)]}
+        if surfaces := rows("select surface, count(*) from neon where study = ? and surface is not null group by 1 order by 2 desc, 1", study):
+            said["surfaces"] = {SURFACES[s]: n for s, n in surfaces}
+        studies.append(said)
+    return {"sites": rows("select count(distinct site) from neon")[0][0], "studies": studies} if studies else None
+
+
 def main(tables, out, loci=None):
     os.makedirs(out, exist_ok=True)
     con = duckdb.connect()
@@ -196,6 +221,7 @@ def main(tables, out, loci=None):
         "raw_bytes": one(f"select sum({SIZE})::bigint {ready}")[0],
         "sources": [dict(zip(("source", "studies", "samples", "reads", "raw_bytes"), row)) for row in con.execute(f"""select source, count(distinct study), count(distinct sample) filter (ordinary),
             coalesce(sum(reads), 0)::bigint, coalesce(sum({SIZE}), 0)::bigint {ready} group by 1 order by 3 desc, 1""").fetchall()],
+        **({"neon": held} if (held := neon(con, ready)) else {}),
         "coordinates_dates_states": shares("coordinates", "dated", "state"),
         "terms": shares("sampled", "habitat", "host"),
         "states": con.execute(f"select country, state, count(distinct sample) filter (ordinary) as n {ready} and state is not null and country in {THREE} group by all having n > 0 order by n desc, state").fetchall(),

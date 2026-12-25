@@ -18,7 +18,7 @@ import places  # noqa: E402
 import public  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 
-RUN = "run study bioproject biosample status region_group read_region platform instrument country state lat lon location_flag has_date collection_date released sra_mb fastq_bytes reads".split()
+RUN = "run study bioproject biosample status region_group read_region platform instrument country state lat lon location_flag has_date collection_date released sra_mb fastq_bytes reads sample_name geo_text".split()
 TERM = ("sample country state material material_group material_basis habitat habitat_basis setting host host_common_name host_relation host_group collected_from collected_to "
         "collected_precision ecoregion material_original location_quality lat lon sample_role host_kingdom host_species biome").split()
 NUMBERS = {"lat", "lon", "sra_mb", "fastq_bytes", "reads"}

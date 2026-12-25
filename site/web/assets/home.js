@@ -243,7 +243,21 @@ function asvs({ complete, repeated, bins, fungal }) {
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 const terabytes = n => n >= 1e11 ? `${(n / 1e12).toFixed(1)} TB` : `${(n / 1e9).toFixed(1)} GB`;
 
+/** What NEON is and what it holds, under the largest studies, because it is by far the largest of them. An edition made before 2026-12-27 doesn't say. */
+function aboutNeon({ neon, sources, loci, regions }) {
+  const all = sources?.find(s => s.source === 'NEON');
+  if (!neon || !all) return;
+  const total = loci?.all || regions.all, list = o => Object.entries(o).map(([what, n]) => `${F(n)} ${what}`).join(', ');
+  const NAMES = { 'NEON-DP1.10108.001': 'Soil', 'NEON-DP1.20280.001': 'Stream beds', 'NEON-DP1.20282.001': 'Water of lakes, rivers and streams' };
+  const facts = s => [['Samples', `${F(s.samples)} from ${many(s.sites, 'site')}`], s.plots && ['Plots', `${F(s.plots)}, ${s.plots_per_site[0] === s.plots_per_site[1] ? '' : `${s.plots_per_site[0]} to `}${s.plots_per_site[1]} at each site`],
+    s.layers && ['Soil layer', list(s.layers)], s.surfaces && ['Taken from', list(s.surfaces)], s.from && ['Collected', `${s.from === s.to ? s.from : `${s.from} to ${s.to}`}, ${portion(s.winter, s.samples)} in winter`]].filter(Boolean);
+  $('neon').innerHTML = `<h4>What is NEON?</h4><p>The National Ecological Observatory Network returns to the same places across the United States year after year and samples them all by the same protocols. DataMine holds its fungal ITS1 samples from ${many(neon.sites, 'site')}: ${portion(all.samples, total.samples)} of all samples here and ${portion(all.reads, total.reads)} of all reads, so expect to see it often in results.</p>
+<div class="kinds">${neon.studies.map(s => `<div><h5><a href="/studies/${encodeURIComponent(s.id)}">${E(NAMES[s.id] || s.id)}</a></h5><dl>${facts(s).map(([k, v]) => `<div><dt>${k}</dt><dd>${E(v)}</dd></div>`).join('')}</dl></div>`).join('')}</div>
+<p class="small">Winter is December to February. Control samples are left out here. When DataMine counts how many studies found a sequence, each NEON site counts as one study, although all sites share their protocols. <a href="/methods#neon">How DataMine uses NEON</a></p>`;
+}
+
 function catalog(facts) {
+  aboutNeon(facts);
   $('seg').innerHTML = ['USA', 'Canada', 'Mexico', ...(facts.countries?.length ? [OTHERS] : [])].map(c => `<button type="button" class="pill" data-c="${c}">${c}</button>`).join('');
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
@@ -321,6 +335,7 @@ function usage() {
   $('all').textContent = `Browse ${chosen ? '' : 'all '}${F(now.studies)} studies`;
   $('all').href = !chosen || region === 'other' ? '/studies' : /^S\d/.test(region) ? `/studies#locus=${chosen}` : `/studies#region=${encodeURIComponent(region === 'full' ? 'ITS1-5.8S-ITS2' : region)}`;
   $('tb').innerHTML = now.largest.map(s => `<tr><td><a href="/studies/${encodeURIComponent(s.id)}">${E(s.title || s.id)}</a></td><td>${E(s.places.slice(0, 3).join(', '))}${s.places.length > 3 ? ` and ${s.places.length - 3} more` : ''}</td><td data-l="Region">${E([s.region?.replace('ITS1-5.8S-ITS2', 'Full-length'), ...Object.keys(s.loci || {}).filter(l => l !== 'ITS' || !s.region)].filter(Boolean).join(', ') || 'Not determined')}</td><td class="r" data-l="Released">${s.released}</td><td class="r" data-l="Samples">${F(s.samples)}</td></tr>`).join('');
+  $('neon').hidden = !$('neon').innerHTML || !now.largest.some(s => s.id.startsWith('NEON-'));
 }
 
 // ---------------------------------------------------------------- loading
