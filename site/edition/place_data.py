@@ -2,7 +2,7 @@
 
     python place_data.py EDITION PLACES NEW  # a new edition with them, in the folder NEW
 
-PLACES holds places.json (the samples of the catalog) and accumulation.json (the ASVs found as samples are added), as build.py --places wants them.
+PLACES holds places.json (the samples of the catalog) and accumulation.json (the exact sequences found as samples are added), as build.py --places wants them.
 It can also hold leads.json and lead-studies.json, the species whose DNA was found where MycoMap has no specimen of them and the studies that found it.
 site/web/assets/leads.js says what is in them. Without them the edition keeps the ones it has.
 The new edition shares every other file with the old one, which does not change. The species counts (place-genera.json) stay: they belong to the
