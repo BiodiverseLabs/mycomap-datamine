@@ -1727,6 +1727,29 @@ async fn the_home_page_gets_no_line_for_each_sample_and_a_genuss_sequences_only_
     assert_eq!(totals["checked"], json!({"ITS1": {"samples": 0, "spots": []}, "ITS2": {"samples": 3, "spots": [[700, 400]]}}));
 }
 
+#[tokio::test]
+async fn a_large_file_is_packed_once_and_a_browser_that_has_it_gets_it_no_more() {
+    let app = with_names("packed-files");
+    let (status, headers, plain) = ask(&app, "GET", "/data/studies.json", "").await;
+    let mark = headers["etag"].to_str().unwrap().to_owned();
+    assert_eq!((status, headers.get("content-encoding"), &headers["content-type"]), (200, None, &"application/json".parse::<axum::http::HeaderValue>().unwrap()));
+    assert!(serde_json::from_str::<Value>(&plain).unwrap().is_array());
+    let with = |name: &'static str, value: String| {
+        let request = Request::builder().uri("/data/studies.json").header(name, value).body(Body::empty()).unwrap();
+        app.clone().oneshot(request)
+    };
+    let r = with("accept-encoding", "gzip, br".into()).await.unwrap();
+    assert_eq!((r.status().as_u16(), &r.headers()["content-encoding"], r.headers()["etag"].to_str().unwrap()), (200, &"gzip".parse::<axum::http::HeaderValue>().unwrap(), &*mark));
+    let (mut text, file) = (String::new(), r.into_body().collect().await.unwrap().to_bytes());
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&file[..]), &mut text).unwrap();
+    assert_eq!(text, plain);
+    let r = with("if-none-match", mark).await.unwrap();
+    assert_eq!(r.status().as_u16(), 304);
+    assert!(r.into_body().collect().await.unwrap().to_bytes().is_empty());
+    assert_eq!(with("if-none-match", "W/\"another\"".into()).await.unwrap().status().as_u16(), 200);
+    assert_eq!(ask(&app, "GET", "/data/leads.json", "").await.0, 404, "this edition has none");
+}
+
 /// The test edition with the files behind the totals and the names.
 fn with_names(name: &str) -> Router {
     let folder = edition(name);
@@ -2734,7 +2757,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
         }
     }
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
-        "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
+        "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
         "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai", "/api/v1/saved-results/{id}"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();

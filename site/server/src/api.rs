@@ -509,6 +509,15 @@ pub fn search_one(e: &Edition, (name, bases): &(String, String), difference: f64
     }
 }
 
+/// Whether a search is for one sequence, as those of the search page are.
+pub fn is_for_one(body: &[u8]) -> bool {
+    match serde_json::from_slice::<Value>(body).map(|mut ask| ask["sequences"].take()) {
+        Ok(Value::Array(list)) => list.len() < 2,
+        Ok(Value::String(text)) => text.lines().filter(|l| l.trim_start().starts_with('>')).count() < 2,
+        _ => true, // it is refused at once
+    }
+}
+
 /// Searches each sequence.
 pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = object(body)?;

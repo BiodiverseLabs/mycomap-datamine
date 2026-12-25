@@ -4,6 +4,7 @@
 //! lists the closest ones.
 
 use super::*;
+use std::collections::VecDeque;
 
 /// How far it looks at most, as a share of the scored places, by adjusted identity.
 pub const FARTHEST: f64 = 0.1;
@@ -79,6 +80,38 @@ pub struct Looked {
     samples: Mutex<HashMap<Compared, Arc<Vec<(usize, usize)>>>>,
 }
 
+/// The differences and numbers of the public sequences that the latest searches of ITS found, so that the chart that follows a search needn't
+/// compare everything again. A common species has hundreds of thousands, so they are limited by how many there are in all.
+#[derive(Default)]
+pub struct Recent(Mutex<VecDeque<(Search, Arc<Vec<(usize, usize)>>)>>);
+
+/// A region, the bases of it, its open ends and how far a search looked.
+type Search = (usize, Vec<u8>, u8, u64);
+
+/// Most searches kept, and most matches of them all: 64 MB.
+const MOST_RECENT: usize = 200;
+const MOST_RECENT_MATCHES: usize = 4_000_000;
+
+impl Recent {
+    pub fn keep(&self, region: usize, q: &[u8], ends: u8, limit: f64, found: impl FnOnce() -> Vec<(usize, usize)>) {
+        let search = (region, q.to_vec(), ends, limit.to_bits());
+        if self.find(&search).is_some() {
+            return;
+        }
+        let found = found();
+        let mut kept = self.0.lock().expect("no thread stops while holding it");
+        kept.push_back((search, Arc::new(found)));
+        let mut matches: usize = kept.iter().map(|k| k.1.len()).sum();
+        while kept.len() > MOST_RECENT || matches > MOST_RECENT_MATCHES {
+            matches -= kept.pop_front().map_or(0, |k| k.1.len());
+        }
+    }
+
+    fn find(&self, search: &Search) -> Option<Arc<Vec<(usize, usize)>>> {
+        self.0.lock().expect("no thread stops while holding it").iter().rev().find(|k| k.0 == *search).map(|k| k.1.clone())
+    }
+}
+
 fn once<T>(kept: &Mutex<HashMap<Compared, Arc<T>>>, what: Compared, look: impl FnOnce() -> T) -> Arc<T> {
     if let Some(had) = kept.lock().expect("no thread stops while holding it").get(&what) {
         return had.clone();
@@ -96,10 +129,10 @@ impl Edition {
         let compared = |limit: f64| (region, q.to_vec(), ends, limit.to_bits(), limits.listed.to_bits());
         let (vouchers, samples) = std::thread::scope(|scope| {
             // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
-            let samples = scope.spawn(|| once(&looked.samples, compared(limits.samples), || {
+            let samples = scope.spawn(|| self.recent.find(&(region, q.to_vec(), ends, limits.samples.to_bits())).unwrap_or_else(|| once(&looked.samples, compared(limits.samples), || {
                 let (close, rest) = self.samples_close(region, q, ends, limits.samples, 0);
                 close.iter().map(|c| (c.score.edits, c.hit.id)).chain(rest).collect::<Vec<_>>()
-            }));
+            })));
             let vouchers = once(&looked.vouchers, compared(limits.vouchers), || {
                 self.specimens_close(region, q, ends, limits.vouchers).iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))).collect::<Vec<_>>()
             });
@@ -278,7 +311,7 @@ impl Edition {
 
 #[cfg(test)]
 mod tests {
-    use super::next_cluster;
+    use super::{next_cluster, Recent, MOST_RECENT, MOST_RECENT_MATCHES};
 
     #[test]
     fn the_next_cluster_is_a_rise_after_a_gap() {
@@ -294,5 +327,21 @@ mod tests {
         assert_eq!(next_cluster(&[1, 8, 15, 0, 0, 0, 0, 1, 0, 2, 0]), None, "one or two strays are no cluster");
         assert_eq!(next_cluster(&[0, 0, 0]), None);
         assert_eq!(next_cluster(&[]), None);
+    }
+
+    #[test]
+    fn what_a_search_found_is_kept_for_the_same_question_and_the_oldest_goes_first() {
+        let recent = Recent::default();
+        recent.keep(0, b"ACGT", 0, 0.1, || vec![(1, 7)]);
+        recent.keep(0, b"ACGT", 0, 0.1, || panic!("it is known"));
+        let ask = |q: &[u8], region, ends, limit: f64| recent.find(&(region, q.to_vec(), ends, limit.to_bits()));
+        assert_eq!(*ask(b"ACGT", 0, 0, 0.1).unwrap(), [(1, 7)]);
+        assert!(ask(b"ACGA", 0, 0, 0.1).is_none() && ask(b"ACGT", 1, 0, 0.1).is_none() && ask(b"ACGT", 0, 1, 0.1).is_none() && ask(b"ACGT", 0, 0, 0.05).is_none());
+        recent.keep(1, b"A", 0, 0.1, || vec![(0, 0); MOST_RECENT_MATCHES]);
+        assert!(ask(b"ACGT", 0, 0, 0.1).is_none() && ask(b"A", 1, 0, 0.1).is_some());
+        for n in 0..=MOST_RECENT {
+            recent.keep(2, &n.to_le_bytes(), 0, 0.1, Vec::new);
+        }
+        assert_eq!(recent.0.lock().unwrap().len(), MOST_RECENT);
     }
 }
