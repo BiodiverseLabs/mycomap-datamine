@@ -128,7 +128,10 @@ def update(old, editions, downloads_url=DOWNLOADS):
         sys.exit("MycoMap.org's newest files have no date")
     if date <= manifest.get("specimens", ""):
         return None
-    target = f"{editions}/{date}-specimens"
+    target, n = f"{editions}/{date}-specimens", 1
+    while os.path.exists(target) and not os.path.samefile(f"{target}/datamine.sqlite", f"{old}/datamine.sqlite"):  # that day's, from before an edition with other samples was installed
+        n += 1
+        target = f"{editions}/{date}-specimens-{n}"
     if os.path.exists(target):
         sys.exit(f"{target} exists but is not live: it failed its check, or someone switched back. Remove it to try again.")
     files = {f["id"]: f for f in latest["files"]}
