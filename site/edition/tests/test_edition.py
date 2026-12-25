@@ -415,6 +415,14 @@ def test_a_study_whose_samples_are_in_several_groups_counts_once_for_each_and_is
     assert con.execute(f"select study, samples, reads from {build.EACH_STUDY} order by 1").fetchall() == [("NEON-soil", 2, 12), ("NEON-water", 1, 1), ("S1", 1, 2), ("S2", 1, 2)]
 
 
+def test_every_sequence_is_counted_once_however_many_there_are():
+    con, many = duckdb.connect(), 3 * build.SLICES + 1
+    con.execute(f"create table found as select region, number, sample, 'S' || sample as study, 'S' || sample as study_group, 2 as reads from range({many}) n(number), range(3) s(sample), (values (1), (2)) r(region)")
+    build.count_studies(con)
+    assert sorted(con.execute("from summary").fetchall()) == [(r, n, 3, 3, 6) for r in (1, 2) for n in range(many)]
+    assert con.execute(f"select count(*), sum(reads) from {build.EACH_STUDY}").fetchone() == (6 * many, 12 * many)
+
+
 def test_an_edition_keeps_the_checksums_of_files_it_shares_with_the_one_it_was_made_from(tmp_path):
     old, new = tmp_path / "old", tmp_path / "new"
     for d in (old, new):
