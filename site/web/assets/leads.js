@@ -254,7 +254,7 @@
     $('key').innerHTML =
       '<span><i style="background:#d9822b"></i>DNA, no specimen</span><span><i style="background:#4f7a16"></i>MycoMap specimen</span><span><i style="background:#efe5d6"></i>Neither shown, which is not proof of absence</span>';
     $('card').innerHTML =
-      `<h2>${italic(s.name)}</h2><p class="small">${total ? `${pl(total, 'MycoMap specimen')}${where.length ? `, from ${E(list(where))}${s.held.length > 4 ? ` and ${pl(s.held.length - 4, 'more place')}` : ''}` : ', from outside North America'}.` : 'No MycoMap specimen with a place.'} Name from ${SOURCE[s.source]}.${alsoFits(s)}</p><h3>${L.length ? `DNA in ${pl(L.length, 'place')} without a specimen` : 'No new places with this choice of evidence'}</h3>${downloads(L.length)}` +
+      `<h2>${italic(s.name)}</h2><p class="small">${total ? `${pl(total, 'MycoMap specimen')}${where.length ? `, from ${E(list(where))}${s.held.length > 4 ? ` and ${pl(s.held.length - 4, 'more place')}` : ''}` : ', from outside North and South America'}.` : 'No MycoMap specimen with a place.'} Name from ${SOURCE[s.source]}.${alsoFits(s)}</p><h3>${L.length ? `DNA in ${pl(L.length, 'place')} without a specimen` : 'No new places with this choice of evidence'}</h3>${downloads(L.length)}` +
       rows(L, (l) => line(l, 'place', l.place, E(D.places[l.place][0])));
     wireDownloads(L, s.name);
   }

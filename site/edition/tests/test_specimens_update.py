@@ -6,6 +6,7 @@ import io
 import json
 import os
 import random
+import shutil
 import sqlite3
 import sys
 
@@ -166,6 +167,21 @@ def test_the_nights_files_become_an_edition_with_todays_specimens_and_the_old_on
     kept = {r[0] for r in sqlite3.connect(f"{again}/specimens.sqlite").execute("select id from record")}
     assert "MM1" not in kept and "MM201" in kept, "an update can follow an update"
     assert sorted(p.name for p in live.parent.iterdir()) == ["2026-12-22", "2026-12-23-specimens", "2026-12-24-specimens"], "nothing is left behind"
+
+
+def test_an_edition_installed_after_the_days_update_gets_that_days_specimens_too(live, tmp_path):
+    url = night(tmp_path / "next", "2026-12-23", NEXT)
+    first = update_specimens.update(str(live), str(live.parent), url)
+    before = content(live.parent / "2026-12-23-specimens")
+    other = live.parent / "2026-12-27-full"
+    shutil.copytree(live, other)
+    manifest = json.loads((other / "manifest.json").read_text())
+    (other / "manifest.json").write_text(json.dumps({k: v for k, v in manifest.items() if k != "specimens"} | {"edition": "2026-12-27-full"}))
+    made = update_specimens.update(str(other), str(live.parent), url)
+    assert made == f"{first}-2" and json.load(open(f"{made}/manifest.json"))["edition"] == "2026-12-23-specimens-2"
+    assert content(live.parent / "2026-12-23-specimens") == before, "the one that was live is still there to go back to"
+    with pytest.raises(SystemExit, match="exists but is not live"):  # as after a failed check
+        update_specimens.update(str(other), str(live.parent), url)
 
 
 def test_files_that_are_damaged_missing_or_lost_their_specimens_are_refused(live, tmp_path):

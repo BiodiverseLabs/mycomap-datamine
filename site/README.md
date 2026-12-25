@@ -93,6 +93,8 @@ up a whole server in a container and uses it.
 - **A sequence's page gets its samples in columns,** with the first 100 in full and the rest of a sample's facts when someone opens it or copies the list
   (`web/assets/samples.js`). In the same test the commonest species' page opened in 2 seconds with 6 MB; sending every sample in full took 6 seconds and 64 MB.
   On a map of more than 2,000 samples, dots hidden under others of the same size and place are left out. The first step, 0.7 to 1.5 seconds, still grows with the samples.
+- **A sequence's page counts institutions beside studies,** worked out when the edition is opened, from each study's submitter. `edition/institutions.csv` joins the spellings of one institution, as `edition/names.py` writes them;
+  an empty institution means that the name says nothing about who made the data. It is part of the program, so a new line needs a new program and no new edition. A spelling that isn't listed counts as an institution of its own.
 - **A study's list of sequences comes from the table `studied`,** made by the build: 0.05 seconds at 19 million rows. An edition made without that table still opens; its lists read the whole `found` table, 1 second in that test.
 - **Filters, sorting and page numbers on a study's page read columns,** the folder `studied/` of an edition: one file for each fact, with every study's rows together (`server/src/edition/lists.rs`).
   SQLite would take seconds for a filter on a study with 9 million sequences. `edition/study_lists.py make` writes them from a finished edition, on a machine of its own, with the names that

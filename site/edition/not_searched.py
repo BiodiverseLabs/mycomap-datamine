@@ -19,10 +19,12 @@ import sys
 
 import duckdb
 
-NORTH_AMERICA = "(region_group like 'USA%' or region_group = 'Rest of North America') and study is not null"
+from geo import COVERED
+
+LISTED_THERE = COVERED + " and study is not null"
 # A run without a size has no complete file in its archive: ENA lists it without one, or NEON stores an empty file for one read direction.
 BROKEN = "(fastq_bytes is null and sra_mb is null or coalesce(reads = 0, false))"
-READY = "select run, study, study || ' ' || coalesce(sample_unit, run) as sample, repeat_of, {its} as its, " + BROKEN + " as broken from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where " + NORTH_AMERICA
+READY = "select run, study, study || ' ' || coalesce(sample_unit, run) as sample, repeat_of, {its} as its, " + BROKEN + " as broken from '{catalog}/runs.parquet' left join '{catalog}/sample_units.parquet' using (run) where " + LISTED_THERE
 LISTED = "select run, control_role from read_csv('{runs}', all_varchar = true)"
 READ = "select run from '{samples}' where role = 'sample'"
 QUERY = """with recursive ready as ({ready}),

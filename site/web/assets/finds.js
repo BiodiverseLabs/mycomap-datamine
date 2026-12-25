@@ -70,10 +70,10 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     const off = [[samples, 'sample'], [specimens, 'specimen']].map(([list, one]) => [list.filter(x => !x.map).length, one]).filter(x => x[0]), hidden = specimens.some(x => x.map && x.approximate);
     const kinds = [['yes', samples.filter(x => x.map).length, 'public sample'], ['sp', specimens.filter(x => x.map).length, 'specimen']].filter(x => x[1]);
     box.innerHTML = `<div class="bar"><h2 id="finds-title">${E(title)}</h2>${kinds.map(([kind, n, one]) => `<label><input type="checkbox" data-kind="${kind}" checked><i class="${kind}"></i>${many(n, one)}</label>`).join('')}<button type="button" class="b" data-close>Close</button></div>
-<div class="sea">${spots.length ? `<svg viewBox="${view(land).join(' ')}" role="group" aria-label="Map of North America with every find"><path class="land" d="${land.paths.join('')}"/>${all.map(m => m.kind === 'yes' ? `<circle ${attributes(m)} cx="${m.x}" cy="${m.y}" r="${size(m.n)}"/>`
+<div class="sea">${spots.length ? `<svg viewBox="${view(land).join(' ')}" role="group" aria-label="Map of North and South America with every find"><path class="land" d="${land.paths.join('')}"/>${all.map(m => m.kind === 'yes' ? `<circle ${attributes(m)} cx="${m.x}" cy="${m.y}" r="${size(m.n)}"/>`
     : (r => `<path ${attributes(m)} d="M${m.x} ${m.y - r}l${r} ${r}l-${r} ${r}l-${r}-${r}z"/>`)(Number(size(m.n)) + 1)).join('')}</svg>` : '<p class="none">None of these finds has a spot on the map.</p>'}<div class="spot" hidden></div></div>
 <p class="under-map">${[spots.length && 'Point at a mark for its details, or select it to keep them open. Larger marks hold more finds. Zoom with the mouse wheel or the buttons, and drag to move. Links open in a new window.',
-      off.length && `Not on the map, because they have no exact place or are outside North America: ${off.map(([n, one]) => many(n, one)).join(' and ')}.`,
+      off.length && `Not on the map, because they have no exact place or are outside the map: ${off.map(([n, one]) => many(n, one)).join(' and ')}.`,
       hidden && 'Where a specimen’s exact place is private, its mark is at the approximate place its source shows.'].filter(Boolean).join(' ')}</p>`;
     if (!spots.length) return;
     zoomMap($in('svg'), { keys: false, wheel: true, moved: hide });

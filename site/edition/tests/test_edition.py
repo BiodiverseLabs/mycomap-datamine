@@ -34,7 +34,7 @@ STUDIES = "select *, 1 as reads from (values ('SRP1', 'PRJNA1', 'Soil of Indiana
 # SRR2 to SRR4 are one sample each. A run that is missing here counts as a sample of its own.
 UNITS = """select * from (values ('SRR1', 'SAMN1', null, 7), ('SRR2', 'SAMN2', null, 100), ('SRR3', 'SAMN3', null, 1000), ('SRR4', 'SAMN4', null, 5000)
   ) t(run, sample_unit, repeat_of, read_count)"""
-TERMS = "select 'SAMN1' as sample, 'Soil' as material_group, 'Soil' as material, 'Forest' as habitat, null::varchar as host_group, null::varchar as host, 'sample' as sample_role"
+TERMS = "select 'SAMN1' as sample, 'Soil' as material_group, 'Soil' as material, 'Forest' as habitat, null::varchar as host_group, null::varchar as host, 'sample' as sample_role, 'USA east' as region_group"
 
 
 def tables(folder, runs=RUNS, units=UNITS):
@@ -196,7 +196,7 @@ def test_samples_that_share_their_values_are_counted_together_for_the_filters(tm
 
 def test_control_samples_are_counted_by_themselves(tmp_path):
     con, folder = duckdb.connect(), tables(tmp_path / "t")
-    con.execute(f"copy ({TERMS} union all select 'SAMN3', null, null, null, null, null, 'negative') to '{folder}/sample_terms.parquet' (format parquet)")
+    con.execute(f"copy ({TERMS} union all select 'SAMN3', null, null, null, null, null, 'negative', 'USA east') to '{folder}/sample_terms.parquet' (format parquet)")
     catalog.main(folder, tmp_path / "out")
     listed = {s["id"]: s for s in json.loads((tmp_path / "out/studies.json").read_text())}
     assert [(listed[i]["samples"], listed[i]["negative_controls"], listed[i]["mock_communities"]) for i in ("SRP1", "SRP2")] == [(1, 0, 0), (1, 1, 0)]
