@@ -220,7 +220,7 @@ function bySource(facts, { complete, fungal, sources }) {
   const sum = of => Object.keys(of).filter(counted).reduce((n, r) => n + of[r], 0);
   const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, /^ITS/.test(r) ? n : fungal?.[r]?.fungal])));
   const asv = s => sources ? sum(sources[s] || {}) : facts.sources.length === 1 ? all : null; // an edition made before 2026-12-25 doesn't count them by source
-  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)], ['Raw data', terabytes(x.raw_bytes)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
+  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
   const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
   $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
   $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. ASVs are distinct sequences in two or more samples${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
@@ -228,16 +228,17 @@ function bySource(facts, { complete, fungal, sources }) {
 }
 
 /** Complete sequences: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too.
- *  Those of 18S and 28S join the first number when they are marked as likely fungal. A region inside another is not added. */
+ *  Those of 18S and 28S join the number in two or more samples when they are marked as likely fungal, and the number of all as they are: what was seen once has no mark. A region inside another is not added. */
 function asvs({ complete, repeated, bins, fungal }) {
   const sum = (x, regions) => regions.reduce((n, r) => n + x[r], 0), ITS = ['ITS1', 'ITS2'], all = Object.fromEntries(Object.entries(bins).map(([r, list]) => [r, list.reduce((n, b) => n + b[2], 0)]));
   const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
   const which = 'complete ITS1 or ITS2 sequences', others = fungal ? Object.keys(fungal).filter(r => !LOCI.inside[r]) : [];
   const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
-  $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
-    + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>`
-    : `<div class="two">${complete ? one(sum(complete, ITS), 'in two or more samples', which) + one(sum(all, ITS), 'total with singletons', which)
-      : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
+  // The larger number leads. An edition without the counts of complete sequences knows only the other.
+  const seen = Object.keys(all).filter(r => !LOCI.inside[r]);
+  $('t-asvs').innerHTML = `<div class="two">${complete ? one(sum(all, seen), 'in all, seen once or more', fungal ? 'complete sequences of ITS, 18S and 28S. Those of 18S and 28S include animals, plants and other life, because one seen once isn’t checked for being fungal' : which) : ''}${
+    fungal ? one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
+      : one(sum(complete || repeated, ITS), 'in two or more samples', complete ? which : 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 const terabytes = n => n >= 1e11 ? `${(n / 1e12).toFixed(1)} TB` : `${(n / 1e9).toFixed(1)} GB`;
@@ -250,8 +251,13 @@ function catalog(facts) {
   total('studies', F(studies), 'found and screened in North America');
   total('samples', F(samples), 'in those studies');
   // An edition made before 2026-12-25 doesn't say how large the files are.
-  total('reads', rounded(reads), facts.raw_bytes ? `Represents ${terabytes(facts.raw_bytes)} of raw data` : 'in their public files');
-  if (facts.raw_bytes) $('t-reads').querySelector('span').title = 'The size of the original files in the public archives. Data deposited twice counts once. Reads and raw data include those of control samples, which are not counted as samples.';
+  if (facts.raw_bytes) {
+    total('raw', terabytes(facts.raw_bytes), 'represented by the original files');
+    $('t-raw').title = 'The size of the original files in the public archives. Data deposited twice counts once. Reads and raw data include those of control samples, which are not counted as samples.';
+    $('raw').hidden = false;
+    $('totals').classList.add('six');
+  }
+  total('reads', rounded(reads), 'in those files');
   regions = facts.regions;
   if (loci) {
     Object.assign(regions, { all: loci.all, S18: loci.each['18S'], S28: loci.each['28S'], other: loci.other });

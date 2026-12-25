@@ -176,23 +176,25 @@
         species();
       };
   }
-  /** The sequences behind the names, those in the most studies first. */
+  /** The names that ASVs have as their closest match, one line each, those in the most studies first. A sample or study counts once for a name. */
   function asvs(L, where) {
-    const list = L.flatMap((s) => (s.ids || []).map((x) => [s, ...x])).sort((a, b) => b[3] - a[3] || b[4] - a[4]),
-      total = L.reduce((t, s) => t + (s.asvs || 0), 0);
+    const list = L.map((s, i) => [s, i])
+        .filter(([s]) => s.asvs)
+        .sort(([a], [b]) => b.studies - a.studies || b.s - a.s || a.n.localeCompare(b.n)),
+      total = list.reduce((t, [s]) => t + s.asvs, 0);
     if (!total) return '';
-    return `<h3 class="asvs">${pl(total, 'ASV')} of <i>${E(genus)}</i> in ${E(where)}</h3><p>ASVs are exact DNA sequences. These have one of the names above as their closest match, 99.2% alike or more.${list.length < total ? ` Listed are the ones of each species in the most studies.` : ''}</p>
-<table class="names"><thead><tr><th>ASV</th><th>Closest name</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${list
+    return `<h3 class="asvs">${pl(total, 'ASV')} of <i>${E(genus)}</i> in ${E(where)}</h3><p>ASVs are exact DNA sequences. Those with the same closest name, 99.2% alike or more, share a line. A sample or study with several of them counts once. Pick a number of ASVs to see them.</p>
+<table class="names"><thead><tr><th>Closest name</th><th class="r">ASVs</th><th class="r">Samples</th><th class="r">Studies${place ? ' here' : ''}</th></tr></thead><tbody>${list
       .slice(0, GEN.asvs ? 1e4 : 12)
-      .map(([s, id, region, studies, samples, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td>${called(s.n)}<small>${alike.toFixed(1)}% alike</small></td><td class="r">${F(studies)}</td></tr>`)
-      .join('')}</tbody></table>${list.length > 12 ? `<p><button type="button" class="pill" id="gv">${GEN.asvs ? 'Show fewer ASVs' : `Show ${list.length < total ? 'more' : 'all'} ASVs`}</button></p>` : ''}`;
+      .map(([s, i]) => `<tr><td>${called(s.n)}</td><td class="r"><button type="button" class="link" data-i="${i}" aria-label="${pl(s.asvs, 'ASV')} closest to ${E(genus + ' ' + s.n)}: show them">${F(s.asvs)}</button></td><td class="r">${F(s.s)}</td><td class="r">${F(s.studies)}</td></tr>`)
+      .join('')}</tbody></table>${list.length > 12 ? `<p><button type="button" class="pill" id="gv">${GEN.asvs ? 'Show fewer names' : `Show all ${F(list.length)} names`}</button></p>` : ''}`;
   }
   /** The sequences behind the DNA count of a name. */
   function found(s, where) {
     show(
       `${called(s.n)} as DNA in ${E(where)}`,
       `<p>In ${pl(s.s, 'sample')} from ${pl(s.studies, 'study', 'studies')}, by closest match at 99.2% or more. The name comes from ${s.source === 2 ? 'UNITE' : `a ${SOURCE[s.source]}`}.${s.unsure ? ` In ${s.unsure === s.s ? 'all of these samples' : `${F(s.unsure)} of these samples`}, the DNA is just as close to ${others(s.or, s.more)}. It counts as one species here.` : ''}</p>
-<table class="names"><thead><tr><th>${s.ids.length < s.asvs ? `ASVs in the most studies, of ${F(s.asvs)}` : 'ASV'}</th><th>Region</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${s.ids.map(([id, region, n]) => `<tr><td>${sequence(id, region)}</td><td>ITS${region}</td><td class="r">${F(n)}</td></tr>`).join('')}</tbody></table>`,
+<table class="names"><thead><tr><th>${s.ids.length < s.asvs ? `ASVs in the most studies, of ${F(s.asvs)}` : 'ASV'}</th><th class="r">Alike</th><th class="r">${place ? 'Studies here' : 'Studies, anywhere'}</th></tr></thead><tbody>${s.ids.map(([id, region, n, samples, alike]) => `<tr><td>${sequence(id, region)}<small>ITS${region}, ${pl(samples, 'sample')}</small></td><td class="r">${alike.toFixed(1)}%</td><td class="r">${F(n)}</td></tr>`).join('')}</tbody></table>`,
     );
   }
   /** What stays out of the count: sequences whose closest match is named only to genus, or is less than 99.2% alike. */
