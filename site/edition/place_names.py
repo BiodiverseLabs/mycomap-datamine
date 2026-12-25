@@ -1,4 +1,4 @@
-"""Species by state from DNA, named by their closest match, for "Species of a genus in a place" on the Places page.
+"""Species by state from DNA, named by their closest match, for "Species names of a genus in a place" on the Places page.
 
     python place_names.py make MATCHED GENERA PLACES OUT       # the page's files, in the folder OUT
     python place_names.py add EDITION OUT NEW                  # a new edition with them, in the folder NEW

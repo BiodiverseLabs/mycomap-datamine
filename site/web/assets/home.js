@@ -50,7 +50,7 @@ async function showExample(i, asked) {
     first ? [many(specimens.length, 'specimen'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
       : ['No specimen', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');
-  $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Chimeras and known contaminants have not been checked yet. Hawaii is moved closer.`;
+  $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Its own page shows the checks for chimeras, errors and controls. Hawaii is moved closer.`;
   if (asked) $('msg').innerHTML = `<b>${short(s.id)}</b> is in ${many(c.samples, 'sample')} from ${many(c.studies, 'study', 'studies')}. ${SEE} · <a href="/sequences/${s.id}">Open its page</a>`;
 }
 
@@ -190,7 +190,7 @@ function sideBySide({ bins, repeated, complete, fungal, checked }) {
   const all = r => bins[r].reduce((n, b) => n + b[2], 0), cell = (n, l) => `<td class="r" data-l="${l}">${n}</td>`;
   $('rt').innerHTML = Object.keys(bins).map(r => `<tr><td class="t ${LOCI.color(LOCI.of(r))}"><i class="sw" style="background:var(--locus)"></i>${LOCI.region(r)}</td>${cell(F(checked[r].samples), 'Samples that read it')}${cell(brief(all(r)), 'Distinct sequences')}${
     cell(brief((complete || repeated)[r]), 'In 2 or more samples')}${cell(fungal?.[r] ? `${Math.round(100 * fungal[r].fungal / (complete[r] || 1))}%` : LOCI.of(r) === 'ITS' ? '–' : 'not marked', 'Likely fungal')}${cell(brief(all(r) - bins[r][0][2]), 'In 2 or more studies')}</tr>`).join('');
-  $('rn').textContent = `Complete sequences, errors included. The last third of 18S V5 is part of V5, and the region for anaerobic gut fungi lies inside 28S D2, so neither is added to a total.${fungal ? ' Likely fungal: the share of those in 2 or more samples that are nearest to a named fungus. ITS isn’t marked, because its primers pick up mostly fungi.' : ''}`;
+  $('rn').textContent = `Complete sequences, errors included. The last third of 18S V5 is part of V5, and the region for anaerobic gut fungi lies inside 28S D2, so neither is added to a total.${fungal ? ' Likely fungal: the share of those in 2 or more samples that are nearest to a named fungus. ITS isn’t marked. In a test, 1.5% of ITS1 and 3% of ITS2 reads were not fungal, and far more in some plant samples.' : ''}`;
 }
 
 // ---------------------------------------------------------------- the catalog
@@ -213,17 +213,17 @@ const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3,
 /** Each source of public reads: its name, and what it is. One that isn't here goes by its key. */
 const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'],
   Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], figshare: ['figshare', 'Open research repository'], Qiita: ['Qiita', 'Microbiome studies, University of California San Diego'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'] };
-/** What each source brought, as a row of the table, and all of it. `sources` counts the ASVs of each, as the box of ASVs does. */
+/** What each source brought, as a row of the table, and all of it. `sources` counts the exact sequences of each, as their box does. */
 function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
   const counted = r => /^ITS/.test(r) || (fungal?.[r] && !LOCI.inside[r]);
   const sum = of => Object.keys(of).filter(counted).reduce((n, r) => n + of[r], 0);
   const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, /^ITS/.test(r) ? n : fungal?.[r]?.fungal])));
   const asv = s => sources ? sum(sources[s] || {}) : facts.sources.length === 1 ? all : null; // an edition made before 2026-12-25 doesn't count them by source
-  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
+  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['Exact sequences', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
   const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
   $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
-  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. ASVs are distinct sequences in two or more samples${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
+  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. Exact sequences are counted here if they are in two or more samples, as read and without error correction${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
   $('sources').hidden = false;
 }
 
