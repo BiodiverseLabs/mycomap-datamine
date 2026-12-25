@@ -211,15 +211,23 @@ def studies(con, db, papers_of, catalog, samples):
         db.execute("insert into study values (?, ?)", (s["id"], text(s)))
 
 
-EACH_STUDY = "(select region, number, study, sum(samples)::bigint as samples, sum(reads)::bigint as reads from by_study group by all)"
+# Only the studies in several groups are added up again, because by_study has hundreds of millions of rows.
+EACH_STUDY = """(select region, number, study, samples, reads from by_study where study not in (select study from several)
+    union all select region, number, study, sum(samples)::bigint as samples, sum(reads)::bigint as reads from by_study where study in (select study from several) group by all)"""
+SLICES = 32  # the sequences are counted in that many groups, one after the other, so that a group fits in memory
 
 
 def count_studies(con):
     """The tables by_study and summary, from `found`. Studies of one study_group count as one, and a study whose samples are in several groups, as NEON's
     are in one for each site, counts once for each. So by_study can have several rows for a study, which EACH_STUDY joins."""
-    con.execute("create table by_study as select region, number, study, study_group, count(*) as samples, sum(reads)::bigint as reads from found group by all")
-    con.execute("""create table summary as
-        select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads from by_study group by all""")
+    by_study = "select region, number, study, study_group, count(*) as samples, sum(reads)::bigint as reads from found where number % {} = {} group by all"
+    summary = """select region, number, sum(samples)::bigint as samples, count(distinct study_group) as studies, sum(reads)::bigint as reads
+        from by_study where number % {} = {} group by all"""
+    for name, query in ("by_study", by_study), ("summary", summary):
+        con.execute(f"create table {name} as {query.format(1, -1)}")
+        for i in range(SLICES):
+            con.execute(f"insert into {name} {query.format(SLICES, i)}")
+    con.execute("create table several as select study from (select distinct study, study_group from by_study) group by study having count(*) > 1")
 
 
 def samples_and_studies(con, db, a, work):
