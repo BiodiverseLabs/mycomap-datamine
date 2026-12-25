@@ -1,6 +1,6 @@
 """What the archives say of the runs whose 18S or 28S was counted, in the same tables as the ITS catalog.
 
-    python details.py --raw raw --runs runs.csv --loci run_loci.parquet --out out
+    python details.py --raw raw --runs runs.csv --loci run_loci.parquet --out out [--scope world]
 
 `raw` is the folder that ../catalog/fetch.sh fills, `runs.csv` lists the runs (a column named run), and run_loci.parquet is from find.py. The places,
 dates and fields are read by the rules of ../catalog/build.py, so that one sample is described the same way in both. OUT gets runs.parquet,
@@ -45,6 +45,7 @@ def main():
     for name in ("raw", "runs", "loci", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--memory", default="10GB")
+    p.add_argument("--scope", choices=["north-america", "world"], default="north-america", help="which places to look in, as in ../catalog/build.py")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
@@ -54,7 +55,7 @@ def main():
     build.evidence(con)
     build.load_calls(con, None)
     con.execute("create or replace view ev_all as select * replace ('other locus' as evidence) from ev")
-    build.place(con, a.raw, False)
+    build.place(con, a.raw, a.scope == "world")
     con.execute("alter table runs add column status varchar; update runs set status = 'ready'")
     con.execute(f"copy (select * from runs order by run) to '{a.out}/runs.parquet' (compression zstd)")
     con.execute(f"""copy (select study, any_value(r.bioproject) bioproject, any_value(study_title) title, any_value(study_abstract) abstract,
