@@ -74,7 +74,9 @@ them out of the catalog it was 70% of 6,389, so these runs are opened as well.
 6. `6_only_the_reads_show_its`: no run says ITS, or all name another marker, but an opened run is fungal ITS
 7. `7_filed_as_another_strategy`: filed as WGS, RNA-Seq, OTHER and the like, but amplicon-sized (500 megabases or
    less), environmental, and in a study that names ITS or fungi, or a file named for ITS. About 6 in 10 such studies
-   hold fungal ITS.
+   hold fungal ITS. Also runs up to 1,000 megabases whose organism is just "Fungi" or an uncultured fungus, or an
+   environmental sample named for fungi, and the runs of `found_runs.csv`, which no label gives away. Add runs found by
+   opening them there, and what their reads show to `calls.csv`.
 8. `8_reads_show_its_labels_another_marker`: an opened run is fungal ITS although its labels say 16S, 18S, COI or another
    marker. The rest of its study's runs with such labels join it when a tenth or more of those opened are ITS.
 
@@ -101,7 +103,7 @@ them out of the catalog it was 70% of 6,389, so these runs are opened as well.
 - Five opened runs cannot rule a mixed study out. Unscreened never means "not fungal".
 - Runs labelled as another marker, in a study that mentions neither ITS nor fungi, are not opened. One of 672 such studies
   held fungal ITS in the file opened (2026-12-23).
-- Runs filed under a strategy other than AMPLICON are found only when their own labels or file names say ITS, or by rule 7.
+- Runs filed under a strategy other than AMPLICON are found only when their own labels or file names say ITS or fungi, or by rule 7.
   Their titles and FASTQ links are missing, because only amplicon records are downloaded from ENA.
 - Places come from NCBI's country, then the submitter's text, then coordinates, then a place named in the
   study's title or abstract (`country_source`). The last is used only when the text names one country in

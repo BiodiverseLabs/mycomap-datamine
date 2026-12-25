@@ -97,6 +97,7 @@ def reduce_file(key, raw, work, previous):
         where consent = 'public' and organism is distinct from '{SARS2}'
           and (assay_type in ('AMPLICON', 'OTHER', 'POOLCLONE')
                or (mbases <= 500 and organism ilike '%metagenom%')
+               or {rules.SAYS_FUNGI} or acc in {rules.found_runs()}
                or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                {named}))
         to '{part}' (format parquet, compression zstd)""")

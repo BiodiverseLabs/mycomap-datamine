@@ -53,7 +53,8 @@ def load(con, raw, world):
         where is_its(concat_ws(' | ', study_title, study_description, '')) or is_fungal(study_title)""")
     # Runs in the scope, or with no country, that are public. Amplicon runs, plus runs filed under
     # another strategy whose own labels name ITS, and amplicon-sized runs of environmental samples
-    # filed under another strategy in the studies above (other_strategy).
+    # filed under another strategy in the studies above (other_strategy). Then those that say they hold
+    # fungi, and those found by opening them (found_runs.csv).
     con.execute(f"""create or replace table base as
         select acc, assay_type, center_name, experiment, sample_name, instrument, librarylayout, librarysource,
           platform, biosample, organism, sra_study, bioproject, releasedate, mbytes, mbases, avgspotlen, library_name,
@@ -68,6 +69,7 @@ def load(con, raw, world):
           and (assay_type = 'AMPLICON' or acc in (from named_its) or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
                    if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | ')))
+               or {rules.SAYS_FUNGI} or acc in {rules.found_runs()}
                or (mbases <= 500 and regexp_matches(coalesce(organism, ''), '(?i)metagenom')
                    and (bioproject in (from its_study) or sra_study in (from its_study))))""")
 

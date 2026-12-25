@@ -163,7 +163,7 @@ def test_a_run_with_a_file_named_for_its_is_kept_whatever_it_is_filed_as(tmp_pat
     con.execute("""create table t (acc varchar, consent varchar, organism varchar, assay_type varchar, mbases bigint,
         library_name varchar, sample_name varchar, jattr varchar)""")
     con.execute("""insert into t values ('SRR1', 'public', 'soil', 'WGS', 900, 'a', 'b', ''), ('SRR2', 'public', 'soil', 'WGS', 900, 'a', 'b', ''),
-        ('SRR3', 'public', 'soil', 'AMPLICON', 900, 'a', 'b', '')""")
+        ('SRR3', 'public', 'soil', 'AMPLICON', 900, 'a', 'b', ''), ('SRR4', 'public', 'Fungi', 'RNA-Seq', 900, 'a', 'b', '')""")
     con.execute(f"copy t to '{tmp_path}/source.parquet' (format parquet)")
     monkeypatch.setattr(update, "curl", lambda *a: Path(a[1]).write_bytes((tmp_path / "source.parquet").read_bytes()))
     raw = tmp_path / "raw"
@@ -171,10 +171,10 @@ def test_a_run_with_a_file_named_for_its_is_kept_whatever_it_is_filed_as(tmp_pat
         d.mkdir(parents=True)
     names = lambda f: {r for (r,) in duckdb.execute(f"select acc from read_parquet('{raw}/ncbi/{f}')").fetchall()}
     update.reduce_file("k/one", raw, tmp_path, None)
-    assert names("one") == {"SRR3"}
+    assert names("one") == {"SRR3", "SRR4"}
     (raw / "ena/file_names_1.tsv").write_text("run_accession\trun_alias\tsubmitted_ftp\nSRR1\tx\ta/s1_ITS2.fq.gz\n")
     update.reduce_file("k/two", raw, tmp_path, None)
-    assert names("two") == {"SRR1", "SRR3"}
+    assert names("two") == {"SRR1", "SRR3", "SRR4"}
 
 
 def copy_of_ncbi(folder, runs):
