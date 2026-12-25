@@ -148,7 +148,7 @@ up a whole server in a container and uses it.
   sent (`view`), never the one kept in the browser. There the views are named "Charts and map" and "Full table", because MycoBLAST has a Modern and a Classic of its own.
 - **FungAI on the home page is MycoMap.org's own chat, in a frame** (`https://mycomap.org/embed/fungai`, opened by `web/assets/fungai.js`; described in `docs/fungai-embed.md`
   of MycoMap.org's private code). A change to the chat there shows here without an install. Anyone can ask, by MycoMap.org's rules and limits for guests, and someone signed in at
-  mycomap.org in the same browser is asked for as themselves: signing in to DataMine is not needed and makes no difference. The page learns only how high the chat is. If the chat doesn't
+  mycomap.org in the same browser is asked for as themselves: signing in to DataMine is not needed and makes no difference. Signing out of DataMine doesn't end that sign-in or clear the chat, so the page after it says to sign out there too. The page learns only how high the chat is. If the chat doesn't
   answer within 12 seconds, a link to MycoMap.org's FungAI shows in its place.
 - **The way FungAI was asked before is still in the server, and no page uses it:** `server/src/fungai.rs`, `/api/v1/fungai` and `DATAMINE_FUNGAI_KEY`. It goes once the frame has worked on
   the live site, so that the program before this one can be put back until then.
