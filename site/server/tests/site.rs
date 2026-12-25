@@ -2684,6 +2684,16 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
 }
 
 #[tokio::test]
+async fn visitors_get_fungai_on_the_home_page_as_mycomaps_own_chat_in_a_frame() {
+    let (status, headers, page) = ask(&site("fungai-frame", "browse"), "GET", "/", "").await;
+    let section = page.split("id=\"fungai\"").nth(1).expect("the home page has the box");
+    assert_eq!((status, section.split('>').next().unwrap().contains("hidden")), (200, false), "nobody has to sign in to see it");
+    assert!(headers["content-security-policy"].to_str().unwrap().split("; ").any(|x| x == "frame-src https://mycomap.org"));
+    let script = std::fs::read_to_string(Path::new(WEB).join("assets/fungai.js")).unwrap();
+    assert!(script.contains("const ORG = 'https://mycomap.org'") && !script.contains("/api/v1/"), "MycoMap.org answers, not this server");
+}
+
+#[tokio::test]
 async fn visitors_see_a_sequence_without_its_relatives_and_are_told_how_to_see_them() {
     let (app, people) = signed_in_at("browse-sequence", "browse", alone());
     let path = format!("/api/v1/sequences/{}", short(&sequences().shared));
