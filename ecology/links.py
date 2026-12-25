@@ -5,7 +5,7 @@
 A sequence is linked to a class, such as leaf, when 5 or more studies found it there, at 3 or more times the usual odds, with 5% false discovery.
 
 What is usual is worked out from sequences found by about as many studies, and inside strata, so that a sequence is only compared with others
-that had the same chance. Strata: biome and primers for material, material and primers for habitat, material and biome for host. Counting the
+that had the same chance. Strata: biome and primers for material, material and primers for habitat, material and biome for host, each with South America apart. Counting the
 same sequences without strata gives `raw`, kept to show what the correction removed. A stratum that was sampled for one class only, such as the
 soils of one lab for material, can't tell classes apart: its studies are in the counts, but not in the test.
 
@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binom
 
-from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, TUNDRA_SITES, WRONG_HABITAT, WRONG_TYPE, biomes, lab, primers)
+from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, TUNDRA_SITES, WRONG_HABITAT, WRONG_TYPE, biomes, continents, lab, primers)
 
 LEAST = 5            # studies that found it, to be compared and to be linked
 LEAST_READS = 1000   # in a sample
@@ -40,12 +40,13 @@ def classify(samples, kind):
     s.loc[s.study_group.isin(TUNDRA_SITES) & s.habitat.isin(("grassland", "shrubland", "wetland")), "habitat"] = "tundra or alpine"
     material, biome, primer = s.material.map(MATERIALS), biomes(s.biome), s.primers_found.map(primers)
     primer = primer.where(s.study_group.map(lab) == s.study_group, s.study_group.map(lab))
+    continent = pd.Series(continents(s.region_group), s.index) + "|"
     if kind == "material":
-        s["class"], s["stratum"] = material, biome + "|" + primer
+        s["class"], s["stratum"] = material, continent + biome + "|" + primer
     elif kind == "habitat":
-        s["class"], s["stratum"] = s.habitat.where(~s.habitat.isin(NO_HABITAT) & ~s.study.isin(WRONG_HABITAT)), material.fillna("x") + "|" + primer
+        s["class"], s["stratum"] = s.habitat.where(~s.habitat.isin(NO_HABITAT) & ~s.study.isin(WRONG_HABITAT)), continent + material.fillna("x") + "|" + primer
     else:
-        s["class"], s["stratum"] = s.host_family, material + "|" + biome
+        s["class"], s["stratum"] = s.host_family, continent + material + "|" + biome
         s = s[material.isin(HOST_MATERIALS)].copy()
         studies = s.groupby("host_family").study_group.nunique()
         known = set(studies.index[studies >= LEAST_HOST_STUDIES])

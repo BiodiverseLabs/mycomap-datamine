@@ -79,6 +79,9 @@ One lab can be many studies: each NEON site counts as a study, but one lab reads
 of their own, and the test on unseen studies keeps them on one side. A stratum that was sampled for one class only can't tell classes apart, so its studies are in the counts that the
 page shows, but not in the test. NEON's soils are such a stratum for material, and change no material link.
 
+South America is kept apart in every stratum, so a fungus that lives on one continent does not look tied to whatever was sampled most there. Tropical grasslands and savannas are
+a biome group of their own, not joined with temperate grassland.
+
 Each link is then looked at inside single studies that sampled the class and something else. Samples are compared only with others from the same biome: one study
 sampled forests in Panama and grasslands in the USA, and a sequence that is in only one of those may just need the climate.
 
