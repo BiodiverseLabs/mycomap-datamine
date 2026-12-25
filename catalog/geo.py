@@ -195,7 +195,8 @@ def resolve(con, raw, located="located"):
         if state is None and flag in (None, "longitude sign corrected") and k >= 0 and iso[admin1.props[k]["adm0_a3"]] == country:
             state = admin1.props[k]["name"]
         rows.append((country, source, state, lat, lon, flag))
-    df[["country", "country_source", "state", "lat", "lon", "location_flag"]] = pd.DataFrame(rows, index=df.index)
+    cols = ["country", "country_source", "state", "lat", "lon", "location_flag"]
+    df[cols] = pd.DataFrame(rows, index=df.index, columns=cols)              # named, so that no rows still give the columns
     con.register("geo_df", df.astype({"lat": float, "lon": float}))
     on = " and ".join(f"l.{k} is not distinct from d.{k}" for k in keys.split(", "))
     con.execute(f"""create or replace table run_geo as select l.acc, d.country, d.country_source, d.state, d.lat, d.lon,
