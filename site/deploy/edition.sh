@@ -51,13 +51,18 @@ case "${1:-}" in
     one_at_a_time
     work="$(mktemp -d "$root/.install-XXXXXX")"
     trap 'rm -rf "$work"' EXIT
-    case "$2" in
-      https://*) curl -fsS --retry 3 -o "$work/edition.tar.gz" "$2" ;;
-      *) cp "$2" "$work/edition.tar.gz" ;;
-    esac
-    echo "$3  $work/edition.tar.gz" | sha256sum --check --quiet || { echo "the file does not match the checksum; nothing changed" >&2; exit 1; }
     mkdir "$work/out"
-    tar -xzf "$work/edition.tar.gz" -C "$work/out" --no-same-owner --no-same-permissions
+    # In one pass, because the disk is slow and an edition is large. Nothing leaves $work before the checksum is right.
+    mkfifo "$work/copy"
+    sha256sum < "$work/copy" > "$work/sum" &
+    summing=$!
+    case "$2" in
+      https://*) curl -fsS "$2" ;;
+      *) cat "$2" ;;
+    esac | tee "$work/copy" | { tar -xz -C "$work/out" --no-same-owner --no-same-permissions && cat > /dev/null; } ||
+      { echo "the file could not be read to its end or unpacked; nothing changed" >&2; exit 1; }
+    wait "$summing"
+    [ "$(cut -c1-64 "$work/sum")" = "$3" ] || { echo "the file does not match the checksum; nothing changed" >&2; exit 1; }
     name="$(ls "$work/out")"
     if ! valid_name "$name" || [ ! -f "$work/out/$name/manifest.json" ]; then echo "the file does not hold one edition; nothing changed" >&2; exit 1; fi
     if [ -e "$editions/$name" ]; then echo "edition $name is already here, and an edition never changes: edition.sh use $name" >&2; exit 1; fi
