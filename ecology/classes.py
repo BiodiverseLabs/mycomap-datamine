@@ -21,7 +21,13 @@ WRONG_TYPE = ("SRP622593", "SRP532943", "SRP612157", "SRP379617", "SRP345299", "
               "SRP168348",  # filed as flowers and fruit, is the gut of butterflies
               "SRP429211",  # filed as soil and wood, is mushrooms and other specimens
               "SRP714764",  # filed as wood, is lichens
-              "SRP219480")  # filed as litter, is decaying wood
+              "SRP219480",  # filed as litter, is decaying wood
+              "SRP267160",  # filed as wood, is whole termites
+              "DRP004367",  # filed as air, is the spores of a rust
+              "SRP483651",  # filed as air, is cultures exposed to gases
+              "SRP444626",  # filed as root, is ginger beer
+              "SRP309185", "SRP512457",  # filed as fruit, are fermented coffee
+              "SRP720003")  # filed as fruit, is waste eaten by fly larvae
 # Filed as freshwater for the name of a place, the Wind River forest.
 WRONG_HABITAT = ("SRP305354",)
 # NEON names a plot's habitat after its plant cover. At these arctic and alpine sites the open plots are all tundra, not only those with sedges or dwarf shrubs.
@@ -32,8 +38,14 @@ NOT_FUNGAL = ("ERP187184", "SRP699260", "SRP166770", "SRP172980", "SRP175110", "
 INDOOR_AIR = ("SRP144641", "SRP049464", "SRP693398", "SRP337130", "SRP706884", "ERP157029", "SRP335292", "SRP396880", "SRP339465", "SRP149187")
 OUTDOOR_DUST = ("SRP356047",)
 
-# Links to these failed when they were tested on studies they had not been found in, so they need support inside single studies.
-NEEDS_WITHIN = {"material": ("flower, fruit or seed",), "habitat": ("desert", "shrubland", "wetland")}
+# Tested on studies they had not been found in, links to these did not agree at least twice as often as they went the opposite way, so none of them is shown.
+# Asking for support inside single studies was not enough: flower, fruit or seed and ITS2's grassland still failed with it. None stands for both regions.
+HIDDEN = {("material", None): ("flower, fruit or seed",), ("habitat", None): ("desert", "shrubland", "wetland"),
+          ("habitat", "ITS1"): ("tundra or alpine",), ("habitat", "ITS2"): ("grassland",)}
+
+
+def hidden(kind, region):
+    return HIDDEN.get((kind, None), ()) + HIDDEN.get((kind, region), ())
 
 
 def lab(study_group):
@@ -55,8 +67,13 @@ def primers(found):
     return "other"
 
 
+def continents(column):
+    """South America apart from North America, from a pandas column of region groups: a fungus of one continent only must not look tied to what was sampled there."""
+    return np.where(column.fillna("") == "South America", "south", "north")
+
+
 def biomes(column):
-    """Biomes joined into six groups, from a pandas column."""
+    """Biomes joined into seven groups, from a pandas column."""
     column = column.fillna("")
-    groups = {"temperate broadleaf": "Broadleaf & Mixed", "conifer": "Conifer|Boreal", "grass": "Grasslands", "dry": "Medit|Desert", "tropical": "Tropical"}
+    groups = {"tropical grass": "Tropical.*Grasslands", "temperate broadleaf": "Broadleaf & Mixed", "conifer": "Conifer|Boreal", "grass": "Grasslands", "dry": "Medit|Desert", "tropical": "Tropical"}
     return np.select([column.str.contains(words) for words in groups.values()], list(groups), "other")
