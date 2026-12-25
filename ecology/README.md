@@ -101,16 +101,16 @@ North America with NEON, and South America, December 2026:
 
 | Check | Result |
 | --- | --- |
-| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Of the kinds shown and testable, materials: 52% agree, 43% unclear, 5% opposite. Habitats: 34%, 59%, 7%. With the classes dealt out at random, about 5% agree. 56% and 79% could not be tested |
-| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 56% agree, 32% by chance. Habitats: 73%, 52% by chance. Measured before the failing kinds were hidden |
+| Links found in half of the studies, tested inside single studies of the other half (50 splits) | Of the kinds shown and testable, materials: 50% agree, 45% unclear, 5% opposite. Habitats: 33%, 62%, 6%. With the classes dealt out at random, 9% and 4% agree. 44% and 74% could not be tested |
+| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 55% agree, 33% by chance. Habitats: 73%, 59% by chance. Measured before the failing kinds were hidden |
 | Lifestyle, species hidden from the reference | About 98% right |
 | Lifestyle, whole genus hidden | About 72 to 83% right, however close the match |
 | Known fungi marked as maybe not fungi, 1,200 for each region | None with their species hidden from the reference; 1 and 3 with their genus hidden |
 
-Kinds of links that did not agree at least twice as often as they went the opposite way are not shown (`HIDDEN` in `classes.py`): flower, fruit or seed, desert, shrubland and wetland in both regions,
+Kinds of links that did not agree at least twice as often as they went the opposite way are not shown (`HIDDEN` in `classes.py`): dead wood, flower, fruit or seed, desert, shrubland and wetland in both regions,
 grassland in ITS2, and tundra or alpine in ITS1. Asking for support inside single studies did not rescue them. The same tests chose them, so check the list again at each count: `links.py` prints both tests by class.
 
-Weakest of those shown: habitats, more than materials; tundra, which agreed least with specimens; and air, dead wood, litter, stem or bark, urban places and ITS1 roots, which had fewer than 100 tests or none. Water, animal, food and indoor samples are not counted.
+Weakest of those shown: habitats, more than materials; tundra, which agreed least with specimens; and air, stem or bark, urban places and ITS2 litter, which had fewer than 100 tests or none. The figures depend on how the studies are split: sets of ten splits can differ by 20 points or more for one kind. Water, animal, food and indoor samples are not counted.
 
 ## Known limits
 
