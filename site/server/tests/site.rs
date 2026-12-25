@@ -2826,7 +2826,7 @@ async fn visitors_have_a_limit_for_each_address() {
             app.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status().as_u16()
         }
     };
-    for (address, own, most) in [("1.1.1.1", false, 60), ("2.2.2.2", true, 240)] {
+    for (address, own, most) in [("1.1.1.1", false, 60), ("2.2.2.2", true, 900)] {
         for _ in 0..most {
             assert_eq!(from(address, own, String::new()).await, 200);
         }

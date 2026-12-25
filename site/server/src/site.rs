@@ -84,8 +84,8 @@ const EMBED: &str = "/embed/search";
 /// Requests in a minute with the keys of one person, and from one address without a key once the site is open.
 const WITH_KEY: usize = 120;
 const WITHOUT_KEY: usize = 60;
-/// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8.
-const VISITORS: usize = 240;
+/// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8, and a class shares one address.
+const VISITORS: usize = 900;
 /// Where people get and manage their API keys.
 const KEYS_AT: &str = "https://mycomap.org/profile?tab=api-keys";
 /// The files of an edition's pages/ that are large and that whole pages load.
