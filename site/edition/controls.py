@@ -20,6 +20,7 @@ import sys
 import duckdb
 
 from catalog import STATUS, dump
+from geo import COVERED
 
 
 def controls(edition, tables, roles, made):
@@ -27,7 +28,7 @@ def controls(edition, tables, roles, made):
     # Like the rest of a study's page, only the runs that made it a candidate: those of its best status.
     con.execute(f"""create table c as
         with r as (select run, study, biosample, {STATUS} as k, min({STATUS}) over (partition by study) as best
-              from read_parquet('{tables}/runs.parquet') where (region_group like 'USA%' or region_group = 'Rest of North America') and study is not null),
+              from read_parquet('{tables}/runs.parquet') where {COVERED} and study is not null),
           named as (select r.*, coalesce(u.sample_unit, r.run) as sample, t.sample_role_original as said,
               coalesce(o.control_role, case when t.sample_role in ('negative', 'mock') then t.sample_role end) as role
               from r left join '{tables}/sample_units.parquet' u using (run) left join '{roles}' o using (run)

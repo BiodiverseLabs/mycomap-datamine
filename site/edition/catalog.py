@@ -27,7 +27,7 @@ import sys
 
 import duckdb
 
-from geo import xy
+from geo import COVERED, xy
 from names import center
 
 COPIES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "copies.csv")  # confirmed by comparing all their reads (catalog/copied_studies.py)
@@ -91,7 +91,7 @@ def runs_of(con, tables, columns):
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role, coalesce(t.sample_role, 'sample') = 'sample' as ordinary
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
-         where (r.region_group like 'USA%' or r.region_group = 'Rest of North America') and r.study is not null"""
+         where {COVERED.replace("region_group", "r.region_group")} and r.study is not null"""
 
 
 SURFACES = {"EPILITHON": "rock", "EPIPSAMMON": "sand", "EPIPELON": "silt", "EPIXYLON": "wood", "EPIPHYTON": "plants"}  # what a stream bed sample was taken from
