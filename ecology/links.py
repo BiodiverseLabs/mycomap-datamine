@@ -29,7 +29,7 @@ LEAST = 5            # studies that found it, to be compared and to be linked
 LEAST_READS = 1000   # in a sample
 FOLD, FALSE_DISCOVERY = 3, 0.05
 CHUNK = 4_000_000
-SPLITS = 10
+SPLITS = 50
 AGREES, MIXED, OPPOSES, TOO_FEW = 1, 0, -1, 2
 
 
@@ -221,7 +221,7 @@ def main(work, region, kind):
     con.register("table_", pd.DataFrame(out))
     con.execute(f"copy table_ to '{folder}/links_{kind}.parquet' (format parquet, compression zstd)")
     pd.DataFrame({"class": c.classes, "studies": [int(studies[name]) for name in c.classes]}).to_csv(f"{folder}/classes_{kind}.csv", index=False)
-    # Which studies fall in which half matters a lot, so add up ten ways to split them.
+    # Which studies fall in which half matters a lot, so add up many ways to split them: with ten, some figures moved by 10 points or more from one run to the next.
     tests = [unseen(c, seed, hidden(kind, region)) for seed in range(SPLITS)]
     print("  tested on unseen studies", total(t[0] for t in tests), "classes dealt out anew", total(t[1] for t in tests))
     print("  by class", {name: total(t[2].get(name, {}) for t in tests) for name in c.classes if any(name in t[2] for t in tests)})

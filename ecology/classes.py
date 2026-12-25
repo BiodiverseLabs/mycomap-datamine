@@ -40,7 +40,7 @@ OUTDOOR_DUST = ("SRP356047",)
 
 # Tested on studies they had not been found in, links to these did not agree at least twice as often as they went the opposite way, so none of them is shown.
 # Asking for support inside single studies was not enough: flower, fruit or seed and ITS2's grassland still failed with it. None stands for both regions.
-HIDDEN = {("material", None): ("flower, fruit or seed",), ("habitat", None): ("desert", "shrubland", "wetland"),
+HIDDEN = {("material", None): ("dead wood", "flower, fruit or seed"), ("habitat", None): ("desert", "shrubland", "wetland"),
           ("habitat", "ITS1"): ("tundra or alpine",), ("habitat", "ITS2"): ("grassland",)}
 
 
