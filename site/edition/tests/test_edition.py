@@ -333,6 +333,14 @@ def test_every_place_in_north_america_is_inside_the_maps_frame():
         assert left < x < left + width and top < y < top + height, (lon, lat)
 
 
+def test_the_places_page_draws_the_countries_in_the_maps_frame():
+    web = f"{build.HERE}/../web"
+    drawn = json.loads(open(f"{web}/assets/countries.js").read().split("const COUNTRIES = ")[1].rstrip(";\n"))
+    assert {"Brazil", "Costa Rica", "Curacao", "Falkland Islands", "French Guiana", "Greenland", "Guadeloupe", "Virgin Islands"} <= set(drawn) and "France" not in drawn
+    view = json.loads(open(f"{build.HERE}/land.json").read())["view"]
+    assert f'id="map" viewBox="{" ".join(map(str, view))}"' in open(f"{web}/pages/places.html").read()
+
+
 @pytest.mark.parametrize("record, spot", [
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": False}, {"map": list(xy(-86.4, 39.3))}),
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": True}, {"map": list(xy(-86.4, 39.3)), "approximate": True}),

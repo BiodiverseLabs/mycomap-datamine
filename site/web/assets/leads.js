@@ -2,7 +2,7 @@
 // /data/leads.json holds:
 //   places   [name, country, species with a specimen from there, DNA samples, studies, molds and other fungi that DNA adds but nobody lists]: the
 //            states and provinces of places.json, in its order, then other countries whole, with the name twice and the two-letter code at the end
-//   paths    the outline of each state and province. The map does not draw the other countries
+//   paths    the outline of each state and province. Those of the other countries are in countries.js
 //   species  [name, source of the name (1 MycoMap, 2 a GenBank type, 3 UNITE), names that fit as well, [[place, specimens]], specimens elsewhere, GBIF's number]
 //   leads    one line each, as in COLUMN below, the best evidence first
 //            onlyNeon is 1 when every study with 5 or more reads is a NEON site. Files made before NEON was added do not have it
@@ -44,7 +44,8 @@
     all = false,
     shown = [],
     studies;
-  const whole = (i) => i >= D.paths.length, // a country listed whole, which has no outline
+  const whole = (i) => i >= D.paths.length, // a country listed whole
+    drawn = (i) => !whole(i) || D.places[i][0] in COUNTRIES,
     known = (s) => s.held.length > 0 || s.elsewhere > 0,
     specimens = (s) => s.held.reduce((t, x) => t + x[1], 0) + s.elsewhere,
     fits = (l) =>
@@ -182,7 +183,8 @@
     return `rgb(${from.map((x, i) => Math.round(x + (to[i] - x) * t))})`;
   };
   const paint = (color, says, on = -1) =>
-    [...$('map').children].forEach((e, i) => {
+    $('map').querySelectorAll('[data-i]').forEach((e) => {
+      const i = +e.dataset.i;
       e.style.fill = color(i);
       e.classList.toggle('on', i === on);
       e.firstChild.textContent = `${D.places[i][0]}: ${says(i)}`;
@@ -202,7 +204,7 @@
   function drawPlace() {
     const count = D.places.map(() => 0);
     for (const l of D.leads) if (fits(l)) count[l.place]++;
-    const most = Math.max(...count.slice(0, D.paths.length)) || 1,
+    const most = Math.max(...count.filter((_, i) => drawn(i))) || 1,
       [name, , held, samples, from, others] = D.places[place],
       here = D.leads.filter((l) => l.place === place && fits(l)),
       elsewhere = here.filter((l) => known(D.species[l.species])).length,
@@ -216,7 +218,7 @@
       place,
     );
     $('key').innerHTML =
-      `<span><i style="background:${shade(most * 0.02, most)}"></i>Few leads</span><span><i style="background:${shade(most, most)}"></i>Most leads, ${F(most)}</span><span>Places with more samples and fewer specimens get more leads.${whole(place) ? ` ${E(D.places[place][0])} is not on this map.` : ''}</span>`;
+      `<span><i style="background:${shade(most * 0.02, most)}"></i>Few leads</span><span><i style="background:${shade(most, most)}"></i>Most leads, ${F(most)}</span><span>Places with more samples and fewer specimens get more leads.${drawn(place) ? '' : ` ${E(D.places[place][0])} is not on this map.`}</span>`;
     $('card').innerHTML =
       `<h2>New for ${E(name)}</h2><div class="tri"><div><b>${F(elsewhere)}</b>known from MycoMap specimens elsewhere</div><div><b>${F(here.length - elsewhere)}</b>with no placed MycoMap specimen</div><div><b>${F(held)}</b>species already have a specimen from here</div></div><p class="small">Out of ${pl(samples, 'DNA sample')} in ${pl(from, 'study', 'studies')}.${others ? ` DNA also adds ${pl(others, 'mold, yeast or other fungus', 'molds, yeasts and other fungi')}, not listed.` : ''}</p>
 <div class="bar"><label for="leads-genus">Genus<select id="leads-genus">${options([['', 'All'], ...genera.map((g) => [g, g])], genus)}</select></label><label for="leads-sort">Show first<select id="leads-sort">${options(
@@ -322,9 +324,19 @@
       $('test').innerHTML = TEST.map((t, i) => `<div class="ev"><span>${t}</span><i class="${i > 3 ? 'w' : 'b'}" style="width:${d.test[i]}%"></i><span>${d.test[i]}%</span></div>`).join('');
       for (const p of D.places) leadPlaces.add(p[0]);
       document.dispatchEvent(new Event('leads'));
-      $('map').innerHTML = d.paths.map((p, i) => `<path d="${p}" data-i="${i}"><title></title></path>`).join('');
+      const shape = (p, i) => `<path d="${p}" data-i="${i}"><title></title></path>`,
+        listed = new Map(D.places.map((p, i) => [p[0], i]).slice(D.paths.length)),
+        lands = Object.entries(COUNTRIES);
+      $('map').innerHTML =
+        lands.map(([name, p]) => (listed.has(name) ? shape(p, listed.get(name)) : `<path class="land" d="${p}"><title>${E(name)}: no leads</title></path>`)).join('') + d.paths.map(shape).join('');
+      // An island too small to see or to pick gets a dot, which zooming in shrinks.
+      for (const e of $('map').querySelectorAll('[data-i]')) {
+        const { x, y, width, height } = e.getBBox();
+        if (Math.max(width, height) < 9 && whole(+e.dataset.i)) $('map').insertAdjacentHTML('beforeend', `<circle cx="${x + width / 2}" cy="${y + height / 2}" r="6" data-i="${e.dataset.i}"><title></title></circle>`);
+      }
+      zoomMap($('map'));
       $('map').onclick = (e) => {
-        const p = e.target.closest('path');
+        const p = e.target.closest('[data-i]');
         if (!p) return;
         [place, genus] = [+p.dataset.i, ''];
         go('place');
