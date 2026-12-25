@@ -335,8 +335,17 @@
         if (Math.max(width, height) < 9 && whole(+e.dataset.i)) $('map').insertAdjacentHTML('beforeend', `<circle cx="${x + width / 2}" cy="${y + height / 2}" r="6" data-i="${e.dataset.i}"><title></title></circle>`);
       }
       zoomMap($('map'));
+      // The dots are small on a phone, so a tap in the sea picks the closest one within a finger's width.
+      const nearestDot = (e) =>
+        [...$('map').querySelectorAll('circle')]
+          .map((c) => {
+            const r = c.getBoundingClientRect();
+            return [Math.hypot(r.x + r.width / 2 - e.clientX, r.y + r.height / 2 - e.clientY), c];
+          })
+          .filter(([away]) => away < 22)
+          .sort((x, y) => x[0] - y[0])[0]?.[1];
       $('map').onclick = (e) => {
-        const p = e.target.closest('[data-i]');
+        const p = e.target.closest('[data-i]') || nearestDot(e);
         if (!p) return;
         [place, genus] = [+p.dataset.i, ''];
         go('place');
