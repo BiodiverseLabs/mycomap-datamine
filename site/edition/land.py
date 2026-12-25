@@ -26,19 +26,25 @@ def outline(ring):
     return "M" + "L".join(f"{x} {y}" for x, y in points[:-1]) + "Z"
 
 
-def country(shape):
+def west_of_europe(ring):
+    return all(lon < -30 for lon, *_ in ring)
+
+
+def country(shape, keep=lambda ring: True):
     kind, parts = shape["type"], shape["coordinates"]
-    outlines = [outline(p[0]) for p in ([parts] if kind == "Polygon" else parts)]
+    parts = [p for p in ([parts] if kind == "Polygon" else parts) if keep(p[0])]
+    outlines = [outline(p[0]) for p in parts]
     return "".join(dict.fromkeys(outlines))
 
 
 def main(countries):
     with open(countries) as f:
-        found = [x for x in json.load(f)["features"] if x["properties"]["SUBREGION"] in ("Central America", "Caribbean") or x["properties"]["NAME"] == "Greenland"]
+        found = [x for x in json.load(f)["features"] if x["properties"]["SUBREGION"] in ("Central America", "Caribbean", "South America") or x["properties"]["NAME"] in ("Greenland", "France")]
     with open(LAND) as f:
         paths = json.load(f)["paths"][:DRAWN]
     found = sorted((x for x in found if x["properties"]["NAME"] != "Mexico"), key=lambda x: x["properties"]["NAME"])
-    paths += [country(x["geometry"]) for x in found]
+    # Of France, only French Guiana, Guadeloupe and Martinique: the file has no outlines of their own for them.
+    paths += [country(x["geometry"], *([west_of_europe] if x["properties"]["NAME"] == "France" else [])) for x in found]
     with open(LAND, "w") as f:
         json.dump({"view": [LEFT, TOP, RIGHT - LEFT, BOTTOM - TOP], "paths": paths}, f, separators=(",", ":"))
     print(f"{len(found)} countries and territories added")
