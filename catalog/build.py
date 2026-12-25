@@ -22,6 +22,7 @@ import rules
 
 CORE = ("USA", "Canada", "Mexico")
 NOT_FUNGAL = Path(__file__).with_name("not_fungal.csv")
+WRONG_COORDINATES = Path(__file__).with_name("wrong_coordinates.csv")  # studies whose coordinates mean nothing
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 
 
@@ -53,7 +54,8 @@ def load(con, raw, world):
         where is_its(concat_ws(' | ', study_title, study_description, '')) or is_fungal(study_title)""")
     # Runs in the scope, or with no country, that are public. Amplicon runs, plus runs filed under
     # another strategy whose own labels name ITS, and amplicon-sized runs of environmental samples
-    # filed under another strategy in the studies above (other_strategy).
+    # filed under another strategy in the studies above (other_strategy). Then those that say they hold
+    # fungi, and those found by opening them (found_runs.csv).
     con.execute(f"""create or replace table base as
         select acc, assay_type, center_name, experiment, sample_name, instrument, librarylayout, librarysource,
           platform, biosample, organism, sra_study, bioproject, releasedate, mbytes, mbases, avgspotlen, library_name,
@@ -68,6 +70,7 @@ def load(con, raw, world):
           and (assay_type = 'AMPLICON' or acc in (from named_its) or is_its(coalesce(library_name, '') || ' | ' || coalesce(sample_name, ''))
                or (assay_type in ('OTHER', 'POOLCLONE') and is_its(array_to_string([x.v for x in attributes
                    if x.k similar to '.*(primer|target_gene|target_sub|marker|amplicon|locus).*'], ' | ')))
+               or {rules.SAYS_FUNGI} or acc in {rules.found_runs()}
                or (mbases <= 500 and regexp_matches(coalesce(organism, ''), '(?i)metagenom')
                    and (bioproject in (from its_study) or sra_study in (from its_study))))""")
 
@@ -179,6 +182,12 @@ def load_calls(con, path):
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
+def forget_wrong_coordinates(con, path=WRONG_COORDINATES):
+    """Empty the coordinates of the listed studies, so that they place no run."""
+    con.execute(f"""update located set latlon_text = null, lat_text = null, lon_text = null
+        where sra_study in (select study from read_csv('{path}', header=true))""")
+
+
 def place(con, raw, world):
     """Table runs: where each run of ev_all is from, and what its record says of the sample."""
     con.execute(f"""create or replace table located as
@@ -187,6 +196,7 @@ def place(con, raw, world):
           coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
           coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
         from ev_all""")
+    forget_wrong_coordinates(con)
     geo_world.resolve(con, raw, world)
     if world:
         region = "g.region_group"

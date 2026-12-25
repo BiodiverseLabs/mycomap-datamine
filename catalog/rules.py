@@ -4,6 +4,8 @@ All patterns are RE2 (DuckDB's regex engine). They are applied to the original,
 case-preserved text, because "ITS" and the English word "its" differ only by case.
 """
 
+from pathlib import Path
+
 # Common fungal ITS primers, 5'->3'. Presence of the sequence counts as naming ITS.
 ITS_PRIMER_SEQS = {
     "ITS1F": "CTTGGTCATTTAGAGGAAGTAA",
@@ -73,6 +75,20 @@ REGION_ITS2 = r"(?i:its3|[fg]its[79]|its86f|its9([^0-9]|$)|5\.8s[ _-]?fun|58a[12
 REGION_ITS1 = r"(?i:its1[ _-]?f|CTTGGTCATTTAGAGGAAGTAA|its1 (region|amplicon|sequenc|rrna|rdna))"
 NAMES_ITS1 = r"(?i:(^|[^a-z])its[ _-]?1([^0-9]|$))"
 NAMES_ITS2 = r"(?i:(^|[^a-z])its[ _-]?2([^0-9]|$))"
+
+# A run filed as something other than amplicons (RNA-Seq, WGS) that says it holds fungi: its organism is just "Fungi" or an uncultured
+# fungus, or it is an environmental sample named for fungi. Few runs fit, and their reads decide. For NCBI's columns, once register() has run.
+SAYS_FUNGI = r"""(mbases <= 1000 and (regexp_matches(coalesce(organism, ''),
+    '(?i)^(fungi|fungal sp\.?|uncultured (fung|asco|basidio|glomero|mycorrh|yeast).*|(asco|basidio|glomero|mucoro)mycota)$')
+  or (regexp_matches(coalesce(organism, ''), '(?i)metagenom') and is_fungal(concat_ws(' | ', library_name, sample_name)))))"""
+# Runs that no label gives away, found by opening them: a run number a line, with where it was found.
+FOUND_RUNS = Path(__file__).resolve().parent / "found_runs.csv"
+
+
+def found_runs(path=None):
+    """SQL for the runs of found_runs.csv."""
+    return f"(select run from read_csv('{path or FOUND_RUNS}', header=true, all_varchar=true))"
+
 
 ALL = {
     "is_its": ITS,

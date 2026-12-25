@@ -70,3 +70,25 @@ def test_fungal(text, expected):
 @pytest.mark.parametrize("text,expected", [("SOMEONE@EXAMPLE.COM", None), ("UC Berkeley", "UC Berkeley"), ("Lab @ Field Station", "Lab @ Field Station")])
 def test_no_email_as_center(text, expected):
     assert ask("not_email", text) == expected
+
+
+def test_a_run_that_says_fungi_is_taken_whatever_it_is_filed_as(tmp_path):
+    con = duckdb.connect()
+    rules.register(con)
+    con.execute("create table t (acc varchar, organism varchar, library_name varchar, sample_name varchar, mbases bigint)")
+    con.executemany("insert into t values (?, ?, ?, ?, ?)", [
+        ("names fungi", "Fungi", "659", "25_S18", 260),
+        ("uncultured", "uncultured fungus", None, None, 5),
+        ("sample named for fungi", "aquatic metagenome", "ARR41", "APEX-5-control-Fungi", 100),
+        ("found by opening it", "metagenome", "Veraison.8", "Veraison", 100),
+        ("a genome", "Aspergillus niger", "fungi 1", "x", 900),
+        ("too large for amplicons", "Fungi", "a", "b", 5000),
+        ("says nothing", "soil metagenome", "F75-1", "F75-1", 40)])
+    (tmp_path / "found.csv").write_text("run,study,found_by\nfound by opening it,S,x\n")
+    taken = con.execute(f"select acc from t where {rules.SAYS_FUNGI} or acc in {rules.found_runs(tmp_path / 'found.csv')}").fetchall()
+    assert {a for a, in taken} == {"names fungi", "uncultured", "sample named for fungi", "found by opening it"}
+
+
+def test_found_runs_are_listed_once():
+    runs = [r for r, in duckdb.connect().execute(f"from {rules.found_runs()}").fetchall()]
+    assert len(runs) == len(set(runs)) and all(r[1:3] == "RR" for r in runs)
