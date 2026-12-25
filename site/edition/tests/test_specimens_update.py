@@ -205,20 +205,29 @@ def test_the_other_sequences_of_a_validated_observation_get_its_place_unless_the
     for i, file in voucher_files.FILES.items():
         os.rename(tmp_path / "n" / f"{i}.gz", tmp_path / "n" / file)
 
-    def change(name, edit, delimiter):
+    def change(name, edit, delimiter, more=False):
         path = tmp_path / "n" / voucher_files.FILES[name]
         rows = list(csv.DictReader(io.StringIO(gzip.decompress(path.read_bytes()).decode()), delimiter=delimiter))
-        out = io.StringIO()
-        w = csv.DictWriter(out, NAMES if name == "mycomap-sequences" else RECORDS, delimiter=delimiter, restval="", lineterminator="\n")
+        rows, out = list(edit(rows)), io.StringIO()
+        w = csv.DictWriter(out, list(rows[0]) if more else NAMES if name == "mycomap-sequences" else RECORDS, delimiter=delimiter, restval="", lineterminator="\n")
         w.writeheader()
-        w.writerows(edit(rows))
+        w.writerows(rows)
         path.write_bytes(gzip.compress(out.getvalue().encode()))
 
     flags = {"MM3": "contaminant,low", "MM4": "low"}
     change("mycomap-sequences", lambda rows: [r | {"flags": flags.get(r["mm_id"], "")} for r in rows], "\t")
     change("validated-records", lambda _: [{"source": "iNaturalist", "source_id": "7", "scientific_name": "Psathyrella nova", "country": "US", "state": "Ohio", "latitude": 40, "longitude": -83, "sequence_ids": "MM1"},
                                            {"source": "MycoPortal", "source_id": "9", "country": "US", "state": "Maine"}, {"source": "Sequences", "source_id": "8", "state": "Utah"}], ",")
-    voucher_files.main(str(tmp_path / "n"), str(tmp_path / "out.parquet"))
-    found = duckdb.connect().execute(f"select mm_id, state, latitude, record_name from '{tmp_path}/out.parquet'").fetchall()
-    assert found == [("MM1", "Ohio", 40, "Psathyrella nova"), ("MM2", "Ohio", 40, None), ("MM3", None, None, None), ("MM4", "Ohio", 40, None), ("MM5", None, None, None),
+    def found():
+        voucher_files.main(str(tmp_path / "n"), str(tmp_path / "out.parquet"))
+        return duckdb.connect().execute(f"select mm_id, state, latitude, record_name from '{tmp_path}/out.parquet'").fetchall()
+
+    before = found()
+    assert before == [("MM1", "Ohio", 40, "Psathyrella nova"), ("MM2", "Ohio", 40, None), ("MM3", None, None, None), ("MM4", "Ohio", 40, None), ("MM5", None, None, None),
                      ("MM6", None, None, None), ("MM7", "Maine", None, None), ("MM8", None, None, None)]
+
+    # Newer files also say which sequences are a record's others, whatever observation they are filed under.
+    change("mycomap-sequences", lambda rows: [r | {"record_read": "main" if r["mm_id"] == "MM1" else ""} for r in rows], "\t", more=True)
+    change("validated-records", lambda rows: [r | {"other_sequence_ids": "MM1 MM3 MM6" if r["source_id"] == "9" else "MM2 MM3" if r["source_id"] == "7" else ""} for r in rows], ",", more=True)
+    named = {"MM2": ("MM2", "Ohio", 40, "Psathyrella nova"), "MM6": ("MM6", "Maine", None, None)}
+    assert found() == [named.get(x[0], x) for x in before], "a contaminant gets nothing, and MM1 stays with the record it is a main sequence of"

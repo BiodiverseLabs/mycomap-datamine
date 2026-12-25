@@ -18,6 +18,7 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -78,6 +79,7 @@ def read_new(state, site, key):
 def record(entry, was):
     """A sequence of the list as a row of voucher_sequences.parquet. `was` is its row in the edition, if it has one."""
     from its_anchors import COLUMNS, COMPLEMENT, locate
+    from voucher_files import PLACE, SOMETHING_ELSE
     text, yes = lambda field: entry[field] or "", lambda field: "yes" if entry[field] else "no"
     bases = entry["bases"].upper()
     turned = bases.translate(COMPLEMENT)[::-1]
@@ -86,37 +88,40 @@ def record(entry, was):
     else:
         places = dict(zip(COLUMNS, locate(bases)))
     kind, _, number = text("observation").partition(":")
-    held = entry["on_validated_record"]
+    if not entry["on_validated_record"] and re.search(SOMETHING_ELSE, ",".join(entry["flags"])):
+        entry = entry | dict.fromkeys((*PLACE, "scientific_name"))
     return {
         "mm_id": f"MM{int(entry['id'])}", "length": len(bases), **places, "sequence": turned if places["orientation"] == "-" else bases,
         **{f: text(f) for f in ("name", "genus", "family", "order", "genbank_accession", "observation", "record_number", "validation")}, "flags": ",".join(entry["flags"]),
         "observation_url": PAGES[kind] + number if kind in PAGES and number.isdigit() else "",
         **{f: yes(f) for f in ("on_validated_record", "in_reference_set", "in_blast_db")},
         "record_name": entry["scientific_name"], **{f: entry[f] for f in ("observed_on", "country", "state", "latitude", "longitude")},
-        "coordinates_obscured": yes("coordinates_obscured") if held else None, "fungarium_specimen": entry["fungarium_specimen"],
+        "coordinates_obscured": None if entry["coordinates_obscured"] is None else yes("coordinates_obscured"), "fungarium_specimen": entry["fungarium_specimen"],
         **{f: bool(was and was[f]) for f in ("type_by_accession", "type_by_mycoportal", "is_type")},
         "pilot_core": entry["in_reference_set"] and places["region"] not in ("not located", "5.8S only"),
     }
 
 
-def places_of_the_others(con):
+def places_of_the_others(con, known):
     """Gives the sequences that no validated record lists the place of their observation, as voucher_files.py does. They go by a listed
-    sequence of it, and the list of changes doesn't name them when that one changes, so they join `asked` and `made` here."""
+    sequence of it, and the list of changes may not name them when that one changes, so they join `asked` and `made` here.
+    `known` are the ones that came with their record's place (`record_read` in the list)."""
     from voucher_files import PLACE, SOMETHING_ELSE
     con.execute("""create table touched as select distinct observation from (select observation from was semi join asked using (mm_id) union all select observation from made)
         where regexp_matches(observation, '^(inat|mo|mp):')""")
     con.execute("create table others as from was semi join touched using (observation) where on_validated_record = 'no' and mm_id not in (from asked)")
     con.execute("insert into made from others")
     con.execute("insert into asked select mm_id from others")
+    con.execute("create table known as select unnest(?::varchar[]) as mm_id", [known])
     listed = lambda rows: f"(select * from {rows} where on_validated_record = 'yes' qualify row_number() over (partition by observation order by substr(mm_id, 3)::bigint) = 1)"
     con.execute(f"create table listed as from {listed('(from made union all by name (from was semi join touched using (observation) where mm_id not in (from asked)))')}")
     con.execute(f"create table before_listed as from {listed('(from was semi join touched using (observation))')}")
     # Without a listed sequence, now or before, only the next daily update can tell more than the edition did.
     for rows, where in (("listed", ""), ("was", "and rows.mm_id = made.mm_id and made.observation not in (select observation from listed union select observation from before_listed)")):
         con.execute(f"""update made set {', '.join(f'"{c}" = rows."{c}"' for c in PLACE)} from {rows} rows
-            where rows.observation = made.observation and made.on_validated_record = 'no' and not regexp_matches(made.flags, '{SOMETHING_ELSE}') {where}""")
+            where rows.observation = made.observation and made.on_validated_record = 'no' and made.mm_id not in (from known) and not regexp_matches(made.flags, '{SOMETHING_ELSE}') {where}""")
     # A record that is no longer validated takes its place with it.
-    con.execute(f"""update made set {', '.join(f'"{c}" = null' for c in PLACE)} where on_validated_record = 'no'
+    con.execute(f"""update made set {', '.join(f'"{c}" = null' for c in PLACE)} where on_validated_record = 'no' and mm_id not in (from known)
         and observation in (select observation from before_listed) and observation not in (select observation from listed)""")
 
 
@@ -145,7 +150,7 @@ def write_changes(edition, entries, work, out):
         columns = list(made[0])
         con.execute(f"insert into made by name select {', '.join(f'unnest(${n + 1}) as "{c}"' for n, c in enumerate(columns))}", [[r[c] for r in made] for c in columns])
     same = ", ".join(f'"{c}"' for c in made[0]) if made else "*"
-    places_of_the_others(con)
+    places_of_the_others(con, [i for i, x in entries.items() if x.get("record_read") == "other"])
     # The list may name a sequence with nothing different in it.
     con.execute(f"create table changed as select mm_id from (select {same} from made except select {same} from was semi join asked using (mm_id)) union select mm_id from asked where mm_id not in (select mm_id from made)")
     con.execute(f"""copy (select * exclude (sequence) from was where mm_id not in (select mm_id from asked) union all by name select * exclude (sequence) from made)
