@@ -41,14 +41,14 @@ def connect(work, memory=None):
 
 def samples(con, runs, terms, papers, out):
     """Outdoor samples of a material the labels cover, one row each, and `run_sample` for the runs they were read in."""
-    con.execute("""create table run_sample as select r.run, r.sample, r.study, r.study_group, t.material, t.habitat, t.host_family, t.biome
+    con.execute("""create table run_sample as select r.run, r.sample, r.study, r.study_group, t.material, t.habitat, t.host_family, t.biome, t.region_group
         from read_csv($runs, all_varchar = true) r join (select distinct on (sample) * from read_parquet($terms || '/sample_terms.parquet')) t on t.sample = coalesce(nullif(r.biosample, ''), r.run)
         where r.control_role = 'sample' and list_contains($materials, t.material)
           and not list_contains($indoors, coalesce(t.setting, '')) and not list_contains($indoors, coalesce(t.habitat, ''))""",
                 {"runs": runs, "terms": terms, "materials": [*MATERIALS, *OTHER_MATERIALS], "indoors": list(INDOORS)})
     # A sample can have several BioSamples; they very rarely disagree.
     con.execute("""create table samples as select (row_number() over (order by sample))::int as sid, * from (
-        select sample, min(study_group) as study_group, min(study) as study, min(material) as material, min(habitat) as habitat, min(host_family) as host_family, min(biome) as biome
+        select sample, min(study_group) as study_group, min(study) as study, min(material) as material, min(habitat) as habitat, min(host_family) as host_family, min(biome) as biome, min(region_group) as region_group
         from run_sample group by sample)""")
     con.execute(f"""copy (select s.*, p.primers_found from samples s left join (select study, any_value(primers_found) as primers_found from read_parquet('{papers}/study_status.parquet') group by 1) p
         using (study) order by sid) to '{out}' (format parquet)""")

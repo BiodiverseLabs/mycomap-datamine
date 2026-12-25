@@ -34,7 +34,7 @@ def work(tmp_path_factory):
         for n in range(5):
             run, material = f"R{s:02}{n}", "leaf" if s % 2 else "soil"
             runs.append((run, f"S{run}", f"S{run}", f"P{s:02}", "sample", f"P{s:02}"))
-            terms.append((f"S{run}", material, "forest", None, "Fagaceae", "Temperate Broadleaf & Mixed Forests"))
+            terms.append((f"S{run}", material, "forest", None, "Fagaceae", "Temperate Broadleaf & Mixed Forests", "USA, Canada, Mexico"))
             for region in ("ITS1", "ITS2"):
                 see(run, "everywhere", region=region)
                 see(run, "everywhere", 1200, 600, region=region)
@@ -48,7 +48,7 @@ def work(tmp_path_factory):
             see(run, "rare", edge="open")
     # A control, a run without terms and an indoor sample are not counted.
     runs += [("C1", "SC1", "SC1", "P00", "negative", "P00"), ("U1", "SU1", "SU1", "P00", "sample", "P00"), ("I1", "SI1", "SI1", "P99", "sample", "P99")]
-    terms += [("SC1", "leaf", None, None, None, None), ("SI1", "leaf", "indoor", None, None, None)]
+    terms += [("SC1", "leaf", None, None, None, None, None), ("SI1", "leaf", "indoor", None, None, None, None)]
     for run in ("C1", "U1", "I1"):
         see(run, "everywhere")
     con = duckdb.connect()
@@ -58,7 +58,7 @@ def work(tmp_path_factory):
         con.execute(f"copy frame to '{d}/{name}' " + ("(header)" if name.endswith("csv") else "(format parquet)"))
 
     save("runs.csv", runs, ["run", "sample", "biosample", "study", "control_role", "study_group"])
-    save("sample_terms.parquet", terms, ["sample", "material", "habitat", "setting", "host_family", "biome"])
+    save("sample_terms.parquet", terms, ["sample", "material", "habitat", "setting", "host_family", "biome", "region_group"])
     save("study_status.parquet", [("P00", "ITS1F, ITS2")], ["study", "primers_found"])
     save("observations.parquet", rows, ["run", "region", "sequence", "left_edge", "right_edge", "copies", "copies_mate"])
     con.execute(f"copy (select cast(substr(sha256('{SEQUENCES['error']}'), 1, 32) as uuid) as sequence_key, unnest(['ITS1', 'ITS2']) as region) to '{d}/errors.parquet' (format parquet)")
@@ -119,8 +119,16 @@ def test_links(linked):
 
 
 def test_sites_of_one_lab():
-    s = pd.DataFrame({"sid": range(2), "study_group": ["NEON-UKFS", "a"], "study": ["NEON-DP1.10108.001", "a"], "material": "soil", "habitat": "forest", "host_family": None, "biome": None, "primers_found": None})
-    assert links.classify(s, "habitat").sort_values("sid").stratum.tolist() == ["soil|NEON", "soil|unknown"]
+    s = pd.DataFrame({"sid": range(2), "study_group": ["NEON-UKFS", "a"], "study": ["NEON-DP1.10108.001", "a"], "material": "soil", "habitat": "forest", "host_family": None, "biome": None, "region_group": None, "primers_found": None})
+    assert links.classify(s, "habitat").sort_values("sid").stratum.tolist() == ["north|soil|NEON", "north|soil|unknown"]
+
+
+def test_south_america_is_apart():
+    s = pd.DataFrame({"sid": range(3), "study_group": list("abc"), "study": list("abc"), "material": "soil", "habitat": "farmland", "host_family": None, "primers_found": None,
+                      "biome": ["Tropical & Subtropical Grasslands, Savannas & Shrublands", "Temperate Grasslands, Savannas & Shrublands", "Temperate Grasslands, Savannas & Shrublands"],
+                      "region_group": ["South America", "South America", "USA, Canada, Mexico"]})
+    assert links.classify(s, "material").sort_values("sid").stratum.tolist() == ["south|tropical grass|unknown", "south|grass|unknown", "north|grass|unknown"]
+    assert links.classify(s, "habitat").sort_values("sid").stratum.tolist() == ["south|soil|unknown", "south|soil|unknown", "north|soil|unknown"]
 
 
 def test_a_lab_with_one_material_changes_no_link(linked, tmp_path):
@@ -138,8 +146,8 @@ def test_a_lab_with_one_material_changes_no_link(linked, tmp_path):
 
 def test_left_out():
     s = pd.DataFrame({"sid": range(4), "study_group": list("abcd"), "study": ["SRP622593", "SRP144641", "SRP1", "SRP1"], "material": ["leaf", "air", "dust or surface", "air"],
-                      "habitat": None, "host_family": None, "biome": None, "primers_found": None})
-    assert links.classify(s, "material")[["sid", "class", "stratum"]].values.tolist() == [[3, "air", "other|unknown"]]
+                      "habitat": None, "host_family": None, "biome": None, "region_group": None, "primers_found": None})
+    assert links.classify(s, "material")[["sid", "class", "stratum"]].values.tolist() == [[3, "air", "north|other|unknown"]]
 
 
 @pytest.mark.parametrize("found, group", [(None, "unknown"), ("ITS1F-KYO1, ITS2-KYO2", "KYO"), ("ITS1F, ITS2", "ITS1F-ITS2"), ("ITS1-F and ITS4", "other"), ("fITS7; ITS4", "ITS7"), ("ITS1F ITS4", "ITS1F-ITS4")])
@@ -205,13 +213,12 @@ def test_tables_fit_the_website(linked, databases, tmp_path):
 
 
 @pytest.mark.parametrize("bits, tier", [({"within_yes": 1}, "within"), ({}, "across_only"), ({"within_mixed": 1}, "mixed"), ({"within_no": 1}, "conflicting"), ({"link": 0}, "raw_only")])
-@pytest.mark.parametrize("weak", [False, True])
-def test_tiers(bits, tier, weak):
-    name = "wetland" if weak else "forest"
+@pytest.mark.parametrize("name, region, hide", [("forest", "ITS1", False), ("wetland", "ITS1", True), ("grassland", "ITS1", False), ("grassland", "ITS2", True)])
+def test_tiers(bits, tier, name, region, hide):
     row = {"t": 9, "raw": 1, "link": 1, "within_yes": 0, "within_no": 0, "within_mixed": 0, f"n_{name}": 9, f"x_{name}": 1.0} | bits
     habitat = pd.DataFrame([row])  # noqa: F841
-    said = duckdb.sql(f"select {', '.join(tables.columns('habitat', [name]))} from habitat").df().iloc[0]
-    expected = "conflicting" if weak and tier in ("across_only", "mixed") else tier
+    said = duckdb.sql(f"select {', '.join(tables.columns('habitat', [name], region))} from habitat").df().iloc[0]
+    expected = "conflicting" if hide and tier in ("within", "across_only", "mixed") else tier
     assert [t for t in tables.TIERS if said[f"habitat_{t}"] == name] == [expected]
 
 
@@ -235,7 +242,7 @@ def test_where_a_specimen_was(subtype, subname, title, expected):
     (("Tropical & Subtropical Moist Broadleaf Forests", "Temperate Conifer Forests"), links.TOO_FEW)])
 def test_samples_are_compared_inside_one_biome(tmp_path, biome, said):
     rows = [(f"S{n}", habitat, place) for n in range(5) for habitat, place in zip(("forest", "grassland"), biome) for _ in range(4)]
-    s = pd.DataFrame([{"sid": i, "study_group": study, "study": study, "material": "soil", "habitat": habitat, "host_family": None, "biome": place, "primers_found": None}
+    s = pd.DataFrame([{"sid": i, "study_group": study, "study": study, "material": "soil", "habitat": habitat, "host_family": None, "biome": place, "region_group": None, "primers_found": None}
                       for i, (study, habitat, place) in enumerate(rows)])
     found = pd.DataFrame([(1, i) for i, r in enumerate(rows) if r[1] == "forest"], columns=["k", "sid"]).astype("int32")  # noqa: F841
     con = duckdb.connect()
