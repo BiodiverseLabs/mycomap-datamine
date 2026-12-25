@@ -24,7 +24,7 @@ from geo import xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 from specimens import specimens  # noqa: E402
 
-RUNS = """select *, null::double as fastq_bytes from (values
+RUNS = """select *, null::double as fastq_bytes, null::varchar as sample_name, null::varchar as geo_text from (values
     ('SRR1', 'SRP1', 'PRJNA1', 'SAMN1', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Indiana', 40.0, -86.0, null, true, '2020-05-01', date '2021-01-01', 10.0, 7),
     ('SRR2', 'SRP1', 'PRJNA1', 'SAMN2', 'other organisms', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2021-01-01', 10.0, 100),
     ('SRR3', 'SRP2', 'PRJNA2', 'SAMN3', 'check each run', 'USA west', 'ITS1', 'PACBIO_SMRT', 'USA', 'Oregon', null, null, null, false, '=1+1', date '2022-01-01', 10.0, 1000),
@@ -150,6 +150,7 @@ def test_each_source_has_its_own_totals_and_a_run_without_one_is_from_the_sra(tm
     facts = json.loads((tmp_path / "out/facts.json").read_text())
     assert facts["sources"] == [{"source": "NEON", "studies": 1, "samples": 2, "reads": 70, "raw_bytes": 10_000_000}, {"source": "SRA", "studies": 1, "samples": 1, "reads": 7, "raw_bytes": 10.5 * 1048576}]
     assert facts["raw_bytes"] == sum(s["raw_bytes"] for s in facts["sources"])
+    assert facts["neon"] == {"sites": 0, "studies": [{"id": "NEON-1", "sites": 0, "samples": 2, "from": None, "to": None, "winter": 0}]}, "names that say nothing add nothing"
     with gzip.open(tmp_path / "out/datamine-runs.csv.gz", "rt") as f:
         assert {r["run"]: r["source"] for r in csv.DictReader(f)} == {"SRR1": "SRA", "SRR2": "SRA", "SRR3": "SRA", "N1": "NEON", "N2": "NEON"}
 
@@ -161,6 +162,22 @@ def test_each_source_has_its_own_totals_and_a_run_without_one_is_from_the_sra(tm
     regions = ("ITS1", "ITS2")
     assert build.by_source(con, folder, regions, "open_ends = 0") == {"NEON": {"ITS1": 2}, "SRA": {"ITS1": 1, "ITS2": 1}}, "one that both have counts under each"
     assert build.by_source(con, folder, regions, "open_ends = 0", fungal=True) == {"NEON": {"ITS1": 1}, "SRA": {"ITS1": 1}}
+
+
+def test_neon_is_described_from_its_sample_names():
+    con = duckdb.connect()
+    # KING is what a sample of Arikaree was named by mistake.
+    con.execute("""create table r as select *, case when sample <> 'D' then 'NEON site ' || case left(sample_name, 4) when 'KING' then 'ARIK' else left(sample_name, 4) end end as geo_text from (select * from (values
+        ('A', 'ABBY_001-M-1-2-20170607-GEN-DNA1', '2017-06-07', true), ('A', 'ABBY_001-M-1-2-20170607-GEN-DNA2', '2017-06-07', true), ('B', 'ABBY_002-O-1-2-20190607-GEN-DNA1', '2019-06-07', true),
+        ('C', 'BLAN_001-M-9-20201201-GEN-DNA1', '2020-12-01', true), ('D', 'MOCK-DNA1', null, false)) t(sample, sample_name, collection_date, ordinary)
+        cross join (select 'NEON-soil' as study, 'NEON' as source, 0 as k)
+        union all select 'E', 'ARIK.20140715.AMC.EPILITHON.1-DNA1', '2014-07-15', true, 'NEON-bed', 'NEON', 0 union all select 'G', 'KING.20160705.AMC.EPIXYLON.2-DNA1', '2016-07-05', true, 'NEON-bed', 'NEON', 0
+        union all select 'F', 'x', null, true, 'S1', 'SRA', 0)""")
+    assert catalog.neon(con, "from r where k = 0") == {"sites": 3, "studies": [
+        {"id": "NEON-soil", "sites": 2, "samples": 3, "from": 2017, "to": 2020, "winter": 1, "layers": {"mineral": 2, "organic": 1}, "plots": 3, "plots_per_site": [1, 2]},
+        {"id": "NEON-bed", "sites": 1, "samples": 2, "from": 2014, "to": 2016, "winter": 0, "surfaces": {"rock": 1, "wood": 1}}]}
+    con.execute("drop table neon")
+    assert catalog.neon(con, "from r where source = 'SRA'") is None
 
 
 def test_samples_that_share_their_values_are_counted_together_for_the_filters(tmp_path):
