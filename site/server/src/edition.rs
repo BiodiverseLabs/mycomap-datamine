@@ -129,6 +129,8 @@ pub struct Base {
     pub has_ecology: bool,
     /// Whether it says which sequences could be chimeras (site/edition/chimeras.py).
     has_chimeras: bool,
+    /// Whether it also holds the sequences read twice or more in one sample only.
+    has_one_sample: bool,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
@@ -270,6 +272,16 @@ struct Name {
 const ECOLOGY: [&str; 2] = ["select region, id, facts from ecology limit 1", "select region, kind, position, class, studies from ecology_sampled limit 1"];
 const CHIMERAS: [&str; 1] = ["select region, id, studies, explained, without_parents, run, copies, edits, left_parent, right_parent, left_copies, right_copies, join_from, join_to, copy_of from chimera limit 1"];
 
+/// The sequences read twice or more in one sample and found in no other (site/edition/one_sample.py). Their search files go on where those of the
+/// others end, so their numbers do too, and these views put them behind the tables of datamine.sqlite. `single` holds the one sample of each.
+const ONE_SAMPLE: &str = "one_sample.sqlite";
+const ONE_SAMPLE_VIEWS: &str = "
+    create temp view summary as select region, number, samples, studies, reads, negatives, mocks from main.summary
+        union all select region, number, 1, 1, reads, negatives, mocks from one.single;
+    create temp view found as select region, number, sample, reads from main.found union all select region, number, sample, reads from one.single;";
+const SAMPLE_SEQUENCES: &str = "select id, region, collection, number, open_ends from main.sequence where collection = 1";
+const ONE_SAMPLE_SEQUENCES: &str = "select id, region, 1, number, open_ends from one.one_sequence";
+
 /// Whether the edition has an extra file and it can be read. One that is missing or can't be read only leaves its part out of the sequence page.
 fn has_extra(folder: &Path, name: &str, questions: &[&str]) -> bool {
     let file = folder.join(name);
@@ -311,6 +323,7 @@ impl Edition {
             _ => return Err("pages/studies.json is not a list".into()),
         };
         let mut studies = studies;
+        let has_one_sample = holds(ONE_SAMPLE.into());
         let (has_ecology, has_chimeras) = (has_extra(&folder, "ecology.sqlite", &ECOLOGY), has_extra(&folder, "chimeras.sqlite", &CHIMERAS));
         // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
@@ -322,7 +335,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -489,6 +502,18 @@ impl Edition {
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
                 }
+                let mut public = SAMPLE_SEQUENCES.to_owned();
+                if self.has_one_sample {
+                    db.execute("attach ? as one", [format!("file:{}?immutable=1", self.folder.join(ONE_SAMPLE).display())])?;
+                    db.execute_batch("pragma one.mmap_size = 4000000000;")?;
+                    db.execute_batch(ONE_SAMPLE_VIEWS)?;
+                    for (table, columns) in [("likely_error", "region, number, copies, neighbour, neighbour_copies"), ("fungal", "region, number, mark")] {
+                        if db.prepare("select 1 from main.sqlite_master where name = ?")?.exists([table])? {
+                            db.execute_batch(&format!("create temp view {table} as select {columns} from main.{table} union all select {columns} from one.one_{table};"))?;
+                        }
+                    }
+                    public = format!("{public} union all {ONE_SAMPLE_SEQUENCES}");
+                }
                 if self.has_ecology {
                     db.execute("attach ? as eco", [format!("file:{}?immutable=1", self.folder.join("ecology.sqlite").display())])?;
                 }
@@ -503,16 +528,19 @@ impl Edition {
                         create temp view link as select * from own.link l where not exists (select 1 from news.hidden h where h.record = l.record) union all select * from news.link;
                         create temp view specimen_sequence as select * from own.sequence s where not exists (select 1 from news.marks m where m.region = s.region and m.number = s.number and m.marks = {GONE})
                             union all select * from news.sequence;
-                        create temp view sequence as select * from specimen_sequence union all select * from main.sequence where collection = 1;"))?;
+                        create temp view sequence as select * from specimen_sequence union all {public};"))?;
                 } else if own.exists() {
-                    db.execute_batch("pragma own.mmap_size = 4000000000;
+                    db.execute_batch(&format!("pragma own.mmap_size = 4000000000;
                         create temp view record as select * from own.record;
                         create temp view link as select * from own.link;
                         create temp view marks as select * from own.marks;
                         create temp view specimen_sequence as select * from own.sequence;
-                        create temp view sequence as select * from own.sequence union all select * from main.sequence where collection = 1;")?;
+                        create temp view sequence as select * from own.sequence union all {public};"))?;
                 } else {
                     db.execute_batch("create temp view specimen_sequence as select * from main.sequence where collection = 0;")?;
+                    if self.has_one_sample {
+                        db.execute_batch(&format!("create temp view sequence as select * from main.sequence union all {ONE_SAMPLE_SEQUENCES};"))?;
+                    }
                 }
                 db.execute_batch("pragma query_only = on;")?;
                 db
@@ -552,8 +580,14 @@ impl Edition {
             } else if same("datamine.sqlite") && table == "sequence" && self.folder.join("specimens.sqlite").exists() {
                 // The samples' sequences have one row of `summary` each, and only the specimens' can have changed.
                 self.with(|db| db.query_row("select count(*) from specimen_sequence", [], |r| r.get::<_, i64>(0)))? + self.manifest["counts"]["summary"].as_i64().unwrap_or(0)
+            } else if table == "sequence" {
+                // Those of one_sample.sqlite are counted by its own tables.
+                self.with(|db| db.query_row(&format!("select (select count(*) from specimen_sequence) + (select count(*) from ({SAMPLE_SEQUENCES}))"), [], |r| r.get(0)))?
+            } else if same(ONE_SAMPLE) && table == "single" && known["counts"][table] == *expected {
+                continue;
             } else {
-                self.with(|db| db.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0)))?
+                let of = if SAMPLE_TABLES.contains(&table.as_str()) { "main." } else { "" };
+                self.with(|db| db.query_row(&format!("select count(*) from {of}{table}"), [], |r| r.get(0)))?
             };
             if Some(rows) != expected.as_i64() {
                 return Err(format!("table {table} has {rows} rows, not {expected}").into());
@@ -778,10 +812,9 @@ impl Edition {
                 (Op::Changed, false) => 'x', (Op::OnlyQuery, false) => '>', (Op::OnlyTarget, false) => '<',
             }).collect();
             let sample = at[SAMPLES].first().copied();
-            let samples = match sample {
-                Some(n) => self.samples_with(region, n)?.into_iter().filter(|s| only.is_none_or(|o| o.sample(&self.sampled[s.0]))).collect(),
-                None => Vec::new(),
-            };
+            let samples = sample.map_or(Ok(Vec::new()), |n| self.samples_with(region, n))?;
+            let one_sample = samples.len() == 1;
+            let samples: Vec<_> = samples.into_iter().filter(|s| only.is_none_or(|o| o.sample(&self.sampled[s.0]))).collect();
             let mut here = Tally::new(self);
             for (n, _) in &samples {
                 here.add(&self.sampled[*n]);
@@ -800,7 +833,7 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(), "one_sample": one_sample, "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
@@ -980,7 +1013,7 @@ impl Edition {
         }
         let answer = self.with(|db| {
             let mut has_page = db.prepare_cached("select exists (select 1 from sequence where id between ? and ? and region = ? and collection = 1)")?;
-            // A parent found in one sample only has no page, so it can't be a link.
+            // A parent that is not in the edition has no page, so it can't be a link.
             let mut parent = |id: &[u8], reads: i64| -> rusqlite::Result<Value> {
                 let page: bool = has_page.query_row(params![[id, &[0; 16]].concat(), [id, &[255; 16]].concat(), region + 1], |r| r.get(0))?;
                 Ok(json!({"id": hex(id), "reads": reads, "has_page": page}))

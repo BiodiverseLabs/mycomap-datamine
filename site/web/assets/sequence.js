@@ -400,7 +400,7 @@ function chimera() {
   if (!c) return [UNKNOWN, 'Not checked for chimeras', `This edition has no result for it. ${how}.`];
   if (c.result === 'not testable') return [UNKNOWN, 'Can’t be checked for chimeras', `Only Nanopore runs have it. Nearly every raw read there is unique, so there are no copies to compare. ${how}.`];
   if (c.result === 'not flagged') return [GOOD, 'Not flagged as a chimera', `No two more common sequences in its samples could be joined to make it, or one is within 2 bases of it, which is too close to call. This is not proof that it is real. ${how}.`];
-  const named = p => p.has_page ? `<a href="/sequences/${p.id}?region=${s.region}">${short(p.id)}</a>` : `${short(p.id)} (found in one sample, so it has no page)`, [a, b] = c.parents;
+  const named = p => p.has_page ? `<a href="/sequences/${p.id}?region=${s.region}">${short(p.id)}</a>` : `${short(p.id)} (not in the search, so it has no page)`, [a, b] = c.parents;
   const made = `In ${c.explained === c.studies ? c.studies === 1 ? 'the one study' : `all ${F(c.studies)} studies` : `${F(c.explained)} of ${many(c.studies, 'study', 'studies')}`} tested, two more common sequences could be joined to make ${c.copy_of ? `a sequence one base from it` : 'it'}. In run ${E(c.run)} they are ${named(a)} and ${named(b)}, with ${F(a.reads)} and ${many(b.reads, 'read')} against its ${F(c.reads)}.`;
   // Studies where the two are there but don't explain it.
   const rest = c.studies - c.explained - c.without_parents, unclear = rest ? ` In ${rest === 1 ? 'one other study' : `${F(rest)} others`}, possible parents are there but aren’t twice as common, or are too close to it to call.` : '';
@@ -563,7 +563,7 @@ function pick(e) {
 
 function sorry(e) {
   $('top').innerHTML = `<div class="in wait"><h1 class="long">${e.code === 'several' ? 'Several sequences match' : e.code === 'not_found' ? 'No sequence with that ID' : 'This page did not load'}</h1>
-<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'DataMine holds MycoMap’s specimen sequences and those found in two or more of the samples searched so far. A sequence seen in only one sample is not in it yet.' : E(e.message)}</p>
+<p>${e.code === 'several' ? 'More than one sequence starts with that ID. Pick the one you mean.' : e.code === 'not_found' ? 'DataMine holds MycoMap’s specimen sequences and every sequence read at least twice in the samples searched so far. A sequence with a single read is not in it.' : E(e.message)}</p>
 ${(e.ids || []).map(id => `<p><a href="/sequences/${E(id)}">${E(typeof id === 'string' ? short(id) : '')}</a></p>`).join('')}<p><a href="/search">Search with your own sequence</a></p></div>`;
 }
 /** Corrects the specimens' names, validation, flags and places to what MycoMap.org has now, and draws the page again if anything differs. */

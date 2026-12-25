@@ -153,7 +153,14 @@ impl Edition {
         for region in (0..ALL).filter(|r| only.looks_at(*r)) {
             if let Some(first) = study {
                 // One study's sequences are listed in a table of their own.
-                let numbers: Vec<usize> = self.with(|db| db.prepare_cached("select number from studied where study = ? and region = ?")?.query_map(params![first, region + 1], |r| r.get(0))?.collect())?;
+                let mut numbers: Vec<usize> = self.with(|db| db.prepare_cached("select number from studied where study = ? and region = ?")?.query_map(params![first, region + 1], |r| r.get(0))?.collect())?;
+                if self.has_one_sample {
+                    // Those of one sample are not in that table.
+                    let of_study = self.sampled[first].study;
+                    for sample in (0..self.sampled.len()).filter(|n| self.sampled[*n].study == of_study) {
+                        numbers.extend(self.with(|db| db.prepare_cached("select number from one.single where sample = ? and region = ?")?.query_map(params![sample, region + 1], |r| r.get(0))?.collect::<rusqlite::Result<Vec<usize>>>())?);
+                    }
+                }
                 for some in numbers.chunks(STEP) {
                     rest()?;
                     for number in some {

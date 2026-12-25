@@ -57,6 +57,17 @@ def replace(path, write):
     write(path)
 
 
+def samples_of(edition):
+    """The samples and their sequences, those found in one sample (one_sample.py) among them if the edition has them."""
+    db = sqlite3.connect(f"file:{edition}/datamine.sqlite?immutable=1", uri=True)
+    if os.path.exists(f"{edition}/one_sample.sqlite"):
+        db.execute("attach ? as one", [f"file:{edition}/one_sample.sqlite?immutable=1"])
+        db.execute(f"""create temp view sequence as select id, region, collection, number, open_ends from main.sequence where collection = {build.SAMPLES}
+            union all select id, region, {build.SAMPLES}, number, open_ends from one.one_sequence""")
+        db.execute("create temp view found as select region, number, sample, reads from main.found union all select region, number, sample, reads from one.single")
+    return db
+
+
 def samples_with(con, samples):
     """Fills `numbered` and `found` with the public sequences that have exactly a named specimen's bases, for the home page."""
     ids = con.execute(f"""select distinct v.id, v.region from numbered v join links l on l.region = 'ITS' || v.region and l.number = v.number
@@ -101,7 +112,7 @@ def specimens_of(edition, work, sample_sequences=None):
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in TABLES}
     db.close()
 
-    samples = sqlite3.connect(f"file:{edition}/datamine.sqlite?immutable=1", uri=True)
+    samples = samples_of(edition)
     samples_with(con, samples)
     listed = [{**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number")]
     if os.path.isdir(f"{edition}/loci"):  # the samples read for 18S or 28S only come after those of ITS
@@ -109,7 +120,7 @@ def specimens_of(edition, work, sample_sequences=None):
             listed = listed[:json.load(f)["its"]["samples"]]
     names = build.home_genera(con, f"{edition}/pages/place-genera.json", listed)
     replace(f"{edition}/pages/names.json", lambda path: catalog.dump(path, names))
-    counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from sequence where collection = {build.SAMPLES}").fetchone()[0]
+    counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from main.sequence where collection = {build.SAMPLES}").fetchone()[0]
     samples.close()
     del counts["marks"]
     return counts

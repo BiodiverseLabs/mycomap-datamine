@@ -28,6 +28,15 @@ python site/edition/loci.py ITS_EDITION NEW_EDITION --counted COUNTED --runs LOC
   --catalog LOCI_TABLES --its-catalog ITS_TABLES --windows sequences/windows-2026-12-23b.tsv --fungal MARKS
 ```
 
+The sequences read twice or more in one sample, and found in no other, are added last, so that search leaves out only true singletons. They
+come from `edition/public.py --one-sample`, run like the main count (`edition/one_sample.py --help`):
+
+```bash
+python site/edition/one_sample.py make EDITION FOLDER --counted ITS_COUNTED ITS_RUNS.csv --counted LOCI_COUNTED LOCI_RUNS.csv \
+  --fungal MARKS --likely-errors likely_errors.parquet
+python site/edition/one_sample.py add EDITION FOLDER NEW_EDITION
+```
+
 Tests: `cargo test` in `site/server`, `python -m pytest site/edition/tests`, and `bash site/deploy/test-box.sh EDITION TABLES`, which sets
 up a whole server in a container and uses it.
 

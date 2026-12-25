@@ -113,7 +113,7 @@ function prepare(result, pasted) {
     region: p.region, checked: p.checked, within: p.within, start: p.start, end: p.start + p.bases.length, left: p.left, right: p.right, bases: p.bases, total: p.total,
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
-      likelyError: m.likely_error, fungal: m.fungal, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
+      likelyError: m.likely_error, oneSample: m.one_sample, fungal: m.fungal, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
       records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
         marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
     })),
@@ -726,7 +726,7 @@ function seen(p) {
   return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, ...specimensLeftOut(unseen, hits) };
 }
 
-const errorTag = h => h.likelyError ? '<span class="tag">Likely error</span>' : '';
+const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or more, but in one sample only">One sample</span>' : '') + (h.likelyError ? '<span class="tag">Likely error</span>' : '');
 /** The matches without likely one-base machine errors, if that was asked for. The sequence that was pasted always stays. */
 function filtered(p) {
   if (!hideErrors) return p;
