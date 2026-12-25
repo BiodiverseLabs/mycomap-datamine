@@ -46,7 +46,7 @@ async function showExample(i, asked) {
   $('res').innerHTML = [
     [many(c.samples, 'sample'), places ? `in ${many(places, 'state or province', 'states and provinces')}` : 'state or province not stated'],
     [E(group), c.samples > 1 ? `${F(held)} of its ${F(c.samples)} samples` : 'its only sample'],
-    [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : 'have this sequence', one],
+    [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : `${c.institutions > 1 ? `from ${many(c.institutions, 'institution')} ` : ''}have this sequence`, one],
     first ? [many(specimens.length, 'specimen'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
       : ['No specimen', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');

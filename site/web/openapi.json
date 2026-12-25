@@ -90,7 +90,7 @@
     ],
     "responses": {
      "200": {
-      "description": "One sequence: its samples, studies, checks and nearest specimens. checks.chimera.result is suspected, disputed, seen without parents, matches specimens, not flagged or not testable, and chimera is null where nothing was checked. The first four come with the numbers behind them: the studies tested, those in which two more common sequences could be joined to make it (explained), those without possible parents, and, from the run with the most copies, the two parents, the range of the join and the edits to the nearer parent. No count is changed. See /methods/chimeras.",
+      "description": "One sequence: its samples, studies, checks and nearest specimens. checks.chimera.result is suspected, disputed, seen without parents, matches specimens, not flagged or not testable, and chimera is null where nothing was checked. The first four come with the numbers behind them: the studies tested, those in which two more common sequences could be joined to make it (explained), those without possible parents, and, from the run with the most copies, the two parents, the range of the join and the edits to the nearer parent. No count is changed. See /methods/chimeras. counts.institutions is the number of institutions that sent in the studies in counts.studies, with NEON as one, and counts.studies_without_institution is how many of those studies name none.",
       "content": {
        "application/json": {
         "schema": {

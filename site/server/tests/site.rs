@@ -118,7 +118,7 @@ fn edition(name: &str) -> PathBuf {
     }
     for (id, dois) in [("SRP1", vec!["10.1/held", "10.1/not-held"]), ("SRP2", vec![])] {
         let papers: Vec<Value> = dois.iter().map(|doi| json!({"title": "A paper", "doi": doi, "library_id": null})).collect();
-        db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "papers": papers}).to_string()]).unwrap();
+        db.execute("insert into study values (?, ?)", [id, &json!({"id": id, "title": format!("Study {id}"), "center": if id == "SRP1" { "USDA-ARS" } else { "United States Department of Agriculture" }, "papers": papers}).to_string()]).unwrap();
     }
     let named = json!({"id": "MM1", "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "marks": 9, "map": [500, 400], "approximate": true});
     let flagged = json!({"id": "MM2", "source": "mycomap", "name": "Russula sp.", "genus": "Russula", "flags": "contaminated", "marks": 0});
@@ -449,7 +449,7 @@ async fn a_sequence_page_counts_samples_studies_and_specimens() {
     let s = sequences();
     let (status, page) = json_of(&app, &format!("/api/v1/sequences/DM{}", short(&s.shared))).await;
     assert_eq!(status, 200);
-    assert_eq!(page["counts"], json!({"samples": 3, "samples_checked": 3, "studies": 2, "reads": 300}));
+    assert_eq!(page["counts"], json!({"samples": 3, "samples_checked": 3, "studies": 2, "institutions": 1, "studies_without_institution": 0, "reads": 300}), "two spellings of one institution");
     assert_eq!(page["checks"]["negative_controls"], 1);
     assert_eq!(page["vouchers"][0]["name"], "Psathyrella candolleana");
     assert_eq!(page["bases"], s.shared);

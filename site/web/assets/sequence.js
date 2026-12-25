@@ -364,6 +364,8 @@ function kindBand() {
 
 // ---------------------------------------------------------------- the other bands
 
+/** Which institutions sent the studies in, as the end of a phrase. Empty for one study, or when the archive names none. */
+const sentBy = c => c.studies === 1 || !c.institutions ? '' : c.institutions > 1 ? `from ${many(c.institutions, 'institution')}` : c.studies_without_institution ? 'from one known institution' : 'all from one institution';
 function hero() {
   const c = s.counts, region = LOCI.region(s.region), near = s.nearest_vouchers[0], one = c.studies === 1, part = s.complete ? region : `partial ${region}`;
   const places = unique(s.samples.map(r => r.state)).length, lost = s.samples.filter(r => !r.map).length, mapped = listed.filter(v => v.map).length;
@@ -374,7 +376,7 @@ function hero() {
       : `No named specimen has exactly this ${part}.${near ? ` The nearest is ${styled(near.name)}, a neighbor and not a name for this sequence.` : ''}`;
   const facts = [
     ...(c.samples ? [['where', F(c.samples), false, c.samples === 1 ? 'sample has it' : 'samples have it', `of ${F(c.samples_checked)} checked${places ? `, in ${many(places, 'state or province', 'states and provinces')}` : ''}`]] : []),
-    ...(c.samples ? [['evidence', F(c.studies), one, one ? 'study, not yet replicated' : 'separate studies found it', `${many(c.reads, 'read')} in all`]] : []),
+    ...(c.samples ? [['evidence', F(c.studies), one, one ? 'study, not yet replicated' : 'separate studies found it', `${sentBy(c) && `${sentBy(c)}, `}${many(c.reads, 'read')} in all`]] : []),
     !isITS() ? ['specimens', { fungal: 'Yes', unclear: 'Unclear', 'not fungal': 'No' }[s.fungal] || '–', s.fungal !== 'fungal', 'likely a fungus', 'by its closest named references'] : ['specimens', names.length ? 'Exact' : near ? `${near.identity}%` : 'None', !names.length, names.length ? `match to ${many(alike.length === 1 ? names[0][1] : named.length, 'specimen')}` : near ? 'similar to the closest specimen' : 'close among the specimens', names.length ? styled(names[0][0]) : near ? styled(near.name) : 'within 20%'],
   ];
   return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${say}</p>${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
@@ -414,14 +416,14 @@ function chimera() {
 function evidenceBand() {
   const c = s.counts, k = s.checks, one = c.studies === 1, bins = checked.found_by_studies, total = bins.reduce((n, b) => n + b[2], 0);
   const mine = bins.findIndex(([lo, hi]) => c.studies >= lo && (hi === null || c.studies <= hi)), asMany = bins.slice(mine).reduce((n, b) => n + b[2], 0) / total, tallest = Math.log10(Math.max(...bins.map(b => b[2])));
-  const single = s.samples.filter(r => r.reads === 1).length, years = unique(s.samples.map(year)).sort(), centers = unique(s.studies.map(x => x.center)).length;
+  const single = s.samples.filter(r => r.reads === 1).length, years = unique(s.samples.map(year)).sort();
   const share = v => v >= .01 ? percent(v) : v >= .0001 ? `${(100 * v).toFixed(v >= .001 ? 1 : 2)}%` : '<0.01%', blanks = k.negative_controls, mocks = k.mock_communities;
   const check = (icon, title, text) => `<li>${icon}<b>${title}</b><small>${text}</small></li>`;
   const e = k.likely_error, times = e && Math.floor(e.neighbour_reads / e.reads);
   // Null when the edition can't say, or the sequence was not whole.
   const flag = !isITS() ? check(UNKNOWN, 'Not checked for machine errors', `The rule that flags likely one-base errors in ITS hasn’t been tested on ${LOCI.of(s.region)}.`) : e === null || e === undefined ? '' : e ? check(LOOK, 'Likely a one-base machine error', `<a href="/sequences/${e.neighbour}?region=${s.region}">${short(e.neighbour)}</a>, one base away, has ${F(times)} times as many reads over all samples. It could still be a real close relative.`)
     : check(GOOD, 'Not flagged as a likely machine error', 'No sequence one base away has 200 times as many reads over all samples.');
-  return `<section id="evidence" class="dark"><div class="in ev"><div><h2>${one ? 'One study so far' : `Found by ${F(c.studies)} separate studies`}</h2>
+  return `<section id="evidence" class="dark"><div class="in ev"><div><h2>${one ? 'One study so far' : `Found by ${F(c.studies)} separate studies${sentBy(c) && ` ${sentBy(c)}`}`}</h2>
 <p class="sub">${one ? 'It stays on record, and gains support if another study finds the same sequence. Most sequences here have been seen by one study.' : `Only ${asMany < .001 ? `about ${Math.max(1, Math.round(asMany * 1e4))} in 10,000` : percent(asMany)} of the ${F(total)} ${LOCI.region(s.region)} sequences here were found by ${bins[mine][0]} or more studies.`}</p>
 <div class="cols" role="img" aria-label="Share of all sequences by the number of studies that found them: ${bins.map(b => `${b[0]}${b[1] === null ? ' or more' : b[1] === b[0] ? '' : ` to ${b[1]}`}, ${share(b[2] / total)}`).join('; ')}">${bins.map((b, i) => `<div class="${i === mine ? 'me' : ''}"><span>${share(b[2] / total)}</span><i style="height:${b[2] ? Math.max(3, Math.round(170 * Math.log10(b[2]) / tallest)) : 0}px"></i><u>${b[0] === b[1] ? b[0] : b[1] === null ? `${b[0]}+` : `${b[0]}–${b[1]}`}</u></div>`).join('')}</div>
 <p class="sub" style="font-size:14px">Number of studies that found a sequence, and the share of all sequences that is. Column heights are on a log scale. This one is green.</p></div>
@@ -431,7 +433,7 @@ ${check(...chimera())}
 ${k.possible_copying_error === null ? '' : check(k.possible_copying_error ? LOOK : GOOD, k.possible_copying_error ? `Could be a copying error in ${many(k.possible_copying_error, 'sample')}` : 'No sign of a copying error', `${k.possible_copying_error ? 'There, a' : 'No'} repeated sequence one base away has 10 times as many reads.`)}
 ${check(single > c.samples * .4 ? LOOK : GOOD, single && c.samples === 1 ? 'Only a single read' : single ? `A single read in ${F(single)} of ${many(c.samples, 'sample')}` : 'More than one read in every sample', `Highest share of a sample: ${percent(s.samples[0].share)} of its ${LOCI.region(s.region)} reads.`)}
 ${check(blanks ? LOOK : UNKNOWN, blanks ? `Also in ${F(blanks)} of ${many(checked.negative_controls, 'negative control')}` : `In none of the ${many(checked.negative_controls, 'negative control')}`, `${blanks ? 'It could be a lab contaminant in some studies.' : `Only ${F(checked.negative_controls)} could be read, so this is a weak check.`}${mocks ? ` It is also in ${F(mocks)} of ${F(checked.mock_communities)} mock communities, which are known mixtures made in a laboratory.` : ''}`)}
-${check(centers > 1 ? GOOD : LOOK, centers ? `Sent in by ${many(centers, 'institution')}` : 'Institution not stated', `${years.length ? `Collected ${years.length === 1 ? `in ${years[0]}` : `${years[0]} to ${years.at(-1)}`}` : 'Collection years not stated'}, on ${many(unique(s.samples.map(r => r.instrument)).length, 'sequencer model')}. Studies can share a lab or a contaminant, so many studies is support, not proof.${s.studies.some(x => x.id.startsWith('NEON-')) ? ' Each NEON site counts as a study, although all sites share one lab process.' : ''}`)}
+${check(c.institutions > 1 ? GOOD : LOOK, c.institutions ? `Sent in by ${many(c.institutions, 'institution')}` : 'Institution not stated', `${c.institutions && c.studies_without_institution ? `${many(c.studies_without_institution, 'study does', 'studies do')} not state one. ` : ''}${years.length ? `Collected ${years.length === 1 ? `in ${years[0]}` : `${years[0]} to ${years.at(-1)}`}` : 'Collection years not stated'}, on ${many(unique(s.samples.map(r => r.instrument)).length, 'sequencer model')}. Studies can share a lab or a contaminant, so many studies is support, not proof.${s.studies.some(x => x.id.startsWith('NEON-')) ? ' Each NEON site counts as a study, although all sites share one lab process. NEON counts as one institution.' : ''}`)}
 </ul></div></div></section>`;
 }
 
