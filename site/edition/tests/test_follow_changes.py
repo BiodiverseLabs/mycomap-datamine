@@ -57,16 +57,20 @@ def mycomap(monkeypatch):
     server.shutdown()
 
 
-@pytest.fixture
-def day(live, tmp_path):  # noqa: F811
+def day_of(specimens, live, tmp_path):  # noqa: F811
     """The edition of a day whose files go up to place 10 in the list, and an empty folder for the changes."""
-    url = night(tmp_path / "today", "2026-12-23", FIRST)
+    url = night(tmp_path / "today", "2026-12-23", specimens)
     listed = json.loads((tmp_path / "today/list.json").read_text())
     listed["latest"]["sequenceChanges"] = {"after": "10"}
     (tmp_path / "today/list.json").write_text(json.dumps(listed))
     made = update_specimens.update(str(live), str(live.parent), url)
     (tmp_path / "changes").mkdir()
     return made, str(tmp_path / "changes")
+
+
+@pytest.fixture
+def day(live, tmp_path):  # noqa: F811
+    return day_of(FIRST, live, tmp_path)
 
 
 def shown(edition, changes=None):
@@ -122,8 +126,37 @@ def test_a_record_that_did_not_change_itself_is_validated_with_its_specimen(day,
     assert not shown(edition)["MM11"][0]["marks"]
     follow_changes.main(edition, changes, mycomap.url)
     now = shown(edition, changes)
-    assert now["MM11"][0]["marks"]
+    assert now["MM11"][0]["marks"] and now["MM11"][0]["state"] == "Indiana"
     assert now == shown(update_specimens.update(edition, str(tmp_path / "editions"), night(tmp_path / "next", "2026-12-24", [*FIRST, new])))
+
+
+def test_the_others_of_an_observation_follow_the_place_of_its_listed_sequence(day, mycomap):
+    edition, changes = day
+    second = entry(300, its(300), "Psathyrella candolleana", "inat:2", False)  # MM2 is of the same observation, and listed
+    mycomap.list[:] = [second]
+
+    def states():
+        follow_changes.main(edition, changes, mycomap.url)
+        records = shown(edition, changes)
+        return [records[i][0].get("state") for i in ("MM2", "MM300")]
+
+    assert states() == ["Indiana"] * 2
+    mycomap.list.append(entry(2, its(2), "Psathyrella candolleana", "inat:2", True) | {"state": "Ohio", "latitude": None, "longitude": None})
+    assert states() == ["Ohio"] * 2, "nor does the old spot stay on the map"
+    assert "map" not in shown(edition, changes)["MM300"][0]
+    mycomap.list.append(second | {"flags": ["contaminant"]})
+    assert states() == ["Ohio", None]
+    mycomap.list += [second, entry(2, its(2), "Psathyrella candolleana", "inat:2", False)]
+    assert states() == [None] * 2, "a record that is no longer validated takes its place with it"
+
+
+def test_a_sequence_the_list_does_not_name_follows_the_listed_one_of_its_observation(live, mycomap, tmp_path):  # noqa: F811
+    edition, changes = day_of([*FIRST, (300, its(300), "Psathyrella candolleana", "inat:2", False)], live, tmp_path)
+    assert shown(edition)["MM300"][0]["state"] == "Indiana"
+    for good, state in ((True, "Ohio"), (False, None)):
+        mycomap.list[:] = [*mycomap.list[:0 if good else 1], entry(2, its(2), "Psathyrella candolleana", "inat:2", good) | {"state": state}]
+        follow_changes.main(edition, changes, mycomap.url)
+        assert shown(edition, changes)["MM300"][0].get("state") == state
 
 
 def test_a_record_can_change_again_and_old_folders_are_removed(day, mycomap):

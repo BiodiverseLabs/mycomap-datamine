@@ -53,8 +53,8 @@ def night(folder, date, specimens, lose=()):
         "mycomap-blast-fasta": "".join(f">lcl|MM{n} {name}\n{bases[:100]}\n{bases[100:]}\n" for n, bases, name, *_ in specimens),
         "mycomap-sequences": table(NAMES, named, "\t"),
         "specimen-links": table(["sequence_id", "mm_id", "record_number"], [{"sequence_id": n, "mm_id": f"MM{n}", "record_number": f"X{n}"} for n, *_ in specimens] + [{"sequence_id": 999}], "\t"),
-        "validated-records": table(RECORDS, [{"place": 'a "quoted", place', "country": "US", "state": "Indiana", "latitude": 39.3, "longitude": -86.4, "coordinates_obscured": "yes",
-                                              "sequence_ids": f"MM{n} MM{n + 5000}"} for n, *_, good in specimens if good], ","),
+        "validated-records": table(RECORDS, [{"source": "iNaturalist", "source_id": seen.removeprefix("inat:"), "place": 'a "quoted", place', "country": "US", "state": "Indiana", "latitude": 39.3, "longitude": -86.4, "coordinates_obscured": "yes",
+                                              "sequence_ids": f"MM{n} MM{n + 5000}"} for n, *_, seen, good in specimens if good], ","),
         "type-specimens": table(["accession", "type_material", "annotated_as_type", "mycoportal_number"], [{"accession": "AB1.1", "type_material": "two\nlines", "annotated_as_type": "Yes", "mycoportal_number": "mp 77"}], ","),
     }
     files = []
@@ -197,3 +197,28 @@ def test_a_sequence_read_backwards_is_turned_round_and_known_places_are_kept(tmp
     duckdb.connect().execute(f"copy (select * replace (99 as start_58S) from '{tmp_path}/a.parquet') to '{tmp_path}/marked.parquet'")
     assert made("b", turned, f"{tmp_path}/marked.parquet") == [(its(1), 99, "Indiana")]
     assert made("c", its(2), f"{tmp_path}/marked.parquet") == [(its(2), 163, "Indiana")], "changed bases are looked at anew"
+
+
+def test_the_other_sequences_of_a_validated_observation_get_its_place_unless_they_are_something_elses(tmp_path):
+    """MycoMap.org lists at most two sequences with a record. The rest lost their place whenever it chose two others."""
+    night(tmp_path / "n", "2026-12-23", [(n, its(n), "Psathyrella nova", seen, False) for n, seen in ((1, "inat:7"), (2, "inat:7"), (3, "inat:7"), (4, "inat:7"), (5, "mo:7"), (6, "inat:8"), (7, "mp:9"), (8, ""))])
+    for i, file in voucher_files.FILES.items():
+        os.rename(tmp_path / "n" / f"{i}.gz", tmp_path / "n" / file)
+
+    def change(name, edit, delimiter):
+        path = tmp_path / "n" / voucher_files.FILES[name]
+        rows = list(csv.DictReader(io.StringIO(gzip.decompress(path.read_bytes()).decode()), delimiter=delimiter))
+        out = io.StringIO()
+        w = csv.DictWriter(out, NAMES if name == "mycomap-sequences" else RECORDS, delimiter=delimiter, restval="", lineterminator="\n")
+        w.writeheader()
+        w.writerows(edit(rows))
+        path.write_bytes(gzip.compress(out.getvalue().encode()))
+
+    flags = {"MM3": "contaminant,low", "MM4": "low"}
+    change("mycomap-sequences", lambda rows: [r | {"flags": flags.get(r["mm_id"], "")} for r in rows], "\t")
+    change("validated-records", lambda _: [{"source": "iNaturalist", "source_id": "7", "scientific_name": "Psathyrella nova", "country": "US", "state": "Ohio", "latitude": 40, "longitude": -83, "sequence_ids": "MM1"},
+                                           {"source": "MycoPortal", "source_id": "9", "country": "US", "state": "Maine"}, {"source": "Sequences", "source_id": "8", "state": "Utah"}], ",")
+    voucher_files.main(str(tmp_path / "n"), str(tmp_path / "out.parquet"))
+    found = duckdb.connect().execute(f"select mm_id, state, latitude, record_name from '{tmp_path}/out.parquet'").fetchall()
+    assert found == [("MM1", "Ohio", 40, "Psathyrella nova"), ("MM2", "Ohio", 40, None), ("MM3", None, None, None), ("MM4", "Ohio", 40, None), ("MM5", None, None, None),
+                     ("MM6", None, None, None), ("MM7", "Maine", None, None), ("MM8", None, None, None)]

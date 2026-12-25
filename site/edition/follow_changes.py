@@ -9,7 +9,7 @@ MycoMap.org's code.
 CHANGES_DIR gets state.sqlite, with every sequence that changed since the edition was made, and a folder for each time something
 did, which `current` points at. The folder holds the changed records alone, cut and numbered as in an edition, and says which of the
 edition's records they replace. The site puts it in front of the edition (`with_news` in site/server/src/edition.rs). A record that
-didn't change itself is in it too, if the change made it validated or part of another specimen.
+didn't change itself is in it too, if the change made it validated, part of another specimen, or gave its observation another place.
 
 What only the daily update brings (update_specimens.py): newly linked iNaturalist and Mushroom Observer observations, which new
 sequences are of type specimens, and the counts on the home page.
@@ -99,6 +99,27 @@ def record(entry, was):
     }
 
 
+def places_of_the_others(con):
+    """Gives the sequences that no validated record lists the place of their observation, as voucher_files.py does. They go by a listed
+    sequence of it, and the list of changes doesn't name them when that one changes, so they join `asked` and `made` here."""
+    from voucher_files import PLACE, SOMETHING_ELSE
+    con.execute("""create table touched as select distinct observation from (select observation from was semi join asked using (mm_id) union all select observation from made)
+        where regexp_matches(observation, '^(inat|mo|mp):')""")
+    con.execute("create table others as from was semi join touched using (observation) where on_validated_record = 'no' and mm_id not in (from asked)")
+    con.execute("insert into made from others")
+    con.execute("insert into asked select mm_id from others")
+    listed = lambda rows: f"(select * from {rows} where on_validated_record = 'yes' qualify row_number() over (partition by observation order by substr(mm_id, 3)::bigint) = 1)"
+    con.execute(f"create table listed as from {listed('(from made union all by name (from was semi join touched using (observation) where mm_id not in (from asked)))')}")
+    con.execute(f"create table before_listed as from {listed('(from was semi join touched using (observation))')}")
+    # Without a listed sequence, now or before, only the next daily update can tell more than the edition did.
+    for rows, where in (("listed", ""), ("was", "and rows.mm_id = made.mm_id and made.observation not in (select observation from listed union select observation from before_listed)")):
+        con.execute(f"""update made set {', '.join(f'"{c}" = rows."{c}"' for c in PLACE)} from {rows} rows
+            where rows.observation = made.observation and made.on_validated_record = 'no' and not regexp_matches(made.flags, '{SOMETHING_ELSE}') {where}""")
+    # A record that is no longer validated takes its place with it.
+    con.execute(f"""update made set {', '.join(f'"{c}" = null' for c in PLACE)} where on_validated_record = 'no'
+        and observation in (select observation from before_listed) and observation not in (select observation from listed)""")
+
+
 def write_changes(edition, entries, work, out):
     """Writes the folder for the site. `entries` are the newest state of every sequence that changed, by ID. Returns how many records it replaces or adds."""
     import duckdb
@@ -123,8 +144,9 @@ def write_changes(edition, entries, work, out):
     if made:
         columns = list(made[0])
         con.execute(f"insert into made by name select {', '.join(f'unnest(${n + 1}) as "{c}"' for n, c in enumerate(columns))}", [[r[c] for r in made] for c in columns])
+    same = ", ".join(f'"{c}"' for c in made[0]) if made else "*"
+    places_of_the_others(con)
     # The list may name a sequence with nothing different in it.
-    same = ", ".join(f'"{c}"' for c in (made[0] if made else ["mm_id"]))
     con.execute(f"create table changed as select mm_id from (select {same} from made except select {same} from was semi join asked using (mm_id)) union select mm_id from asked where mm_id not in (select mm_id from made)")
     con.execute(f"""copy (select * exclude (sequence) from was where mm_id not in (select mm_id from asked) union all by name select * exclude (sequence) from made)
         to '{now}/voucher_sequences.parquet' (format parquet)""")
