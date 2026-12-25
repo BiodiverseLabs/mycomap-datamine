@@ -91,7 +91,7 @@ def runs_of(con, tables, columns):
                u.sample_unit, u.repeat_of, u.read_count, case when u.repeat_of is null then u.read_count end as reads, t.material_group, t.material, t.habitat as habitat_term,
                t.host_group, t.host as host_term, t.sample_role, coalesce(t.sample_role, 'sample') = 'sample' as ordinary
           from '{tables}/runs.parquet' r left join '{tables}/sample_units.parquet' u on u.run = r.run left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run)
-         where {COVERED} and r.study is not null"""
+         where {COVERED.replace("region_group", "r.region_group")} and r.study is not null"""
 
 
 def main(tables, out, loci=None):
