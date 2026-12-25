@@ -23,6 +23,11 @@ from its_anchors import COLUMNS, OTHER_STRAND, locate  # noqa: E402
 FILES = {"mycomap-blast-fasta": "sequences.fasta.gz", "mycomap-sequences": "names.tsv.gz", "specimen-links": "links.tsv.gz",
          "validated-records": "records.csv.gz", "type-specimens": "types.csv.gz"}
 NOT_ITS = "('not located', '5.8S only')"
+# MycoMap.org lists at most two sequences with a validated record. The others of the same observation were collected at the same place
+# on the same day, so they get these from it too, unless they are flagged as something else's.
+PLACE = ("observed_on", "country", "state", "latitude", "longitude", "coordinates_obscured", "fungarium_specimen")
+SOMETHING_ELSE = "(contaminant|non[-_ ]?target|wrong)"
+SITES = {"iNaturalist": "inat", "MO Observations": "mo", "MyCoPortal": "mp", "MycoPortal": "mp"}  # `source` of a record: how an observation there begins
 
 
 def fasta(path):
@@ -66,20 +71,25 @@ def main(downloads, out, earlier=None):
     con.execute(f"create table types as select split_part(trim(accession), '.', 1) as accession, regexp_extract(mycoportal_number, '\\d+') as occid from {read('type-specimens', commas)} where annotated_as_type = 'Yes'")
     con.execute(f"create table numbers as select mm_id, any_value(record_number) as record_number from {read('specimen-links', tabs)} where mm_id <> '' group by mm_id")
     # A sequence listed on two records goes with the first.
+    con.execute(f"create table validated as select row_number() over () as place, * exclude (place) from {read('validated-records', commas)}")
     con.execute(f"""create table records as select * from (
-        select unnest(string_split_regex(trim(sequence_ids), '\\s+')) as mm_id, place, observed_on, country, state, latitude, longitude, coordinates_obscured, fungarium_specimen, scientific_name as record_name
-          from (select row_number() over () as place, * exclude (place) from {read('validated-records', commas)}) where sequence_ids <> '') where mm_id <> ''
+        select unnest(string_split_regex(trim(sequence_ids), '\\s+')) as mm_id, place, {', '.join(PLACE)}, scientific_name as record_name from validated where sequence_ids <> '') where mm_id <> ''
         qualify row_number() over (partition by mm_id order by place) = 1""")
+    site = " ".join(f"when '{source}' then '{start}:'" for source, start in SITES.items())
+    con.execute(f"""create table observations as select * from (select case source {site} end || source_id as observation, place, {', '.join(PLACE)} from validated) where observation is not null
+        qualify row_number() over (partition by observation order by place) = 1""")
+    own = {c: f"case when r.mm_id is null then o.{c} else r.{c} end" for c in PLACE}
     con.execute(f"""copy (select *, type_by_accession or type_by_mycoportal as is_type from (
         select l.mm_id, length(f.bases) as length, l.* exclude (mm_id), case orientation when '-' then {turned} else bases end as sequence,
                s.* exclude (mm_id, length, sequence_id) replace (coalesce(s.genbank_accession, '') as genbank_accession, coalesce(s.flags, '') as flags, coalesce(s.observation, '') as observation,
                    coalesce(s.observation_url, '') as observation_url, coalesce(s.genus, '') as genus, coalesce(s.family, '') as family, coalesce(s."order", '') as "order"),
                coalesce(n.record_number, '') as record_number,
-               r.record_name, r.observed_on, r.country, r.state, r.latitude::double as latitude, r.longitude::double as longitude, r.coordinates_obscured, r.fungarium_specimen,
+               r.record_name, {', '.join(f"({x}){'::double' if c in ('latitude', 'longitude') else ''} as {c}" for c, x in own.items())},
                split_part(trim(coalesce(s.genbank_accession, '')), '.', 1) in (select accession from types) as type_by_accession,
                coalesce(s.observation like 'mp:%' and substr(s.observation, 4) in (select occid from types where occid <> ''), false) as type_by_mycoportal,
                s.in_reference_set = 'yes' and l.region not in {NOT_ITS} as pilot_core
           from fasta f join located l using (mm_id) join {read('mycomap-sequences', tabs)} s using (mm_id) left join numbers n using (mm_id) left join records r using (mm_id)
+               left join observations o on o.observation = s.observation and not regexp_matches(coalesce(s.flags, ''), '{SOMETHING_ELSE}')
         ) order by substr(mm_id, 3)::bigint) to '{out}' (format parquet, compression zstd)""")
     print(f"{len(new):,} new or changed sequences of {con.execute('select count(*) from fasta').fetchone()[0]:,}", file=sys.stderr)
 
