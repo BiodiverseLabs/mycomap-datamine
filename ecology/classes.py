@@ -38,8 +38,14 @@ NOT_FUNGAL = ("ERP187184", "SRP699260", "SRP166770", "SRP172980", "SRP175110", "
 INDOOR_AIR = ("SRP144641", "SRP049464", "SRP693398", "SRP337130", "SRP706884", "ERP157029", "SRP335292", "SRP396880", "SRP339465", "SRP149187")
 OUTDOOR_DUST = ("SRP356047",)
 
-# Links to these failed when they were tested on studies they had not been found in, so they need support inside single studies.
-NEEDS_WITHIN = {"material": ("flower, fruit or seed",), "habitat": ("desert", "shrubland", "wetland")}
+# Tested on studies they had not been found in, links to these did not agree at least twice as often as they went the opposite way, so none of them is shown.
+# Asking for support inside single studies was not enough: flower, fruit or seed and ITS2's grassland still failed with it. None stands for both regions.
+HIDDEN = {("material", None): ("flower, fruit or seed",), ("habitat", None): ("desert", "shrubland", "wetland"),
+          ("habitat", "ITS1"): ("tundra or alpine",), ("habitat", "ITS2"): ("grassland",)}
+
+
+def hidden(kind, region):
+    return HIDDEN.get((kind, None), ()) + HIDDEN.get((kind, region), ())
 
 
 def lab(study_group):

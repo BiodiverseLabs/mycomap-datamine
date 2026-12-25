@@ -213,13 +213,12 @@ def test_tables_fit_the_website(linked, databases, tmp_path):
 
 
 @pytest.mark.parametrize("bits, tier", [({"within_yes": 1}, "within"), ({}, "across_only"), ({"within_mixed": 1}, "mixed"), ({"within_no": 1}, "conflicting"), ({"link": 0}, "raw_only")])
-@pytest.mark.parametrize("weak", [False, True])
-def test_tiers(bits, tier, weak):
-    name = "wetland" if weak else "forest"
+@pytest.mark.parametrize("name, region, hide", [("forest", "ITS1", False), ("wetland", "ITS1", True), ("grassland", "ITS1", False), ("grassland", "ITS2", True)])
+def test_tiers(bits, tier, name, region, hide):
     row = {"t": 9, "raw": 1, "link": 1, "within_yes": 0, "within_no": 0, "within_mixed": 0, f"n_{name}": 9, f"x_{name}": 1.0} | bits
     habitat = pd.DataFrame([row])  # noqa: F841
-    said = duckdb.sql(f"select {', '.join(tables.columns('habitat', [name]))} from habitat").df().iloc[0]
-    expected = "conflicting" if weak and tier in ("across_only", "mixed") else tier
+    said = duckdb.sql(f"select {', '.join(tables.columns('habitat', [name], region))} from habitat").df().iloc[0]
+    expected = "conflicting" if hide and tier in ("within", "across_only", "mixed") else tier
     assert [t for t in tables.TIERS if said[f"habitat_{t}"] == name] == [expected]
 
 

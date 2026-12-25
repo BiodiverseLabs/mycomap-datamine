@@ -23,7 +23,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import binom
 
-from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, TUNDRA_SITES, WRONG_HABITAT, WRONG_TYPE, biomes, continents, lab, primers)
+from classes import (HOST_MATERIALS, INDOOR_AIR, KINDS, LEAST_HOST_STUDIES, MATERIALS, NO_HABITAT, NOT_FUNGAL, OUTDOOR_DUST, REGIONS, TUNDRA_SITES, WRONG_HABITAT, WRONG_TYPE, biomes, continents, hidden, lab, primers)
 
 LEAST = 5            # studies that found it, to be compared and to be linked
 LEAST_READS = 1000   # in a sample
@@ -180,8 +180,9 @@ def total(tallies):
     return dict(sum((Counter(t) for t in tallies), Counter()))
 
 
-def unseen(c, seed):
-    """Links found in one half of the studies, tested inside single studies of the other half. For comparison, the same with the classes dealt out anew."""
+def unseen(c, seed, hide=()):
+    """Links found in one half of the studies, tested inside single studies of the other half. For comparison, the same with the classes dealt out anew.
+    Last, by class, only the links that the site would show from the first half alone: none that went the opposite way there, and none to the classes in `hide`."""
     rng = np.random.default_rng(seed)
     labs, of = np.unique([lab(g) for g in c.studies], return_inverse=True)
     first = np.zeros(len(labs), bool)
@@ -194,7 +195,9 @@ def unseen(c, seed):
     dealt = rng.permutation(j)
     other = dealt != j
     by_class = {name: tally(said[i[j == x], x]) for x, name in enumerate(c.classes) if (said[i[j == x], x] != TOO_FEW).sum() > 9}
-    return tally(said[i, j]), tally(said[i[other], dealt[other]]), by_class
+    there = within(c, half, linked.any(1), first)
+    shown = linked & (there != OPPOSES) & ~np.isin(c.classes, hide)
+    return tally(said[i, j]), tally(said[i[other], dealt[other]]), by_class, {name: tally(said[shown[:, x], x]) for x, name in enumerate(c.classes)}
 
 
 def main(work, region, kind):
@@ -219,9 +222,10 @@ def main(work, region, kind):
     con.execute(f"copy table_ to '{folder}/links_{kind}.parquet' (format parquet, compression zstd)")
     pd.DataFrame({"class": c.classes, "studies": [int(studies[name]) for name in c.classes]}).to_csv(f"{folder}/classes_{kind}.csv", index=False)
     # Which studies fall in which half matters a lot, so add up ten ways to split them.
-    tests = [unseen(c, seed) for seed in range(SPLITS)]
+    tests = [unseen(c, seed, hidden(kind, region)) for seed in range(SPLITS)]
     print("  tested on unseen studies", total(t[0] for t in tests), "classes dealt out anew", total(t[1] for t in tests))
-    print("  by class", {name: total(t[2].get(name, {}) for t in tests) for name in c.classes if any(name in t[2] for t in tests)}, flush=True)
+    print("  by class", {name: total(t[2].get(name, {}) for t in tests) for name in c.classes if any(name in t[2] for t in tests)})
+    print("  by class, only links like those shown", {name: total(t[3][name] for t in tests) for name in c.classes}, flush=True)
 
 
 if __name__ == "__main__":

@@ -13,27 +13,27 @@ import os
 import duckdb
 import pandas as pd
 
-from classes import KINDS, MATERIALS, NEEDS_WITHIN, REGIONS
+from classes import KINDS, MATERIALS, REGIONS, hidden
 from links import LEAST
 
 MATERIAL_CLASSES = tuple(dict.fromkeys(MATERIALS.values()))
 GENUS_IDENTITY = 95   # least match for a sequence to count as evidence about its genus
 SPLIT = 3             # least linked sequences on each side
 # How a link held up inside single studies. The first three are shown on the site, the last two are not.
-TIERS = {"within": "{k}.within_yes", "across_only": "{k}.link & ~{k}.within_yes & ~{k}.within_no & ~{k}.within_mixed & ~{weak}", "mixed": "{k}.within_mixed & ~{weak}",
-         "conflicting": "{k}.within_no | ({k}.link & {weak} & ~{k}.within_yes)", "raw_only": "{k}.raw & ~{k}.link"}
+TIERS = {"within": "{k}.within_yes & ~{hide}", "across_only": "{k}.link & ~{k}.within_yes & ~{k}.within_no & ~{k}.within_mixed & ~{hide}", "mixed": "{k}.within_mixed & ~{hide}",
+         "conflicting": "{k}.within_no | ({k}.link & {hide})", "raw_only": "{k}.raw & ~{k}.link"}
 
 
 def quoted(name):
     return "'" + name.replace("'", "''") + "'"
 
 
-def columns(kind, classes):
+def columns(kind, classes, region):
     """The SQL for one kind: its tiers as lists of classes, then the studies found and log2 of found over usual for each class."""
-    weak = sum(1 << classes.index(c) for c in NEEDS_WITHIN.get(kind, ()) if c in classes)
+    hide = sum(1 << classes.index(c) for c in hidden(kind, region) if c in classes)
     yield f"{kind}.t as {kind}_studies"
     for tier, bits in TIERS.items():
-        names = ", ".join(f"case when ({bits.format(k=kind, weak=weak)}) & {1 << i} > 0 then {quoted(c)} end" for i, c in enumerate(classes))
+        names = ", ".join(f"case when ({bits.format(k=kind, hide=hide)}) & {1 << i} > 0 then {quoted(c)} end" for i, c in enumerate(classes))
         yield f"nullif(concat_ws('; ', {names}), '') as {kind}_{tier}"
     for c in classes:
         yield f'{kind}."n_{c}" as "{kind}: {c}"'
@@ -44,7 +44,7 @@ def columns(kind, classes):
 def table(con, work, out, region, known):
     folder, chosen, joins = f"{work}/{region}", [], ""
     for kind in KINDS:
-        chosen += columns(kind, pd.read_csv(f"{folder}/classes_{kind}.csv")["class"].tolist())
+        chosen += columns(kind, pd.read_csv(f"{folder}/classes_{kind}.csv")["class"].tolist(), region)
         joins += f" left join read_parquet('{folder}/links_{kind}.parquet') {kind} on {kind}.k = s.k"
     before = f"select sequence_id128, may_not_be_a_fungus from read_parquet('{known}/{region}_ecology.parquet') where may_not_be_a_fungus is not null" if known else "select null::uuid as sequence_id128, null::varchar as may_not_be_a_fungus where false"
     con.execute(f"""copy (select s.k, s.sequence_id128, s.study_groups::bigint as study_groups, {', '.join(chosen)}, coalesce(n.other_group, b.may_not_be_a_fungus) as may_not_be_a_fungus,
