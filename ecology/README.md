@@ -80,7 +80,7 @@ of their own, and the test on unseen studies keeps them on one side. A stratum t
 page shows, but not in the test. NEON's soils are such a stratum for material, and change no material link.
 
 South America is kept apart in every stratum, so a fungus that lives on one continent does not look tied to whatever was sampled most there. Tropical grasslands and savannas are
-a biome group of their own, not joined with temperate grassland.
+a biome group of their own, not joined with temperate grassland. With both continents in one stratum, about as many links hold up on unseen studies, but there are 6% more of them.
 
 Each link is then looked at inside single studies that sampled the class and something else. Samples are compared only with others from the same biome: one study
 sampled forests in Panama and grasslands in the USA, and a sequence that is in only one of those may just need the climate.
@@ -97,17 +97,17 @@ sampled forests in Panama and grasslands in the USA, and a sequence that is in o
 
 ## How well it works
 
-All of North America with NEON, December 2026:
+North America with NEON, and South America, December 2026:
 
 | Check | Result |
 | --- | --- |
-| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Materials: 40% agree, 52% unclear, 8% opposite. Habitats: 30%, 64%, 6%. With the classes dealt out at random: 10% and 4% agree |
-| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 53% agree, 29% by chance. Habitats: 72%, 51% by chance |
+| Links found in half of the studies, tested inside single studies of the other half (ten splits) | Materials: 50% agree, 44% unclear, 7% opposite. Habitats: 34%, 59%, 8%. With the classes dealt out at random: 6% and 5% agree |
+| Links against the source on GenBank specimen and culture records with the same sequence | Materials without air: 56% agree, 32% by chance. Habitats: 73%, 52% by chance |
 | Lifestyle, species hidden from the reference | About 98% right |
 | Lifestyle, whole genus hidden | About 72 to 83% right, however close the match |
 | Known fungi marked as maybe not fungi, 1,200 for each region | None with their species hidden from the reference; 1 and 3 with their genus hidden |
 
-Weakest: habitats, more than materials; air, which specimens can't confirm; tundra, which agreed least with specimens; wetland and shrubland, which failed on unseen studies; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
+Weakest: habitats, more than materials; air, which specimens can't confirm; tundra, which agreed least with specimens; wetland and shrubland, which failed on unseen studies; grassland in ITS2, where 19% agreed and 27% went the opposite way; and stem or bark, which few studies sampled. Water, animal, food and indoor samples are not counted.
 
 ## Known limits
 
