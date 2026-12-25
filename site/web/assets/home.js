@@ -228,16 +228,17 @@ function bySource(facts, { complete, fungal, sources }) {
 }
 
 /** Complete sequences: those in two or more samples, and all of them. An edition made before 2026-12-24 counts only those in two or more, cut-short ones too.
- *  Those of 18S and 28S join the first number when they are marked as likely fungal. A region inside another is not added. */
+ *  Those of 18S and 28S join the number in two or more samples when they are marked as likely fungal, and the number of all as they are: what was seen once has no mark. A region inside another is not added. */
 function asvs({ complete, repeated, bins, fungal }) {
   const sum = (x, regions) => regions.reduce((n, r) => n + x[r], 0), ITS = ['ITS1', 'ITS2'], all = Object.fromEntries(Object.entries(bins).map(([r, list]) => [r, list.reduce((n, b) => n + b[2], 0)]));
   const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
   const which = 'complete ITS1 or ITS2 sequences', others = fungal ? Object.keys(fungal).filter(r => !LOCI.inside[r]) : [];
   const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
-  $('t-asvs').innerHTML = fungal ? `<div class="two">${one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
-    + one(sum(all, ITS), 'of ITS in all, seen once or more', which)}</div>`
-    : `<div class="two">${complete ? one(sum(complete, ITS), 'in two or more samples', which) + one(sum(all, ITS), 'total with singletons', which)
-      : one(sum(repeated, ITS), 'in two or more samples', 'ITS1 or ITS2 sequences')}</div>`;
+  // The larger number leads. An edition without the counts of complete sequences knows only the other.
+  const seen = Object.keys(all).filter(r => !LOCI.inside[r]);
+  $('t-asvs').innerHTML = `<div class="two">${complete ? one(sum(all, seen), 'in all, seen once or more', fungal ? 'complete sequences of ITS, 18S and 28S. Those of 18S and 28S include animals, plants and other life, because one seen once isn’t checked for being fungal' : which) : ''}${
+    fungal ? one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
+      : one(sum(complete || repeated, ITS), 'in two or more samples', complete ? which : 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
 const terabytes = n => n >= 1e11 ? `${(n / 1e12).toFixed(1)} TB` : `${(n / 1e9).toFixed(1)} GB`;
