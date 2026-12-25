@@ -8,12 +8,12 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <h1>See where a fungal sequence has been found</h1>
 <p id="lead">DataMine gathers ITS sequences from public sequencing studies and shows where each one was found, what it was found in, how many studies have it, and its closest specimen.</p>
 <form id="f"><label class="l" for="q">Search by sequence, name, place or study</label>
-<textarea id="q" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="how" placeholder="Paste an ITS sequence, or type a genus, species, state, study accession, DataMine ID or MycoMap number"></textarea><div id="wh" hidden><label class="l" for="pl">Found in</label><select id="pl"><option value="">All of North America</option></select></div><p id="how">For sequences: ITS1, ITS2 or both, 50 bases or more, up to 100 at once as FASTA. Results show exact and near matches.</p>
+<textarea id="q" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="how" placeholder="Paste an ITS sequence, or type a genus, species, state, study accession, DataMine ID or MycoMap number"></textarea><div id="wh" hidden><label class="l" for="pl">Found in</label><select id="pl"><option value="">All of North and South America</option></select></div><p id="how">For sequences: ITS1, ITS2 or both, 50 bases or more, up to 100 at once as FASTA. Results show exact and near matches.</p>
 <div class="go"><button class="btn" id="go">Search</button><a class="alt" href="/places">Explore by place</a></div>
 <p id="msg" role="status"></p></form>
 <div class="try">Or try a real example<div id="ex"></div></div>
 </div>
-<figure><p id="scope"></p><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of North America with the samples that hold the example sequence marked"></svg>
+<figure><p id="scope"></p><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of North and South America with the samples that hold the example sequence marked"></svg>
 <figcaption><h2 id="ct">Loading an example</h2><div class="res" id="res" aria-live="polite"></div><p><span class="dot"></span>Found here<span class="dot s"></span> Not detected in the reads sampled</p><div id="sp"></div><p id="cap"></p></figcaption></figure>
 </div></div>
 
@@ -39,7 +39,7 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <div class="seg" id="seg" role="group" aria-label="Country"></div><p id="pn"></p><p><a class="btn" href="/places">Open Places</a></p></div>
 <div class="lists"><div><h3>Most samples</h3><div id="hi"></div></div><div><h3>Fewest samples</h3><div id="lo"></div></div></div></div></section>
 
-<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog covers North America. Most of its samples can be searched now, and the rest are being added.</p>
+<section class="cream" id="studies"><div class="in"><h2>Studies</h2><p class="sub">The catalog covers North and South America. Most of its samples can be searched now, and the rest are being added.</p>
 <div class="seg" id="ir" role="group" aria-label="Locus or region"></div><ul class="big" id="big" aria-live="polite"></ul>
 <div class="two use"><div><h3>How much each region is used</h3><table class="reg"><thead><tr><th>Region</th><th class="r">Samples</th><th class="r">Share</th><th class="r">Studies</th></tr></thead><tbody id="ut"></tbody></table>
 <p class="small">The region comes from opening a sample of reads from each study. Full-length means ITS1, 5.8S and ITS2 from one molecule. In about half of those samples, the two ends of an Illumina pair reach across it, and the middle may be unread. A study can use more than one region, and so can some samples.</p></div>
@@ -52,13 +52,13 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <section id="downloads"><div class="in two"><div><h2>Downloads and API</h2><p>DataMine is open. Its data is free to download under CC BY 4.0, and an API answers the same questions the pages do. Files need a free MycoMap account, and scripts need a free key. The code is open source.</p><p>Raw reads stay in the public archives, and every record links back to its original run.</p><p><a class="btn" href="/downloads">Downloads and API</a></p></div>
 <ul class="dl"><li><h3>Study catalog</h3><span class="st y">Ready</span><p>Every screened study and its samples, with place, date, ITS region and platform.</p></li>
 <li><h3>API</h3><span class="st y">Beta</span><p>Look up a sequence, a place or a study from a script, or search with your own sequences. It covers everything the site searches.</p></li>
-<li><h3>Sequences and counts</h3><span class="st y">Partly ready</span><p>Through the API, lists of up to 1,000,000 repeated sequences with their counts. Ready-made files so far cover a test set of 252 samples. Files for all of North America are planned.</p></li>
+<li><h3>Sequences and counts</h3><span class="st y">Partly ready</span><p>Through the API, lists of up to 1,000,000 repeated sequences with their counts. Ready-made files so far cover a test set of 252 samples. Files for all of North and South America are planned.</p></li>
 <li><h3>Yearly release</h3><span class="st">Planned</span><p>A frozen copy to cite, so an analysis can be repeated later.</p></li></ul></div></section>
 
 <section class="cream" id="methods"><div class="in"><h2>Methods</h2><p class="sub">You choose how to group sequences. DataMine keeps two that differ by a single base as two. <a href="/methods">Read the draft methods</a></p>
-<ol class="steps"><li><h3>Find the studies</h3><p>Search the public archives for fungal ITS, including studies that don't label it.</p><span class="st y">North America cataloged</span></li>
+<ol class="steps"><li><h3>Find the studies</h3><p>Search the public archives for fungal ITS, including studies that don't label it.</p><span class="st y">North and South America cataloged</span></li>
 <li><h3>Check the reads</h3><p>Open sample reads from each study. Of 398 random sequencing files we had judged only by their study, 96% were ITS and 92% were clearly fungal.</p><span class="st">Mixed studies under review</span></li>
-<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Most of North America counted</span></li>
+<li><h3>Count exact sequences</h3><p>Record each unique sequence and how often it appears in every sample, without merging near matches.</p><span class="st y">Most of North and South America counted</span></li>
 <li><h3>Compare with specimens</h3><p>Match against sequenced MycoMap specimens and GenBank type records. Names stay with the specimens.</p><span class="st y">Updated every day</span></li></ol></div></section>
 
 <section id="planned"><div class="in"><h2>Planned data</h2><p class="sub"><span id="starts">DataMine starts with ITS.</span> None of these is in it yet. Each will be its own layer of evidence, so you can use the ones you need.</p>

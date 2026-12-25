@@ -119,7 +119,7 @@
       P = GEN.places.findIndex((p) => p[1] === place),
       Q = place ? DNA.places.findIndex((p) => p[1] === place) : -1,
       st = D.states.find((s) => s[1] === place),
-      where = place || 'North America',
+      where = place || 'North and South America',
       known = !place || P >= 0 || Q >= 0 || st,
       held = GEN.genera[genus] || genus in DNA.genera;
     $('gn').innerHTML =
@@ -127,7 +127,7 @@
       (genus in DNA.genera && known ? `<p><button type="button" class="pill" id="ge">Everything not named to species</button></p>` : '');
     if (!genus || !held || !known) {
       $('gr').innerHTML =
-        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a place from the suggestions, or clear the box for all of North America.'}</p>`;
+        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North and South America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a place from the suggestions, or clear the box for all of North America.'}</p>`;
       return;
     }
     const all = new Map();
@@ -200,7 +200,7 @@
   /** What stays out of the count: sequences whose closest match is named only to genus, or is less than 99.2% alike. */
   function everythingElse() {
     const of = genus,
-      where = place || 'North America',
+      where = place || 'North and South America',
       Q = place ? DNA.places.findIndex((p) => p[1] === place) : -1;
     shard('others')
       .then((f) => {
@@ -318,7 +318,7 @@
           line = (q, look) => `<path d="${q.y.map((v, i) => `${i ? 'L' : 'M'}${X((q.n * i) / 30).toFixed(1)} ${Y(v).toFixed(1)}`).join('')}" fill="none" ${look}/>`,
           x = X((a.n * on) / 30);
         $('ct').textContent =
-          `An ASV is one exact DNA sequence. The ${F(a.n)} ${TAKEN[k][1]} from North America with ${g} reads hold about ${about(a.y[30])} ASVs read at least twice in a sample. The curve has not leveled off: the last 1,000 samples still added about ${about(a.last)}, and ${pc(a.once)} of the ASVs were in only one sample.`;
+          `An ASV is one exact DNA sequence. The ${F(a.n)} ${TAKEN[k][1]} from North and South America with ${g} reads hold about ${about(a.y[30])} ASVs read at least twice in a sample. The curve has not leveled off: the last 1,000 samples still added about ${about(a.last)}, and ${pc(a.once)} of the ASVs were in only one sample.`;
         $('cn').textContent =
           `Expected number of ${g} ASVs when samples are added in random order, from ${F(a.st)} studies. Only reads that cover the whole ${g} are counted. Copies of the same data, controls, indoor and greenhouse samples and ASVs that are likely one-base sequencing errors are left out. Other errors and chimeras remain, so some of the rise is not real: the stricter line, 5 or more reads in a sample, shows how much depends on rare sequences. Some are from plants and other organisms. ASVs are not species, because one species can have several.`;
         s.setAttribute('viewBox', `0 0 ${W} ${H}`);
