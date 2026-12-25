@@ -152,8 +152,6 @@ up a whole server in a container and uses it.
   of MycoMap.org's private code). A change to the chat there shows here without an install. Anyone can ask, by MycoMap.org's rules and limits for guests, and someone signed in at
   mycomap.org in the same browser is asked for as themselves: signing in to DataMine is not needed and makes no difference. Signing out of DataMine doesn't end that sign-in or clear the chat, so the page after it says to sign out there too. The page learns only how high the chat is. If the chat doesn't
   answer within 12 seconds, a link to MycoMap.org's FungAI shows in its place.
-- **The way FungAI was asked before is still in the server, and no page uses it:** `server/src/fungai.rs`, `/api/v1/fungai` and `DATAMINE_FUNGAI_KEY`. It goes once the frame has worked on
-  the live site, so that the program before this one can be put back until then.
 - **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
   `/api/v1/samples/totals`, `/api/v1/names/{name}`, `/api/v1/genera` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.
 - **The Feedback panel needs no account.** It is on every page with the beta line, also the sign-in page (`web/assets/feedback.js`). `server/src/feedback.rs` saves each message in the
