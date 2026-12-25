@@ -10,7 +10,7 @@
 //   test     the percentages of the evidence test, in the order of the page
 //   asof     {specimens, gbif}: the dates of those records
 // /data/lead-studies.json holds the studies behind each lead, in the same order: {studies: [[ID, title]], leads: [[study, samples, study, samples, ...]]}.
-// Each NEON site counts as a study there, with the ID of NEON's product.
+// All NEON sites are one study here, with the ID of one of NEON's products and the sites in the title.
 {
   const COLUMN = ['species', 'place', 'samples', 'studies', 'reads', 'regions', 'km', 'closest', 'mats', 'from', 'to', 'allStudies', 'gbifSpecimens', 'gbifSeen', 'alike', 'shared', 'onlyNeon'];
   const $ = (i) => document.getElementById(i),
@@ -80,7 +80,7 @@
     return `<a href="https://www.gbif.org/occurrence/search?${E(q)}">GBIF</a> has ${list([l.gbifSpecimens && pl(l.gbifSpecimens, 'specimen record'), l.gbifSeen && pl(l.gbifSeen, 'observation')].filter(Boolean))} from ${E(p)}.`;
   };
   const line = (l, key, value, title, more = '') =>
-    `<li><div class="t"><button type="button" data-${key}="${value}">${title}</button><span class="n">${pl(l.studies, 'study', 'studies')}, ${pl(l.samples, 'sample')}</span></div><p>${closest(l)}${more} ${inGbif(l)}${l.onlyNeon && l.studies > 1 ? ' <span class="tag">Only at NEON sites, which share one lab process</span>' : ''}</p><details data-lead="${shown.push(l) - 1}"><summary>The evidence</summary><div></div></details></li>`;
+    `<li><div class="t"><button type="button" data-${key}="${value}">${title}</button><span class="n">${pl(l.studies, 'study', 'studies')}, ${pl(l.samples, 'sample')}</span></div><p>${closest(l)}${more} ${inGbif(l)}${l.onlyNeon ? ' <span class="tag">Rests on NEON sites alone</span>' : ''}</p><details data-lead="${shown.push(l) - 1}"><summary>The evidence</summary><div></div></details></li>`;
   function evidence(details) {
     const l = shown[details.dataset.lead],
       box = details.querySelector('div');
@@ -120,7 +120,7 @@
     fits_another_name_equally: (l) => (l.shared ? 'yes' : 'no'),
     studies_with_5_reads: (l) => l.studies,
     studies: (l) => l.allStudies,
-    only_neon_sites: (l) => (l.onlyNeon ? 'yes' : 'no'),
+    rests_on_neon_alone: (l) => (l.onlyNeon ? 'yes' : 'no'),
     samples: (l) => l.samples,
     reads: (l) => l.reads,
     its_regions: (l) => l.regions,
