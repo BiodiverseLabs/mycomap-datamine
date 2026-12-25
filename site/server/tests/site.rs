@@ -380,7 +380,7 @@ async fn a_shared_link_shows_its_picture_without_signing_in() {
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
@@ -781,6 +781,70 @@ async fn a_study_s_sequences_are_the_same_from_columns_and_can_be_filtered_and_s
     let names = json_of(&app, "/api/v1/studies/SRP1/names?q=psa").await.1;
     assert_eq!((&names["total"], &names["names"]), (&json!(2), &json!([{"name": "Psathyrella", "rank": "genus", "sequences": 1}, {"name": "Psathyrella candolleana", "rank": "species", "sequences": 1}, {"name": "Psathyrella typica", "rank": "species", "sequences": 1}])));
     assert_eq!(json_of(&app, "/api/v1/studies/SRP1/names?q=russula").await.1["total"], 0, "a nearest relative is no species found");
+}
+
+/// Twelve soil samples of three sites, half from spring and half from fall, and one from a fourth site that has nothing to set it beside.
+/// "Fungus autumni" is in each fall sample, "Fungus communis" in all, with few reads in the first.
+fn with_neon(folder: &Path) {
+    let to = folder.join("neon");
+    std::fs::create_dir_all(&to).unwrap();
+    let (mut samples, mut at, mut what, mut share) = (Vec::new(), vec![0u32], Vec::new(), Vec::new());
+    for (n, (site, day)) in ["AAAA", "BBBB", "CCCC"].iter().flat_map(|s| ["2018-04-01", "2018-10-01"].map(|d| (*s, d))).flat_map(|x| [x; 4]).chain([("DDDD", "2019-07-01")]).enumerate() {
+        samples.push(json!([format!("N{n}"), "soil", site, "001", "mineral", "", "", day, 10000]));
+        if day == "2018-10-01" { what.push(0u32); share.push(2u8); }
+        what.push(1);
+        share.push(u8::from(n > 0));
+        at.push(what.len() as u32);
+    }
+    let sites: serde_json::Map<String, Value> = ["AAAA", "BBBB", "CCCC", "DDDD"].iter().map(|s| (s.to_string(), json!([format!("Site {s}"), "Maine", 45.0, -70.0, 700.0, 300.0]))).collect();
+    let ids = ["a".repeat(32), "b".repeat(32)];
+    let index = json!({"format": 1, "sites": sites, "samples": samples, "names": [["Fungus autumni", 0, 0, ids[0], 1], ["Fungus communis", 2, 3, ids[1], 1]],
+        "sequences": [[ids[0], 1, ["Fungus autumni"], 100.0, 0], [ids[1], 1, [], null, null]]});
+    std::fs::write(to.join("index.json"), index.to_string()).unwrap();
+    let bytes = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    for kind in ["names", "sequences"] {
+        std::fs::write(to.join(format!("{kind}.at.u32")), bytes(&at)).unwrap();
+        std::fs::write(to.join(format!("{kind}.what.u32")), bytes(&what)).unwrap();
+        std::fs::write(to.join(format!("{kind}.share.u8")), &share).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn neon_s_samples_can_be_filtered_and_two_groups_compared() {
+    let folder = edition("neon");
+    assert_eq!(json_of(&site_at(&folder, "open"), "/api/v1/neon").await.0, 404, "an edition without it says so");
+    with_neon(&folder);
+    let app = site_at(&folder, "open");
+    let ask_for = |options: &'static str| { let app = app.clone(); async move {
+        let (status, found) = json_of(&app, &format!("/api/v1/neon{options}")).await;
+        assert_eq!(status, 200, "{options}: {found}");
+        found
+    } };
+    let all = ask_for("").await;
+    assert_eq!((&all["samples"], &all["total"], &all["totals"]["season"]), (&json!(25), &json!(2), &json!({"fall": 12, "spring": 12, "summer": 1})));
+    assert_eq!((&all["rows"][0]["name"], &all["rows"][0]["samples"], &all["rows"][0]["sites"], &all["rows"][0]["plots"]), (&json!("Fungus communis"), &json!(25), &json!(4), &json!(4)));
+    assert_eq!((&all["sites"][0]["site"], &all["sites"][0]["seasons"]), (&json!("AAAA"), &json!([0, 4, 0, 4])));
+    for (options, samples, total) in [("?season=spring", 12, 1), ("?site=AAAA&season=fall", 4, 2), ("?site=DDDD&plot=001", 1, 1), ("?layer=organic", 0, 0), ("?q=autumn", 25, 1), ("?of=sequences&named=none", 25, 1), ("?year=2019", 1, 1)] {
+        let found = ask_for(options).await;
+        assert_eq!((&found["samples"], &found["total"]), (&json!(samples), &json!(total)), "{options}");
+    }
+    assert_eq!(ask_for("?q=communis&least=0.1").await["rows"][0]["samples"], 24, "the first sample has fewer than 0.1% of it");
+
+    let two = ask_for("?compare=season&a=fall&b=spring").await;
+    let c = &two["comparison"];
+    assert_eq!((&c["samples_a"], &c["samples_b"], &c["sites"], &c["clear_a"], &c["clear_b"]), (&json!(12), &json!(12), &json!(3), &json!(1), &json!(0)));
+    let autumni = two["rows"].as_array().unwrap().iter().find(|r| r["name"] == "Fungus autumni").unwrap();
+    assert_eq!((&autumni["samples_a"], &autumni["samples_b"], &autumni["expected_b"], &autumni["clear"]), (&json!(12), &json!(0), &json!(6.0), &json!("a")));
+    let turned = ask_for("?compare=season&a=spring&show=b").await;
+    assert_eq!((&turned["total"], &turned["rows"][0]["clear"], &turned["comparison"]["samples_b"]), (&json!(1), &json!("b"), &json!(12)), "the summer sample has nothing beside it");
+    let one = ask_for("?compare=season&a=fall&b=spring&site=AAAA").await;
+    assert_eq!((&one["comparison"]["sites"], &one["comparison"]["clear_a"]), (&json!(1), &json!(0)), "one site is not enough");
+
+    let tsv = ask(&app, "GET", "/api/v1/neon?q=autumni&format=tsv", "").await.2;
+    assert!(tsv.lines().count() == 2 && tsv.contains("Fungus autumni"), "{tsv}");
+    for wrong in ["?season=autumn", "?compare=site&a=AAAA", "?compare=season", "?compare=season&a=fall&b=fall", "?least=5", "?of=genera", "?sort=age", "?limit=9999", "?colour=red", "?compare=season&a=fall&b=autumn", "?kind=air"] {
+        assert_eq!(json_of(&app, &format!("/api/v1/neon{wrong}")).await.0, 400, "{wrong}");
+    }
 }
 
 #[tokio::test]
@@ -2455,7 +2519,7 @@ async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
 }
 
 /// The addresses that are for the site's own pages, and may change with them.
-const PAGES_OWN: [&str; 14] = ["/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+const PAGES_OWN: [&str; 15] = ["/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/fungai", "/fungai/{answer}/feedback", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {
@@ -2669,10 +2733,10 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
             }
         }
     }
-    let gets = ["/", "/places", "/studies", "/studies/{id}", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
+    let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
-        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai", "/api/v1/saved-results/{id}"];
+        "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/fungai", "/api/v1/saved-results/{id}"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
     expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
     assert_eq!(open, expected, "only open: {:?}, only expected: {:?}", open.difference(&expected).collect::<Vec<_>>(), expected.difference(&open).collect::<Vec<_>>());
@@ -2715,7 +2779,7 @@ async fn search_engines_may_list_the_pages_but_never_a_saved_search() {
     let (app, people) = signed_in_at("browse-listed", "browse", alone());
     let id = short(&sequences().shared);
     let hidden = |headers: &axum::http::HeaderMap| headers.get("x-robots-tag").is_some_and(|v| v.to_str().unwrap().contains("noindex"));
-    for page in ["/", "/places", "/studies", "/studies/SRP1", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/search"] {
+    for page in ["/", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/search"] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!(status == 200 && !hidden(&headers), "{page}");
     }
