@@ -1,8 +1,9 @@
 //! The totals that the pages in site/web/pages say in words, written there as `{{total:searched_samples}}`. They come from the files behind the
-//! home page's own totals, so they change with the edition. They count ITS alone. What was measured once stays in the page.
+//! home page's own totals, so a page says the same as the home page and changes with the edition. What was measured once stays in the page.
 
 use std::collections::HashMap;
 
+use its_search::windows::WINDOWS;
 use serde_json::Value;
 
 use crate::edition::{Edition, Failure};
@@ -40,20 +41,39 @@ fn reads(n: i64) -> String {
     }
 }
 
-/// How many sequences of both regions were found in at least so many studies. `bins` holds [fewest studies, most studies, sequences].
+/// How many sequences of these regions were found in at least so many studies. `bins` holds [fewest studies, most studies, sequences].
 fn in_studies(bins: &Value, least: i64) -> Option<i64> {
     let bins = bins.as_object().filter(|b| !b.is_empty())?;
     bins.values().map(|list| list.as_array()?.iter().filter(|b| b[0].as_i64() >= Some(least)).map(|b| b[2].as_i64()).sum::<Option<i64>>()).sum()
 }
 
+/// The part of `of` that is about ITS. The totals of studies per sequence and of likely errors say ITS1 and ITS2 on the page.
+fn its(of: &Value) -> Value {
+    of.as_object().map_or(Value::Null, |o| o.iter().filter(|(region, _)| region.starts_with("ITS")).map(|(region, x)| (region.clone(), x.clone())).collect())
+}
+
+/// Whether a region is part of a wider one. The two are never added up.
+fn nested(region: &str) -> bool {
+    WINDOWS.iter().any(|(name, inside)| *name == region && inside.is_some())
+}
+
+/// Every sequence of every locus, as the box of ASVs on the home page counts them (`asvs` in home.js).
+fn every_sequence(bins: &Value) -> Option<i64> {
+    in_studies(&bins.as_object()?.iter().filter(|(region, _)| !nested(region)).map(|(region, b)| (region.clone(), b.clone())).collect(), 1)
+}
+
+/// Those in two or more samples, as that box counts them: of 18S and 28S only the likely fungal ones.
+fn in_two_samples(searched: &Value) -> Option<i64> {
+    let complete = searched["complete"].as_object()?;
+    let others = searched["fungal"].as_object().into_iter().flatten().filter(|(region, _)| !nested(region)).map(|(_, n)| n["fungal"].as_i64());
+    complete.iter().filter(|(region, _)| region.starts_with("ITS")).map(|(_, n)| n.as_i64()).chain(others).sum()
+}
+
 /// Every total by its name, or None where the edition does not have it.
 fn all(catalog: &Value, searched: &Value, specimens: Option<i64>) -> HashMap<&'static str, Option<String>> {
-    // The Methods page speaks of ITS1 and ITS2 where it uses these. The files also hold 18S and 28S, whose likely errors nobody has marked.
-    let its = |counts: &Value| Value::Object(counts.as_object().into_iter().flatten().filter(|(region, _)| region.starts_with("ITS")).map(|(r, n)| (r.clone(), n.clone())).collect());
-    let catalog = &catalog["regions"]["all"];
+    // With ITS, 18S and 28S together, where the catalog has them: the home page's totals.
+    let catalog = catalog["loci"].get("all").unwrap_or(&catalog["regions"]["all"]);
     let (bins, unflagged) = (&its(&searched["bins"]), &its(&searched["unflagged"]));
-    // An edition of ITS alone has no count of its own for it.
-    let of_its = |one: &str, whole: &str| searched["its"][one].as_i64().or(searched[whole].as_i64()).map(exact);
     let of_region = |region: &str| bins.get(region).and_then(|b| in_studies(&serde_json::json!({ region: b }), 1));
     let (every, two, three, six) = (in_studies(bins, 1), in_studies(bins, 2), in_studies(bins, 3), in_studies(bins, 6));
     let (two_kept, six_kept) = (in_studies(unflagged, 2), in_studies(unflagged, 6));
@@ -63,19 +83,20 @@ fn all(catalog: &Value, searched: &Value, specimens: Option<i64>) -> HashMap<&'s
     let width = |n| ratio(n, two).map_or("0".to_owned(), |x| format!("{:.1}", LONGEST * x));
     let (only_one, only_two) = (every.zip(two).map(|(a, b)| a - b), two.zip(three).map(|(a, b)| a - b));
     let hundred = whole(only_one, every).zip(whole(only_two, every)).map(|(one, two)| (one, two, 100_usize.saturating_sub(one + two)));
-    let complete = its(&searched["complete"]).as_object().filter(|c| !c.is_empty()).and_then(|c| c.values().map(Value::as_i64).sum::<Option<i64>>());
     HashMap::from([
         ("studies", catalog["studies"].as_i64().map(exact)),
         ("samples", catalog["samples"].as_i64().map(exact)),
         ("reads", catalog["reads"].as_i64().map(reads)),
-        ("searched_studies", of_its("studies", "studies")),
-        ("searched_samples", of_its("samples", "runs")),
+        ("searched_studies", searched["studies"].as_i64().map(exact)),
+        ("searched_samples", searched["runs"].as_i64().map(exact)),
+        ("searched_samples_ITS", searched["its"]["samples"].as_i64().or(searched["runs"].as_i64()).map(exact)),
         ("negative_controls", searched["negatives"].as_i64().map(exact)),
         ("specimen_sequences", specimens.map(exact)),
-        ("sequences", every.map(brief)),
+        ("sequences", every_sequence(&searched["bins"]).map(brief)),
+        ("sequences_ITS", every.map(brief)),
         ("sequences_ITS1", of_region("ITS1").map(brief)),
         ("sequences_ITS2", of_region("ITS2").map(brief)),
-        ("in_two_samples", complete.map(brief)),
+        ("in_two_samples", in_two_samples(searched).map(brief)),
         ("in_two_studies", two.map(brief)),
         ("in_six_studies", six.map(brief)),
         ("in_two_studies_unflagged", two_kept.map(brief)),
@@ -146,12 +167,18 @@ mod tests {
     }
 
     #[test]
-    fn totals_leave_out_18s_and_28s() {
-        let catalog = json!({"regions": {"all": {"studies": 2412, "samples": 329060, "reads": 1}}});
-        let searched = json!({"runs": 349013, "studies": 2599, "its": {"samples": 328571, "studies": 2373}, "complete": {"ITS1": 30, "ITS2": 20, "18S_V4": 500}, "bins": {"ITS1": [[1, 1, 80], [2, 2, 20]], "18S_V4": [[1, 1, 900], [2, 2, 100]]},
-            "unflagged": {"ITS1": [[1, 1, 80], [2, 2, 5]]}});
+    fn totals_of_all_loci_are_the_home_page_s_and_those_about_its_leave_the_others_out() {
+        let catalog = json!({"regions": {"all": {"studies": 2412, "samples": 329060, "reads": 34_481_780_723_i64}}, "loci": {"all": {"studies": 2668, "samples": 349469, "reads": 40_270_284_347_i64}}});
+        let searched = json!({"runs": 349013, "studies": 2599, "its": {"samples": 328571, "studies": 2373},
+            "complete": {"ITS1": 30, "ITS2": 20, "18S_V5": 900, "18S_V5S": 800, "28S_D2": 700}, "fungal": {"18S_V5": {"fungal": 5, "not_fungal": 890}, "18S_V5S": {"fungal": 4}, "28S_D2": {"fungal": 3}},
+            "bins": {"ITS1": [[1, 1, 90], [2, 2, 10]], "ITS2": [[1, 1, 90], [2, 2, 10]], "18S_V5": [[1, 1, 1000], [2, 2, 1000]], "18S_V5S": [[1, 1, 7], [2, 2, 7]], "28S_D2": [[1, 1, 100], [2, 2, 100]]},
+            "unflagged": {"ITS1": [[1, 1, 90], [2, 2, 5]], "ITS2": [[1, 1, 90], [2, 2, 5]]}});
         let n = Numbers(all(&catalog, &searched, None));
-        assert_eq!(n.fill("{{total:searched_samples}} {{total:searched_studies}} {{total:in_two_samples}} {{total:sequences}} {{total:percent_unflagged}}").unwrap(), "328,571 2,373 50 100 25");
+        let said = |name: &str| n.fill(&format!("{{{{total:{name}}}}}")).unwrap();
+        for (name, is) in [("studies", "2,668"), ("samples", "349,469"), ("reads", "40.3 billion"), ("searched_samples", "349,013"), ("searched_samples_ITS", "328,571"), ("in_two_samples", "58"), ("sequences", "2,400"),
+            ("sequences_ITS", "200"), ("in_two_studies", "20"), ("percent_unflagged", "50"), ("of_100_one_study", "90")] {
+            assert_eq!(said(name), is, "{name}");
+        }
     }
 
     #[test]
