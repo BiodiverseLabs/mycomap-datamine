@@ -362,6 +362,15 @@ def by_source(con, tables, regions, whole, fungal=False):
     return said
 
 
+def studies_in(pairs):
+    """How many studies some (study, study_group) hold, for the totals: those of one group are one, and a study in several groups, as NEON's are, is one too,
+    although each of its groups counts when a sequence is looked for in several studies."""
+    groups = {}
+    for study, group in pairs:
+        groups.setdefault(study, set()).add(group)
+    return len({min(g) if len(g) == 1 else (study,) for study, g in groups.items()})
+
+
 def pilot_facts(con, listed, examples, counted, likely_errors=None):
     """The samples whose sequences have been counted, for the maps and for "found in n of N"."""
     def binned(counts):
@@ -386,7 +395,7 @@ def pilot_facts(con, listed, examples, counted, likely_errors=None):
     complete = {region: con.execute(f"""select count(*) from summary s semi join (from numbered where collection = {SAMPLES} and open_ends = 0) n
         on n.region = s.region and n.number = s.number where s.region = ?""", [r]).fetchone()[0] for region, r in REGIONS.items()}
     return {"runs": len(listed), "repeated": repeated, "complete": complete, "samples": [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), s.get("its1_reads", 0), s.get("its2_reads", 0)] for s in listed],
-            "studies": len({s.get("study_group", s["study"]) for s in listed}), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
+            "studies": studies_in((s["study"], s.get("study_group", s["study"])) for s in listed), "bins": bins, **({"unflagged": unflagged} if unflagged else {}), "examples": examples,
             "negatives": con.execute(held, ["negative"]).fetchone()[0],
             "mocks": con.execute(held, ["mock"]).fetchone()[0]}
 

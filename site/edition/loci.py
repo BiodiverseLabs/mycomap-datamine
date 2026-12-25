@@ -153,8 +153,7 @@ def totals(con, counted, before, held, listed, fungal, tables):
     new = [s for s in listed if s["number"] >= len(before["samples"])]
     said["samples"] += [[*s.get("map", [None, None]), s.get("material_group"), s.get("habitat"), 0, 0] for s in new]
     said["runs"] = len(said["samples"])
-    groups = {g for (g,) in con.execute("select study_group from had union select study_group from samples").fetchall()}
-    said["studies"] = len(groups)
+    said["studies"] = build.studies_in(con.execute("select study, study_group from had union select study, study_group from samples").fetchall())
     said["its"] = {"samples": before["runs"], "studies": before["studies"]}
     return said
 
