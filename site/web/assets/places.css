@@ -8,7 +8,7 @@ h1{font-size:clamp(34px,4.3vw,52px);line-height:1.05}h2{font-size:clamp(26px,3vw
 .ctl{display:flex;flex-wrap:wrap;gap:12px 18px;margin-bottom:18px}.ctl label{font-size:14px;font-weight:600;color:var(--head)}
 select,input[type=search]{display:block;margin-top:4px;font:16px ui-sans-serif,system-ui,sans-serif;min-height:44px;max-width:100%;padding:0 12px;border:1.5px solid #8b7565;border-radius:8px;background:#fff;color:var(--ink)}
 .main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:clamp(20px,3vw,44px);align-items:start}
-figure{margin:0;position:relative}@media(min-width:821px){figure{position:sticky;top:76px}}svg{display:block;width:100%}#map path{stroke:#fff;stroke-width:.8px;vector-effect:non-scaling-stroke;cursor:pointer}#map path:hover{stroke:#2f241b;stroke-width:1.5px}#map path.on{stroke:#2f241b;stroke-width:2.6px}
+figure{margin:0;position:relative}@media(min-width:821px){figure{position:sticky;top:76px}}svg{display:block;width:100%}#map{max-height:max(460px,calc(100vh - 240px))}#map .land{fill:#f3ede4;cursor:inherit}#map :is(path,circle){stroke:#fff;stroke-width:.8px;vector-effect:non-scaling-stroke}#map [data-i]{cursor:pointer}#map [data-i]:hover{stroke:#2f241b;stroke-width:1.5px}#map circle{stroke:#8b7565}#map .on{stroke:#2f241b;stroke-width:1.6px}
 .w{background:var(--well)}.b{background:var(--bare)}
 .card{border-top:4px solid var(--green);padding-top:16px}.card h2{font-size:26px}.card h3{font-size:15px;margin:20px 0 6px}
 .tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0 0;font-size:14px;color:var(--dim)}.tri b{display:block;font:600 24px/1.2 "Libre Franklin",sans-serif;color:var(--head);font-variant-numeric:tabular-nums}

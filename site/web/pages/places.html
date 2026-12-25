@@ -1,7 +1,7 @@
 title: Places
 section: places
 css: places.css
-js: suggest.js leads.js places.js
+js: suggest.js map.js countries.js leads.js places.js
 ---
 <main>
 <div class="hero" id="top"><div class="in">
@@ -12,7 +12,7 @@ js: suggest.js leads.js places.js
 <div class="ac" hidden><label for="lead-species">Species</label><div class="bx"><svg viewBox="0 0 24 24" fill="none" stroke="#6b5c4c" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="lead-species" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="lead-species-l" autocomplete="off" spellcheck="false" placeholder="Start typing a name"><button type="button" class="x" aria-label="Clear species" hidden>×</button></div><ul id="lead-species-l" role="listbox" aria-label="Species" hidden></ul></div>
 <label for="evidence">Evidence<select id="evidence"><option value="2">Seen in 2 or more studies</option><option value="4">Seen in 4 or more studies</option><option value="1">One study is enough</option></select></label>
 <label for="gbif">Outside MycoMap<select id="gbif"><option value="">All leads</option><option value="new">No GBIF record there either</option><option value="seen">GBIF has a record there</option></select></label></div>
-<div class="main" id="lead-lists"><figure><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of the states and provinces, darker where there are more leads. The search box above picks a place too."></svg><p class="key" id="key"></p><p class="small" id="asof"></p></figure>
+<div class="main" id="lead-lists"><figure><svg id="map" viewBox="110 -75 1190 1585" role="img" aria-label="Map of North and South America by state, province and country, darker where there are more leads. The search box above picks a place too."></svg><p class="key" id="key"></p><p class="small" id="asof"></p></figure>
 <div class="card" id="card" aria-live="polite"></div></div></div></div>
 
 <section id="species"><div class="in"><h2>Species names of a genus in a place</h2><p class="sub">Pick a genus and a place to see the species names matched there so far. This counts names, not confirmed species. Names come from MycoMap's sequenced specimens, and from the closest match of the DNA in public samples.</p>
