@@ -95,6 +95,9 @@ them out of the catalog it was 70% of 6,389, so these runs are opened as well.
   nor 16S, or 15 or more of the group's runs were opened and none is ITS.
 - `check each run`: not opened yet, in a study where the labels cannot tell.
 
+`wrong_coordinates.csv` lists studies whose coordinates mean nothing, such as a longitude that counts up from sample to
+sample because a spreadsheet filled it in. They place no run.
+
 ## Limits
 
 - For most `ready` runs the evidence is their labels plus one opened run from the same group.

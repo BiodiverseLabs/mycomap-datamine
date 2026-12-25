@@ -22,6 +22,7 @@ import rules
 
 CORE = ("USA", "Canada", "Mexico")
 NOT_FUNGAL = Path(__file__).with_name("not_fungal.csv")
+WRONG_COORDINATES = Path(__file__).with_name("wrong_coordinates.csv")  # studies whose coordinates mean nothing
 SARS2 = "Severe acute respiratory syndrome coronavirus 2"
 
 
@@ -181,6 +182,12 @@ def load_calls(con, path):
         from calls c join ev e on e.acc = c.run where c.status = 'ok' group by all""")
 
 
+def forget_wrong_coordinates(con, path=WRONG_COORDINATES):
+    """Empty the coordinates of the listed studies, so that they place no run."""
+    con.execute(f"""update located set latlon_text = null, lat_text = null, lon_text = null
+        where sra_study in (select study from read_csv('{path}', header=true))""")
+
+
 def place(con, raw, world):
     """Table runs: where each run of ev_all is from, and what its record says of the sample."""
     con.execute(f"""create or replace table located as
@@ -189,6 +196,7 @@ def place(con, raw, world):
           coalesce({attr('latitude', 'lat', 'geographic_location__latitude_')}, lat_ena) lat_text,
           coalesce({attr('longitude', 'lon', 'geographic_location__longitude_')}, lon_ena) lon_text
         from ev_all""")
+    forget_wrong_coordinates(con)
     geo_world.resolve(con, raw, world)
     if world:
         region = "g.region_group"
