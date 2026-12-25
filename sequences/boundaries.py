@@ -7,7 +7,12 @@ is accepted, then an anchor: 16 bases further inside the gene that sit at a fixe
 one runs into the gene, so its boundary was missed. learn_flanks.py makes the file.
 
 Rows with a date in the "added" column were learned later. They are tried only on reads the other rows could not finish,
-and only fill in missing boundaries, so adding rows never changes a cut or a piece that was already counted.
+and only fill in missing boundaries, so adding rows never changes a cut or a piece that was already counted. For the same reason the rows
+of a later date are tried only after those of the earlier ones.
+
+A date with a + after it goes one step further: its flanks are also tried on pieces whose read ends before a boundary was found (an "open"
+edge), and may cut those shorter. A piece like that can hold the end of a gene that the older rows don't know, as in most plants. Pieces cut at both
+ends still never change.
 """
 import csv
 from bisect import bisect_left, bisect_right
@@ -37,8 +42,13 @@ def fingerprints(text):
 
 class Flanks:
     def __init__(self, known, genes=(), anchors=None, added=None):
-        """known, anchors and added: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}."""
-        self.known, self.genes, self.anchors, self.added = known, dict(genes), anchors or {}, added or {}
+        """known and anchors: {flank: [(boundary, shift, support)]}; genes: {gene: set of 16-base pieces}.
+        added: the same as known, or {date: such a table}, where a date can end in +."""
+        self.known, self.genes, self.anchors = known, dict(genes), anchors or {}
+        added = added or {}
+        if added and not isinstance(next(iter(added.values())), dict):
+            added = {"": added}
+        self.added = [(added[d], d.endswith("+")) for d in sorted(added)]
         self.near = {}
         for flank, hits in known.items():
             for i in range(K):
@@ -47,7 +57,7 @@ class Flanks:
                     if other not in known:
                         self.near.setdefault(other, []).extend(hits)
         self.listed = np.zeros(1 << 22, np.uint8)           # bit 1: a boundary flank or anchor, bit 2: inside a gene
-        for bit, pieces in ((1, [*self.known, *self.near, *self.anchors, *self.added]),
+        for bit, pieces in ((1, [*self.known, *self.near, *self.anchors, *(x for table, _ in self.added for x in table)]),
                             (2, [x for gene in self.genes.values() for x in gene])):
             if pieces:
                 self.listed[fingerprints("".join(pieces))[::K]] |= bit
@@ -70,7 +80,7 @@ def load(path):
             if r["boundary"] in ORDER:
                 reach = int(r["reach"])
                 shift = int(r["shift"]) + (reach if r["boundary"] in BEFORE else -reach)
-                (anchors if reach else added if r.get("added") else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
+                (anchors if reach else added.setdefault(r["added"], {}) if r.get("added") else known).setdefault(r["flank"], []).append((r["boundary"], shift, int(r["support"])))
             else:
                 genes.setdefault(r["boundary"], set()).add(r["flank"])
     return Flanks(known, genes, anchors, added)
@@ -125,13 +135,19 @@ def place_known(s, flanks):
 
 def place(s, flanks):
     """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
-    first = place_known(s, flanks)
-    if first.status not in ("unplaced", "incomplete") or not flanks.added:
-        return first
+    placement = place_known(s, flanks)
+    for table, shorten in flanks.added:
+        if placement.status in ("unplaced", "incomplete") or shorten and placement.status == "placed" and len(placement.cuts) < len(ORDER):
+            placement = place_added(s, flanks, table, shorten, placement)
+    return placement
+
+
+def place_added(s, flanks, table, shorten, first):
+    """The placement `first` with the missing boundaries that the flanks of this table show, if they fit."""
     options = [(s, False), (reverse_complement(s), True)]
     filled = []
     for oriented, rev in options if first.reversed is None else [options[first.reversed]]:
-        cuts, twice = fill(oriented, first.cuts, flanks)
+        cuts, twice = fill(oriented, first.cuts, flanks, table)
         if twice:
             return first
         if len(cuts) > len(first.cuts) and consistent(cuts):
@@ -139,8 +155,8 @@ def place(s, flanks):
     if len(filled) != 1:
         return first
     oriented, rev, cuts = filled[0]
-    pieces = regions(oriented, cuts, flanks)
-    if not set(whole(regions(oriented, first.cuts, flanks))) <= set(whole(pieces)):
+    pieces, before = regions(oriented, cuts, flanks), whole(regions(oriented, first.cuts, flanks))
+    if not {p for p in before if not (shorten and "open" in p[3:])} <= set(whole(pieces)):
         return first
     return Placement("incomplete" if len(whole(pieces)) < len(pieces) else "placed", rev, cuts)
 
@@ -150,11 +166,11 @@ def whole(pieces):
     return [p for p in pieces if "missed" not in p[3:]]
 
 
-def fill(s, cuts, flanks):
+def fill(s, cuts, flanks, table):
     """(cuts plus the missing boundaries that an added flank shows, whether one is found twice as in joined copies)."""
     seen, best = {}, {}
     for i in flanks.positions(s)[0]:
-        for boundary, shift, support in flanks.added.get(s[i:i + K], ()):
+        for boundary, shift, support in table.get(s[i:i + K], ()):
             cut = i + (K if boundary in BEFORE else 0) + shift
             seen.setdefault(boundary, [cuts[boundary]] if boundary in cuts else []).append(cut)
             if boundary not in cuts and 0 <= cut <= len(s) and (support, -cut) > best.get(boundary, (-1,)):

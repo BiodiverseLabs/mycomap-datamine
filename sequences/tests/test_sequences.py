@@ -192,6 +192,25 @@ def test_added_flanks_never_change_a_counted_piece():
     assert boundaries.place(s, more) == boundaries.place(s, FLANKS)
 
 
+def test_a_later_date_never_moves_what_an_earlier_one_cut():
+    flank = next(iter(ADDED))
+    late = {"2026-12-23": ADDED, "2026-12-26+": {flank: [("s58_end", 3, 99)]}}
+    assert boundaries.place(UNKNOWN, boundaries.Flanks(KNOWN, GENES, added=late)) == boundaries.place(UNKNOWN, boundaries.Flanks(KNOWN, GENES, added=ADDED))
+
+
+def test_a_date_with_a_plus_may_shorten_a_piece_with_an_open_end():
+    s = S58[70:-12] + ODD + ITS2 + LSU                      # the read starts inside 5.8S, which nothing here recognises
+    flanks = boundaries.Flanks(KNOWN)
+    assert boundaries.regions(s, boundaries.place(s, flanks).cuts, flanks)[0][3:] == ("open", "closed")
+    more = boundaries.Flanks(KNOWN, added={"2026-12-26+": ADDED})
+    p = boundaries.place(s, more)
+    assert [(n, s[i:j], *e) for n, i, j, *e in boundaries.regions(s, p.cuts, more)] == [("ITS2", ITS2, "closed", "closed")]
+    # A piece cut at both ends stays, whatever flank sits in it.
+    inside = boundaries.Flanks(KNOWN, added={"2026-12-26+": {ITS2[50:66]: [("s58_end", 0, 5)]}})
+    whole = S58 + ITS2 + LSU
+    assert boundaries.place(whole, inside) == boundaries.place(whole, flanks)
+
+
 def test_extending_the_list_keeps_old_rows_and_drops_stray_flanks(tmp_path):
     old = tmp_path / "old.tsv"
     old.write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{v[0][0]}\t{k}\t0\t0\t9\n" for k, v in KNOWN.items()))
@@ -203,7 +222,7 @@ def test_extending_the_list_keeps_old_rows_and_drops_stray_flanks(tmp_path):
     assert not learn_flanks.extend(boundaries.load(old), good + [(stray, cuts)])
     learn_flanks.write_extended(old, "2026-12-23", new, tmp_path / "new.tsv")
     got = boundaries.load(tmp_path / "new.tsv")
-    assert got.known == boundaries.load(old).known and got.added == ADDED
+    assert got.known == boundaries.load(old).known and got.added == [(ADDED, False)]
 
 
 def test_files_do_not_depend_on_parts_or_processes(tmp_path):
