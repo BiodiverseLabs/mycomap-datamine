@@ -89,7 +89,7 @@ const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'u
 
 /// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
 /// A visitor who has not signed in is sent to the sign-in page, so in the preview that page's tags are the ones they read.
-const SHARE_TEXT: &str = "See where a fungal ITS sequence has been found, in public sequencing studies and on MycoMap specimens.";
+const SHARE_TEXT: &str = "See where a fungal DNA sequence has been found, in public sequencing studies and on MycoMap specimens.";
 /// The programs that fetch a link to show its picture. They may ask in the preview too, and get only the sign-in page.
 const LINK_PREVIEWS: &str = "User-agent: facebookexternalhit\nUser-agent: Facebot\nUser-agent: Twitterbot\nUser-agent: LinkedInBot\nUser-agent: Slackbot-LinkExpanding\nUser-agent: Discordbot\nAllow: /\n\n";
 
