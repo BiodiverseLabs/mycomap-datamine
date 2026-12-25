@@ -159,6 +159,19 @@ def test_a_sequence_the_list_does_not_name_follows_the_listed_one_of_its_observa
         assert shown(edition, changes)["MM300"][0].get("state") == state
 
 
+def test_a_sequence_the_list_calls_a_records_other_keeps_the_place_it_came_with(day, mycomap):
+    edition, changes = day
+    place = {"country": "US", "state": "Ohio", "latitude": 40, "longitude": -83, "coordinates_obscured": True, "scientific_name": "Psathyrella nova"}
+    other = entry(1, its(1), "Psathyrella candolleana", "inat:1", False) | place | {"record_read": "other"}
+    mycomap.list[:] = [other, other | {"id": 3, "flags": ["contaminant"]}, other | {"id": 5, "observation": "inat:2"}]
+    follow_changes.main(edition, changes, mycomap.url)
+    now = {k: v[0] for k, v in shown(edition, changes).items()}
+    assert now["MM1"]["state"] == "Ohio" and now["MM1"]["map"]
+    assert now["MM1"]["approximate"], "a spot that is not the true one says so"
+    assert now["MM5"]["state"] == "Ohio", "it goes by its record, not by the listed sequence of its observation"
+    assert "MM3" not in now or not now["MM3"].get("state")
+
+
 def test_a_record_can_change_again_and_old_folders_are_removed(day, mycomap):
     edition, changes = day
     for name in ("Psathyrella prima", "Psathyrella secunda", "Psathyrella tertia", "Psathyrella quarta"):

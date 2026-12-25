@@ -23,8 +23,8 @@ from its_anchors import COLUMNS, OTHER_STRAND, locate  # noqa: E402
 FILES = {"mycomap-blast-fasta": "sequences.fasta.gz", "mycomap-sequences": "names.tsv.gz", "specimen-links": "links.tsv.gz",
          "validated-records": "records.csv.gz", "type-specimens": "types.csv.gz"}
 NOT_ITS = "('not located', '5.8S only')"
-# MycoMap.org lists at most two sequences with a validated record. The others of the same observation were collected at the same place
-# on the same day, so they get these from it too, unless they are flagged as something else's.
+# A validated record has at most two sequences in `sequence_ids`. Its others, in `other_sequence_ids` or known by their observation, were
+# collected at the same place on the same day, so they get these from it too, unless they are flagged as something else's.
 PLACE = ("observed_on", "country", "state", "latitude", "longitude", "coordinates_obscured", "fungarium_specimen")
 SOMETHING_ELSE = "(contaminant|non[-_ ]?target|wrong)"
 SITES = {"iNaturalist": "inat", "MO Observations": "mo", "MyCoPortal": "mp", "MycoPortal": "mp"}  # `source` of a record: how an observation there begins
@@ -70,14 +70,16 @@ def main(downloads, out, earlier=None):
     tabs, commas = "delim = '\t', quote = '', escape = ''", "delim = ',', quote = '\"', escape = '\"', parallel = false"
     con.execute(f"create table types as select split_part(trim(accession), '.', 1) as accession, regexp_extract(mycoportal_number, '\\d+') as occid from {read('type-specimens', commas)} where annotated_as_type = 'Yes'")
     con.execute(f"create table numbers as select mm_id, any_value(record_number) as record_number from {read('specimen-links', tabs)} where mm_id <> '' group by mm_id")
-    # A sequence listed on two records goes with the first.
     con.execute(f"create table validated as select row_number() over () as place, * exclude (place) from {read('validated-records', commas)}")
-    con.execute(f"""create table records as select * from (
-        select unnest(string_split_regex(trim(sequence_ids), '\\s+')) as mm_id, place, {', '.join(PLACE)}, scientific_name as record_name from validated where sequence_ids <> '') where mm_id <> ''
-        qualify row_number() over (partition by mm_id order by place) = 1""")
+    lists = [c for c in ("sequence_ids", "other_sequence_ids") if con.execute("select count(*) from duckdb_columns() where table_name = 'validated' and column_name = ?", (c,)).fetchone()[0]]
+    ids = " union all ".join(f"select unnest(string_split_regex(trim({c}), '\\s+')) as mm_id, {n} as other, * from validated where {c} <> ''" for n, c in enumerate(lists))
+    # A sequence listed on two records goes with the first.
+    con.execute(f"""create table records as select mm_id, other, {', '.join(PLACE)}, scientific_name as record_name from ({ids}) where mm_id <> ''
+        qualify row_number() over (partition by mm_id order by other, place) = 1""")
     site = " ".join(f"when '{source}' then '{start}:'" for source, start in SITES.items())
     con.execute(f"""create table observations as select * from (select case source {site} end || source_id as observation, place, {', '.join(PLACE)} from validated) where observation is not null
         qualify row_number() over (partition by observation order by place) = 1""")
+    not_its = f"regexp_matches(coalesce(s.flags, ''), '{SOMETHING_ELSE}')"
     own = {c: f"case when r.mm_id is null then o.{c} else r.{c} end" for c in PLACE}
     con.execute(f"""copy (select *, type_by_accession or type_by_mycoportal as is_type from (
         select l.mm_id, length(f.bases) as length, l.* exclude (mm_id), case orientation when '-' then {turned} else bases end as sequence,
@@ -88,8 +90,8 @@ def main(downloads, out, earlier=None):
                split_part(trim(coalesce(s.genbank_accession, '')), '.', 1) in (select accession from types) as type_by_accession,
                coalesce(s.observation like 'mp:%' and substr(s.observation, 4) in (select occid from types where occid <> ''), false) as type_by_mycoportal,
                s.in_reference_set = 'yes' and l.region not in {NOT_ITS} as pilot_core
-          from fasta f join located l using (mm_id) join {read('mycomap-sequences', tabs)} s using (mm_id) left join numbers n using (mm_id) left join records r using (mm_id)
-               left join observations o on o.observation = s.observation and not regexp_matches(coalesce(s.flags, ''), '{SOMETHING_ELSE}')
+          from fasta f join located l using (mm_id) join {read('mycomap-sequences', tabs)} s using (mm_id) left join numbers n using (mm_id) left join records r on r.mm_id = f.mm_id and not (r.other = 1 and {not_its})
+               left join observations o on o.observation = s.observation and not {not_its}
         ) order by substr(mm_id, 3)::bigint) to '{out}' (format parquet, compression zstd)""")
     print(f"{len(new):,} new or changed sequences of {con.execute('select count(*) from fasta').fetchone()[0]:,}", file=sys.stderr)
 
