@@ -105,7 +105,7 @@ const box = genusBox($('q'), genera, g => pick(g), { unit: 'specimens', none: t 
 
 const fold = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 /** The state, province or country that a text names, as DataMine writes it. */
-const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas,Barbados,British Virgin Islands,Curacao,Dominica,El Salvador,Greenland,Guatemala,Jan Mayen,Montserrat,Nicaragua'.split(','); // no specimen or pilot sample yet, so not in names.json
+const REST = 'Aguascalientes,Baja California Sur,Campeche,Coahuila,Durango,Guanajuato,Guerrero,Nayarit,Northwest Territories,Nuevo León,Nunavut,Quintana Roo,Sinaloa,Tabasco,Tamaulipas,Zacatecas,Barbados,British Virgin Islands,Curacao,Dominica,El Salvador,Greenland,Guatemala,Jan Mayen,Montserrat,Nicaragua,Falkland Islands,French Guiana,Guyana,Paraguay,Suriname,Uruguay,Venezuela'.split(','); // no specimen or pilot sample yet, so not in names.json
 const placeOf = text => ['USA', 'Canada', 'Mexico', ...REST, ...(names?.places.map(p => p[0]) || [])].find(p => fold(p) === fold(text.trim()));
 const WORD = /^[\p{L}-]{2,40}$/u;
 
