@@ -1,32 +1,10 @@
-/* The FungAI box on the home page. */
+/* FungAI on the home page: a heading, and MycoMap.org's chat in a frame that has no background of its own. */
 .fa{padding:clamp(34px,4vw,52px) max(16px,3vw);background:linear-gradient(#fff,#eaf2d8 22%,#eaf2d8)}
-.fa[hidden],.fa [hidden]{display:none}
-.fa-in{max-width:800px;margin:auto}
+.fa [hidden]{display:none}
+.fa-in{max-width:816px;margin:auto}
 .fa-title{display:flex;align-items:center;justify-content:center;gap:12px}.fa-title img{width:48px;height:48px;border-radius:50%;box-shadow:0 2px 6px #4a372833}
 .fa-test{text-align:center;margin:10px 0 0}.fa-test span{display:inline-block;padding:3px 14px;border-radius:99px;background:#fff;border:1px solid #bcd58a;font-size:14px;color:#3f6310}
-.fa-sub{text-align:center;max-width:62ch;margin:12px auto 20px;font-size:17px;color:var(--dim)}
-.fa-box{display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px;background:#fff;border:1.5px solid #8b7565;border-radius:16px;padding:7px;box-shadow:0 6px 18px #4a37281a}
-.fa-box:focus-within{outline:3px solid var(--green);outline-offset:1px}
-.fa .fa-box textarea{flex:1;min-width:0;min-height:0;width:auto;height:46px;max-height:220px;border:0;background:none;resize:none;padding:11px 10px;font:16px/1.5 ui-sans-serif,system-ui,"Segoe UI",sans-serif;outline:0}
-.fa textarea:placeholder-shown{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.fa-ic{all:unset;box-sizing:border-box;flex:none;width:44px;height:46px;display:grid;place-items:center;color:var(--dim);cursor:pointer;border-radius:10px}.fa-ic:hover{background:var(--pale)}.fa-ic:focus-visible{outline:3px solid var(--green)}.fa-ic[aria-pressed=true]{color:var(--deep);background:#e1efc2}
-.fa-send{width:54px;background:var(--deep);color:#fff}.fa-send:hover{background:#3f6310}
-.fa svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.fa-photos{display:flex;flex-wrap:wrap;gap:8px;flex-basis:100%;padding:4px 4px 0}.fa-photos:empty{display:none}
-.fa-photos button{all:unset;position:relative;cursor:pointer;border-radius:8px}.fa-photos button:focus-visible{outline:3px solid var(--green)}.fa-photos button::after{content:"×";position:absolute;top:-6px;right:-6px;width:22px;height:22px;border-radius:50%;background:var(--head);color:#fff;text-align:center;font:600 16px/21px sans-serif}
-.fa-photos img,.fa-ask img{width:64px;height:64px;object-fit:cover;border-radius:8px;display:block}
-.fa-msg{margin:10px 0 0;font-size:15px;color:var(--dim)}.fa-msg:empty{display:none}
-.fa-try{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin-top:14px;font-size:14px;color:var(--dim)}
-.fa .pill{text-align:start;line-height:1.35;padding-block:6px}
-.fa-talk{background:#fff;border:1px solid #cfdfae;border-radius:16px;box-shadow:0 6px 18px #4a37281a;padding:20px clamp(16px,2.5vw,26px);margin-bottom:14px}
-.fa-turn+.fa-turn{border-top:1px solid var(--line);margin-top:20px;padding-top:18px}
-.fa-ask{display:flex;gap:12px;align-items:center;margin-bottom:12px}.fa-ask>.fa-who{flex:none;width:32px;height:32px;border-radius:50%}.fa-ask b{color:var(--head);white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
-.fa-ask span{display:flex;gap:6px}
-.fa-busy{color:var(--dim);font-size:15px;display:flex;gap:9px;align-items:center;margin:0}.fa-busy::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--green);animation:fa-beat 1.4s infinite}
-@keyframes fa-beat{50%{opacity:.25}}@media(prefers-reduced-motion:reduce){.fa-busy::before{animation:none}}
-.fa-say{overflow-wrap:break-word}.fa-say p,.fa-say ul,.fa-say ol{margin:0 0 12px;max-width:none}.fa-say ul,.fa-say ol{padding-left:22px}.fa-say li{margin:4px 0}.fa-say h3{font-size:18px;margin:16px 0 8px}.fa-say code{font-size:14px;background:var(--pale);padding:1px 4px;border-radius:4px;overflow-wrap:anywhere}
-.fa-wide{overflow-x:auto;margin:4px 0 14px}.fa .fa-wide table{display:table;width:100%;font-size:15px;border-collapse:collapse}.fa .fa-wide tr{display:table-row}.fa .fa-wide td,.fa .fa-wide th{display:table-cell;padding:7px 14px 7px 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}.fa .fa-wide .r{text-align:right;padding-right:0;padding-left:14px;font-variant-numeric:tabular-nums}
-.fa-rate{display:flex;align-items:center;gap:4px;font-size:14px;color:var(--dim);border-top:1px solid var(--line);margin-top:12px;padding-top:6px}.fa-rate svg{width:17px;height:17px}.fa-rate button+button svg{transform:scale(-1)}
-.fa-more{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.fa-more:empty{display:none}
-.fa-foot{display:flex;flex-wrap:wrap;gap:0 20px;align-items:center;font-size:14px;color:var(--dim);margin-top:8px}.fa-foot a,.fa-foot button{padding:12px 0;font:600 14px ui-sans-serif,system-ui,sans-serif}.fa-foot button{border:0;background:none;color:var(--dim);cursor:pointer;text-decoration:underline}
-@media(max-width:600px){.fa-try{justify-content:flex-start}.fa-sub{font-size:16px}}
+.fa-sub{text-align:center;max-width:62ch;margin:12px auto 12px;font-size:17px;color:var(--dim)}
+.fa iframe{display:block;width:100%;height:202px;border:0;color-scheme:light}
+.fa-instead{text-align:center;max-width:none;margin:20px 0 0}
+@media(max-width:600px){.fa{padding-inline:8px}.fa-sub{font-size:16px;padding-inline:8px}.fa iframe{height:318px}}

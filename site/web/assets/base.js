@@ -21,7 +21,7 @@ account.querySelector('button').onclick = async () => {
   const answer = await fetch('/auth/logout', { method: 'POST' }).catch(() => null);
   if (answer?.ok || answer?.redirected) {
     try { sessionStorage.clear(); } catch { /* storage is blocked, so nothing was kept */ }
-    location.assign('/signin');
+    location.assign('/signin?out');
   }
   else account.firstElementChild.textContent = 'Signing out did not work. Try again.';
 };

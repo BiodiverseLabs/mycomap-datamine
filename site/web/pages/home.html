@@ -19,14 +19,12 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 
 <div class="in"><dl class="totals" id="totals" aria-label="What DataMine holds"><div><dt>Studies</dt><dd id="t-studies"></dd></div><div><dt>Samples</dt><dd id="t-samples"></dd></div><div id="raw" hidden><dt>Raw data</dt><dd id="t-raw"></dd></div><div><dt>Reads</dt><dd id="t-reads"></dd></div><div><dt>Exact sequences</dt><dd id="t-asvs"></dd></div><div class="later"><dt>Taxa</dt><dd><b>Coming</b><span>once sequences are grouped and named</span></dd></div></dl></div>
 
-<section class="fa" id="fungai" aria-labelledby="fa-title" hidden><div class="fa-in"><div class="fa-title"><img src="/assets/fungai.png" alt=""><h2 id="fa-title">Ask FungAI</h2></div>
+<section class="fa" id="fungai" aria-labelledby="fa-title"><div class="fa-in"><div class="fa-title"><img src="/assets/fungai.png" alt=""><h2 id="fa-title">Ask FungAI</h2></div>
 <p class="fa-test"><span>This is an early developmental test release.</span></p>
 <p class="fa-sub">Ask in your own words about fungi in public DNA samples: where they’ve been found, in what, and who has looked. FungAI also knows MycoMap’s specimens.</p>
-<div id="fa-talk" class="fa-talk" hidden><div id="fa-list"></div><div class="fa-more" id="fa-more"></div></div>
-<form class="fa-box" id="fa-form"><div class="fa-photos" id="fa-photos"></div><textarea id="fa-q" rows="1" maxlength="6000" aria-label="Ask FungAI a question"></textarea><input type="file" id="fa-file" accept="image/*" multiple hidden><button type="button" class="fa-ic" id="fa-photo" aria-label="Attach photos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h6M19 2v6M21 11v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8M21 15l-3-3-9 9"/><circle cx="9" cy="9" r="2"/></svg></button><button class="fa-ic fa-send" id="fa-send" aria-label="Ask"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg></button></form>
-<p class="fa-msg" id="fa-msg" role="status"></p>
-<div class="fa-try" id="fa-try"></div>
-<div class="fa-foot" id="fa-foot" hidden><a id="fa-on" target="_blank" rel="noopener">Continue in FungAI</a><button type="button" id="fa-over">Start over</button><span>AI-generated from live MycoMap data. Verify before relying on it.</span></div>
+<div id="fa-chat"></div>
+<p class="fa-instead" id="fa-instead" hidden>FungAI can’t be shown here right now. <a href="https://mycomap.org/fungai" target="_blank" rel="noopener">Ask it on MycoMap.org</a></p>
+<noscript><p class="fa-instead"><a href="https://mycomap.org/fungai">Ask FungAI on MycoMap.org</a></p></noscript>
 </div></section>
 
 <section class="dark" id="evidence"><div class="in two"><div><h2>Sequences earn support as more studies find them</h2>
@@ -46,6 +44,7 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <div><div class="yh"><h3>Samples by year of public release</h3><div class="seg" id="ym" role="group" aria-label="Show the years as"></div></div><p class="key" id="yk"></p><div class="yr" id="yr" role="img"></div><div class="yl" id="yl" aria-hidden="true"></div><p class="small" id="yt" aria-hidden="true"></p>
 <details class="num"><summary>Show the numbers</summary><table><thead id="nh"></thead><tbody id="nb"></tbody></table></details></div></div>
 <h3 class="over" id="lh">Largest studies</h3><table class="stack"><thead><tr><th>Study</th><th>Where</th><th>Region</th><th class="r">Released</th><th class="r">Samples</th></tr></thead><tbody id="tb"></tbody></table>
+<div id="neon" class="neon" hidden></div>
 <p class="after"><a class="btn" id="all" href="/studies">Browse all studies</a></p>
 <div id="sources" hidden><h3 class="over">Where the data comes from</h3><table class="stack"><thead><tr><th>Source</th><th class="r">Studies</th><th class="r">Samples</th><th class="r">Raw data</th><th class="r">Reads</th><th class="r">Exact sequences</th></tr></thead><tbody id="st"></tbody></table><p class="small" id="sn"></p></div></div></section>
 
