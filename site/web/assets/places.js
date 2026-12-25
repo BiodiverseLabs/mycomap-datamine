@@ -127,7 +127,7 @@
       (genus in DNA.genera && known ? `<p><button type="button" class="pill" id="ge">Everything not named to species</button></p>` : '');
     if (!genus || !held || !known) {
       $('gr').innerHTML =
-        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North and South America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a place from the suggestions, or clear the box for all of North America.'}</p>`;
+        `<h3>${!genus ? 'Pick a genus to start' : !held ? `No genus called ${E(genus)} here` : `No place called ${E(place)} here`}</h3><p>${!genus ? 'Try Psathyrella, Amanita or Inocybe.' : !held ? `Neither MycoMap’s specimens nor the DNA found in North and South America so far has that genus name. Check the spelling, or pick from the suggestions.` : 'Pick a place from the suggestions, or clear the box for all of North and South America.'}</p>`;
       return;
     }
     const all = new Map();
