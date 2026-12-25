@@ -213,17 +213,17 @@ const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3,
 /** Each source of public reads: its name, and what it is. One that isn't here goes by its key. */
 const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'],
   Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], figshare: ['figshare', 'Open research repository'], Qiita: ['Qiita', 'Microbiome studies, University of California San Diego'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'] };
-/** What each source brought, as a row of the table, and all of it. `sources` counts the ASVs of each, as the box of ASVs does. */
+/** What each source brought, as a row of the table, and all of it. `sources` counts the exact sequences of each, as their box does. */
 function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
   const counted = r => /^ITS/.test(r) || (fungal?.[r] && !LOCI.inside[r]);
   const sum = of => Object.keys(of).filter(counted).reduce((n, r) => n + of[r], 0);
   const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, /^ITS/.test(r) ? n : fungal?.[r]?.fungal])));
   const asv = s => sources ? sum(sources[s] || {}) : facts.sources.length === 1 ? all : null; // an edition made before 2026-12-25 doesn't count them by source
-  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['ASVs', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
+  const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['Exact sequences', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
   const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
   $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
-  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. ASVs are distinct sequences in two or more samples, as read and without error correction${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
+  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. Exact sequences are counted here if they are in two or more samples, as read and without error correction${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
   $('sources').hidden = false;
 }
 

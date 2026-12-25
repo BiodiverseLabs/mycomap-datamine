@@ -57,7 +57,7 @@ fn nested(region: &str) -> bool {
     WINDOWS.iter().any(|(name, inside)| *name == region && inside.is_some())
 }
 
-/// Every sequence of every locus, as the box of ASVs on the home page counts them (`asvs` in home.js).
+/// Every sequence of every locus, as the box of exact sequences on the home page counts them (`asvs` in home.js).
 fn every_sequence(bins: &Value) -> Option<i64> {
     in_studies(&bins.as_object()?.iter().filter(|(region, _)| !nested(region)).map(|(region, b)| (region.clone(), b.clone())).collect(), 1)
 }

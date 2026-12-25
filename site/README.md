@@ -45,7 +45,7 @@ up a whole server in a container and uses it.
   `edition/chimeras.py` puts what it found in a file of an edition's own, `chimeras.sqlite`, with `add` as for the ecology. The server works out the label, because specimens clear a
   sequence and they change daily. Counts, searches and lists stay the same. Make the file again whenever the public sequences are counted again: `add` refuses one from other runs. Without
   a readable file the page says that chimeras were not checked.
-- **Closest names are not identifications.** "Species of a genus in a place" on the Places page counts the species on MycoMap's specimens, and adds those whose DNA is
+- **Closest names are not identifications.** "Species names of a genus in a place" on the Places page counts the species on MycoMap's specimens, and adds those whose DNA is
   99.2% or more like a named reference: MycoMap's specimens first, then GenBank's types, then UNITE. The page shows which. One name is one species, and a sequence just as
   close to several names counts once. Only names to species and provisional names count; the rest opens in a window of its own. `../sequences/closest_names.py` does the
   matching and `edition/place_names.py add` makes a new edition with the lists. An edition without them shows the specimens alone.
@@ -53,7 +53,7 @@ up a whole server in a container and uses it.
   the source, and without it a run is from the SRA. The totals leave out data deposited twice, also
   under another study (`edition/copies.csv`, to be made again from the confirmed copies with each count). `edition/catalog_data.py` puts a newly made catalog in a finished edition, if it lists the same studies. The weekly refresh takes
   its tables from the catalog release, so a source that isn't in there drops out of the totals.
-- **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts ASVs, not
+- **The data of the Places page can change alone.** `edition/place_data.py` makes a new edition with another places.json and accumulation.json. The curve there counts exact sequences, not
   species: say so, and never that a place is well sampled. The USA, Canada and Mexico are listed by state or province. Any other country is one
   place: in places.json its name stands for the country and the state, and in genera.json it follows the two-letter code. The maps by state and the biomes leave it out.
 - **A new place for a species is a lead, not a record.** The lists at the top of Places (`web/assets/leads.js`) show species whose DNA was found where MycoMap has no specimen
