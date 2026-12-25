@@ -23,9 +23,9 @@ js: with-loci.js
 <p>The other two only move the border between two runs: CTTA against CCTA, and AAGC against AGGC. They are not counted, and their places are left out of the 190. Counting every base would give 97.9%.</p>
 <p><b>So 100% does not always mean the same bases.</b> The results call a sequence identical only when every base is the same. Open any other match to see what was left out, marked in gray.</p>
 <p>A match that rests on unclear bases, such as N, for more than a tenth of its length is left out.</p></li>
-<li><h3>Show the closest first</h3><p>If your sequence holds both regions, the list opens with them combined. An ITS1 and an ITS2 from the same specimen become one line, counted over both: here, 3 + 2 differences in 184 + 188 places, or 98.7% identical. Reads from public samples hold only one region, so nothing ties theirs together, and they stay on lines of their own.</p><p>The page lists up to 1,000 matches for each region, and counts any beyond that. Everything at least 99.2% identical to your sequence is shown as one result. You can change that number or turn it off. It changes only the view: every sequence keeps its own ID and page.</p></li></ol>
+<li><h3>Show the closest first</h3><p>If your sequence holds both regions, the list opens with them combined. An ITS1 and an ITS2 from the same specimen become one line, counted over both: here, 3 + 2 differences in 184 + 188 places, or 98.7% identical. Most reads from public samples hold only one region, and DataMine counts ITS1 and ITS2 apart even when one read held both, so they stay on lines of their own.</p><p>The page lists up to 1,000 matches for each region, and counts any beyond that. Everything at least 99.2% identical to your sequence is shown as one result. You can change that number or turn it off. It changes only the view: every sequence keeps its own ID and page.</p></li></ol>
 <section data-loci hidden><h2 id="loci">Searching with 18S or 28S</h2>
-<p>These genes have no clear start and end, and studies read different parts of them. So DataMine cuts fixed windows, such as V4 of 18S or D1 of 28S, and compares each window only with the same one. Paste a longer piece, and every window it holds is searched. A piece that holds no whole window is not found.</p>
+<p>These genes are too long for most reads, and studies read different parts of them. So DataMine cuts fixed windows, such as V4 of 18S or D1 of 28S, and compares each window only with the same one. Paste a longer piece, and every window it holds is searched. A piece that holds no whole window is not found.</p>
 <ul><li><b>The closest come first, by plain differences.</b> These genes are so alike between fungi that one window can have thousands of matches. DataMine gathers them with every difference counted, lines up the closest 1,000, and gives those their adjusted identity. A match whose extra differences are all in repeats can be missed.</li>
 <li><b>An exact match is weaker evidence than in ITS.</b> Different species, and often different genera, share the same window.</li>
 <li><b>Not everything is a fungus.</b> The primers also copy animals, plants and protists, so each sequence says whether it is <a href="/methods#loci">likely fungal</a>.</li></ul></section>
@@ -60,7 +60,7 @@ js: with-loci.js
 <h3>Does it count the way it should?</h3>
 <p>We gave 20,000 pairs of altered sequences to DataMine and to Josh Walker’s published program for adjusted identity. Every pair came out the same. We also compared 388 saved MycoBLAST matches, and 368 had the same percentage. The other 20 were all below 97.5%, where BLAST had placed the gaps elsewhere.</p>
 <h3>Does it miss anything?</h3>
-<p>Within the distance it looks, no. We compared its answers with the slow way, lining up every complete sequence one by one, for 260 searches. A close match can still lie farther out than it looks, if one of the two has a long repeat or a long extra piece. Looking twice as far, to 20%, turned up 70 more.</p>
+<p>Very little. Within the distance it looks, it missed nothing in our test. We compared its answers with the slow way, lining up every complete sequence one by one, for 260 searches. A close match can still lie farther out than it looks, if one of the two has a long repeat or a long extra piece. Looking twice as far, to 20%, turned up 70 more.</p>
 <ul class="stats"><li><b>0</b>missed of 29,168 matches within 10%, counting every base</li><li><b>70</b>missed of 13,237 matches within 3% by adjusted identity and 20% counting every base, about 1 in 190</li></ul>
 <p>The 70 came from 13 of the 260 searches. Of the 4,102 matches at least 99.2% identical, which the results merge, it missed 3.</p>
 <h3>What does adjusting change?</h3>
@@ -69,7 +69,7 @@ js: with-loci.js
 <p>None of the 7,924 was lost. Of the 1,655 matches with no counted difference, 968 did not have exactly the same bases.</p>
 <p class="note">Run on December 23, 2026, with 130 ITS1 and 130 ITS2 sequences from specimens, against the specimen collection.</p>
 <h3>Is it fast enough?</h3>
-<p>For now, yes. In a test on four processor cores, a typical search took 0.3 to 0.4 seconds in the largest files of public sequences, with the first tenth of North America loaded. On the website with two cores, the <i>Trametes versicolor</i> example took 0.7 seconds. It has not been tested yet with all of North America loaded.</p>
+<p>For now, yes. On December 24, 2026, with all of North America loaded, one test search for an ITS sequence on the website took 4.5 seconds the first time and 3.4 when repeated. A search for 18S took 1.7. Speed under many searches at once has not been measured on the website.</p>
 <h2>What it misses</h2>
 <ul class="text"><li><b>Distant relatives.</b> Nothing more than 5% different is shown. No match does not mean the fungus is new.</li>
 <li><b>Sequences seen in one sample.</b> For now, the public sequences are only those found in two or more samples.</li>
