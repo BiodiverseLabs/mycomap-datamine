@@ -415,6 +415,10 @@ def test_a_study_whose_samples_are_in_several_groups_counts_once_for_each_and_is
     assert con.execute(f"select study, samples, reads from {build.EACH_STUDY} order by 1").fetchall() == [("NEON-soil", 2, 12), ("NEON-water", 1, 1), ("S1", 1, 2), ("S2", 1, 2)]
 
 
+def test_the_total_counts_a_study_in_several_groups_once_and_studies_of_one_group_as_one():
+    assert build.studies_in([("NEON-soil", "NEON-UKFS"), ("NEON-soil", "NEON-HARV"), ("NEON-water", "NEON-HARV"), ("NEON-water", "NEON-UKFS"), ("S1", "S1"), ("S2", "S1"), ("S3", "S3")]) == 4
+
+
 def test_every_sequence_is_counted_once_however_many_there_are():
     con, many = duckdb.connect(), 3 * build.SLICES + 1
     con.execute(f"create table found as select region, number, sample, 'S' || sample as study, 'S' || sample as study_group, 2 as reads from range({many}) n(number), range(3) s(sample), (values (1), (2)) r(region)")
