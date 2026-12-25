@@ -317,7 +317,7 @@
         times = new Map();
       for (const l of good) times.set(l.species, (times.get(l.species) || 0) + 1);
       $('lead').textContent =
-        `${F(new Set(placed.map((l) => l.species)).size)} species that MycoMap has specimens of also turn up in soil, wood, roots and leaves in places where it has none, ${F(placed.length)} new places in all. Each is a lead to go and check, not a confirmed record.`;
+        `${F(new Set(placed.map((l) => l.species)).size)} species names on MycoMap specimens also match DNA from soil, wood, roots and leaves in places where MycoMap has no specimen of them, ${F(placed.length)} new places in all. Each is a lead to go and check, not a confirmed record.`;
       $('asof').textContent = `MycoMap’s specimens are those of ${day(d.asof.specimens)}, and GBIF’s records those of ${day(d.asof.gbif)}. A specimen added since may already confirm a lead.`;
       $('test').innerHTML = TEST.map((t, i) => `<div class="ev"><span>${t}</span><i class="${i > 3 ? 'w' : 'b'}" style="width:${d.test[i]}%"></i><span>${d.test[i]}%</span></div>`).join('');
       for (const p of D.places) leadPlaces.add(p[0]);
