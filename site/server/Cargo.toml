@@ -11,7 +11,6 @@ axum = "0.8"
 base64 = "0.22"
 flate2 = "1"
 ed25519-dalek = { version = "3", features = ["pem", "pkcs8"] }
-futures-core = "0.3"
 getrandom = "0.3"
 hmac = "0.12"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "ring", "webpki-roots"] }

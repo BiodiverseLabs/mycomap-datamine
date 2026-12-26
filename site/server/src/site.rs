@@ -6,7 +6,6 @@ use crate::auth::{now, Access, Reply};
 use crate::current::Current;
 use crate::edition::{Edition, Failure, Refusal};
 use crate::feedback::Feedback;
-use crate::fungai::{self, Fungai};
 use crate::jobs;
 use crate::keys::{Keys, Pass};
 use crate::library::Library;
@@ -46,7 +45,6 @@ pub struct Site {
     keys: Keys,
     searches: Searches,
     results: Results,
-    fungai: Arc<Fungai>,
     account: Account,
     members: Arc<Members>,
     feedback: Feedback,
@@ -210,7 +208,6 @@ pub struct Services {
     pub keys: Keys,
     pub searches: Searches,
     pub results: Results,
-    pub fungai: Fungai,
     pub news: Option<News>,
     pub account: Account,
     pub members: Members,
@@ -240,7 +237,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback, uploads } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
@@ -252,7 +249,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -315,8 +312,6 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/saved-results/{id}", get(saved_result))
         .route("/mycoblast", post(run_mycoblast))
         .route("/feedback", post(send_feedback))
-        .route("/fungai", get(about_fungai).post(ask_fungai))
-        .route("/fungai/{answer}/feedback", post(rate_fungai))
         .route("/sequences/{id}", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, Extension(who): Extension<Caller>| answer(s, move |s| api::sequence(&s.edition(), &s.library, &id, &q, who != Caller::Nobody || matches!(s.access, Access::Open)))))
         .route("/sequences/{id}/samples/columns", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_columns(&s.edition(), &id, &q))))
         .route("/sequences/{id}/samples/rows", post(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>, body: Bytes| answer(s, move |s| api::sample_rows(&s.edition(), &id, &q, &body))))
@@ -433,7 +428,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
         return match rest.split('/').collect::<Vec<_>>()[..] {
             ["sequences", _, "samples", "rows"] => *method == Method::POST,
             ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches"]
-            | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["neon"] | ["releases"] | ["openapi.json"] | ["fungai"] => read,
+            | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["neon"] | ["releases"] | ["openapi.json"] => read,
             _ => false,
         };
     }
@@ -749,35 +744,6 @@ async fn run_mycoblast(State(site): State<Shared>, headers: HeaderMap, body: Byt
     match site.mycoblast.ask(person.as_ref().map(|p| p.id.as_str()), &body) {
         Ok(value) => axum::Json(value).into_response(),
         Err(Refused(status, code, message)) => error(StatusCode::from_u16(status).expect("a status"), code, &message),
-    }
-}
-
-async fn about_fungai(State(site): State<Shared>, headers: HeaderMap) -> Response {
-    let person = site.access.person(cookies(&headers), now());
-    axum::Json(site.fungai.ready(person.as_ref().map(|p| p.id.as_str()))).into_response()
-}
-
-fn not_asked(fungai::Refused(status, code, message): fungai::Refused) -> Response {
-    error(StatusCode::from_u16(status).expect("a status"), code, &message)
-}
-
-/// Passes a question to FungAI and its answer back, word by word. It waits on mycomap.org, so it takes no turn.
-async fn ask_fungai(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    let person = site.access.person(cookies(&headers), now());
-    match site.fungai.ask(person.as_ref().map(|p| p.id.as_str()), &body).await {
-        // nginx would otherwise keep the words until the answer is complete.
-        Ok(words) => ([(header::CONTENT_TYPE, "text/event-stream; charset=utf-8"), (header::CACHE_CONTROL, "no-store, no-transform"), (header::HeaderName::from_static("x-accel-buffering"), "no")], Body::from_stream(words)).into_response(),
-        Err(why) => not_asked(why),
-    }
-}
-
-async fn rate_fungai(State(site): State<Shared>, headers: HeaderMap, InPath(answer): InPath<u64>, body: Bytes) -> Response {
-    let person = site.access.person(cookies(&headers), now());
-    let fungai = site.fungai.clone();
-    match tokio::task::spawn_blocking(move || fungai.rate(person.as_ref().map(|p| p.id.as_str()), answer, &body)).await {
-        Ok(Ok(value)) => axum::Json(value).into_response(),
-        Ok(Err(why)) => not_asked(why),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }
 }
 

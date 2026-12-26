@@ -7,7 +7,6 @@ pub mod aws;
 pub mod current;
 pub mod edition;
 pub mod feedback;
-pub mod fungai;
 pub mod jobs;
 pub mod keys;
 pub mod library;
