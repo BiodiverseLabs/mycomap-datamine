@@ -53,18 +53,19 @@ def manifest_of(edition):
 
 def sample_numbers(con, db, counted):
     """Table numbers (part, was, number): the edition's number of each sample that was counted. An edition knows a sample by its first run. One that was
-    read for ITS and for another gene goes by its name in the list of runs of ITS (loci.py)."""
-    con.execute("create table had (number int, run varchar, study varchar)")
-    con.execute("insert into had select unnest(?::int[]), unnest(?::varchar[]), unnest(?::varchar[])", [list(c) for c in zip(*db.execute("select number, run, study from sample").fetchall())])
+    read for ITS and for another gene goes by its name in the list of runs of ITS (loci.py). The study in samples.parquet can't tell them apart: a
+    sample with runs in two studies has either of them."""
+    con.execute("create table had (number int, run varchar)")
+    con.execute("insert into had select unnest(?::int[]), unnest(?::varchar[])", [list(c) for c in zip(*db.execute("select number, run from sample").fetchall())])
     con.execute("create table numbers (part int, was int, number int)")
     role = "coalesce(nullif(control_role, ''), 'sample') = 'sample'"
     for part, (folder, runs) in enumerate(counted):
         con.execute(f"""create or replace temp table named as
-            with a as (select sample, study, min(run) as run from read_csv('{runs}', all_varchar = true) where {role} group by all),
-            b as (select sample, study, min(run) as run from read_csv('{counted[0][1]}', all_varchar = true) where {role} group by all)
-            select a.run, a.study, b.run as first from a join b using (sample, study)""")
+            with a as (select distinct sample, study, min(run) over (partition by sample) as run from read_csv('{runs}', all_varchar = true) where {role}),
+            b as (select distinct sample, study, min(run) over (partition by sample) as run from read_csv('{counted[0][1]}', all_varchar = true) where {role})
+            select distinct a.run, b.run as first from a join b using (sample, study)""")
         con.execute(f"""insert into numbers select {part}, s.number, coalesce(h.number, o.number) from '{folder}/samples.parquet' s
-            left join named n on n.run = s.run and n.study = s.study left join had h on h.run = n.first and h.study = s.study left join had o on o.run = s.run and o.study = s.study""")
+            left join named n on n.run = s.run left join had h on h.run = n.first left join had o on o.run = s.run""")
         lost = con.execute(f"select count(*) from (select distinct sample from '{folder}/found/*.parquet') f left join numbers n on n.part = {part} and n.was = f.sample where n.number is null").fetchone()[0]
         if lost or con.execute(f"select count(number) - count(distinct number) from numbers where part = {part}").fetchone()[0]:
             sys.exit(f"{folder} was not counted from the runs of this edition: {lost} of its samples are not in it")

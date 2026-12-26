@@ -101,5 +101,8 @@ def test_what_does_not_fit_the_edition_is_refused(made):
     db = sqlite3.connect(old / "datamine.sqlite")
     db.execute("update sample set study = 'S9' where number = 1")
     db.commit()
+    one_sample.make(str(old), str(folder / "z"), **given)  # a sample with runs in two studies has either
+    db.execute("update sample set run = 'R9' where number = 1")
+    db.commit()
     with pytest.raises(SystemExit, match="1 of its samples"):
         one_sample.make(str(old), str(folder / "y"), **given)

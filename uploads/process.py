@@ -75,9 +75,26 @@ def cut_well(task):
     return name
 
 
-def cut(pool, sheet_path, fastqs, flanks, jobs):
+def fault(path):
+    """What is wrong with a FASTQ file, if anything."""
+    name, n = os.path.basename(path), 0
+    with open(path, "rb") as f:
+        while head := f.readline():
+            n += 1
+            bases, plus, quality = f.readline().strip(), f.readline(), f.readline().strip()
+            if not head.startswith(b"@") or not plus.startswith(b"+") or len(bases) != len(quality) or not bases.isalpha() and bases:
+                return f"{name}: read {n} is not in FASTQ format, or the file is incomplete."
+
+
+def check(sheet_path, fastqs):
+    """(wells, problems, notes) of a sheet and a folder of files."""
     files = sorted(x for x in os.listdir(fastqs) if x.lower().endswith((".fastq", ".fq")))
     wells, problems, notes = sheet.read(sheet_path, files)
+    return wells, problems + [x for x in (fault(f"{fastqs}/{f}") for f in files) if x], notes
+
+
+def cut(pool, sheet_path, fastqs, flanks, jobs):
+    wells, problems, notes = check(sheet_path, fastqs)
     if problems:
         raise SystemExit("\n".join(problems))
     runs = Path(pool) / "runs"
@@ -290,6 +307,7 @@ def main():
     a.add_argument("pool")
     a.add_argument("sheet")
     a.add_argument("fastqs")
+    a.add_argument("--check", action="store_true", help="only print what is wrong with the sheet and the files, and fail if anything is")
     b = sub.add_parser("count")
     b.add_argument("pool")
     b.add_argument("--known")
@@ -297,6 +315,10 @@ def main():
         x.add_argument("--flanks", required=True)
         x.add_argument("--jobs", type=int, default=os.cpu_count())
     a = p.parse_args()
+    if a.action == "cut" and a.check:
+        problems = check(a.sheet, a.fastqs)[1]
+        print("\n".join(problems[:100]), end="")
+        raise SystemExit(1 if problems else 0)
     if a.action == "cut":
         cut(a.pool, a.sheet, a.fastqs, a.flanks, a.jobs)
     else:
