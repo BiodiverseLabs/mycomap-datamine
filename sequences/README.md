@@ -67,6 +67,8 @@ non-fungi. In studies left out while learning, 99.5% of the filled-in cuts were 
 base, so treat the exact base as less certain than for the older rows. pyitsx often cuts these lineages in more than one place; the
 list always uses one. To bring a run made with the older list up to date, rerun `derive.py`. Nothing is downloaded again.
 
+`recut.py` cuts stored observations again with a longer list, without the reads.
+
 `flanks-2026-12-26.tsv` holds every row of that list plus 3,208 flanks that `learn_records.py` learned from GenBank's plants, animals, algae and other
 non-fungi. Most plants had no 5.8S end in the older list, so their ITS2 was never cut. For now only `../uploads` uses it: the public data
 is still cut with `flanks-2026-12-23.tsv`. A boundary is learned from a group only when at least 20 test records, and 90% of those that got

@@ -8,7 +8,7 @@
 # worker/ in the same storage holds this file, uploads.tgz (this folder, sequences/ and chimeras/), near (search/src/bin/near.rs, built for the machine), references/
 # (names.py), and listed/, edition/ and counted/ (listed.py and neighbours.py).
 set -uo pipefail
-export HOME=/root AWS_REGION="${AWS_REGION:-us-east-1}"
+export HOME="${HOME:-/root}" AWS_REGION="${AWS_REGION:-us-east-1}"
 bucket="$1"; id="$2"; store="s3://$bucket"; mine="$store/uploads/$id"; work="${POOL_WORK:-/w}"; python="${POOL_PYTHON:-/opt/py/bin/python}"
 [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "not an id: $id" >&2; exit 64; }
 umask 077; mkdir -p "$work"; cd "$work" || exit 1
