@@ -72,7 +72,7 @@ def nearest(s, sequences, table, n, limit, tries=8):
     """(index, edits) of the nearest sequence within limit edits, or (-1, limit + 1)."""
     count = shared(table, n, words(encode(s)))
     best = (-1, limit + 1)
-    for x in (np.argpartition(-count, tries)[:tries] if n > tries else range(n)):
+    for x in (np.argsort(-count, kind="stable")[:tries] if n > tries else range(n)):
         if best[1] == 0:
             break
         d = edlib.align(s, sequences[x], k=best[1] - 1)["editDistance"]
@@ -158,7 +158,7 @@ def rarer_version(consensus, rows):
         if len(values) < 2 * MIN_READS:
             continue
         count = np.bincount(values, minlength=5)
-        first, second = np.argsort(-count)[:2]
+        first, second = np.argsort(-count, kind="stable")[:2]
         m, j = count[second], col // 2
         if m < max(MIN_READS, LINKED * len(values)):
             continue
