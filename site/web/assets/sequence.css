@@ -84,7 +84,7 @@ main .big{margin-top:8px}
 .notfungus p{font:600 clamp(24px,3vw,34px)/1.15 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--head)}
 .notfungus span{display:block;font-size:17px;margin-top:8px}
 @media(max-width:760px){.pred{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:520px){.hb.eb{grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding-block:10px}.eb .t{grid-column:1/-1;grid-row:2}.hb.ax{grid-template-columns:minmax(0,1fr);padding:0}.ax>:not(:nth-child(2)){display:none}}
+@media(max-width:520px){.hb.eb{grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;padding-block:10px}.eb .t{grid-column:1/-1;grid-row:2}.hb.ax{grid-template-columns:minmax(0,1fr) auto;padding-block:0;row-gap:0}.ax>:first-child{display:none}.ax>:nth-child(2){grid-area:2/1/auto/-1}.ax>:last-child{grid-area:1/2}}
 /* evidence */
 .dark{background:var(--head);color:#fff}
 .dark h2,.dark h3{color:#fff}
