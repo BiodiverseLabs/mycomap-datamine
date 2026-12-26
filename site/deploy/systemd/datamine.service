@@ -24,7 +24,8 @@ EnvironmentFile=-/etc/datamine/uploads.env
 ExecStart=/srv/datamine/release/datamine-server serve /srv/datamine/current/ /srv/datamine/release/web 127.0.0.1:5200
 Restart=always
 RestartSec=5
-TimeoutStopSec=40
+# A switch waits this long for searches that are still running. The site is away meanwhile.
+TimeoutStopSec=15
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

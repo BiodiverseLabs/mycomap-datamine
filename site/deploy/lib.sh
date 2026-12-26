@@ -18,6 +18,18 @@ load_search_files() { # edition folder
   for _ in 1 2; do cat "${files[@]}" > /dev/null || true; done
 }
 
+# Lets go of the memory that search files of an edition no longer in use still hold. Linux keeps files that were read often over newly read
+# ones, so the live edition's could stay on the disk for hours. Files that the two editions share stay in memory.
+forget_search_files() { # edition folder, the edition in use
+  local file shared
+  shared=" $(stat -Lc %i "$2"/*.seg 2>/dev/null | tr '\n' ' ')"
+  for file in "$1"/*.seg; do
+    [ -f "$file" ] || continue
+    [[ "$shared" != *" $(stat -Lc %i "$file") "* ]] || continue
+    dd if="$file" iflag=nocache count=0 status=none || true  # copies nothing
+  done
+}
+
 # The search files that belong in memory: all but what DATAMINE_ON_DISK leaves on the disk. It names shelves (site/edition/shelves.py) and "loci",
 # which is 18S and 28S. The program reads the same setting and has the same default (ON_DISK in site/server/src/edition.rs).
 search_files() { # edition folder
