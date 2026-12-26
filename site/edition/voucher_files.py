@@ -44,8 +44,9 @@ def fasta(path):
         yield name, "".join(bases).upper()
 
 
-def main(downloads, out, earlier=None):
-    con, bases = duckdb.connect(), f"{out}.bases.tsv"
+def main(downloads, out, earlier=None, con=None):
+    """`con` is a new connection to DuckDB, for a caller that limits its memory."""
+    con, bases = con or duckdb.connect(), f"{out}.bases.tsv"
     con.execute("set preserve_insertion_order = true")
     with open(bases, "w", newline="") as f:
         csv.writer(f, delimiter="\t", lineterminator="\n").writerows(fasta(f"{downloads}/{FILES['mycomap-blast-fasta']}"))

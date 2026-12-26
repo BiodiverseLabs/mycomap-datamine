@@ -74,7 +74,8 @@ up a whole server in a container and uses it.
 - **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
   (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;
   so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
-  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
+  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build.
+  It runs beside the site, so it should stay near 2 GB, as much as the check of an edition takes (`MEMORY`): never hold all rows of a large query in Python at once, because the samples of the commonest sequences alone took 8.7 GB. Between updates, the pages
   ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
 - **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
