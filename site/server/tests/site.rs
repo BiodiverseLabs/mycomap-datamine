@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, results::Results, searches::Searches, site::{self, Services}, species::Species, trees::Trees};
+use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, Edition}, feedback::Feedback, fungai::Fungai, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, results::Results, searches::Searches, site::{self, Services}, species::Species, trees::Trees, uploads::Uploads};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -176,7 +176,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), results: Results::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), results: Results::default(), fungai: Fungai::from_env(|_| None), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default(), uploads: Uploads::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -2810,4 +2810,191 @@ async fn visitors_have_a_limit_for_each_address() {
         assert_eq!(from(address, own, String::new()).await, 429);
         assert_eq!(from(address, own, people[0].clone()).await, 200, "someone who signed in is not held back by the others");
     }
+}
+
+// ------------------------------------------------------------ uploads
+
+/// A stand-in for Amazon's storage and machines: files by their path, and the machines that were started.
+#[derive(Default)]
+struct Amazon {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    started: Vec<String>,
+    /// Starting a machine fails.
+    full: bool,
+}
+
+async fn amazon() -> (String, Arc<Mutex<Amazon>>) {
+    let state = Arc::new(Mutex::new(Amazon::default()));
+    let held = state.clone();
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let state = held.clone();
+        async move {
+            let (method, uri) = (request.method().clone(), request.uri().clone());
+            let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap();
+            let mut a = state.lock().unwrap();
+            let query = uri.query().unwrap_or_default().to_owned();
+            assert!(query.contains("X-Amz-Signature="), "{uri}");
+            if query.contains("Action=RunInstances") {
+                if a.full {
+                    return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, String::new());
+                }
+                a.started.push(query);
+                return (axum::http::StatusCode::OK, "<RunInstancesResponse/>".into());
+            }
+            if query.contains("list-type=2") {
+                let prefix = query.split('&').find_map(|q| q.strip_prefix("prefix=")).unwrap().replace("%2F", "/");
+                let list: String = a.files.iter().filter(|f| f.0.starts_with(&prefix)).map(|(k, v)| format!("<Contents><Key>{}</Key><Size>{}</Size></Contents>", k.replace(' ', "+"), v.len())).collect();
+                return (axum::http::StatusCode::OK, format!("<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">{list}</ListBucketResult>"));
+            }
+            let path = uri.path().trim_start_matches('/').replace("%20", " ");
+            match method.as_str() {
+                "PUT" => { a.files.insert(path, body.to_vec()); (axum::http::StatusCode::OK, String::new()) }
+                "DELETE" => { a.files.remove(&path); (axum::http::StatusCode::NO_CONTENT, String::new()) }
+                _ => a.files.get(&path).map_or((axum::http::StatusCode::NOT_FOUND, String::new()), |f| (axum::http::StatusCode::OK, String::from_utf8(f.clone()).unwrap())),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (address, state)
+}
+
+fn uploads(name: &str, address: &str, people: &str) -> Services {
+    let folder = std::env::temp_dir().join(format!("datamine-uploads-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let (uploads, alert) = Uploads::from_env(|k| Some(match k {
+        "DATAMINE_UPLOADS_BUCKET" => "b".into(),
+        "DATAMINE_UPLOADS_KEY" | "DATAMINE_UPLOADS_SECRET" => "k".into(),
+        "DATAMINE_UPLOADS_TEMPLATE" => "pools".into(),
+        "DATAMINE_UPLOADS_STORAGE" | "DATAMINE_UPLOADS_MACHINES" => address.to_owned(),
+        "DATAMINE_UPLOADS_ADMINS" => "3".into(),
+        "DATAMINE_UPLOADS_FOR" => people.to_owned(),
+        "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
+        _ => return None,
+    }));
+    assert_eq!(alert, None);
+    Services { uploads, ..alone() }
+}
+
+/// Status, address it sends on to, and the answer.
+async fn upload(app: &Router, cookie: &str, method: &str, path: &str, body: Value) -> (u16, String, Value) {
+    let request = Request::builder().method(method).uri(format!("/api/v1/uploads{path}")).header("cookie", cookie).header("content-type", "application/json");
+    let response = app.clone().oneshot(request.body(if body.is_null() { Body::empty() } else { Body::from(body.to_string()) }).unwrap()).await.unwrap();
+    let to = response.headers().get("location").map_or(String::new(), |l| l.to_str().unwrap().to_owned());
+    let status = response.status().as_u16();
+    (status, to, serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap_or_default())
+}
+
+fn a_pool() -> Value {
+    json!({"title": "Oaks", "sheet": "SampleID\tPrimerPool\nP1.01-A01-Oak 3\tx\nP1.02-B01-Empty\tx\n", "files": [{"name": "P1.01-A01-Oak 3.fastq", "bytes": 5}, {"name": "P1.02-B01-Empty.fastq.gz", "bytes": 3}]})
+}
+
+/// Puts the state of the machine where it would.
+fn machine_says(a: &Mutex<Amazon>, id: &str, what: Value) {
+    let mut a = a.lock().unwrap();
+    let job: Value = serde_json::from_slice(&a.files[&format!("uploads/{id}/job.json")]).unwrap();
+    let mut status = json!({"run": job["run"], "at": now()});
+    status.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+    a.files.insert(format!("uploads/{id}/status.json"), status.to_string().into_bytes());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_goes_from_files_to_a_report() {
+    let (address, a) = amazon().await;
+    let (app, [ada, bob, admin]) = signed_in_to("upload", uploads("whole", &address, "everyone"));
+    let (status, _, made) = upload(&app, &ada, "POST", "", a_pool()).await;
+    assert_eq!((status, &made["state"], &made["public"], made["to_send"].as_array().unwrap().len()), (200, &json!("uploading"), &json!(false), 2), "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    // Not before the files are there, in full.
+    let agent = |url: String, body: &'static str| tokio::task::spawn_blocking(move || ureq::put(&url).send(body).unwrap());
+    let to = |made: &Value, n: usize| made["to_send"][n]["put"].as_str().unwrap().to_owned();
+    assert!(to(&made, 0).contains("X-Amz-SignedHeaders=content-length%3Bhost"));
+    agent(to(&made, 0), "@r\nA\n").await.unwrap();
+    agent(to(&made, 1), "gz").await.unwrap();
+    let (status, _, why) = upload(&app, &ada, "POST", &format!("/{id}/start"), Value::Null).await;
+    assert_eq!((status, &why["error"]["code"]), (409, &json!("files_missing")), "{why}");
+    let left = upload(&app, &ada, "POST", &format!("/{id}/files"), Value::Null).await.2;
+    assert_eq!((left["to_send"].as_array().unwrap().len(), &left["to_send"][0]["name"]), (1, &json!("P1.02-B01-Empty.fastq.gz")));
+    agent(to(&left, 0), "gz!").await.unwrap();
+    // Two starts at once give one machine.
+    let start = format!("/{id}/start");
+    let (one, two) = tokio::join!(upload(&app, &ada, "POST", &start, Value::Null), upload(&app, &ada, "POST", &start, Value::Null));
+    let mut both = [one.0, two.0];
+    both.sort();
+    assert_eq!((both, a.lock().unwrap().started.len()), ([200, 409], 1), "{} {}", one.2, two.2);
+    assert!(a.lock().unwrap().started[0].contains("LaunchTemplate.LaunchTemplateName=pools"));
+    assert_eq!(upload(&app, &ada, "GET", &format!("/{id}/report"), Value::Null).await.0, 409);
+    machine_says(&a, &id, json!({"state": "running", "step": "Cutting the reads"}));
+    let look = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert_eq!((&look["state"], &look["step"]), (&json!("running"), &json!("Cutting the reads")));
+    machine_says(&a, &id, json!({"state": "done", "summary": {"reads": 9}}));
+    let look = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert_eq!((&look["state"], &look["summary"]["reads"]), (&json!("done"), &json!(9)));
+    let (status, to, _) = upload(&app, &ada, "GET", &format!("/{id}/files/dropped.tsv.gz"), Value::Null).await;
+    assert!(status == 302 && to.starts_with(&format!("{address}/uploads/{id}/report/dropped.tsv.gz?")), "{status} {to}");
+    assert_eq!(upload(&app, &ada, "GET", &format!("/{id}/files/sheet.tsv"), Value::Null).await.0, 404);
+
+    // Someone else is told nothing, not even that it exists.
+    for (method, rest) in [("GET", ""), ("DELETE", ""), ("GET", "/report"), ("POST", "/files"), ("POST", "/start"), ("POST", "/rerun")] {
+        assert_eq!(upload(&app, &bob, method, &format!("/{id}{rest}"), Value::Null).await.0, 404, "{method} {rest}");
+    }
+    assert_eq!(upload(&app, &bob, "GET", "", Value::Null).await.2["uploads"], json!([]));
+    // Its owner can't release it, and an administrator can. Released is not public yet.
+    assert_eq!(upload(&app, &ada, "POST", &format!("/{id}/release"), Value::Null).await.0, 403);
+    let (status, _, released) = upload(&app, &admin, "POST", &format!("/{id}/release"), Value::Null).await;
+    assert!(status == 200 && released["release_asked"].is_string() && released["public"] == false, "{released}");
+    assert_eq!(upload(&app, &ada, "DELETE", &format!("/{id}"), Value::Null).await.0, 409);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_can_fail_be_run_again_and_be_removed() {
+    let (address, a) = amazon().await;
+    let (app, [ada, ..]) = signed_in_to("upload-again", uploads("again", &address, "everyone"));
+    let id = upload(&app, &ada, "POST", "", a_pool()).await.2["id"].as_str().unwrap().to_owned();
+    for (name, body) in [("P1.01-A01-Oak 3.fastq", "@r\nA\n"), ("P1.02-B01-Empty.fastq.gz", "gz!")] {
+        a.lock().unwrap().files.insert(format!("uploads/{id}/fastq/{name}"), body.into());
+    }
+    let (start, rerun, itself) = (format!("/{id}/start"), format!("/{id}/rerun"), format!("/{id}"));
+    a.lock().unwrap().full = true;
+    assert_eq!(upload(&app, &ada, "POST", &start, Value::Null).await.0, 502);
+    a.lock().unwrap().full = false;
+    // It can be started after that, and what an earlier start wrote is not taken for this one's.
+    assert_eq!(upload(&app, &ada, "POST", &start, Value::Null).await.0, 200);
+    machine_says(&a, &id, json!({"state": "failed", "message": "No reads"}));
+    let look = upload(&app, &ada, "GET", &itself, Value::Null).await.2;
+    assert_eq!((&look["state"], &look["message"]), (&json!("failed"), &json!("No reads")));
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let (status, _, again) = upload(&app, &ada, "POST", &rerun, Value::Null).await;
+    assert_eq!((status, &again["state"]), (200, &json!("waiting")), "{again}");
+    assert_eq!(upload(&app, &ada, "DELETE", &itself, Value::Null).await.0, 409);
+    // A machine that went silent.
+    machine_says(&a, &id, json!({"state": "running", "at": now() - 6000}));
+    assert_eq!(upload(&app, &ada, "GET", &itself, Value::Null).await.2["state"], "failed");
+    assert_eq!(upload(&app, &ada, "DELETE", &itself, Value::Null).await.0, 200);
+    assert!(a.lock().unwrap().files.is_empty());
+    assert_eq!(upload(&app, &ada, "GET", &itself, Value::Null).await.0, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uploads_say_what_is_wrong_before_anything_is_sent() {
+    let (address, a) = amazon().await;
+    let (app, [ada, _, admin]) = signed_in_to("upload-wrong", uploads("wrong", &address, "2"));
+    assert_eq!(upload(&app, &ada, "POST", "", a_pool()).await.0, 403);
+    assert_eq!(upload(&app, "", "GET", "", Value::Null).await.0, 401);
+    for (at, value, code) in [("/title", json!(""), 400), ("/files", json!([]), 400), ("/files/0/name", json!("../x.fastq"), 400), ("/files/0/name", json!("x.txt"), 400), ("/files/0/bytes", json!(3u64 << 30), 400),
+        ("/files/0/name", json!("other.fastq"), 422), ("/files/1/name", json!("p1.01-a01-oak 3.fastq"), 400), ("/sheet", json!("Name\nx\n"), 422)] {
+        let mut ask = a_pool();
+        *ask.pointer_mut(at).unwrap() = value.clone();
+        let (status, _, why) = upload(&app, &admin, "POST", "", ask).await;
+        assert_eq!(status, code, "{at} {value}: {why}");
+    }
+    assert!(a.lock().unwrap().files.is_empty());
+    // Off, and the key of another server.
+    let (off, [ada, ..]) = signed_in_to("upload-off", alone());
+    assert_eq!(upload(&off, &ada, "GET", "", Value::Null).await.0, 503);
+    let keys = Keys::from_env(|_| Some(format!("fungai:{}", hex(&Sha256::digest("k".repeat(40)))))).0;
+    let (reader, _) = signed_in_to("upload-reader", Services { keys, ..uploads("reader", &address, "everyone") });
+    let response = reader.oneshot(Request::builder().uri("/api/v1/uploads").header("authorization", format!("Bearer {}", "k".repeat(40))).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), 403);
 }
