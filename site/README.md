@@ -118,8 +118,11 @@ up a whole server in a container and uses it.
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST,
   jobs, `/files` and every API address that no page needs. `for_visitors` in `server/src/site.rs` lists what opens, and a test tries every address signed out, so a new one stays closed until it
-  is added to both. Visitors have at most half of the turns (`visitors`), and a limit for each address: 240 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
+  is added to both. Visitors have at most half of the turns for look-ups (`visitors`), and a limit for each address: 900 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
   list the pages, but not sequences, searches or files. Visitors see the edition's copy of specimen records, with the changes that `datamine-changes` brings, and not the live check.
+- **Searches wait in lines of their own.** A search of all sequences uses every core for seconds. So searches (`searching`) and what follows one or takes many, such as the distance chart, the
+  sequences of a tree, lists and jobs (`after`), don't take the turns of look-ups (`turns`), and pages stay quick while people wait for a search. The chart uses again what its search just found
+  (`Recent` in `server/src/edition/distances.rs`), and the large files under `/data` are packed once for each edition (`packed`).
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not
