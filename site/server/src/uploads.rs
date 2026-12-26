@@ -22,7 +22,8 @@ const MOST_FILES: usize = 1000;
 const LARGEST_FILE: u64 = 2 << 30;
 const LARGEST_POOL: u64 = 5 << 30;
 const LONGEST_TITLE: usize = 200;
-const LARGEST_SHEET: usize = 1 << 20;
+/// With the names of the files it stays under the 1 MB that nginx and this server take.
+const LARGEST_SHEET: usize = 1 << 19;
 /// Pools one person may have at a time that were never released, and machines they may start in a day.
 const MOST_POOLS: i64 = 50;
 const STARTS_A_DAY: usize = 10;
@@ -266,7 +267,7 @@ impl Uploads {
         let ask: Value = serde_json::from_slice(body).map_err(|e| bad(format!("The request is not JSON: {e}")))?;
         let title = ask["title"].as_str().map(str::trim).filter(|t| !t.is_empty() && t.chars().count() <= LONGEST_TITLE && !t.chars().any(char::is_control))
             .ok_or_else(|| bad(format!("title is needed, with at most {LONGEST_TITLE} letters")))?;
-        let sheet = ask["sheet"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= LARGEST_SHEET).ok_or_else(|| bad("sheet is needed: the text of the sample sheet, tab-separated, under 1 MB"))?;
+        let sheet = ask["sheet"].as_str().filter(|s| !s.trim().is_empty() && s.len() <= LARGEST_SHEET).ok_or_else(|| bad("sheet is needed: the text of the sample sheet, tab-separated, under 500 KB"))?;
         let files = ask["files"].as_array().filter(|f| !f.is_empty() && f.len() <= MOST_FILES).ok_or_else(|| bad(format!("files is needed: 1 to {MOST_FILES} of them, each with name and bytes")))?;
         let (mut kept, mut names) = (Vec::new(), HashSet::new());
         for f in files {

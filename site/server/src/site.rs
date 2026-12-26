@@ -59,8 +59,14 @@ pub struct Site {
     access: Access,
     pages: HashMap<String, String>,
     assets: Assets,
-    /// Searches and look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
+    /// The large files that pages load, packed when the first visitor asks: the edition it is of, a mark of the content, and the file.
+    packed: HashMap<&'static str, std::sync::Mutex<Option<(Weak<Edition>, String, Bytes)>>>,
+    /// Look-ups that run at once. The rest wait their turn, so a rush slows down instead of falling over.
     turns: Semaphore,
+    /// Searches of all sequences that run at once. Each uses every core for seconds, so they have a line of their own: pages open while many wait for a search.
+    searching: Semaphore,
+    /// What follows a search (the distance chart, the sequences of a tree) or takes many of them (a list, a background job), so that these don't hold up the searches people are waiting for.
+    after: Semaphore,
     /// How many of those can be for people who are not signed in, while they may only browse.
     visitors: Semaphore,
 }
@@ -80,15 +86,17 @@ const EMBED: &str = "/embed/search";
 /// Requests in a minute with the keys of one person, and from one address without a key once the site is open.
 const WITH_KEY: usize = 120;
 const WITHOUT_KEY: usize = 60;
-/// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8.
-const VISITORS: usize = 240;
+/// Requests in a minute that this site's own pages may make for people at one address who are not signed in. A page makes up to about 8, and a class shares one address.
+const VISITORS: usize = 900;
 /// Where people get and manage their API keys.
 const KEYS_AT: &str = "https://mycomap.org/profile?tab=api-keys";
+/// The files of an edition's pages/ that are large and that whole pages load.
+const PACKED: [&str; 7] = ["names.json", "pilot.json", "leads.json", "places.json", "studies.json", "place-genera.json", "groups.json"];
 const WAIT: Duration = Duration::from_secs(30);
+/// How long a search waits for its turn. Cloudflare gives up on an answer after 100 seconds.
+const SEARCH_WAIT: Duration = Duration::from_secs(75);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
-/// A sample sheet, and the names of 1,000 files.
-const LARGEST_POOL_REQUEST: usize = 3 << 20;
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
 /// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
@@ -244,7 +252,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, turns: Semaphore::new(threads) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -290,12 +298,15 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         });
     }
     let v1 = Router::new()
-        .route("/search", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::search(&s.edition(), &body))))
-        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::distances(&s.edition(), &body))))
+        .route("/search", post(|State(s): State<Shared>, body: Bytes| {
+            let line = if api::is_for_one(&body) { Line::Search } else { Line::After };
+            answer_in(line, s, move |s| api::search(&s.edition(), &body))
+        }))
+        .route("/distances", post(|State(s): State<Shared>, body: Bytes| answer_in(Line::After, s, move |s| api::distances(&s.edition(), &body))))
         .route("/place", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::place(&s.edition(), &body))))
         .route("/sequences/together", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::together(&s.edition(), &body))))
         .route("/sequences/finds", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::finds(&s.edition(), &body))))
-        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer(s, move |s| api::tree_sequences(&s.edition(), &body))))
+        .route("/tree-sequences", post(|State(s): State<Shared>, body: Bytes| answer_in(Line::After, s, move |s| api::tree_sequences(&s.edition(), &body))))
         .route("/tree", get(|State(s): State<Shared>| async move { axum::Json(s.trees.ready()) }).post(build_tree))
         .route("/tree/{key}", get(look_at_tree))
         .route("/searches", post(save_search))
@@ -335,7 +346,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/jobs/{id}/results", get(job_results))
         .route("/jobs/{id}/credits", get(job_credits))
         .route("/uploads", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.uploads.list(&who)))
-            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.uploads.add(&who, &body, now()))).layer(DefaultBodyLimit::max(LARGEST_POOL_REQUEST)))
+            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.uploads.add(&who, &body, now()))))
         .route("/uploads/{id}", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.look(&who, &id, now())))
             .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.remove(&who, &id, now()))))
         .route("/uploads/{id}/files", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.missing(&who, &id, now()))))
@@ -369,8 +380,13 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         }))
         .nest("/api/v1", v1)
         .route("/assets/{*path}", get(|State(s): State<Shared>, InPath(path): InPath<String>| async move { s.assets.answer(&path) }))
-        .route("/data/names.json", get(|State(s): State<Shared>| answer(s, |s| Ok(Answer::Text("application/json", s.edition().home()[0].clone())))))
-        .route("/data/pilot.json", get(|State(s): State<Shared>| answer(s, |s| Ok(Answer::Text("application/json", s.edition().home()[1].clone())))))
+        .route("/data/names.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "names.json", |e| Ok(e.home()[0].clone().into()))))
+        .route("/data/pilot.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "pilot.json", |e| Ok(e.home()[1].clone().into()))))
+        .route("/data/leads.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "leads.json", |e| std::fs::read(e.folder.join("pages/leads.json")))))
+        .route("/data/places.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "places.json", |e| std::fs::read(e.folder.join("pages/places.json")))))
+        .route("/data/studies.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "studies.json", |e| std::fs::read(e.folder.join("pages/studies.json")))))
+        .route("/data/place-genera.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "place-genera.json", |e| std::fs::read(e.folder.join("pages/place-genera.json")))))
+        .route("/data/groups.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "groups.json", |e| std::fs::read(e.folder.join("pages/groups.json")))))
         .route("/data/names/{genus}", get(|State(s): State<Shared>, InPath(genus): InPath<String>| answer(s, move |s| s.edition().home_genus(&genus).map(Answer::Json))))
         .nest_service("/data", data)
         .nest_service("/files", files)
@@ -438,7 +454,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     let may = known || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
-    let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names"].iter().any(|p| path.starts_with(p));
+    let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names/"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
     let mut response = if open && api && request.method() == Method::OPTIONS {
         // A browser asks this before a script on another site may send JSON or a key.
@@ -559,7 +575,7 @@ fn work_on_jobs(site: &Weak<Site>, woken: &mpsc::Receiver<()>, runtime: &tokio::
                 let turn = std::cell::RefCell::new(None);
                 let rest = || {
                     turn.replace(None);
-                    turn.replace(runtime.block_on(site.turns.acquire()).ok());
+                    turn.replace(runtime.block_on(site.after.acquire()).ok());
                     if site.account.is_wanted(&job.id) { Ok(()) } else { Err(Refusal::Bad("It was removed.".into())) }
                 };
                 let result = jobs::run(&site.account, &site.edition(), &job, &rest);
@@ -624,6 +640,44 @@ async fn job_credits(State(site): State<Shared>, Extension(who): Extension<Calle
     }).await
 }
 
+/// A large file that pages load, packed once and kept: packing one again for every visitor takes up to half a second of a core.
+/// A browser that has it already is told so.
+async fn packed(site: Shared, headers: HeaderMap, name: &'static str, read: impl FnOnce(&Edition) -> std::io::Result<Vec<u8>> + Send + 'static) -> Response {
+    let made = tokio::task::spawn_blocking(move || -> std::io::Result<(String, Bytes)> {
+        let edition = site.edition();
+        // Those who ask at the same time wait for the one that packs it.
+        let mut place = site.packed[name].lock().expect("no thread stops while holding it");
+        match &*place {
+            Some((of, mark, file)) if std::ptr::eq(of.as_ptr(), Arc::as_ptr(&edition)) => return Ok((mark.clone(), file.clone())),
+            _ => {}
+        }
+        let bytes = read(&edition)?;
+        let mut pack = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut pack, &bytes)?;
+        let mark = format!("W/\"{}\"", Sha256::digest(&bytes)[..8].iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let file = Bytes::from(pack.finish()?);
+        *place = Some((Arc::downgrade(&edition), mark.clone(), file.clone()));
+        Ok((mark, file))
+    }).await;
+    let (mark, file) = match made {
+        Ok(Ok(made)) => made,
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return error(StatusCode::NOT_FOUND, "not_found", "There is no such file."),
+        _ => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    };
+    let has = |name: header::HeaderName, what: &str| headers.get(name).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains(what));
+    let about = [(header::ETAG, mark.clone()), (header::VARY, "accept-encoding".into())];
+    if has(header::IF_NONE_MATCH, mark.trim_start_matches("W/")) {
+        return (StatusCode::NOT_MODIFIED, about).into_response();
+    }
+    if has(header::ACCEPT_ENCODING, "gzip") {
+        return (about, [(header::CONTENT_TYPE, "application/json"), (header::CONTENT_ENCODING, "gzip")], file).into_response();
+    }
+    match results::unpack(&file) {
+        Ok(text) => (about, [(header::CONTENT_TYPE, "application/json")], text).into_response(),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, axum::Json(json!({"error": {"code": code, "message": message}}))).into_response()
 }
@@ -634,10 +688,26 @@ fn busy() -> Response {
     busy
 }
 
-/// Works out an answer on a thread of its own, when a turn is free.
+/// Where a request waits for its turn.
+enum Line {
+    LookUp,
+    Search,
+    After,
+}
+
+/// Looks something up on a thread of its own, when a turn is free.
 async fn answer(site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal> + Send + 'static) -> Response {
+    answer_in(Line::LookUp, site, work).await
+}
+
+async fn answer_in(line: Line, site: Shared, work: impl FnOnce(&Site) -> Result<Answer, Refusal> + Send + 'static) -> Response {
     let s = site.clone();
-    let Ok(Ok(turn)) = tokio::time::timeout(WAIT, s.turns.acquire()).await else {
+    let (turns, wait) = match line {
+        Line::LookUp => (&s.turns, WAIT),
+        Line::Search => (&s.searching, SEARCH_WAIT),
+        Line::After => (&s.after, SEARCH_WAIT),
+    };
+    let Ok(Ok(turn)) = tokio::time::timeout(wait, turns.acquire()).await else {
         return busy();
     };
     let result = tokio::task::spawn_blocking(move || work(&site)).await;
@@ -724,7 +794,7 @@ async fn save_result(State(site): State<Shared>, Extension(who): Extension<Calle
     }
     let made = Arc::new(std::sync::Mutex::new(None));
     let keep = made.clone();
-    let response = answer(site.clone(), move |s| {
+    let response = answer_in(Line::Search, site.clone(), move |s| {
         *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body)?);
         Ok(Answer::Json(json!({})))
     }).await;
@@ -796,7 +866,7 @@ async fn build_tree(State(site): State<Shared>, headers: HeaderMap, body: Bytes)
     };
     let picked = Arc::new(std::sync::Mutex::new(None));
     let keep = picked.clone();
-    let response = answer(site.clone(), move |s| {
+    let response = answer_in(Line::After, site.clone(), move |s| {
         let (bases, mut wish) = api::wish(&ask)?;
         *keep.lock().expect("no thread stops while holding it") = Some(s.edition().for_tree(&bases, &mut wish)?);
         Ok(Answer::Json(json!({})))
