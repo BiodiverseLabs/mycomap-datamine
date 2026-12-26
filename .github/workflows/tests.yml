@@ -47,4 +47,5 @@ jobs:
           cargo test --locked --lib
           cargo build --release --locked
           pip install --user --break-system-packages adjusted-identity==0.2.11 pytest
-          python3 -m pytest -q tests/test_adjusted.py
+          pip install --user --break-system-packages -r ../chimeras/requirements.txt
+          python3 -m pytest -q tests/test_adjusted.py tests/test_cut.py
