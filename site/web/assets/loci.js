@@ -9,6 +9,8 @@ const LOCI = {
   /** The wider region that a region lies inside. The two are never added up. */
   inside: { '18S_V5S': '18S_V5', '28S_AGF': '28S_D2' },
   name: l => ({ '18S': 'SSU (18S)', '28S': 'LSU (28S)', TEF1: 'EF1 (TEF1)' })[l] || l,
+  /** What an ITS sequence likely is, if not a fungus. */
+  other: g => ({ fungus: '', unclear: '', plant: 'Likely a plant', nematode: 'Likely a nematode', 'other animal': 'Likely an animal', alga: 'Likely an alga', 'other organism': 'Likely not a fungus' })[g] || '',
   /** The mark of an 18S or 28S sequence, by its nearest named reference. A prediction. */
   fungal: m => ({ fungal: 'Likely fungal', unclear: 'Unclear if fungal', 'not fungal': 'Likely not fungal' })[m] || '',
   /** Its class in base.css. Every gene that is not ribosomal has the same color. */

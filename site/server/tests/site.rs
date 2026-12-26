@@ -83,6 +83,13 @@ fn edition(name: &str) -> PathBuf {
     }
     let numbers = save("samples.ITS2.1.seg", &second.iter().map(|b| (b.as_str(), 0)).collect::<Vec<_>>());
     let samples = [0, segment::number(1, numbers[0] as usize) as u32];
+    if name == "grouped" {
+        // As site/edition/groups.py leaves it: the common sequence is a plant and its neighbour a fungus.
+        for (file, marks) in [("samples.ITS1.seg.groups", vec![]), ("samples.ITS2.seg.groups", vec![2]), ("samples.ITS2.1.seg.groups", vec![1])] {
+            std::fs::write(folder.join(file), marks).unwrap();
+        }
+        std::fs::write(folder.join("pages/groups.json"), r#"{"names": ["unclear", "fungus", "plant"]}"#).unwrap();
+    }
     let vouchers = save("vouchers.ITS2.seg", &whole.iter().map(|(b, open)| (b.as_str(), *open)).collect::<Vec<_>>());
     save("samples.ITS1.seg", &[]);
     save("vouchers.ITS1.seg", &[]);
@@ -160,7 +167,7 @@ fn edition(name: &str) -> PathBuf {
     let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "pages/groups.json", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
@@ -214,6 +221,24 @@ async fn json_of(app: &Router, path: &str) -> (u16, Value) {
 
 fn short(b: &str) -> String {
     hex(&identify(b)[..6])
+}
+
+#[tokio::test]
+async fn a_sequence_of_its_says_what_it_likely_is_where_the_edition_knows() {
+    let s = sequences();
+    let (with, without) = (site("grouped", "open"), site("ungrouped", "open"));
+    let search = json!({"sequences": s.shared}).to_string();
+    let found = |body: String| -> Vec<(String, Value, Value)> {
+        let v: Value = serde_json::from_str(&body).unwrap();
+        v["results"][0]["pieces"].as_array().unwrap().iter().flat_map(|p| p["matches"].as_array().unwrap()).map(|m| (m["bases"].as_str().unwrap().to_owned(), m["group"].clone(), m["fungal"].clone())).collect()
+    };
+    let hits = found(ask(&with, "POST", "/api/v1/search", &search).await.2);
+    assert_eq!(hits, [(s.shared.clone(), json!("plant"), json!("not fungal")), (s.neighbour.clone(), json!("fungus"), json!("fungal"))]);
+    assert!(found(ask(&without, "POST", "/api/v1/search", &search).await.2).iter().all(|(_, group, fungal)| group.is_null() && fungal.is_null()));
+    let page = json_of(&with, &format!("/api/v1/sequences/{}", short(&s.shared))).await.1;
+    assert_eq!((&page["group"], &page["fungal"]), (&json!("plant"), &json!("not fungal")));
+    let rows = json_of(&with, "/api/v1/studies/SRP1/sequences").await.1;
+    assert_eq!(rows["sequences"].as_array().unwrap().iter().map(|r| r["group"].clone()).collect::<Vec<_>>(), [json!("plant"), json!("fungus")]);
 }
 
 #[tokio::test]

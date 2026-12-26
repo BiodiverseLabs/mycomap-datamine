@@ -327,7 +327,7 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
     };
     rows.iter_mut().for_each(|row| e.in_own_controls(id, row));
     one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
-        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens", "fungal", "closest_names", "closest_identity", "closest_source"])
+        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens", "fungal", "group", "closest_names", "closest_identity", "closest_source"])
 }
 
 /// The species names that the sequences found in one study are closest to, those of the most sequences first.

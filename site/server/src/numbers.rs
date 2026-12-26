@@ -62,11 +62,13 @@ fn every_sequence(bins: &Value) -> Option<i64> {
     in_studies(&bins.as_object()?.iter().filter(|(region, _)| !nested(region)).map(|(region, b)| (region.clone(), b.clone())).collect(), 1)
 }
 
-/// Those in two or more samples, as that box counts them: of 18S and 28S only the likely fungal ones.
+/// Those in two or more samples, as that box counts them: only the likely fungal ones, where the edition says which those are. One made before it could
+/// say so of ITS counts all of ITS.
 fn in_two_samples(searched: &Value) -> Option<i64> {
     let complete = searched["complete"].as_object()?;
-    let others = searched["fungal"].as_object().into_iter().flatten().filter(|(region, _)| !nested(region)).map(|(_, n)| n["fungal"].as_i64());
-    complete.iter().filter(|(region, _)| region.starts_with("ITS")).map(|(_, n)| n.as_i64()).chain(others).sum()
+    let marked = searched["fungal"].as_object();
+    let others = marked.into_iter().flatten().filter(|(region, _)| !nested(region)).map(|(_, n)| n["fungal"].as_i64());
+    complete.iter().filter(|(region, _)| region.starts_with("ITS") && marked.is_none_or(|m| !m.contains_key(*region))).map(|(_, n)| n.as_i64()).chain(others).sum()
 }
 
 /// Every total by its name, or None where the edition does not have it.

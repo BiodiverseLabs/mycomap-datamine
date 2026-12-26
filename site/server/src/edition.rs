@@ -139,6 +139,8 @@ pub struct Base {
     checked: [(usize, usize); ALL],
     /// Whether the edition says which sequences of 18S and 28S are fungal.
     says_fungal: bool,
+    /// The likely groups of ITS sequences (site/edition/groups.py): their names, and by region and part a byte for each sequence.
+    kinds: Option<(Vec<String>, [Vec<Mmap>; ITS])>,
     /// Read or worked out when first asked for: pages/names.json, the settings and each sample's own, and the widespread sequences without a specimen.
     names: OnceLock<Value>,
     /// What the home page loads, as JSON: the names without each genus's sequences, and pages/pilot.json without a line for each sample.
@@ -268,6 +270,26 @@ struct Name {
     places: Vec<String>,
 }
 
+/// The likely groups in an edition: their names, and by region and part a byte for each sequence. A byte is a place in the list of names.
+fn kinds(folder: &Path, samples: &[Parts<Mmap>; ALL]) -> Result<(Vec<String>, [Vec<Mmap>; ITS]), Failure> {
+    let names = read_json(folder.join("pages/groups.json"))?["names"].as_array().ok_or("pages/groups.json has no names")?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+    let mut found = [const { Vec::new() }; ITS];
+    for (r, parts) in found.iter_mut().enumerate() {
+        for (i, segment) in samples[r].0.iter().enumerate() {
+            let name = format!("samples.{}{}.seg.groups", REGIONS[r], if i == 0 { String::new() } else { format!(".{i}") });
+            // Sequences of one sample (site/edition/one_sample.py) have no groups.
+            let Ok(file) = std::fs::File::open(folder.join(&name)) else { break };
+            // Safety: an edition's files never change.
+            let marks = unsafe { Mmap::map(&file)? };
+            if marks.len() != segment.len {
+                return Err(format!("{name} is for another file").into());
+            }
+            parts.push(marks);
+        }
+    }
+    Ok((names, found))
+}
+
 /// What the tables of ecology.sqlite and chimeras.sqlite must answer.
 const ECOLOGY: [&str; 2] = ["select region, id, facts from ecology limit 1", "select region, kind, position, class, studies from ecology_sampled limit 1"];
 const CHIMERAS: [&str; 1] = ["select region, id, studies, explained, without_parents, run, copies, edits, left_parent, right_parent, left_copies, right_copies, join_from, join_to, copy_of from chimera limit 1"];
@@ -321,10 +343,11 @@ impl Edition {
         let neon = folder.join("neon").exists().then(|| neon::Neon::open(&folder.join("neon"))).and_then(|n| n.inspect_err(|e| eprintln!("neon/ is left out: {e}")).ok());
         let not_searched = folder.join("pages/not-searched.json");
         let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
+        let kinds = if holds("pages/groups.json".into()) { Some(kinds(&folder, &samples)?) } else { None };
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
+            folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -805,7 +828,7 @@ impl Edition {
             matches.push(json!({
                 "id": hex(id), "complete": f.hit.open == 0, "differences": score.edits, "compared": score.scored, "all_differences": a.edits, "ambiguous": a.compatible,
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
-                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
+                "samples": here.samples, "studies": here.studies(), "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "group": self.group(region, sample), "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
             }));
         }
@@ -945,6 +968,7 @@ impl Edition {
             "also_in": also.into_iter().map(|r| REGIONS[r]).collect::<Vec<_>>(),
             "id": hex(&id), "edition": self.name(), "region": REGIONS[region], "length": length, "complete": open == 0,
             "fungal": self.fungal(region, in_samples)?,
+            "group": self.group(region, in_samples),
             "open_ends": [open & 1 != 0, open & 2 != 0], "bases": dna::to_string(&bases),
             "counts": {"samples": samples.len(), "samples_checked": self.checked[region].0, "studies": count_studies(samples.iter().map(|s| s.sample)),
                 "institutions": institutions, "studies_without_institution": not_stated, "reads": reads},
@@ -960,12 +984,20 @@ impl Edition {
         }))
     }
 
-    /// Whether a public sequence of 18S or 28S is "fungal", "not fungal" or "unclear", by its nearest named references. Null for ITS,
-    /// whose primers are made for fungi, and when the edition can't say.
+    /// Whether a public sequence is "fungal", "not fungal" or "unclear", by the named references it is closest to. Null when the edition can't say.
     fn fungal(&self, region: usize, number: Option<usize>) -> Result<Value, Refusal> {
-        let Some(number) = number.filter(|_| self.says_fungal && region >= ITS) else { return Ok(Value::Null) };
+        if region < ITS {
+            return Ok(self.group(region, number).as_str().map_or(Value::Null, |g| FUNGAL[match g { "fungus" => 0, "unclear" => 1, _ => 2 }].into()));
+        }
+        let Some(number) = number.filter(|_| self.says_fungal) else { return Ok(Value::Null) };
         let mark: Option<usize> = self.with(|db| db.prepare_cached("select mark from fungal where region = ? and number = ?")?.query_row(params![region + 1, number], |r| r.get(0)).optional())?;
         Ok(mark.and_then(|m| FUNGAL.get(m.wrapping_sub(1))).map_or(Value::Null, |m| (*m).into()))
+    }
+
+    /// The likely group of a public sequence of ITS, such as "fungus", "plant" or "nematode". Null for 18S and 28S, and when the edition can't say.
+    fn group(&self, region: usize, number: Option<usize>) -> Value {
+        let (Some((names, marks)), Some(number)) = (self.kinds.as_ref().filter(|_| region < ITS), number) else { return Value::Null };
+        marks[region].get(number / MAX_SEQUENCES).and_then(|part| part.get(number % MAX_SEQUENCES)).and_then(|g| names.get(*g as usize)).map_or(Value::Null, |n| n.as_str().into())
     }
 
     /// Whether a public sequence is probably a one-base machine error: false, or its copies and the far commoner sequence one base away.
@@ -1450,7 +1482,7 @@ impl Edition {
         }
         let most = names.iter().max_by_key(|n| (n.1.len(), std::cmp::Reverse(n.0)));
         Ok(json!({"id": hex(&id), "region": REGIONS[region], "length": bases.len(), "samples_here": samples, "reads_here": reads, "samples": all_samples, "studies": all_studies,
-            "negative_controls": negatives, "mock_communities": mocks, "likely_error": likely_error, "fungal": self.fungal(region, Some(number))?,
+            "negative_controls": negatives, "mock_communities": mocks, "likely_error": likely_error, "fungal": self.fungal(region, Some(number))?, "group": self.group(region, Some(number)),
             "specimen_name": most.map(|n| n.0), "specimens": names.values().flatten().collect::<HashSet<_>>().len()}))
     }
 
