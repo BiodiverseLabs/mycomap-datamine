@@ -23,10 +23,11 @@ import subprocess
 import sys
 import tempfile
 
-import build
-from layout import write_manifest
-from one_sample import FILE
-from refresh import link
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build  # noqa: E402
+from layout import write_manifest  # noqa: E402
+from one_sample import FILE  # noqa: E402
+from refresh import link  # noqa: E402
 
 # The first holds what isn't on another. The names are part of the files' names, of the setting and of the API's options.
 SHELVES = ["main", "likely_errors"]
