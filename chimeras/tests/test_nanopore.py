@@ -84,3 +84,10 @@ def test_many_fused_sequences_do_not_hide_the_real_parents():
 
 def test_nothing_in_nothing_out():
     assert o.consensus([]) == []
+
+
+def test_a_tie_goes_to_the_first_on_every_processor():
+    """numpy's usual sorting orders equal values differently with other vector instructions, and the same reads must always give the same sequences."""
+    read = "ACGTTGCAAGCTTAGGCATCGATTACGGATCCATGCAAGTCCGATTGCA"
+    many = [read[:20] + "G" + read[21:]] * 40
+    assert nanopore.nearest(read, many, nanopore.word_table(many), len(many), 5) == (0, 1)
