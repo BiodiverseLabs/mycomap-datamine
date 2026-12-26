@@ -6,7 +6,7 @@
 # The site's server starts the machine (site/server/src/uploads.rs) and reads uploads/ID/status.json, which this writes:
 #   {"run", "at", "state": "running" | "done" | "failed", "step", "message", "summary"}
 # worker/ in the same storage holds this file, uploads.tgz (this folder, sequences/ and chimeras/), near (search/src/bin/near.rs, built for the machine), references/
-# (names.py), and listed/, edition/ and counted/ (listed.py and neighbours.py).
+# (names.py), listed/, edition/ and counted/ (listed.py and neighbours.py), and about.json, which says what data they are (report.py).
 set -uo pipefail
 export HOME="${HOME:-/root}" AWS_REGION="${AWS_REGION:-us-east-1}"
 bucket="$1"; id="$2"; store="s3://$bucket"; mine="$store/uploads/$id"; work="${POOL_WORK:-/w}"; python="${POOL_PYTHON:-/opt/py/bin/python}"
@@ -46,7 +46,7 @@ must aws s3 cp --quiet "$store/worker/uploads.tgz" uploads.tgz; mkdir -p program
 [ -n "${POOL_PYTHON:-}" ] || must /opt/py/bin/pip install -q -r program/uploads/requirements.txt
 aws configure set default.s3.max_concurrent_requests 40
 # The large files come while the reads are cut.
-( aws s3 sync --quiet "$store/worker/" have/ --exclude "*" --include "near" --include "references/*" --include "listed/*" --include "edition/*" --include "counted/*" && touch have.done ) & fetch=$!
+( aws s3 sync --quiet "$store/worker/" have/ --exclude "*" --include "near" --include "about.json" --include "references/*" --include "listed/*" --include "edition/*" --include "counted/*" && touch have.done ) & fetch=$!
 
 now_at "Reading your files"
 must aws s3 cp --quiet "$mine/sheet.tsv" sheet.tsv; mkdir -p fastq pool; must aws s3 cp --quiet --recursive "$mine/fastq/" fastq/
@@ -66,7 +66,7 @@ now_at "Finding the closest references and neighbours"
 must "$python" program/uploads/neighbours.py to_near.parquet have/edition have/near neighbours.parquet --counted have/counted
 must wait "$naming"
 now_at "Writing the report"
-must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title"
+must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" --about have/about.json
 for f in report.json:application/json report.html:text/html dm_numbers.tsv:text/tab-separated-values wells.tsv:text/tab-separated-values reads.tsv:text/tab-separated-values dropped.tsv.gz:application/gzip; do
   must aws s3 cp --quiet "pool/report/${f%%:*}" "$mine/report/${f%%:*}" --content-type "${f#*:}"
 done

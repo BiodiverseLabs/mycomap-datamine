@@ -125,7 +125,7 @@ print(pool["state"], pool.get("message", ""), pool.get("summary", ""))
 report = requests.get(f"{site}/uploads/{pool['id']}/report", headers=key).json()
 for one in report["dm_numbers"][:20]:
     print(one["dm"], one["status"], one["reads"], one["group"], one["name"], "(tentative)")</pre>
-<p>The report has <code>report.json</code>, <code>report.html</code>, <code>dm_numbers.tsv</code>, <code>wells.tsv</code>, <code>reads.tsv</code> and <code>dropped.tsv.gz</code>, which lists every read that counts toward no DM number, with the reason. Names in it are tentative and can change. The DM number never does.</p>
+<p>The report has <code>report.json</code>, <code>report.html</code>, <code>dm_numbers.tsv</code>, <code>wells.tsv</code>, <code>reads.tsv</code> and <code>dropped.tsv.gz</code>, which lists every read that counts toward no DM number, with the reason. <code>data</code> says which edition of DataMine and of the references the pool was compared with, and <code>page</code> whether a DM number has a page here. Names in it are tentative and can change. The DM number never does.</p>
 <p>A pool can hold 1,000 files and 5 GB, and you can start 10 checks a day.</p>
 <h3 id="tree">Sequences for a tree</h3><p>Send <code>{"sequence": "ACGT…"}</code> to <code>/api/v1/tree-sequences</code>, with any of these options:</p>
 <table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>

@@ -1,10 +1,12 @@
 """Write the report of a pool that process.py has counted.
 
-  python report.py POOL KNOWN NAMES NEIGHBOURS --title "Pool name"
+  python report.py POOL KNOWN NAMES NEIGHBOURS --title "Pool name" [--about about.json]
 
 KNOWN       region, sequence, copies, samples, studies, neighbour_copies: what DataMine has of the pool's sequences
 NAMES       region, sequence, name, level, group_, why, matches (JSON, closest lines of names.table), close (lines found): from names.py
 NEIGHBOURS  region, sequence, edits, scored, neighbour, reads, samples, studies: the nearest other sequences in DataMine
+
+about.json  says which data the pool was compared with: {"edition": "2026-12-26-plants", "references": "2026-12-26"}
 
 POOL gets a folder `report` with:
 
@@ -56,7 +58,7 @@ def rows(query):
     return [dict(zip(names, x)) for x in r.fetchall()]
 
 
-def build(pool, known, names, neighbours, title):
+def build(pool, known, names, neighbours, title, about=None):
     info = json.loads((Path(pool) / "wells.json").read_text())
     wells = {w["run"]: w for w in info["wells"]}
     totals = json.loads((Path(pool) / "outcomes.json").read_text())
@@ -93,6 +95,7 @@ def build(pool, known, names, neighbours, title):
             blank_reads=sum(n for (role, _), n in samples.items() if role == "blank"),
             in_wells=[[run, n] for run, n in f["wells"].most_common()],
             datamine=dict(reads=have["copies"], samples=have["samples"], studies=have["studies"]) if have else None,
+            page=bool(have) and have["copies"] > 1,  # DataMine's search and pages hold all but what was read once
             likely_error_of=f["errors"].most_common(1)[0][0] if f["errors"] else "", chimera_of=f["chimeras"].most_common(1)[0][0] if f["chimeras"] else "",
             name=call.get("name") or "", level=call.get("level") or "", group=call.get("group_") or "unclear", why=call.get("why") or "",
             names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"),
@@ -106,7 +109,9 @@ def build(pool, known, names, neighbours, title):
         by_well[run][outcome] += n
     listed = [dict(run=r, id=w["id"], plate=w["plate"], well=w["well"], sample=w["sample"], role=w["role"], assumed=w["assumed"], replicate=w["replicate"], kind=w["kind"],
                    reads=sum(by_well[r].values()), counted=sum(by_well[r][o] for o in COUNTED), outcomes=dict(by_well[r])) for r, w in wells.items()]
-    return dict(title=title, format=1, cut_with=info["flanks"], notes=info["notes"], reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
+    about = {k: (about or {}).get(k) for k in ("edition", "references")}
+    notes = info["notes"] + ([f"Compared with DataMine's data {about['edition']}, and named with the references of {about['references']}."] if about["edition"] else [])
+    return dict(title=title, format=1, data=about, cut_with=info["flanks"], notes=notes, reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
                 outcomes=[dict(outcome=o, reads=totals[o], counted=o in COUNTED, meaning=REASONS[o]) for o in ORDER], wells=listed, dm_numbers=out)
 
 
@@ -156,11 +161,11 @@ def write_tables(data, folder):
     wells = {w["run"]: w for w in data["wells"]}
     table("dm_numbers.tsv", ["dm_number", "region", "length", "status", "reads", "samples", "wells", "reads_in_blanks", "partial_reads", "datamine_reads", "datamine_samples",
                              "datamine_studies", "tentative_name", "name_level", "likely_group", "name_rests_on", "closest_reference", "reference_kind", "percent_identity",
-                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence"],
+                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence", "datamine_page"],
           ([d["dm"], d["region"], d["length"], STATUS[d["status"]], d["reads"], d["samples"], d["wells"], d["blank_reads"], d["partial"],
             *([d["datamine"][k] for k in ("reads", "samples", "studies")] if d["datamine"] else ["", "", ""]), d["name"] and f"{d['name']} (tentative)", d["level"], d["group"], d["why"],
             *([m["name"] + " " + m["record"], kind(m), f"{m['identity']:.2f}", m["compared"]] if (m := (d["matches"] or [None])[0]) else ["", "", "", ""]),
-            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"]] for d in data["dm_numbers"]))
+            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"], "yes" if d["page"] else "no"] for d in data["dm_numbers"]))
     table("wells.tsv", ["dm_number", "region", "well", "sample", "role", "reads"],
           ([d["dm"], d["region"], wells[r]["id"], wells[r]["sample"], wells[r]["role"], n] for d in data["dm_numbers"] for r, n in d["in_wells"]))
     table("reads.tsv", ["well", "sample", "role", "role_assumed", "reads", "counted", *ORDER],
@@ -176,10 +181,11 @@ def main():
     for x in ("pool", "known", "names", "neighbours"):
         p.add_argument(x)
     p.add_argument("--title", required=True)
+    p.add_argument("--about", help="a JSON file that says which data the pool was compared with")
     a = p.parse_args()
     folder = Path(a.pool) / "report"
     folder.mkdir(exist_ok=True)
-    data = build(a.pool, a.known, a.names, a.neighbours, a.title)
+    data = build(a.pool, a.known, a.names, a.neighbours, a.title, json.loads(Path(a.about).read_text()) if a.about else None)
     for d in data["dm_numbers"]:
         for m in d["matches"]:
             m["kind"] = kind(m)
