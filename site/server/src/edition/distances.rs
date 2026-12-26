@@ -164,11 +164,13 @@ impl Edition {
         if !at.contains_key(&own) && !self.unseen(region, wanted, &own)?.is_empty() {
             list.push(Near { edits: 0, listed: true, in_samples: true, records: Vec::new() });
         }
+        // The pasted sequence itself stays too, but not another one that only differs in repeats, which don't count.
+        let pasted = if hide_errors { self.public_numbers(region, &own)? } else { Vec::new() };
         // A common species has hundreds of thousands to look up.
         let is_error = in_parts(&samples, 2_000, |part| {
-            part.iter().map(|&(edits, number)| {
+            part.iter().map(|&(_, number)| {
                 // Those of specimens stay, as they do in the list of matches.
-                Ok(hide_errors && edits > 0 && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
+                Ok(hide_errors && !pasted.contains(&number) && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
             }).collect::<Result<Vec<bool>, Refusal>>()
         }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
         for (&(edits, number), is_error) in samples.iter().zip(is_error) {
