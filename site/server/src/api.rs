@@ -3,7 +3,7 @@
 use crate::edition::lists::{tenths, words, Order, Wanted, SOURCES, SPECIES};
 use crate::edition::neon::{Asked, Show, Sort, COMPARED, FACETS, OTHERS, SEASONS};
 use crate::edition::narrow::Narrow;
-use crate::edition::{parse_id, region_of, Edition, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, REGIONS, WIDEST};
+use crate::edition::{parse_id, region_of, Edition, Omit, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, REGIONS, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
 use serde_json::{json, Value};
@@ -327,7 +327,7 @@ pub fn study_sequences(e: &Edition, id: &str, q: &Query) -> Result<Answer, Refus
     };
     rows.iter_mut().for_each(|row| e.in_own_controls(id, row));
     one_page(e, "sequences", &rows, total, offset, q, &["id", "region", "length", "reads_here", "samples_here", "samples", "studies", "likely_error", "negative_controls", "mock_communities",
-        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens", "fungal", "closest_names", "closest_identity", "closest_source"])
+        "own_negative_reads", "own_negative_runs", "own_positive_reads", "own_positive_runs", "specimen_name", "specimens", "fungal", "group", "closest_names", "closest_identity", "closest_source"])
 }
 
 /// The species names that the sequences found in one study are closest to, those of the most sequences first.
@@ -459,7 +459,7 @@ fn share(v: &Value, default: f64) -> Result<f64, Refusal> {
 
 /// What samples can be asked for by, in a search, an export or a list of credits.
 const SAMPLE_OPTIONS: [&str; 6] = ["country", "state", "material", "habitat", "host", "study"];
-const NARROW_OPTIONS: [&str; 10] = ["region", "country", "state", "material", "habitat", "host", "study", "min_samples", "min_studies", "likely_errors"];
+const NARROW_OPTIONS: [&str; 11] = ["region", "country", "state", "material", "habitat", "host", "study", "min_samples", "min_studies", "likely_errors", "non_fungi"];
 /// Most sequences in one background search. The request itself holds up to 1 MB.
 const MOST_IN_JOB: usize = 2000;
 
@@ -481,12 +481,7 @@ fn narrow(ask: &Value) -> Result<Narrow, Refusal> {
     Ok(Narrow {
         regions: regions(text("region")?)?,
         only, min_samples: whole("min_samples")?, min_studies: whole("min_studies")?,
-        hide_errors: match text("likely_errors")? {
-            None => None,
-            Some("show") => Some(false),
-            Some("hide") => Some(true),
-            Some(_) => return bad("likely_errors is show or hide"),
-        },
+        leave: asked(ask)?,
     })
 }
 
@@ -731,7 +726,7 @@ pub fn credited(edition: &str, studies: &[Value], q: &Query) -> Result<Answer, R
 }
 
 /// Every option of a request for tree sequences.
-pub const TREE_OPTIONS: [&str; 18] = ["sequence", "difference", "region", "include", "unvalidated", "likely_errors", "complete", "min_samples", "min_studies", "limit", "choose",
+pub const TREE_OPTIONS: [&str; 19] = ["sequence", "difference", "region", "include", "unvalidated", "likely_errors", "non_fungi", "complete", "min_samples", "min_studies", "limit", "choose",
     "country", "state", "material", "habitat", "host", "study", "format"];
 
 /// Reads what a tree is to hold: the pasted sequence without its name, and the choices.
@@ -773,7 +768,7 @@ pub fn wish(ask: &Value) -> Result<(String, Wish), Refusal> {
     }
     Ok((sequences.remove(0).1, Wish {
         difference, regions, kinds, only,
-        unvalidated: one_of("unvalidated", "hide", "show")?, likely_errors: one_of("likely_errors", "hide", "show")?, complete: one_of("complete", "any", "only")?,
+        unvalidated: one_of("unvalidated", "hide", "show")?, likely_errors: one_of("likely_errors", "hide", "show")?, non_fungi: asked(ask)?.others.map(|hide| !hide), complete: one_of("complete", "any", "only")?,
         min_samples: whole("min_samples", 1, 1, 1_000_000)?, min_studies: whole("min_studies", 1, 1, 1_000_000)?,
         most: whole("limit", TIPS, 3, MOST_TIPS)?, closest: one_of("choose", "spread", "closest")?,
     }))
@@ -803,8 +798,8 @@ const SAVED_LIMITS: [f64; 5] = [0.0, 0.01, 0.02, 0.03, 0.05];
 /// A search to save as a result: one sequence, and how far to look.
 pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
     let ask = Value::Object(object(body)?);
-    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors"));
+    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors", "non_fungi"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors, non_fungi"));
     }
     let mut sequences = read(&ask["sequence"])?;
     if sequences.len() > 1 {
@@ -814,31 +809,33 @@ pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
     if !SAVED_LIMITS.contains(&difference) {
         return bad("the difference of a saved result is 0, 0.01, 0.02, 0.03 or 0.05");
     }
-    e.whole(&sequences.remove(0).1, difference, hide_errors(&ask)?)
+    e.whole(&sequences.remove(0).1, difference, asked(&ask)?)
 }
 
-/// Whether to leave out likely errors, if the request says.
-fn hide_errors(ask: &Value) -> Result<Option<bool>, Refusal> {
-    match &ask["likely_errors"] {
-        Value::Null => Ok(None),
-        v if v == "show" => Ok(Some(false)),
-        v if v == "hide" => Ok(Some(true)),
-        _ => bad("likely_errors is show or hide"),
-    }
+/// Whether to leave out likely errors and what is likely not a fungus, where the request says.
+fn asked(ask: &Value) -> Result<Omit, Refusal> {
+    let hide = |name: &str| match ask[name].as_str().map(str::trim) {
+        None if ask[name].is_null() => Ok(None),
+        Some("") => Ok(None),
+        Some("show") => Ok(Some(false)),
+        Some("hide") => Ok(Some(true)),
+        _ => bad(format!("{name} is show or hide")),
+    };
+    Ok(Omit { errors: hide("likely_errors")?, others: hide("non_fungi")? })
 }
 
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.
 pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = Value::Object(object(body)?);
-    if let Some(k) = fields.as_object().expect("an object").keys().find(|k| !["sequence", "region", "difference", "likely_errors"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequence, region, difference, likely_errors"));
+    if let Some(k) = fields.as_object().expect("an object").keys().find(|k| !["sequence", "region", "difference", "likely_errors", "non_fungi"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, region, difference, likely_errors, non_fungi"));
     }
     let region = match fields["region"].as_str() {
         Some("both") => None,
         Some(name) if region_of(name).is_some() => region_of(name),
         _ => return bad(REGION),
     };
-    let hide = hide_errors(&fields)?;
+    let hide = asked(&fields)?;
     let mut sequences = read(&fields["sequence"])?;
     if sequences.len() > 1 {
         return bad("distances are counted for one sequence at a time");

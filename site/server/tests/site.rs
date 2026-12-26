@@ -83,6 +83,14 @@ fn edition(name: &str) -> PathBuf {
     }
     let numbers = save("samples.ITS2.1.seg", &second.iter().map(|b| (b.as_str(), 0)).collect::<Vec<_>>());
     let samples = [0, segment::number(1, numbers[0] as usize) as u32];
+    if name.starts_with("grouped") {
+        // As site/edition/groups.py leaves it: the common sequence is a plant and its neighbour a fungus, or the other way round.
+        let (common, neighbour) = if name == "grouped" { (2, 1) } else { (1, 2) };
+        for (file, marks) in [("samples.ITS1.seg.groups", vec![]), ("samples.ITS2.seg.groups", vec![common]), ("samples.ITS2.1.seg.groups", vec![neighbour])] {
+            std::fs::write(folder.join(file), marks).unwrap();
+        }
+        std::fs::write(folder.join("pages/groups.json"), r#"{"names": ["unclear", "fungus", "plant"]}"#).unwrap();
+    }
     let vouchers = save("vouchers.ITS2.seg", &whole.iter().map(|(b, open)| (b.as_str(), *open)).collect::<Vec<_>>());
     save("samples.ITS1.seg", &[]);
     save("vouchers.ITS1.seg", &[]);
@@ -160,7 +168,7 @@ fn edition(name: &str) -> PathBuf {
     let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "pages/groups.json", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
@@ -214,6 +222,24 @@ async fn json_of(app: &Router, path: &str) -> (u16, Value) {
 
 fn short(b: &str) -> String {
     hex(&identify(b)[..6])
+}
+
+#[tokio::test]
+async fn a_sequence_of_its_says_what_it_likely_is_where_the_edition_knows() {
+    let s = sequences();
+    let (with, without) = (site("grouped", "open"), site("ungrouped", "open"));
+    let search = json!({"sequences": s.shared}).to_string();
+    let found = |body: String| -> Vec<(String, Value, Value)> {
+        let v: Value = serde_json::from_str(&body).unwrap();
+        v["results"][0]["pieces"].as_array().unwrap().iter().flat_map(|p| p["matches"].as_array().unwrap()).map(|m| (m["bases"].as_str().unwrap().to_owned(), m["group"].clone(), m["fungal"].clone())).collect()
+    };
+    let hits = found(ask(&with, "POST", "/api/v1/search", &search).await.2);
+    assert_eq!(hits, [(s.shared.clone(), json!("plant"), json!("not fungal")), (s.neighbour.clone(), json!("fungus"), json!("fungal"))]);
+    assert!(found(ask(&without, "POST", "/api/v1/search", &search).await.2).iter().all(|(_, group, fungal)| group.is_null() && fungal.is_null()));
+    let page = json_of(&with, &format!("/api/v1/sequences/{}", short(&s.shared))).await.1;
+    assert_eq!((&page["group"], &page["fungal"]), (&json!("plant"), &json!("not fungal")));
+    let rows = json_of(&with, "/api/v1/studies/SRP1/sequences").await.1;
+    assert_eq!(rows["sequences"].as_array().unwrap().iter().map(|r| r["group"].clone()).collect::<Vec<_>>(), [json!("plant"), json!("fungus")]);
 }
 
 #[tokio::test]
@@ -2898,6 +2924,7 @@ async fn a_sequence_read_often_in_one_sample_is_found_and_says_so() {
 fn with_shelves(folder: &Path) {
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     let edition = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    let shelves = if folder.join("pages/groups.json").exists() { vec!["main", "likely_errors", "other"] } else { vec!["main", "likely_errors"] };
     for (name, region, part) in [("samples.ITS1", 1, 0), ("samples.ITS2", 2, 0), ("samples.ITS2.1", 2, 1)] {
         let whole = segment::Segment::open(std::fs::read(folder.join(format!("{name}.seg"))).unwrap()).unwrap();
         let mut shelf_of = vec![0u8; whole.len];
@@ -2905,7 +2932,10 @@ fn with_shelves(folder: &Path) {
         for number in asked.query_map([region], |r| r.get::<_, usize>(0)).unwrap().map(Result::unwrap).filter(|n| n / segment::MAX_SEQUENCES == part) {
             shelf_of[number % segment::MAX_SEQUENCES] = 1;
         }
-        for (shelf, (bytes, places)) in ["main", "likely_errors"].iter().zip(its_search::shelves::split(&whole, &shelf_of, 2).unwrap()) {
+        if let Ok(groups) = std::fs::read(folder.join(format!("{name}.seg.groups"))) {
+            shelf_of.iter_mut().zip(groups).filter(|x| *x.0 == 0 && x.1 > 1).for_each(|x| *x.0 = 2);
+        }
+        for (shelf, (bytes, places)) in shelves.iter().zip(its_search::shelves::split(&whole, &shelf_of, shelves.len()).unwrap()) {
             for (kind, bytes) in [("seg", bytes), ("places", places.to_bytes())] {
                 manifest["files"][format!("{name}.{shelf}.{kind}")] = json!({"sha256": hex(&Sha256::digest(&bytes))});
                 std::fs::write(folder.join(format!("{name}.{shelf}.{kind}")), bytes).unwrap();
@@ -2914,7 +2944,7 @@ fn with_shelves(folder: &Path) {
         std::fs::remove_file(folder.join(format!("{name}.seg"))).unwrap();
         manifest["files"].as_object_mut().unwrap().remove(&format!("{name}.seg"));
     }
-    manifest["shelves"] = json!(["main", "likely_errors"]);
+    manifest["shelves"] = json!(shelves);
     manifest["files"]["datamine.sqlite"] = json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join("datamine.sqlite")).unwrap()))});
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
 }
@@ -2969,6 +2999,51 @@ async fn likely_errors_left_on_the_disk_are_searched_only_when_asked() {
     assert_eq!((page.0, &page.1["counts"]), (200, &json_of(&whole, &format!("/api/v1/sequences/{error}")).await.1["counts"]), "its own page stays");
     let near = async |app: &axum::Router| json_of(app, &format!("/api/v1/sequences/{}", hex(&identify(&s.shared)))).await.1["similar"].clone();
     assert_eq!((&near(&split).await["likely_errors"], &near(&all).await["likely_errors"]), (&json!("hide"), &json!("show")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_likely_not_a_fungus_is_searched_only_when_asked() {
+    let s = sequences();
+    let folder = edition("grouped-the-other-way");
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch("create table if not exists likely_error (region int, number int, copies int, neighbour blob, neighbour_copies int, primary key (region, number)) without rowid").unwrap();
+    drop(db);
+    with_shelves(&folder);
+    Edition::open(&folder).unwrap().check(None).unwrap();
+    let app = |on_disk: &str| site::router(Edition::open_with(&folder, on_disk).unwrap(), account("others"), Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned())).0, Path::new(WEB)).unwrap();
+    let (all, split) = (app("none"), app("likely_errors,other,loci"));
+    let (fungus, plant) = (hex(&identify(&s.shared)), hex(&identify(&s.neighbour)));
+    let found = async |app: &axum::Router, bases: &str, more: Value| {
+        let mut body = json!({"sequences": bases});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let (status, _, answer) = ask_json(app, "/api/v1/search", &body).await;
+        assert_eq!(status, 200, "{answer}");
+        let one = &answer["results"][0];
+        let ids: Vec<String> = one["pieces"].as_array().unwrap().iter().flat_map(|p| p["matches"].as_array().unwrap()).map(|m| m["id"].as_str().unwrap().to_owned()).collect();
+        (one["non_fungi"].as_str().unwrap().to_owned(), ids.contains(&fungus), ids.contains(&plant))
+    };
+    let (show, hide) = (("show".to_owned(), true, true), ("hide".to_owned(), true, false));
+    for more in [json!({}), json!({"state": "Indiana"})] {
+        let with = |v: &str| { let mut m = more.clone(); m["non_fungi"] = v.into(); m };
+        assert_eq!(found(&all, &s.shared, more.clone()).await, show, "with everything in memory, all is searched");
+        assert_eq!(found(&split, &s.shared, more.clone()).await, hide);
+        for app in [&all, &split] {
+            assert_eq!(found(app, &s.shared, with("show")).await, show);
+            assert_eq!(found(app, &s.shared, with("hide")).await, hide);
+        }
+    }
+    assert_eq!(found(&split, &s.neighbour, json!({})).await, ("hide".to_owned(), true, true), "what was pasted is found, whatever it is");
+    assert_eq!(ask_json(&split, "/api/v1/search", &json!({"sequences": s.shared, "non_fungi": "maybe"})).await.0, 400);
+
+    // The chart and the tree look where the search did.
+    let bars = async |more: &str| { let a = ask_json(&split, "/api/v1/distances", &json!({"sequence": s.shared, "region": "ITS2", "non_fungi": more})).await.2; a["counts"].as_array().unwrap().iter().filter_map(Value::as_u64).sum::<u64>() };
+    assert_eq!(bars("show").await, bars("hide").await + 1);
+    let tree = async |more: Value| { let mut b = json!({"sequence": s.shared}); b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); ask_json(&split, "/api/v1/tree-sequences", &b).await.2.to_string().contains(&plant[..12]) };
+    assert_eq!((tree(json!({})).await, tree(json!({"non_fungi": "show"})).await), (false, true));
+
+    // A plant's own page counts its relatives among plants, and a fungus's doesn't.
+    let near = async |id: &str| json_of(&split, &format!("/api/v1/sequences/{id}")).await.1["similar"]["non_fungi"].clone();
+    assert_eq!((near(&plant).await, near(&fungus).await), (json!("show"), json!("hide")));
 }
 
 #[test]

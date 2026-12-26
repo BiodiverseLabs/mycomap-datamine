@@ -39,7 +39,8 @@ def region_errors(quality, start, end, reversed_):
     """Expected errors of oriented bases start..end from the 7-level quality (middle of each level)."""
     q = np.frombuffer(quality.encode(), np.uint8).astype(int) - 48
     q = q[::-1] if reversed_ else q
-    return float(np.power(10.0, -(q[start:end] * 6 + 2.5) / 10).sum())
+    # Rounded, because the last digits depend on the processor, and reads are put in order by this.
+    return round(float(np.power(10.0, -(q[start:end] * 6 + 2.5) / 10).sum()), 9)
 
 
 def pieces_of(reads, quality, flanks, rules=boundaries, trimmed=None):

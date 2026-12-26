@@ -30,8 +30,8 @@ function reachOf(edits, total, widest) {
 
 function distanceChart({ E, F, many, some, styled, ask, redraw }) {
   const counted = new Map(); // what was asked → the counts, or why there are none
-  function farther(bases, region, difference, hideErrors) {
-    const what = JSON.stringify({ sequence: bases, region, difference, likely_errors: hideErrors ? 'hide' : 'show' });
+  function farther(bases, region, difference, hideErrors, hideOthers) {
+    const what = JSON.stringify({ sequence: bases, region, difference, likely_errors: hideErrors ? 'hide' : 'show', non_fungi: hideOthers ? 'hide' : 'show' });
     if (!counted.has(what)) {
       counted.set(what, undefined);
       ask('distances', what, x => x).catch(e => ({ error: e.message })).then(answer => { counted.set(what, answer); redraw(); });
@@ -45,8 +45,8 @@ function distanceChart({ E, F, many, some, styled, ask, redraw }) {
    * `reach` is the last bar with matches in the list, and `cutShort` how many are listed of how many, if that isn't all.
    * `leftOut` is whether the modern view leaves out any specimen, here too.
    */
-  function draw({ bases, region, difference, hideErrors, bins, best, merged, upTo, length, line, at, reach, cutShort, leftOut }) {
-    const more = farther(bases, region, difference, hideErrors), widest = bins.length - 1, next = more?.next_cluster;
+  function draw({ bases, region, difference, hideErrors, hideOthers, bins, best, merged, upTo, length, line, at, reach, cutShort, leftOut }) {
+    const more = farther(bases, region, difference, hideErrors, hideOthers), widest = bins.length - 1, next = more?.next_cluster;
     const last = !more?.counts ? widest : Math.max(widest, next ? next.to : more.counts.length - 1);
     // The search lists the closest matches only, and the server counts all of them.
     const bars = Array.from({ length: last + 1 }, (_, i) => Math.max(bins[i] || 0, more?.counts?.[i] || 0)), tallest = Math.max(1, ...bars);

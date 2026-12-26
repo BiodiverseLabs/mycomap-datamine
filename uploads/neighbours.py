@@ -1,4 +1,4 @@
-"""The nearest other sequences in DataMine of each sequence of a pool.
+"""The nearest other whole sequences in DataMine of each sequence of a pool.
 
   python neighbours.py SEQUENCES EDITION NEAR OUT --counted COUNTED
 
@@ -23,7 +23,7 @@ def search(edition, near, region, sequences, percent, look):
     """[(number of the sequence, edits, scored, bases)]"""
     text, out = "".join(f"{i}\t{s}\n" for i, s in sequences), []
     for segment in sorted(glob.glob(f"{edition}/samples.{region}.seg") + glob.glob(f"{edition}/samples.{region}.*.seg")):
-        done = subprocess.run([near, segment, str(percent), str(look), str(SHOWN)], input=text, capture_output=True, text=True, check=True)
+        done = subprocess.run([near, segment, str(percent), str(look), str(SHOWN), "whole"], input=text, capture_output=True, text=True, check=True)
         for line in done.stdout.splitlines():
             key, _, edits, scored, bases = line.split("\t")
             out.append((int(key), int(edits), int(scored), bases))

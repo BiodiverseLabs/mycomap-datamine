@@ -13,20 +13,20 @@ pub struct Narrow {
     /// Counted among the samples that fit.
     pub min_samples: usize,
     pub min_studies: usize,
-    /// Leave out likely errors. If nobody said, a search does what the server's settings say, and a list shows them.
-    pub hide_errors: Option<bool>,
+    /// Whether to leave out likely errors, and what is likely not a fungus. If nobody said, a search does what the server's settings say, and a list shows them.
+    pub leave: Omit,
 }
 
 /// The same, by the numbers this edition uses.
 pub(super) struct Fits<'a> {
     wish: &'a Narrow,
     only: Only,
-    hide_errors: bool,
+    leave: Leave,
 }
 
 impl Fits<'_> {
-    pub(super) fn hide_errors(&self) -> bool {
-        self.hide_errors
+    pub(super) fn leave(&self) -> Leave {
+        self.leave
     }
 
     pub(super) fn looks_at(&self, region: usize) -> bool {
@@ -64,8 +64,11 @@ const STEP: usize = 20_000;
 
 impl Edition {
     fn fits<'a>(&self, wish: &'a Narrow) -> Result<Fits<'a>, Refusal> {
-        if wish.hide_errors == Some(true) && !self.flags_errors {
+        if wish.leave.errors == Some(true) && !self.flags_errors {
             return Err(Refusal::Bad("this edition does not say which sequences are likely errors".into()));
+        }
+        if wish.leave.others == Some(true) && !self.says_fungal && self.kinds.is_none() {
+            return Err(Refusal::Bad("this edition does not say which sequences are likely not fungi".into()));
         }
         self.known_place(&wish.only.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>())?;
         let only = self.only(&wish.only);
@@ -76,7 +79,12 @@ impl Edition {
                 return Err(Refusal::Missing(format!("no sample searched so far has the {field} {wanted:?}. The names in use are at /api/v1/samples/totals")));
             }
         }
-        Ok(Fits { wish, only, hide_errors: self.hides_errors(wish.hide_errors) })
+        Ok(Fits { wish, only, leave: self.leaves(wish.leave) })
+    }
+
+    /// Whether a public sequence is likely not a fungus.
+    fn is_other(&self, region: usize, number: usize) -> Result<bool, Refusal> {
+        Ok(self.fungal(region, Some(number))? == "not fungal")
     }
 
     /// Refuses a wish that this edition can't answer, before any work is done for it.
@@ -87,9 +95,9 @@ impl Edition {
     /// `find` among what fits.
     pub fn find_narrowed(&self, bases: &str, limit: f64, wish: &Narrow) -> Result<Value, Refusal> {
         if *wish == Narrow::default() {
-            return self.find(bases, limit, None);
+            return self.find(bases, limit, Omit::default());
         }
-        self.find_fitting(bases, limit, self.wanted(self.hides_errors(wish.hide_errors)), Some(&self.fits(wish)?))
+        self.find_fitting(bases, limit, self.wanted(self.leaves(wish.leave)), Some(&self.fits(wish)?))
     }
 
     /// Drops the matches that don't fit. A public sequence with too few samples stays if a fitting specimen has it, so that its counts are shown.
@@ -108,7 +116,8 @@ impl Edition {
         let mut kept = Vec::new();
         for c in samples.drain(..) {
             let n = self.count(region, c.hit.id, &only.only, !only.wish.only.is_empty())?;
-            let mut fits = only.enough(n.samples, n.studies) && !(only.hide_errors && c.hit.open == 0 && !is_pasted(c.hit.id) && self.flagged(region, Some(c.hit.id))? == true);
+            let mut fits = only.enough(n.samples, n.studies) && (is_pasted(c.hit.id)
+                || !(only.leave.errors && c.hit.open == 0 && self.flagged(region, Some(c.hit.id))? == true) && !(only.leave.others && self.is_other(region, c.hit.id)?));
             if !fits && !on_specimens.is_empty() {
                 self.read(region, SAMPLES, c.hit.id, &mut t);
                 fits = on_specimens.contains(&identify(&dna::to_string(&t)));
@@ -148,7 +157,8 @@ impl Edition {
         let study = wish.only.iter().find(|x| x.0 == "study").filter(|_| self.by_study)
             .and_then(|x| self.sampled.iter().position(|s| self.studied[s.study].eq_ignore_ascii_case(&x.1)));
         let mut add = |row: Row, studies: &HashSet<usize>| -> Result<(), Refusal> {
-            if only.enough(row.samples, row.studies) && !(wish.hide_errors == Some(true) && self.flagged(row.region, Some(row.number))? == true) {
+            if only.enough(row.samples, row.studies) && !(wish.leave.errors == Some(true) && self.flagged(row.region, Some(row.number))? == true)
+                && !(wish.leave.others == Some(true) && self.is_other(row.region, row.number)?) {
                 total += 1;
                 credited.extend(studies);
                 if total <= most {

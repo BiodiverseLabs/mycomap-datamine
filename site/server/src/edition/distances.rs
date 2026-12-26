@@ -123,10 +123,10 @@ fn once<T>(kept: &Mutex<HashMap<Compared, Arc<T>>>, what: Compared, look: impl F
 
 impl Edition {
     /// What is near one region. The same bases in both collections, or whole in one record and cut short in another, count once.
-    fn around(&self, region: usize, q: &[u8], ends: u8, limits: &Limits, hide_errors: bool, looked: &Looked) -> Result<Vec<Near>, Refusal> {
+    fn around(&self, region: usize, q: &[u8], ends: u8, limits: &Limits, leave: Leave, looked: &Looked) -> Result<Vec<Near>, Refusal> {
         let own = identify(&dna::to_string(q));
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
-        let wanted = self.wanted(hide_errors);
+        let wanted = self.wanted(leave);
         let compared = |limit: f64| (region, wanted, q.to_vec(), ends, limit.to_bits(), limits.listed.to_bits());
         let (vouchers, samples) = std::thread::scope(|scope| {
             // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
@@ -165,12 +165,12 @@ impl Edition {
             list.push(Near { edits: 0, listed: true, in_samples: true, records: Vec::new() });
         }
         // The pasted sequence itself stays too, but not another one that only differs in repeats, which don't count.
-        let pasted = if hide_errors { self.public_numbers(region, &own)? } else { Vec::new() };
+        let pasted = if leave.errors { self.public_numbers(region, &own)? } else { Vec::new() };
         // A common species has hundreds of thousands to look up.
         let is_error = in_parts(&samples, 2_000, |part| {
             part.iter().map(|&(_, number)| {
                 // Those of specimens stay, as they do in the list of matches.
-                Ok(hide_errors && !pasted.contains(&number) && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
+                Ok(leave.errors && !pasted.contains(&number) && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
             }).collect::<Result<Vec<bool>, Refusal>>()
         }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
         for (&(edits, number), is_error) in samples.iter().zip(is_error) {
@@ -195,8 +195,8 @@ impl Edition {
 
     /// `region` is ITS1, ITS2 or none for both. For both, what a specimen has is one sequence. A public read holds one of them, which says
     /// how far it is at least, so reads count only as far as a search within `listed` shows them.
-    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, hide_errors: Option<bool>, looked: &Looked) -> Result<Value, Refusal> {
-        let hide_errors = self.hides_errors(hide_errors);
+    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, asked: Omit, looked: &Looked) -> Result<Value, Refusal> {
+        let leave = self.leaves(asked);
         let s = Self::parse(bases)?;
         let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
@@ -209,7 +209,7 @@ impl Edition {
                 // No boundary found, so it is the whole sequence, the way round that a search within `listed` finds more.
                 let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
                 // Only one way round finds much, so the other is searched first, and this one only if that found anything.
-                let fits = |q: &[u8]| { let near = self.find_in(region, self.wanted(hide_errors), q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
+                let fits = |q: &[u8]| { let near = self.find_in(region, self.wanted(leave), q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
                 let other = fits(&turned)?;
                 pieces.push((region, if other > 0 && other > fits(&s)? { &turned } else { &s }, ends));
             }
@@ -229,7 +229,7 @@ impl Edition {
         let steps = if pieces.len() > 1 && near < farthest { vec![near, farthest] } else { vec![farthest] };
         let mut answer = Value::Null;
         for farthest in steps {
-            let found = self.matches_within(&pieces, farthest, listed, hide_errors, looked)?;
+            let found = self.matches_within(&pieces, farthest, listed, leave, looked)?;
             let counted = Self::bars(&found, farthest);
             answer = json!({"edition": self.name(), "region": region.map_or("both", |r| REGIONS[r]), "length": length, "counts": counted.0, "next_cluster": counted.1});
             if !answer["next_cluster"].is_null() {
@@ -240,10 +240,10 @@ impl Edition {
     }
 
     /// Each match up to `farthest` bases away: how far, and the records that have it.
-    fn matches_within(&self, pieces: &[(usize, &[u8], u8)], farthest: usize, listed: f64, hide_errors: bool, looked: &Looked) -> Result<Vec<(usize, Vec<Value>)>, Refusal> {
+    fn matches_within(&self, pieces: &[(usize, &[u8], u8)], farthest: usize, listed: f64, leave: Leave, looked: &Looked) -> Result<Vec<(usize, Vec<Value>)>, Refusal> {
         let mut found: Vec<(usize, Vec<Value>)> = Vec::new();
         if let [(region, q, ends)] = *pieces {
-            for x in self.around(region, q, ends, &Limits { vouchers: FARTHEST, samples: FARTHEST, listed }, hide_errors, looked)? {
+            for x in self.around(region, q, ends, &Limits { vouchers: FARTHEST, samples: FARTHEST, listed }, leave, looked)? {
                 let records: Vec<Value> = x.records.iter().filter_map(|n| self.shown_record(*n).transpose()).collect::<Result<_, _>>()?;
                 if x.in_samples || !records.is_empty() {
                     found.push((x.edits, records));
@@ -253,7 +253,7 @@ impl Edition {
             let near: Vec<Vec<Near>> = pieces.iter().map(|(region, q, ends)| {
                 // One region can hold all the differences, up to a fifth of its bases.
                 let vouchers = (farthest as f64 / q.len() as f64).min(FARTHEST_REGION).max(listed);
-                self.around(*region, q, *ends, &Limits { vouchers, samples: listed, listed }, hide_errors, looked)
+                self.around(*region, q, *ends, &Limits { vouchers, samples: listed, listed }, leave, looked)
             }).collect::<Result<_, _>>()?;
             // For each record, the closest sequence it has of each region.
             let mut ties: BTreeMap<i64, [Option<usize>; 2]> = BTreeMap::new();

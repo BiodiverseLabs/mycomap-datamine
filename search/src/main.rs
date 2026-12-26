@@ -15,6 +15,8 @@ its-search build SEGMENT [--no-index] < pieces.tsv > numbers.tsv
     Input: key, open ends (0 none, 1 left, 2 right, 3 both), bases. Output: key, number of the sequence in the segment.
 its-search pack SEGMENT OUT
     Rewrites a file made before the index was packed. The sequences keep their numbers, so nothing else in an edition changes. Every entry is read back and compared.
+its-search list SEGMENT > sequences.tsv
+    Output: number, open ends, bases, for every sequence of the segment.
 its-search split SEGMENT NAMES OUT < shelves
     Splits a file over shelves, such as main,errors. Input: a byte for each sequence in the file's own order, 0 for the first name, 1 for the next.
     Writes OUT.NAME.seg and OUT.NAME.places for each. The sequences keep their numbers; src/shelves.rs says how.
@@ -74,6 +76,15 @@ fn main() -> Result<(), Failure> {
                 return Err("the packed index does not hold the same entries".into());
             }
             segment::save(Path::new(arg(2)?), &bytes)?;
+        }
+        Some("list") => {
+            let segment = segment::Segment::open(std::fs::read(arg(1)?)?)?;
+            let mut bases = Vec::new();
+            for id in 0..segment.len {
+                let class = segment.class_of(id);
+                segment.read(class, id, &mut bases);
+                writeln!(out, "{id}\t{}\t{}", class.open, dna::to_string(&bases))?;
+            }
         }
         Some("split") => {
             // Read at once: `open_file` is for reading here and there, and would go through all of it 4 KB at a time.

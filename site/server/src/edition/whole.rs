@@ -10,8 +10,8 @@ pub const SHAPE: u32 = 1;
 
 impl Edition {
     /// Everything but the live names, which come from MycoMap.org (`current.rs`).
-    pub fn whole(&self, bases: &str, difference: f64, hide_errors: Option<bool>) -> Result<Value, Refusal> {
-        let found = self.find(bases, difference, hide_errors)?;
+    pub fn whole(&self, bases: &str, difference: f64, asked: Omit) -> Result<Value, Refusal> {
+        let found = self.find(bases, difference, asked)?;
         let pieces: Vec<&Value> = found["pieces"].as_array().into_iter().flatten().collect();
         let region = |p: &Value| p["region"].as_str().and_then(region_of).expect("a piece has a region");
         let matches = |p: &Value| p["matches"].as_array().cloned().unwrap_or_default();
@@ -69,7 +69,7 @@ impl Edition {
             let name = if let [one] = among[..] { REGIONS[one] } else { "both" };
             checked.insert(name.into(), self.together(&among, &[])?["checked"].take());
             for (what, hide) in [("show", false), ("hide", true)].into_iter().filter(|x| x.1 == hidden || errors && !hidden) {
-                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, Some(hide), &looked) {
+                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, Omit { errors: Some(hide), others: Some(found["non_fungi"] == "hide") }, &looked) {
                     Ok(counted) => counted,
                     Err(Refusal::Bad(why) | Refusal::Missing(why)) => json!({"error": why}),
                     Err(other) => return Err(other),

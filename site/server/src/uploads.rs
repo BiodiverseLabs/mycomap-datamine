@@ -343,14 +343,14 @@ impl Uploads {
             return Err(Refused(429, "too_many", format!("You have started {STARTS_A_DAY} checks in a day. Try again tomorrow.")));
         }
         let run = format!("{id}-{now}");
-        // Taken in one step, so that two requests at once start one machine.
-        let taken = self.db()?.execute("update pool set state = 'waiting', started = ?, run = ? where id = ? and state = ?", params![now, run, id, pool.state]).map_err(broken)?;
+        // Taken in one step, and only from the state looked at above, so that two requests at once start one machine.
+        let taken = self.db()?.execute("update pool set state = 'waiting', started = ?, run = ? where id = ? and state = ?", params![now, run, id, state]).map_err(broken)?;
         if taken == 0 {
             return Err(Refused(409, "running", "This pool is being checked already.".into()));
         }
         let job = json!({"id": id, "run": run, "title": pool.title});
         if let Err(e) = store.cloud.put(id, "job.json", &job.to_string(), now).and_then(|_| store.cloud.start(id, &run, now)) {
-            self.db()?.execute("update pool set state = ? where id = ? and run = ?", params![pool.state, id, run]).map_err(broken)?;
+            self.db()?.execute("update pool set state = ? where id = ? and run = ?", params![state, id, run]).map_err(broken)?;
             return Err(cloud_is_away(e));
         }
         self.look(caller, id, now)

@@ -341,6 +341,14 @@
            "hide"
           ],
           "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included."
+         },
+         "non_fungi": {
+          "type": "string",
+          "enum": [
+           "show",
+           "hide"
+          ],
+          "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error."
          }
         }
        }
@@ -2071,6 +2079,14 @@
       ],
       "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included. The answer says in likely_errors what was done."
      },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error. The answer says in non_fungi what was done."
+     },
      "format": {
       "type": "string",
       "enum": [
@@ -2143,6 +2159,14 @@
        "show"
       ],
       "default": "hide"
+     },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error."
      },
      "complete": {
       "type": "string",
@@ -2318,6 +2342,14 @@
        "hide"
       ],
       "description": "hide leaves out sequences that are probably one-base machine errors. Without it, a job that lists sequences includes them, and a job that searches does what a search does."
+     },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus. Without it, a job that lists sequences includes it, and a job that searches does what a search does."
      },
      "format": {
       "type": "string",

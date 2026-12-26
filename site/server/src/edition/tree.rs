@@ -43,6 +43,8 @@ pub struct Wish {
     /// Also MycoMap records that are not validated, or are flagged.
     pub unvalidated: bool,
     pub likely_errors: bool,
+    /// Whether to look among what is likely not a fungus. None: as the server's settings say.
+    pub non_fungi: Option<bool>,
     /// Only sequences cut at both boundaries.
     pub complete: bool,
     pub min_samples: usize,
@@ -140,7 +142,7 @@ impl Edition {
     fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Result<Vec<Candidate>, Refusal> {
         // A tree is built from the bases themselves, so every difference counts here.
         let vouchers = self.specimens_near(region, q, ends, wish.difference);
-        let wanted = self.wanted(!wish.likely_errors);
+        let wanted = self.wanted(self.leaves(Omit { errors: Some(!wish.likely_errors), others: wish.non_fungi.map(|n| !n) }));
         let samples = search_shelves(&self.samples[region], wanted, q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
         let mut list: Vec<Candidate> = Vec::new();
@@ -426,7 +428,7 @@ mod tests {
     }
 
     fn wish(most: usize, closest: bool) -> Wish {
-        Wish { difference: 0.05, regions: vec![0, 1], kinds: vec![], unvalidated: false, likely_errors: false, complete: false, min_samples: 1, min_studies: 1, only: vec![], most, closest }
+        Wish { difference: 0.05, regions: vec![0, 1], kinds: vec![], unvalidated: false, likely_errors: false, non_fungi: None, complete: false, min_samples: 1, min_studies: 1, only: vec![], most, closest }
     }
 
     #[test]

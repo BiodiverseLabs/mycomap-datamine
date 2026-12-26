@@ -64,6 +64,25 @@ def test_each_file_is_split_by_its_own_flags_and_the_rest_is_shared(old, tmp_pat
     assert json.loads((new / "manifest.json").read_text())["shelves"] == ["main", "likely_errors"], "an edition made from it keeps them"
 
 
+def test_what_is_likely_not_a_fungus_gets_a_shelf_unless_it_is_a_likely_error(old, tmp_path):
+    (old / "pages").mkdir()
+    (old / "pages/groups.json").write_text('{"names": ["unclear", "fungus", "nematode", "plant"]}')
+    for name, groups in (("ITS1", [2, 0, 3]), ("ITS2", [1, 2, 3, 0]), ("ITS2.1", [0, 1, 2, 3, 3])):
+        (old / f"samples.{name}.seg.groups").write_bytes(bytes(groups))
+    write_manifest(str(old), "old", {}, [])
+    with pytest.raises(SystemExit, match="samples.ITS2.2.seg"):
+        shelves.main(str(old), str(tmp_path / "new"))
+    (old / "samples.ITS2.2.seg.groups").write_bytes(bytes([2, 1]))
+    write_manifest(str(old), "old", {}, [])
+    new = tmp_path / "new"
+    shelves.main(str(old), str(new))
+    held = {p.name[8:-4]: p.read_text() for p in new.glob("samples.ITS*.seg")}
+    assert held == {"ITS1.main": "1", "ITS1.likely_errors": "0", "ITS1.other": "2", "ITS2.main": "0", "ITS2.likely_errors": "1,3", "ITS2.other": "2",
+                    "ITS2.1.main": "0,1", "ITS2.1.likely_errors": "4", "ITS2.1.other": "2,3", "ITS2.2.main": "1", "ITS2.2.likely_errors": "0", "ITS2.2.other": ""}
+    assert json.loads((new / "manifest.json").read_text())["shelves"] == ["main", "likely_errors", "other"]
+    assert (new / "samples.ITS2.1.seg.groups").exists(), "the site still says what each is"
+
+
 def test_it_is_not_split_twice_nor_without_flags(old, tmp_path):
     shelves.main(str(old), str(tmp_path / "new"))
     with pytest.raises(SystemExit, match="split already"):

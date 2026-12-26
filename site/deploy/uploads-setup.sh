@@ -5,8 +5,10 @@
 #
 #   bash site/deploy/uploads-setup.sh BUCKET [REGION] | ssh SERVER "sudo sh -c 'umask 077; cat > /etc/datamine/uploads.env'"
 #
-# AWS_PROFILE says which sign-in to use. Safe to run again: it makes a new key and removes the old ones. Fill worker/ in the bucket with uploads/worker.sh.
+# AWS_PROFILE says which sign-in to use. Safe to run again: it makes a new key and removes the old ones. At the end it tries the new key, without starting
+# anything, and hands nothing over if a right is missing. Then fill worker/ in the bucket with uploads/worker.sh, and restart the site.
 set -euo pipefail
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'   # Git Bash on Windows would change what looks like a folder in the settings below
 bucket="${1:?usage: uploads-setup.sh BUCKET [REGION]}"; region="${2:-us-east-1}"; origin="${ORIGIN:-https://datamine.mycomap.org}"
 user=datamine-uploads; role=datamine-upload-machine; template=datamine-upload; type=r7g.4xlarge; tag=Key=Project,Value=mycomap-datamine
 if [ -t 1 ]; then echo "This would show the key. Send the output to the server, as the first lines of this script say." >&2; exit 64; fi
@@ -45,8 +47,12 @@ network=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'V
 group=$(aws ec2 describe-security-groups --filters "Name=group-name,Values=$role" "Name=vpc-id,Values=$network" --query 'SecurityGroups[0].GroupId' --output text | tr -d '\r')
 [ "$group" != None ] || group=$(aws ec2 create-security-group --group-name "$role" --description "Checks eDNA pools. Nothing comes in" --vpc-id "$network" \
   --tag-specifications "ResourceType=security-group,Tags=[{$tag}]" --query GroupId --output text | tr -d '\r')
+# The network is named here, because the key may only use what this description names. The machine needs a public address to reach the storage.
+zones=$(aws ec2 describe-instance-type-offerings --location-type availability-zone --filters "Name=instance-type,Values=$type" --query 'InstanceTypeOfferings[].Location' --output text | tr -d '\r' | tr -s '\t ' ',,')
+subnet=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$network" Name=default-for-az,Values=true "Name=availability-zone,Values=$zones" --query 'Subnets[0].SubnetId' --output text | tr -d '\r')
+[ "$subnet" != None ] || { echo "No default network in $region has $type machines." >&2; exit 1; }
 data="{\"ImageId\":\"resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64\",\"InstanceType\":\"$type\",\"InstanceInitiatedShutdownBehavior\":\"terminate\",
-  \"IamInstanceProfile\":{\"Name\":\"$role\"},\"SecurityGroupIds\":[\"$group\"],\"MetadataOptions\":{\"HttpTokens\":\"required\"},
+  \"IamInstanceProfile\":{\"Name\":\"$role\"},\"NetworkInterfaces\":[{\"DeviceIndex\":0,\"SubnetId\":\"$subnet\",\"Groups\":[\"$group\"],\"AssociatePublicIpAddress\":true,\"DeleteOnTermination\":true}],\"MetadataOptions\":{\"HttpTokens\":\"required\"},
   \"BlockDeviceMappings\":[{\"DeviceName\":\"/dev/xvda\",\"Ebs\":{\"VolumeSize\":200,\"VolumeType\":\"gp3\",\"Throughput\":500,\"Iops\":4000,\"Encrypted\":true,\"DeleteOnTermination\":true}}],
   \"TagSpecifications\":[{\"ResourceType\":\"instance\",\"Tags\":[{\"Key\":\"Project\",\"Value\":\"mycomap-datamine\"},{\"Key\":\"Name\",\"Value\":\"$template\"}]},{\"ResourceType\":\"volume\",\"Tags\":[{\"Key\":\"Project\",\"Value\":\"mycomap-datamine\"}]}]}"
 if aws ec2 describe-launch-templates --launch-template-names "$template" >/dev/null 2>&1; then
@@ -72,5 +78,18 @@ for old in $(aws iam list-access-keys --user-name "$user" --query 'AccessKeyMeta
 done
 read -r id secret < <(aws iam create-access-key --user-name "$user" --query 'AccessKey.[AccessKeyId,SecretAccessKey]' --output text | tr -d '\r')
 [ -n "$secret" ] || { echo "AWS gave no key" >&2; exit 1; }
+
+# A new key takes some seconds to work everywhere. A dry run asks for the rights and starts nothing: with them, the answer is DryRunOperation.
+as_server() { env -u AWS_PROFILE -u AWS_SESSION_TOKEN AWS_ACCESS_KEY_ID="$id" AWS_SECRET_ACCESS_KEY="$secret" aws --region "$region" "$@" 2>&1; }
+said=""
+for _ in $(seq 12); do
+  sleep "${WAIT:-10}"
+  said=$(as_server ec2 run-instances --launch-template "LaunchTemplateName=$template" --count 1 --dry-run || true)
+  case "$said" in *DryRunOperation*) break ;; esac
+done
+case "$said" in *DryRunOperation*) ;; *) echo "The new key can't start the machine: $said" >&2; exit 1 ;; esac
+said=$(as_server ec2 run-instances --launch-template "LaunchTemplateName=$template" --instance-type m7g.large --count 1 --dry-run || true)
+case "$said" in *UnauthorizedOperation*) ;; *) echo "The new key can start other machines too: $said" >&2; exit 1 ;; esac
+as_server s3api list-objects-v2 --bucket "$bucket" --prefix uploads/ --max-keys 1 >/dev/null || { echo "The new key can't read the storage" >&2; exit 1; }
 printf 'DATAMINE_UPLOADS_BUCKET=%s\nDATAMINE_UPLOADS_REGION=%s\nDATAMINE_UPLOADS_KEY=%s\nDATAMINE_UPLOADS_SECRET=%s\nDATAMINE_UPLOADS_TEMPLATE=%s\n' "$bucket" "$region" "$id" "$secret" "$template"
 echo "Done: s3://$bucket, the machine $template ($type), and a new key for $user" >&2

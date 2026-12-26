@@ -22,7 +22,7 @@ load_search_files() { # edition folder
 # which is 18S and 28S. The program reads the same setting and has the same default (ON_DISK in site/server/src/edition.rs).
 search_files() { # edition folder
   local file name on_disk; on_disk="$(sed -n 's/^DATAMINE_ON_DISK=//p' "${DATAMINE_ENV:-/etc/datamine/datamine.env}" 2>/dev/null | tail -1 | tr -d "\"' ")"
-  on_disk=",${on_disk:-likely_errors,loci},"
+  on_disk=",${on_disk:-likely_errors,other,loci},"
   for file in "$1"/*.seg; do
     name="${file##*/}"; name="${name%.seg}"
     case "$name" in samples.18S_*|samples.28S_*) [[ "$on_disk" != *,loci,* ]] || continue ;; esac
