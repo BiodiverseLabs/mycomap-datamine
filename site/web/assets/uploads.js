@@ -39,7 +39,7 @@ function row(p) {
   const file = (name, words) => make('a', { href: `/api/v1/uploads/${p.id}/files/${name}`, textContent: words });
   const acts = make('div', { className: 'acts' });
   if (p.state === 'done') acts.append(make('a', { className: 'btn', href: `/api/v1/uploads/${p.id}/files/report.html`, target: '_blank', rel: 'noopener', textContent: 'Open the report' }),
-    file('dm_numbers.tsv', 'DM numbers'), file('wells.tsv', 'By well'), file('reads.tsv', 'Reads by outcome'), file('dropped.tsv.gz', 'Everything dropped'));
+    file('dm_numbers.tsv', 'DM numbers'), file('wells.tsv', 'By well'), file('reads.tsv', 'Reads by outcome'), file('dropped.tsv.gz', 'Everything dropped'), file('report.json', 'Report for MycoMap.org (JSON)'));
   if (p.yours && p.state === 'uploading') acts.append(button('Send the rest', '', async () => { resume = p; show(); $('files').focus(); }));
   if (p.state === 'failed') acts.append(button('Check again', '', () => ask(`/${p.id}/rerun`, 'POST')));
   if (p.may_release && p.state === 'done' && !p.release_asked) acts.append(button('Release', 'Release into the public data?', () => ask(`/${p.id}/release`, 'POST')));
