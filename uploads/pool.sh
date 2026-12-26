@@ -40,7 +40,7 @@ title=$(must python3 -c 'import json; print(json.load(open("job.json"))["title"]
 now_at "Preparing"
 ( while sleep 300; do say running; done ) & ticker=$!
 if [ -z "${POOL_PYTHON:-}" ]; then
-  must dnf install -y -q python3.13 python3.13-pip pigz; must python3.13 -m venv /opt/py
+  must dnf install -y -q python3.13 python3.13-pip python3.13-devel gcc-c++ pigz; must python3.13 -m venv /opt/py
 fi
 must aws s3 cp --quiet "$store/worker/uploads.tgz" uploads.tgz; mkdir -p program; must tar xzf uploads.tgz -C program
 [ -n "${POOL_PYTHON:-}" ] || must /opt/py/bin/pip install -q -r program/uploads/requirements.txt
