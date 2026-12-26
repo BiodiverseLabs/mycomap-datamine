@@ -75,6 +75,19 @@ def test_each_sequence_gets_its_group(made):
     assert {"samples.ITS1.seg.groups", "samples.ITS2.1.seg.groups", "pages/groups.json"} <= set(json.loads((new / "manifest.json").read_text())["files"])
 
 
+
+def test_what_one_sample_py_adds_gets_groups_too(made, tmp_path):
+    new, numbers, near = made
+    segment(f"{new}/samples.ITS2.2.seg", [(0, WORM), (0, STRANGE[::-1])])
+    (new / "one_sample.sqlite").write_bytes(b"")
+    write_manifest(str(new), "new", {}, [], old=str(new))
+    groups.add(str(new), str(tmp_path / "references"), str(tmp_path / "newer"), GROUP)
+    newer, names = tmp_path / "newer", json.loads((new / "pages/groups.json").read_text())["names"]
+    assert sorted(names[x] for x in np.fromfile(newer / "samples.ITS2.2.seg.groups", dtype=np.uint8)) == ["nematode", "unclear"]
+    assert all((newer / f).read_bytes() == (new / f).read_bytes() for f in ("samples.ITS2.seg.groups", "samples.ITS2.1.seg.groups", "pages/groups.json", "pages/pilot.json")), "nothing that was there changes"
+    assert "samples.ITS2.2.seg.groups" in json.loads((newer / "manifest.json").read_text())["files"]
+
+
 def test_the_counts_leave_out_what_was_cut_short(made):
     facts = json.loads((made[0] / "pages/pilot.json").read_text())
     assert facts["groups"]["ITS2"] == {"unclear": 1, "fungus": 1, "nematode": 0, "plant": 1}

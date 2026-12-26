@@ -10,7 +10,8 @@ GROUP is search/src/bin/group.rs, which says how a group is chosen. The new edit
 a byte for each of its sequences, and pages/groups.json with the names of the groups. pages/pilot.json gets, for each region under "groups", how many whole
 sequences in two or more samples are of each group, and under "fungal" how many are fungal, unclear and not. With --catalog, "sources" counts only the likely
 fungal ones of each source, as loci.py does for 18S and 28S.
-The new edition shares every other file with the old one, which does not change. Add the groups after loci.py, and before one_sample.py.
+The new edition shares every other file with the old one, which does not change. Add the groups after loci.py and before one_sample.py,
+and run the same command again after one_sample.py: it then gives groups to the files that one_sample.py added.
 """
 import argparse
 import json
@@ -100,7 +101,7 @@ def add(edition, folder, target, tool, tables=None):
     with open(f"{edition}/manifest.json") as f:
         old = json.load(f)
     if "one_sample.sqlite" in old["files"]:
-        sys.exit("that edition has the sequences of one sample already: add the groups to the one it was made from")
+        return add_rest(edition, folder, target, tool, old)
     held = {region: files_of(old, region) for region in build.REGIONS}
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".groups-") as work:
         made, said = f"{work}/edition", set()
@@ -141,6 +142,33 @@ def add(edition, folder, target, tool, tables=None):
             if os.path.exists(f"{made}/pages/{name}.json"):
                 os.remove(f"{made}/pages/{name}.json")
             catalog.dump(f"{made}/pages/{name}.json", content)
+        write_manifest(made, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
+        os.rename(made, target)
+    print(json.dumps(found))
+
+
+def add_rest(edition, folder, target, tool, old):
+    """The same for an edition that got the sequences of one sample since: only the files without groups get them, and no count changes."""
+    if "pages/groups.json" not in old["files"]:
+        sys.exit("that edition has the sequences of one sample already: add the groups to the one it was made from first")
+    with open(f"{edition}/pages/groups.json") as f:
+        order = json.load(f)["names"]
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".groups-") as work:
+        made, found = f"{work}/edition", {}
+        link(edition, made)
+        for region in build.REGIONS:
+            files = [file for file in files_of(old, region) if f"{file}.groups" not in old["files"]]
+            if not files:
+                continue
+            names = subprocess.run([tool, f"{folder}/{region}.tsv", *(x for file in files for x in (f"{made}/{file}", f"{made}/{file}.groups"))], check=True, capture_output=True, text=True).stdout.split("\n")[:-1]
+            if sorted(names) != sorted(order[1:]):
+                sys.exit("the references have other groups than the edition")
+            table, n = np.array([0, *(order.index(x) for x in names)], dtype=np.uint8), 0
+            for file in files:
+                marks = table[np.fromfile(f"{made}/{file}.groups", dtype=np.uint8)]
+                marks.tofile(f"{made}/{file}.groups")
+                n = n + np.bincount(marks, minlength=len(order))
+            found[region] = {name: int(n[i]) for i, name in enumerate(order)}
         write_manifest(made, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
         os.rename(made, target)
     print(json.dumps(found))

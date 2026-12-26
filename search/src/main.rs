@@ -3,9 +3,9 @@
 use its_search::windows::Windows;
 use its_search::align::Op;
 use its_search::cut::{Edge, Flanks};
-use its_search::segment;
+use its_search::{segment, shelves};
 use its_search::{adjusted, align, dna, search};
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 use std::path::Path;
 
 const HELP: &str = "\
@@ -17,6 +17,9 @@ its-search pack SEGMENT OUT
     Rewrites a file made before the index was packed. The sequences keep their numbers, so nothing else in an edition changes. Every entry is read back and compared.
 its-search list SEGMENT > sequences.tsv
     Output: number, open ends, bases, for every sequence of the segment.
+its-search split SEGMENT NAMES OUT < shelves
+    Splits a file over shelves, such as main,errors. Input: a byte for each sequence in the file's own order, 0 for the first name, 1 for the next.
+    Writes OUT.NAME.seg and OUT.NAME.places for each. The sequences keep their numbers; src/shelves.rs says how.
 its-search find SEGMENT PERCENT [OPEN] < sequences.tsv
     Input: key, bases already cut to one region. Output: key, number, edits, ambiguous matches, overlap, open ends, bases.
 its-search adjusted < pairs.tsv
@@ -81,6 +84,20 @@ fn main() -> Result<(), Failure> {
                 let class = segment.class_of(id);
                 segment.read(class, id, &mut bases);
                 writeln!(out, "{id}\t{}\t{}", class.open, dna::to_string(&bases))?;
+            }
+        }
+        Some("split") => {
+            // Read at once: `open_file` is for reading here and there, and would go through all of it 4 KB at a time.
+            let whole = segment::Segment::open(std::fs::read(arg(1)?)?)?;
+            let names: Vec<&str> = arg(2)?.split(',').collect();
+            let (stem, mut shelf_of) = (arg(3)?, Vec::new());
+            drop(rows); // it holds the input
+            io::stdin().lock().read_to_end(&mut shelf_of)?;
+            for (name, (bytes, places)) in names.iter().zip(shelves::split(&whole, &shelf_of, names.len())?) {
+                let to = |kind: &str| std::path::PathBuf::from(format!("{stem}.{name}.{kind}"));
+                segment::save(&to("seg"), &bytes)?;
+                segment::save(&to("places"), &places.to_bytes())?;
+                writeln!(out, "{name}\t{}", places.len)?;
             }
         }
         Some("find") => {

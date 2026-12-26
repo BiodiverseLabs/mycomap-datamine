@@ -1,6 +1,7 @@
 use its_search::align::{align, align_to, distance, Op, Pattern, LEFT_OPEN, RIGHT_OPEN, WIDEST};
-use its_search::search::{edits_allowed, search, search_closest, search_parts, within, OVERRUNS};
+use its_search::search::{edits_allowed, search, search_adjusted_parts, search_adjusted_shelves, search_closest, search_parts, search_shelves, within, OVERRUNS};
 use its_search::segment::{build, build_plain, entry, Parts, Segment};
+use its_search::shelves::{split, Part, Shelves, EVERY};
 use its_search::{cut, dna};
 
 struct Random(u64);
@@ -204,6 +205,49 @@ fn several_segments_answer_as_one() {
         assert_eq!(list(&whole, open, 7), list(&parts, open, 7));
         assert_eq!(list(&whole, open, 7), list(&parts, open, usize::MAX));
     }
+}
+
+#[test]
+fn shelves_together_answer_as_the_whole_and_one_alone_as_what_it_holds() {
+    let mut r = Random(77);
+    let first = r.bases(190);
+    let mut input: Vec<(Vec<u8>, u8)> = (0..600).map(|i| { let edits = i % 9; (r.edited(&first, edits, i % 50 == 0), [0, 0, 0, LEFT_OPEN][i % 4]) }).collect();
+    input.extend((0..600).map(|_| (r.bases(180), 0)));
+    let halves = [&input[..400], &input[400..]];
+    let whole = || Parts(halves.iter().map(|h| Segment::open(build(h, true).unwrap().0).unwrap()).collect());
+    let whole = whole();
+    let mut on = std::collections::HashMap::new();
+    let shelves = Shelves(whole.0.iter().enumerate().map(|(part, s)| {
+        let shelf_of: Vec<u8> = (0..s.len).map(|_| r.below(3) as u8).collect();
+        shelf_of.iter().enumerate().for_each(|(id, shelf)| { on.insert(its_search::segment::number(part, id), *shelf as usize); });
+        Part::split(split(s, &shelf_of, 3).unwrap().into_iter().enumerate().map(|(n, (bytes, places))| (n, places, Segment::open(bytes).unwrap())).collect()).unwrap()
+    }).collect());
+
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    for (number, shelf) in &on {
+        whole.read(*number, &mut a);
+        shelves.read(*number, &mut b);
+        assert_eq!((&a, *shelf), (&b, shelves.shelf_of(*number)));
+        assert_eq!(whole.0[number / its_search::segment::MAX_SEQUENCES].class_of(number % its_search::segment::MAX_SEQUENCES).open, shelves.open_ends(*number));
+    }
+    for wanted in [EVERY, 1, 2, 4, 5] {
+        let holds = |number: &usize| wanted >> on[number] & 1 == 1;
+        for open in [0, LEFT_OPEN | RIGHT_OPEN] {
+            let sorted = |mut list: Vec<(usize, usize)>| { list.sort(); list };
+            let expected = sorted(search_parts(&whole, &first, open, 0.03, usize::MAX).hits.iter().map(|h| (h.id, h.alignment.edits)).filter(|x| holds(&x.0)).collect());
+            let found = sorted(search_shelves(&shelves, wanted, &first, open, 0.03, usize::MAX).hits.iter().map(|h| (h.id, h.alignment.edits)).collect());
+            assert!(!found.is_empty() && found == expected);
+            let near = search_shelves(&shelves, wanted, &first, open, 0.03, 5);
+            assert_eq!((near.hits.len(), near.total()), (5, expected.len()));
+            let expected = sorted(search_adjusted_parts(&whole, &first, open, 0.03).iter().map(|c| (c.hit.id, c.score.edits)).filter(|x| holds(&x.0)).collect());
+            assert_eq!(sorted(search_adjusted_shelves(&shelves, wanted, &first, open, 0.03).iter().map(|c| (c.hit.id, c.score.edits)).collect()), expected);
+        }
+    }
+
+    let s = &whole.0[0];
+    assert!(split(s, &vec![0; s.len - 1], 2).is_err() && split(s, &vec![2; s.len], 2).is_err());
+    let of = |shelf_of: Vec<u8>| { let (bytes, places) = split(s, &shelf_of, 1 + *shelf_of.iter().max().unwrap() as usize).unwrap().remove(0); (0, places, Segment::open(bytes).unwrap()) };
+    assert!(Part::split(vec![of((0..s.len).map(|i| (i % 2) as u8).collect())]).is_err(), "half of them are missing");
 }
 
 #[test]

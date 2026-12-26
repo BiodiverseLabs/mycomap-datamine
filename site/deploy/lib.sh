@@ -14,7 +14,21 @@ one_at_a_time() {
 # Reads an edition's search files into memory, so that searches don't wait for the disk. Linux gives up a file that was read once before one
 # that was read again, and a compile, a check or the site's start reads far more than fits. So: twice.
 load_search_files() { # edition folder
-  for _ in 1 2; do cat "$1"/*.seg > /dev/null || true; done
+  local files; mapfile -t files < <(search_files "$1")
+  for _ in 1 2; do cat "${files[@]}" > /dev/null || true; done
+}
+
+# The search files that belong in memory: all but what DATAMINE_ON_DISK leaves on the disk. It names shelves (site/edition/shelves.py) and "loci",
+# which is 18S and 28S. The program reads the same setting and has the same default (ON_DISK in site/server/src/edition.rs).
+search_files() { # edition folder
+  local file name on_disk; on_disk="$(sed -n 's/^DATAMINE_ON_DISK=//p' "${DATAMINE_ENV:-/etc/datamine/datamine.env}" 2>/dev/null | tail -1 | tr -d "\"' ")"
+  on_disk=",${on_disk:-likely_errors,other,loci},"
+  for file in "$1"/*.seg; do
+    name="${file##*/}"; name="${name%.seg}"
+    case "$name" in samples.18S_*|samples.28S_*) [[ "$on_disk" != *,loci,* ]] || continue ;; esac
+    [[ "$on_disk" != *",${name##*.},"* ]] || continue
+    printf '%s\n' "$file"
+  done
 }
 
 # Points a link at a new target in one step, so it never points nowhere.

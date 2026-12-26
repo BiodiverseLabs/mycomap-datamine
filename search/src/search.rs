@@ -14,6 +14,8 @@ use crate::dna;
 use crate::segment::{blocks_in, entry, Segment, BLOCK};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::segment::{number, Parts};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::shelves::{Shelves, Wanted};
 use std::ops::{Deref, Range};
 
 /// Shortest overlap reported when an end is open.
@@ -129,27 +131,47 @@ pub fn search_closest<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8], 
 /// The same over several segments that hold different sequences, all at once. The IDs are numbers over all of them (`Parts`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
-    if parts.0.is_empty() {
-        return Matches::default();
-    }
-    let one = &|i: usize| {
-        let mut found = search_closest(&parts.0[i], q, q_open, limit, most);
-        found.hits.iter_mut().for_each(|h| h.id = number(i, h.id));
-        found.rest.iter_mut().for_each(|r| r.1 = number(i, r.1));
-        found
-    };
+    closest_among(&numbered(parts), q, q_open, limit, most)
+}
+
+/// The same over some shelves of a collection.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_shelves<B: Deref<Target = [u8]> + Sync>(shelves: &Shelves<B>, wanted: Wanted, q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+    closest_among(&shelves.wanted(wanted), q, q_open, limit, most)
+}
+
+/// The segments of a collection, and how a number in one becomes a number in the collection.
+#[cfg(not(target_arch = "wasm32"))]
+fn numbered<B>(parts: &Parts<B>) -> Vec<(&Segment<B>, impl Fn(usize) -> usize + Copy + Sync)> {
+    parts.0.iter().enumerate().map(|(i, s)| (s, move |id| number(i, id))).collect()
+}
+
+/// Searches each segment on a thread of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn at_once<S: Sync, T: Send>(segments: &[S], one: impl Fn(&S) -> T + Sync) -> Vec<T> {
+    let Some((first, others)) = segments.split_first() else { return Vec::new() };
+    let one = &one;
     std::thread::scope(|scope| {
-        let others: Vec<_> = (1..parts.0.len()).map(|i| scope.spawn(move || one(i))).collect();
-        let mut all = one(0);
-        for other in others {
-            let found = other.join().expect("a search does not fail");
-            all.hits.extend(found.hits);
-            all.rest.extend(found.rest);
-            all.work = Work { lookups: all.work.lookups + found.work.lookups, compared: all.work.compared + found.work.compared, scanned: all.work.scanned + found.work.scanned };
-        }
-        all.keep(most);
-        all
+        let others: Vec<_> = others.iter().map(|s| scope.spawn(move || one(s))).collect();
+        std::iter::once(one(first)).chain(others.into_iter().map(|o| o.join().expect("a search does not fail"))).collect()
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn closest_among<B: Deref<Target = [u8]> + Sync>(segments: &[(&Segment<B>, impl Fn(usize) -> usize + Sync)], q: &[u8], q_open: u8, limit: f64, most: usize) -> Matches {
+    let mut all = Matches::default();
+    for found in at_once(segments, |(s, number)| {
+        let mut found = search_closest(s, q, q_open, limit, most);
+        found.hits.iter_mut().for_each(|h| h.id = number(h.id));
+        found.rest.iter_mut().for_each(|r| r.1 = number(r.1));
+        found
+    }) {
+        all.hits.extend(found.hits);
+        all.rest.extend(found.rest);
+        all.work = Work { lookups: all.work.lookups + found.work.lookups, compared: all.work.compared + found.work.compared, scanned: all.work.scanned + found.work.scanned };
+    }
+    all.keep(most);
+    all
 }
 
 /// A match by adjusted identity.
@@ -186,20 +208,22 @@ pub fn search_adjusted<B: Deref<Target = [u8]> + Sync>(s: &Segment<B>, q: &[u8],
 /// The same over several segments, as `search_parts`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn search_adjusted_parts<B: Deref<Target = [u8]> + Sync>(parts: &Parts<B>, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
-    if parts.0.is_empty() {
-        return Vec::new();
-    }
-    let one = &|i: usize| {
-        let mut found = search_adjusted(&parts.0[i], q, q_open, limit);
-        found.iter_mut().for_each(|c| c.hit.id = number(i, c.hit.id));
+    adjusted_among(&numbered(parts), q, q_open, limit)
+}
+
+/// The same over some shelves of a collection.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn search_adjusted_shelves<B: Deref<Target = [u8]> + Sync>(shelves: &Shelves<B>, wanted: Wanted, q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    adjusted_among(&shelves.wanted(wanted), q, q_open, limit)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn adjusted_among<B: Deref<Target = [u8]> + Sync>(segments: &[(&Segment<B>, impl Fn(usize) -> usize + Sync)], q: &[u8], q_open: u8, limit: f64) -> Vec<Close> {
+    at_once(segments, |(s, number)| {
+        let mut found = search_adjusted(s, q, q_open, limit);
+        found.iter_mut().for_each(|c| c.hit.id = number(c.hit.id));
         found
-    };
-    std::thread::scope(|scope| {
-        let others: Vec<_> = (1..parts.0.len()).map(|i| scope.spawn(move || one(i))).collect();
-        let mut all = one(0);
-        others.into_iter().for_each(|o| all.extend(o.join().expect("a search does not fail")));
-        all
-    })
+    }).into_iter().flatten().collect()
 }
 
 /// Matches without ambiguity codes go to `plain`, as edits and number, because nothing more is needed to rank them.

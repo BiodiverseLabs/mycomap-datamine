@@ -418,6 +418,20 @@ def test_samples_that_share_a_biosample_are_counted_apart_and_controls_never_cou
     assert ask("select run, reads from '@totals.parquet' where region = 2 order by 1") == [("R1", 4), ("R2", 2), ("R3", 3), ("R4", 3), ("R5", 9)]
 
 
+def test_every_sequence_but_a_single_read_is_in_one_of_the_two_counts(tmp_path):
+    (tmp_path / "runs.csv").write_text("run,study,control_role,sample,biosample\nR1,S1,sample,a,A\nR2,S1,sample,a,A\nR3,S2,sample,c,C\nR4,S2,negative,d,D\n")
+    con = duckdb.connect()
+    con.execute(f"""copy (select *, 'ITS2' as region, 'closed' as left_edge, 'closed' as right_edge from (values
+        ('R1', 'AAAA', 1000, 0), ('R4', 'AAAA', 3, 0), ('R1', 'CCCC', 1, 0), ('R2', 'CCCC', 1, 0), ('R1', 'GGGG', 1, 0), ('R3', 'GGGG', 1, 0),
+        ('R1', 'TTTT', 1, 0), ('R4', 'TTTT', 5, 0), ('R3', 'ACGT', 2, 1), ('R4', 'TGCA', 9, 0)) t(run, sequence, copies, copies_mate)) to '{tmp_path}/o.parquet' (format parquet)""")
+    held = {}
+    for name, keep in ("two", public.REPEATED), ("one", public.ONE_SAMPLE):
+        public.main(f"{tmp_path}/o.parquet", f"{tmp_path}/runs.csv", f"{tmp_path}/{name}", parts=2, keep=keep)
+        held[name] = con.execute(f"select sequence, reads from '{tmp_path}/{name}/found/*.parquet' join '{tmp_path}/{name}/sequences/*.parquet' using (key) order by 1, 2").fetchall()
+    assert held == {"two": [("GGGG", 1), ("GGGG", 1)], "one": [("AAAA", 1000), ("CCCC", 2)]}, "a pair whose ends overlap is one read, and a control adds nothing"
+    assert con.execute(f"select negatives from '{tmp_path}/one/controls/*.parquet'").fetchall() == [(1,)]
+
+
 def test_studies_of_one_group_count_as_one_study(tmp_path):
     con = duckdb.connect()
     con.execute(f"""copy (select *, biosample as sample from (values ('R1', 'S1', 'S1', 'sample', 'B1'), ('R2', 'S2', 'S1', 'sample', 'B2'), ('R3', 'S3', '', 'sample', 'B3'))
