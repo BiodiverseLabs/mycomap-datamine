@@ -340,8 +340,7 @@
            "show",
            "hide"
           ],
-          "default": "show",
-          "description": "hide leaves out sequences that are probably one-base machine errors."
+          "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included."
          }
         }
        }
@@ -2070,8 +2069,7 @@
        "show",
        "hide"
       ],
-      "default": "show",
-      "description": "hide leaves out sequences that are probably one-base machine errors."
+      "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included. The answer says in likely_errors what was done."
      },
      "format": {
       "type": "string",
@@ -2319,8 +2317,7 @@
        "show",
        "hide"
       ],
-      "default": "show",
-      "description": "hide leaves out sequences that are probably one-base machine errors."
+      "description": "hide leaves out sequences that are probably one-base machine errors. Without it, a job that lists sequences includes them, and a job that searches does what a search does."
      },
      "format": {
       "type": "string",

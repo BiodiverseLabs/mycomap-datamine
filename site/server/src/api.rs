@@ -482,8 +482,9 @@ fn narrow(ask: &Value) -> Result<Narrow, Refusal> {
         regions: regions(text("region")?)?,
         only, min_samples: whole("min_samples")?, min_studies: whole("min_studies")?,
         hide_errors: match text("likely_errors")? {
-            None | Some("show") => false,
-            Some("hide") => true,
+            None => None,
+            Some("show") => Some(false),
+            Some("hide") => Some(true),
             Some(_) => return bad("likely_errors is show or hide"),
         },
     })
@@ -802,8 +803,8 @@ const SAVED_LIMITS: [f64; 5] = [0.0, 0.01, 0.02, 0.03, 0.05];
 /// A search to save as a result: one sequence, and how far to look.
 pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
     let ask = Value::Object(object(body)?);
-    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequence, difference"));
+    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors"));
     }
     let mut sequences = read(&ask["sequence"])?;
     if sequences.len() > 1 {
@@ -813,7 +814,17 @@ pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
     if !SAVED_LIMITS.contains(&difference) {
         return bad("the difference of a saved result is 0, 0.01, 0.02, 0.03 or 0.05");
     }
-    e.whole(&sequences.remove(0).1, difference)
+    e.whole(&sequences.remove(0).1, difference, hide_errors(&ask)?)
+}
+
+/// Whether to leave out likely errors, if the request says.
+fn hide_errors(ask: &Value) -> Result<Option<bool>, Refusal> {
+    match &ask["likely_errors"] {
+        Value::Null => Ok(None),
+        v if v == "show" => Ok(Some(false)),
+        v if v == "hide" => Ok(Some(true)),
+        _ => bad("likely_errors is show or hide"),
+    }
 }
 
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.
@@ -827,12 +838,7 @@ pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
         Some(name) if region_of(name).is_some() => region_of(name),
         _ => return bad(REGION),
     };
-    let hide = match &fields["likely_errors"] {
-        Value::Null => false,
-        v if v == "show" => false,
-        v if v == "hide" => true,
-        _ => return bad("likely_errors is show or hide"),
-    };
+    let hide = hide_errors(&fields)?;
     let mut sequences = read(&fields["sequence"])?;
     if sequences.len() > 1 {
         return bad("distances are counted for one sequence at a time");
