@@ -17,6 +17,7 @@ use crate::results::{self, Results};
 use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
+use crate::uploads::Uploads;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, OriginalUri, Path as InPath, Query as InQuery, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -49,6 +50,7 @@ pub struct Site {
     account: Account,
     members: Arc<Members>,
     feedback: Feedback,
+    uploads: Uploads,
     /// Requests of each person's keys, and of each address without one.
     by_key: Rate,
     by_address: Rate,
@@ -213,6 +215,7 @@ pub struct Services {
     pub account: Account,
     pub members: Members,
     pub feedback: Feedback,
+    pub uploads: Uploads,
 }
 
 /// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
@@ -237,10 +240,10 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback, uploads } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -249,7 +252,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, fungai: Arc::new(fungai), account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -342,13 +345,23 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
             .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.account.remove_job(&who, &id))))
         .route("/jobs/{id}/results", get(job_results))
         .route("/jobs/{id}/credits", get(job_credits))
+        .route("/uploads", get(|State(s): State<Shared>, Extension(who): Extension<Caller>| saved(s, move |s| s.uploads.list(&who)))
+            .post(|State(s): State<Shared>, Extension(who): Extension<Caller>, body: Bytes| saved(s, move |s| s.uploads.add(&who, &body, now()))))
+        .route("/uploads/{id}", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.look(&who, &id, now())))
+            .delete(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.remove(&who, &id, now()))))
+        .route("/uploads/{id}/files", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.missing(&who, &id, now()))))
+        .route("/uploads/{id}/start", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.start(&who, &id, false, now()))))
+        .route("/uploads/{id}/rerun", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.start(&who, &id, true, now()))))
+        .route("/uploads/{id}/release", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.release(&who, &id, now()))))
+        .route("/uploads/{id}/report", get(|state: State<Shared>, who: Extension<Caller>, InPath(id): InPath<String>| upload_file(state, who, InPath((id, "report.json".into())))))
+        .route("/uploads/{id}/files/{name}", get(upload_file))
         .route("/openapi.json", get(|State(s): State<Shared>| async move { ([(header::CONTENT_TYPE, "application/json")], s.about.clone()) }))
         .nest_service("/files", files.clone())
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
                 Access::Open => "User-agent: *\nDisallow: /api/\n".to_owned(),
@@ -424,7 +437,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
             _ => false,
         };
     }
-    read && !["/api", "/search", "/files"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    read && !["/api", "/search", "/files", "/uploads"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
@@ -472,7 +485,14 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let headers = response.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
-    let policy = if path == EMBED { POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {}", site.access.issuer())).try_into().ok() } else { None };
+    let policy = if path == EMBED {
+        POLICY.replace("frame-ancestors 'none'", &format!("frame-ancestors {}", site.access.issuer())).try_into().ok()
+    } else if let Some(storage) = site.uploads.storage().filter(|_| path == "/uploads") {
+        // The page sends files straight to private storage.
+        POLICY.replace("connect-src 'self'", &format!("connect-src 'self' {storage}")).try_into().ok()
+    } else {
+        None
+    };
     headers.insert(header::CONTENT_SECURITY_POLICY, policy.unwrap_or(HeaderValue::from_static(POLICY)));
     if open && path.starts_with("/api/") {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
@@ -583,6 +603,15 @@ async fn start_job(State(site): State<Shared>, Extension(who): Extension<Caller>
         let ask: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
         s.account.add_job(&who, ask["kind"].as_str().unwrap_or(""), &ask, now())
     }).await
+}
+
+/// Sends whoever may read a file of a report on to private storage, at an address that is good for a few minutes.
+async fn upload_file(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath((id, name)): InPath<(String, String)>) -> Response {
+    match tokio::task::spawn_blocking(move || site.uploads.file(&who, &id, &name, now())).await {
+        Ok(Ok(address)) => (StatusCode::FOUND, [(header::LOCATION, address.as_str()), (header::CACHE_CONTROL, "no-store")]).into_response(),
+        Ok(Err(why)) => refused(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
 }
 
 async fn job_results(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, request: Request) -> Response {

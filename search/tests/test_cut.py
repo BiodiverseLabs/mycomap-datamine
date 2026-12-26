@@ -12,7 +12,7 @@ TOOL = os.path.join(HERE, "..", "target", "release", "its-search")
 
 
 @pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")
-@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23"])
+@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23", "2026-12-26"])
 def test_same_cuts_as_the_reads(version):
     sys.path.insert(0, SEQUENCES)
     import boundaries
@@ -21,7 +21,7 @@ def test_same_cuts_as_the_reads(version):
     r = random.Random(5)
     bases = lambda n: "".join(r.choices("ACGT", k=n))
     by_boundary = {b: [f for f, hits in flanks.known.items() if hits[0][0] == b] for b in boundaries.ORDER}
-    later = {b: [f for f, hits in flanks.added.items() if hits[0][0] == b] for b in boundaries.ORDER}
+    later = {b: [f for table, _ in flanks.added for f, hits in table.items() if hits[0][0] == b] for b in boundaries.ORDER}
     with_n = [f for pieces in flanks.genes.values() for f in sorted(pieces) if "N" in f]
     genes = with_n + sorted(flanks.genes["LSU"])[:len(with_n)]
     reads = []
@@ -55,6 +55,39 @@ def test_same_cuts_as_the_reads(version):
         filled += p != boundaries.place_known(s, flanks)
     assert {"placed", "incomplete", "joined"} <= statuses
     assert (filled > 50) == bool(flanks.added)  # boundaries that only the flanks added later show
+
+
+@pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")
+def test_a_stored_piece_is_recut_as_its_whole_read_would_be():
+    sys.path.insert(0, SEQUENCES)
+    import boundaries
+    listed = os.path.join(SEQUENCES, "flanks-2026-12-26.tsv")
+    flanks, before = boundaries.load(listed), boundaries.load(os.path.join(SEQUENCES, "flanks-2026-12-23.tsv"))
+    r = random.Random(11)
+    bases = lambda n: "".join(r.choices("ACGT", k=n))
+    known = {b: [f for f, hits in flanks.known.items() if hits[0][0] == b] for b in boundaries.ORDER}
+    new = {b: [f for f, hits in flanks.added[-1][0].items() if hits[0][0] == b] for b in boundaries.ORDER}
+    rows, whole = [], {}
+    for i in range(1500):
+        # A whole read in which one boundary, or none, has a flank learned later
+        late = r.choice([*boundaries.ORDER, None])
+        parts = [bases(20)]
+        for b, gap in zip(boundaries.ORDER, (r.randint(60, 250), 125, r.randint(60, 250), 30)):
+            parts += [r.choice(new[b] if b == late else known[b]), bases(gap)]
+        s = "".join(parts)
+        old, now = boundaries.place(s, before), boundaries.place(s, flanks)
+        o = boundaries.reverse_complement(s) if old.reversed else s
+        closed = {name: o[a:b] for name, a, b, left, right in boundaries.regions(o, now.cuts, flanks) if (left, right) == ("closed", "closed")}
+        for name, a, b, left, right in boundaries.whole(boundaries.regions(o, old.cuts, before)):
+            if name != "ITS" and "open" in (left, right):
+                key = f"{i}.{name}"
+                rows.append((key, name, "left" if left == "open" else "right", o[a:b]))
+                whole[key] = closed.get(name)
+    out = subprocess.run([TOOL.replace("its-search", "recut"), listed], input="".join("\t".join(x) + "\n" for x in rows), capture_output=True, text=True, check=True).stdout
+    cuts = {k: (int(a), int(b)) for k, a, b in (line.split("\t") for line in out.splitlines())}
+    made = {k: s[slice(*cuts[k])] if k in cuts else None for k, _, _, s in rows}
+    assert sum(x is not None for x in made.values()) > 100
+    assert made == whole
 
 
 @pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")

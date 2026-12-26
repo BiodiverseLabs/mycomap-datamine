@@ -3,6 +3,7 @@
 pub mod account;
 pub mod api;
 pub mod auth;
+pub mod aws;
 pub mod current;
 pub mod edition;
 pub mod feedback;
@@ -18,3 +19,4 @@ pub mod searches;
 pub mod site;
 pub mod species;
 pub mod trees;
+pub mod uploads;

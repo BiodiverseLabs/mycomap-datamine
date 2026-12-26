@@ -24,7 +24,7 @@ js: downloads.js with-loci.js
 <p>The API answers the questions the pages ask, at <code>https://datamine.mycomap.org/api/v1</code>. Answers are JSON. Lists, searches and credits also come as a table with <code>format=tsv</code>. There is a <a href="/api/v1/openapi.json">machine-readable description</a> (OpenAPI) for programs that write the requests for you.</p>
 <h3 id="keys">Keys</h3>
 <p>A script needs a key, which is free with a MycoMap account. <a href="https://mycomap.org/profile?tab=api-keys">Request a key on MycoMap.org</a>, under API Keys in your profile. An administrator approves each key before it works, and you can have up to 3.</p>
-<p>The script sends the key with each request, as <code>Authorization: Bearer dm_…</code>. All your keys together can send 120 requests a minute. A key only reads DataMine; it can't sign in as you or change anything on MycoMap. Keep it out of code that you share.</p>
+<p>The script sends the key with each request, as <code>Authorization: Bearer dm_…</code>. All your keys together can send 120 requests a minute. A key reads DataMine and works with your own background jobs and pools; it can't sign in as you or change anything on MycoMap. Keep it out of code that you share.</p>
 <h3>Examples</h3>
 <p>Which studies have a sequence like yours in Michigan soil? This gives a table, with <code>my.fasta</code> holding up to 100 sequences.</p>
 <pre>jq -Rs '{sequences: ., state: "Michigan", material: "soil", format: "tsv"}' my.fasta |
@@ -81,6 +81,8 @@ found &lt;- read.delim("michigan.tsv.gz")</pre>
 <tr><td><code>POST /api/v1/credits</code></td><td>The same for up to 1,000 sequences of each region, such as the matches of a search: <code>{"ITS1": ["…"], "ITS2": ["…"]}</code>, with whole IDs of 64 characters.</td></tr>
 <tr><td><code>POST /api/v1/jobs</code></td><td>Starts a <a href="#jobs">background job</a>. <code>GET</code> lists yours.</td></tr>
 <tr><td><code>GET /api/v1/jobs/{id}</code></td><td>How far a job is. <code>/results</code> and <code>/credits</code> after it give its files, and <code>DELETE</code> removes it.</td></tr>
+<tr><td><code>POST /api/v1/uploads</code></td><td>Makes a <a href="#uploads">private eDNA pool</a>. <code>GET</code> lists yours.</td></tr>
+<tr><td><code>GET /api/v1/uploads/{id}</code></td><td>How far a pool is. After it, <code>/files</code> gives fresh addresses for files that have not arrived, <code>/start</code> and <code>/rerun</code> check the pool, <code>/report</code> and <code>/files/{name}</code> give the report, <code>/release</code> is for DataMine’s administrators, and <code>DELETE</code> removes the pool.</td></tr>
 <tr><td><a href="/api/v1/releases"><code>GET /api/v1/releases</code></a></td><td>Which data edition is live, what it holds, and its files with their sizes and checksums.</td></tr></tbody></table>
 <p class="note">Addresses that are not listed here are for this site’s own pages and can change at any time.</p>
 <h3 id="filters">Filters for searches and jobs</h3><table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
@@ -96,6 +98,34 @@ found &lt;- read.delim("michigan.tsv.gz")</pre>
 <p>The format is <code>tsv</code> or <code>fasta</code>. You can start 5 jobs a day. They run one at a time, and results are kept for 30 days. A list for one place reads everything the site holds, so it can take a few minutes. Use a search job rather than <code>/search</code> for many sequences of common fungi: each can have a hundred thousand matches, and a request that takes over 100 seconds is cut off.</p>
 <p>The site holds sequences found in two or more samples, and those of specimens. Sequences seen in only one sample can’t be searched here yet.</p>
 <div id="my-jobs" class="own" hidden><b>Your jobs</b><ul id="job-list"></ul></div>
+<h3 id="uploads">Private eDNA pools</h3>
+<p>Send demultiplexed Nanopore reads, one FASTQ file for each well, with their sample sheet. DataMine cuts out every ITS1 and ITS2, looks each one up, and reports on every read. A pool stays private: it is not in the public pages, files or counts unless it is released. An account has to be allowed to upload first; ask at info@mycomap.org. There is <a href="/uploads">a page</a> for it too.</p>
+<pre>import os, pathlib, requests, time
+
+site = "https://datamine.mycomap.org/api/v1"
+key = {"Authorization": "Bearer " + os.environ["DATAMINE_KEY"]}
+
+def ask(method, path, **more):
+    answer = requests.request(method, site + path, headers=key, **more)
+    if not answer.ok:
+        raise SystemExit(answer.text)
+    return answer.json()
+
+files = sorted(pathlib.Path("FungalPool").glob("*.fastq"))
+pool = ask("POST", "/uploads", json={"title": "My pool", "sheet": open("Index.txt").read(),
+           "files": [{"name": f.name, "bytes": f.stat().st_size} for f in files]})
+for one in pool["to_send"]:                       # no key here: each address is good for one file
+    requests.put(one["put"], data=(pathlib.Path("FungalPool") / one["name"]).read_bytes()).raise_for_status()
+pool = ask("POST", f"/uploads/{pool['id']}/start")
+while pool["state"] in ("waiting", "running"):
+    time.sleep(30)
+    pool = ask("GET", f"/uploads/{pool['id']}")
+print(pool["state"], pool.get("message", ""), pool.get("summary", ""))
+report = requests.get(f"{site}/uploads/{pool['id']}/report", headers=key).json()
+for one in report["dm_numbers"][:20]:
+    print(one["dm"], one["status"], one["reads"], one["group"], one["name"], "(tentative)")</pre>
+<p>The report has <code>report.json</code>, <code>report.html</code>, <code>dm_numbers.tsv</code>, <code>wells.tsv</code>, <code>reads.tsv</code> and <code>dropped.tsv.gz</code>, which lists every read that counts toward no DM number, with the reason. Names in it are tentative and can change. The DM number never does.</p>
+<p>A pool can hold 1,000 files and 5 GB, and you can start 10 checks a day.</p>
 <h3 id="tree">Sequences for a tree</h3><p>Send <code>{"sequence": "ACGT…"}</code> to <code>/api/v1/tree-sequences</code>, with any of these options:</p>
 <table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>include</code></td><td>A list of <code>specimens</code>, <code>types</code> and <code>samples</code> (sequences from public environmental samples). All three unless you say.</td></tr>

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}} · DataMine report</title>
+<style>
+:root{color-scheme:light;--cream:#f8f5f0;--head:#4a3728;--ink:#2f241b;--dim:#5c4a3a;--line:#e4ddd4;--green:#96c43f;--deep:#4f7a16;--pale:#f3f8e7;--warn:#a01c1c}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 ui-sans-serif,system-ui,"Segoe UI",sans-serif}
+main{max-width:1240px;margin:auto;padding:28px max(16px,3vw) 60px}
+h1,h2,h3{color:var(--head);line-height:1.25;margin:0}h1{font-size:30px}h2{font-size:22px;margin-top:44px}h3{font-size:16px;margin:18px 0 6px}
+p{max-width:80ch;margin:10px 0}.dim,small{color:var(--dim)}small{font-size:13.5px}
+.private{display:inline-block;background:var(--pale);border:1px solid var(--green);border-radius:6px;padding:3px 10px;font-size:14px;margin-top:10px}
+:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+.facts{display:flex;flex-wrap:wrap;gap:14px 40px;margin:22px 0 0;padding:0}.facts div{display:flex;flex-direction:column-reverse}.facts dt{color:var(--dim);font-size:14px}.facts dd{margin:0;font-size:26px;font-weight:600;color:var(--head)}
+table{border-collapse:collapse;width:100%;font-size:14.5px}th{text-align:left;color:var(--dim);font-weight:600;border-bottom:2px solid var(--line);padding:8px 10px;vertical-align:bottom}td{border-bottom:1px solid var(--line);padding:8px 10px;vertical-align:top}
+.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.scroll{overflow-x:auto;margin-top:12px}
+.bar{display:block;height:8px;border-radius:2px;background:var(--green);min-width:1px}.bar.no{background:#cfc3b5}
+.tools{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:end;margin-top:14px}.tools label{font-size:13.5px;color:var(--dim)}.tools input,.tools select{display:block;font:inherit;font-size:15px;height:40px;padding:0 10px;border:1px solid #b9a998;border-radius:6px;background:#fff;color:var(--ink);max-width:100%}
+button{font:inherit;font-size:15px;min-height:40px;padding:0 14px;border:1px solid #b9a998;border-radius:6px;background:#fff;color:var(--head);cursor:pointer}button:hover{background:var(--pale)}button:disabled{opacity:.45;cursor:default}
+.dm{all:unset;cursor:pointer;color:var(--deep);font:600 14px/1.4 ui-monospace,Menlo,Consolas,monospace;text-decoration:underline;white-space:nowrap}.dm:focus-visible{outline:3px solid var(--green)}
+.flag{display:block;color:var(--warn);font-size:13.5px}.more td{background:var(--cream);padding:6px 18px 20px}.more table{background:#fff}.seq{font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;background:#fff;border:1px solid var(--line);padding:8px 10px;border-radius:6px}
+.pages{display:flex;gap:12px;align-items:center;margin-top:14px}
+@media print{.tools,.pages{display:none}}
+</style>
+</head>
+<body>
+<main>
+<h1>{{title}}</h1>
+<p class="private">Private. This pool is not in DataMine's public data or counts.</p>
+<dl class="facts" id="facts"></dl>
+<div id="notes"></div>
+
+<h2>What happened to every read</h2>
+<p class="dim">Each read is counted once, by its best piece of ITS1 or ITS2. The lines add up to all the reads in the files. The file dropped.tsv.gz lists every read that was not counted, with its reason and its bases.</p>
+<div class="scroll"><table><thead><tr><th>Outcome</th><th>What it means</th><th class="n">Reads</th><th class="n">Share</th><th style="width:20%"><span hidden>Chart</span></th></tr></thead><tbody id="outcomes"></tbody></table></div>
+
+<h2>DM numbers</h2>
+<p class="dim">Every name is tentative. It comes from the closest references and can change as they improve. The DM number never does. Choose a DM number to see its matches, neighbors and wells. A read with both ITS1 and ITS2 counts in both, so don't add the two together.</p>
+<div class="tools">
+<label>Find a DM number, name or sample<input id="find" type="search" size="28"></label>
+<label>Status<select id="status"><option value="kept">Kept by cleaning</option><option value="">All</option><option value="known">In DataMine</option><option value="new">New</option><option value="repeated">Repeated here, not in DataMine</option><option value="flagged">Likely error in DataMine</option></select></label>
+<label>Likely group<select id="group"><option value="">All</option></select></label>
+<label>Region<select id="region"><option value="">ITS1 and ITS2</option><option>ITS1</option><option>ITS2</option></select></label>
+<label>Reads, at least<input id="least" type="number" min="1" value="1" style="width:110px"></label>
+</div>
+<p id="shown" role="status"></p>
+<div class="scroll"><table><thead><tr><th>DM number</th><th>Tentative name</th><th>Likely group</th><th>Closest reference</th><th>In DataMine</th><th class="n">Reads</th><th class="n">Samples</th><th class="n">Reads in blanks</th></tr></thead><tbody id="list"></tbody></table></div>
+<div class="pages"><button id="back">Previous</button><span id="page"></span><button id="next">Next</button></div>
+
+<h2>Wells</h2>
+<div class="scroll"><table><thead><tr><th>Well</th><th>Sample</th><th>Role</th><th class="n">Reads</th><th class="n">Counted</th><th class="n">DM numbers</th><th>Main reason reads were dropped</th></tr></thead><tbody id="wells"></tbody></table></div>
+</main>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), $ = id => document.getElementById(id), N = n => n.toLocaleString("en-US"), SIZE = 50;
+const STATUS = {known: "Yes", flagged: "Yes, as a likely error", new: "No, new here", repeated: "No, repeated here"};
+// Everything is set as text, never as HTML: names and samples come from files.
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const td = (text, n) => el("td", n ? {className: "n"} : {}, ...[text].flat());
+const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "";
+const well = Object.fromEntries(D.wells.map(w => [w.run, w]));
+const kept = D.dm_numbers.filter(d => d.kept);
+
+for (const [label, value] of [["reads", N(D.reads)], ["counted toward a DM number", pct(D.counted, D.reads)], ["DM numbers kept by cleaning", N(kept.length)],
+    ["of those, new to DataMine", N(kept.filter(d => d.status === "new").length)], ["wells", N(D.wells.length)]])
+  $("facts").append(el("div", {}, el("dt", {textContent: label}), el("dd", {textContent: value})));
+for (const n of D.notes) $("notes").append(el("p", {className: "dim", textContent: n}));
+
+const most = Math.max(1, ...D.outcomes.map(o => o.reads));
+for (const o of D.outcomes) $("outcomes").append(el("tr", {}, td(el("b", {textContent: o.outcome})), td(o.meaning + (o.counted ? "" : ". Not counted.")), td(N(o.reads), 1), td(pct(o.reads, D.reads), 1),
+  td(el("span", {className: o.counted ? "bar" : "bar no", style: `width:${100 * o.reads / most}%`}))));
+
+const groups = {};
+for (const d of D.dm_numbers) groups[d.group] = (groups[d.group] || 0) + 1;
+for (const [g, n] of Object.entries(groups).sort((a, b) => b[1] - a[1])) $("group").append(el("option", {value: g, textContent: `${g} (${N(n)})`}));
+
+const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative`})] : [el("span", {className: "dim", textContent: "Not named"})];
+const text = d => (d._t ??= [d.dm, d.name, ...d.in_wells.map(([r]) => well[r].id)].join(" ").toLowerCase());
+let page = 0, found = [];
+
+function details(d) {
+  const box = el("td", {colSpan: 8});
+  const table = (head, rows) => el("div", {className: "scroll"}, el("table", {}, el("thead", {}, el("tr", {}, ...head.map(h => el("th", {textContent: h})))), el("tbody", {}, ...rows)));
+  box.append(el("h3", {textContent: "What the name rests on"}), el("p", {textContent: d.why ? d.why[0].toUpperCase() + d.why.slice(1) + "." : ""}));
+  if (d.matches.length) {
+    box.append(table(["Reference", "Kind", "Identity", "Bases compared", "Differences", "Records"], d.matches.map(m => el("tr", {}, td([el("i", {textContent: m.name}), " " + m.record]), td(m.kind),
+      td(m.identity.toFixed(2) + "%"), td(`${N(m.compared)} of ${N(d.length)}`), td(N(m.differences)), td(N(m.records))))));
+    if (d.names_close > d.matches.length) box.append(el("p", {className: "dim", textContent: `The closest ${d.matches.length} of ${N(d.names_close)} lines are shown.`}));
+  }
+  box.append(el("h3", {textContent: "In DataMine"}), el("p", {textContent: d.datamine ? `${N(d.datamine.reads)} reads, observed in ${N(d.datamine.samples)} samples and ${N(d.datamine.studies)} studies.` : "This exact sequence is not in DataMine."}));
+  if (d.neighbours.length) box.append(table(["Nearest other DM numbers", "Identity", "Differences", "Samples", "Studies"], d.neighbours.map(x => el("tr", {}, td(x.dm), td(x.identity.toFixed(2) + "%"), td(N(x.differences)),
+    td(x.samples == null ? "" : N(x.samples)), td(x.studies == null ? "" : N(x.studies))))));
+  const how = Object.entries(d.outcomes).map(([o, n]) => `${N(n)} ${o}`).join(", ");
+  box.append(el("h3", {textContent: "Reads in this pool"}), el("p", {textContent: how + (d.partial ? ". Partial reads cover only part of the sequence." : ".")}),
+    table(["Well", "Sample", "Role", "Reads"], d.in_wells.slice(0, 40).map(([r, n]) => el("tr", {}, td(well[r].plate + " " + well[r].well), td(well[r].sample), td(well[r].role), td(N(n))))));
+  if (d.in_wells.length > 40) box.append(el("p", {className: "dim", textContent: `${d.in_wells.length - 40} more wells are in wells.tsv.`}));
+  box.append(el("h3", {textContent: `Sequence, ${N(d.length)} bases of ${d.region}`}), el("p", {className: "seq", textContent: d.sequence, style: "max-width:none"}));
+  return el("tr", {className: "more"}, box);
+}
+
+function row(d) {
+  const open = el("button", {className: "dm", textContent: d.dm, ariaExpanded: "false"}), m = d.matches[0];
+  const flags = [[d.likely_error_of, "Likely error: one base from "], [d.chimera_of, "Possible chimera of "]].filter(f => f[0]).map(([v, t]) => el("span", {className: "flag", textContent: t + v.replace("+", " and ")}));
+  if (d.variant_of) flags.push(el("span", {className: "flag", textContent: `${d.variant_differences === 1 ? "One base" : "Two bases"} from the commoner ${d.variant_of}, in the same wells`}));
+  if (d.kept && !d.matches.length) flags.push(el("span", {className: "flag", textContent: "No reference is 80% alike, so this may not be ITS"}));
+  if (d.partial) flags.push(el("span", {className: "flag", textContent: `${N(d.partial)} partial reads`}));
+  const tr = el("tr", {}, td([open, el("small", {textContent: " " + d.region}), ...flags]), td(named(d)), td(d.group), td(m ? [m.name, el("small", {textContent: ` ${m.identity.toFixed(1)}%, ${m.kind}`})] : ""),
+    td([STATUS[d.status], d.datamine ? el("small", {textContent: ` ${N(d.datamine.samples)} samples, ${N(d.datamine.studies)} studies`}) : ""]), td(N(d.reads), 1), td(N(d.samples), 1), td(d.blank_reads ? N(d.blank_reads) : "", 1));
+  open.onclick = () => { const was = open.ariaExpanded === "true"; open.ariaExpanded = String(!was); was ? tr.nextSibling.remove() : tr.after(details(d)); };
+  return tr;
+}
+
+function show() {
+  $("list").replaceChildren(...found.slice(page * SIZE, (page + 1) * SIZE).map(row));
+  $("page").textContent = `Page ${page + 1} of ${Math.max(1, Math.ceil(found.length / SIZE))}`;
+  $("back").disabled = !page; $("next").disabled = (page + 1) * SIZE >= found.length;
+}
+
+function filter() {
+  const [q, s, g, r, n] = [$("find").value.trim().toLowerCase(), $("status").value, $("group").value, $("region").value, +$("least").value || 1];
+  found = D.dm_numbers.filter(d => (!s || (s === "kept" ? d.kept : d.status === s)) && (!g || d.group === g) && (!r || d.region === r) && d.reads >= n && (!q || text(d).includes(q)));
+  $("shown").textContent = `${N(found.length)} of ${N(D.dm_numbers.length)} DM numbers, most reads first`;
+  page = 0; show();
+}
+for (const id of ["find", "status", "group", "region", "least"]) $(id).oninput = filter;
+$("back").onclick = () => { page--; show(); };
+$("next").onclick = () => { page++; show(); };
+filter();
+
+const inWell = {};
+for (const d of D.dm_numbers) for (const [r] of d.in_wells) inWell[r] = (inWell[r] || 0) + 1;
+const counted = new Set(D.outcomes.filter(o => o.counted).map(o => o.outcome));
+for (const w of D.wells) {
+  const top = Object.entries(w.outcomes).filter(([o]) => !counted.has(o)).sort((a, b) => b[1] - a[1])[0];
+  $("wells").append(el("tr", {}, td(`${w.plate} ${w.well}`), td(w.sample), td(w.role + (w.assumed && w.role === "blank" ? " (from its name)" : "")), td(N(w.reads), 1), td(pct(w.counted, w.reads), 1), td(N(inWell[w.run] || 0), 1), td(top ? `${top[0]} (${N(top[1])})` : "")));
+}
+</script>
+</body>
+</html>

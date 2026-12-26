@@ -1,0 +1,25 @@
+title: Check an eDNA pool
+section: downloads
+css: plain.css uploads.css
+js: uploads.js
+---
+<main id="page"><h1>Check an eDNA pool</h1>
+<p class="lead">Send demultiplexed Nanopore reads with their sample sheet. You get a report of every ITS sequence in them, with its DM number.</p>
+<p><b>It stays private.</b> Only you and DataMine’s administrators can open a pool. It is not in DataMine’s public pages, downloads or counts unless it is released.</p>
+<p class="draft" id="closed" role="status" hidden></p>
+<section id="mine" hidden><h2>Your pools</h2><ul id="pools"></ul><p id="none" class="note" hidden>You haven’t sent any yet.</p></section>
+<section id="new" hidden><h2 id="new-title">Send a pool</h2>
+<form id="f"><label for="title">Name</label><input id="title" maxlength="200" required autocomplete="off">
+<label for="sheet">Sample sheet</label><input id="sheet" type="file" accept=".txt,.tsv,.tab,text/plain,text/tab-separated-values" required aria-describedby="about-sheet">
+<p class="note" id="about-sheet">The tab-separated index sheet you demultiplexed with. DataMine reads its SampleID column, such as <code>ONT01.05-E01-Oak3</code>. Four more columns are read when they are there: <code>Sample</code>, <code>Replicate</code>, <code>ReplicateKind</code> (extraction or PCR) and <code>WellRole</code> (sample, blank or mock). Without WellRole, wells named Empty, Blank, Negative, NTC or Water are taken as blanks.</p>
+<label for="files">Read files, one for each well</label><input id="files" type="file" multiple accept=".fastq,.fq,.gz" required aria-describedby="about-files">
+<p class="note" id="about-files">Each is named after its SampleID, and ends in .fastq or .fastq.gz. Up to 1,000 files and 5 GB together.</p>
+<p id="chosen" class="note" role="status"></p>
+<button class="btn" id="send">Send and check</button> <button type="button" class="plain" id="stop" hidden>Cancel</button></form>
+<div id="going" hidden><p id="say" role="status"></p><progress id="bar" max="1" value="0" aria-labelledby="say"></progress></div>
+<p id="wrong" class="wrong" role="alert" hidden></p></section>
+<section><h2>What the report shows</h2><ul class="text">
+<li><b>Each DM number</b>, for fungi, plants, animals and anything else: whether DataMine knows it already, in how many samples and studies, its nearest neighbours, and its reads in each well.</li>
+<li><b>A tentative name and a likely group</b>, with the matches they rest on. Names can change as references improve. The DM number never does.</li>
+<li><b>Every read.</b> It counts toward a DM number, or it is listed with the reason why not.</li></ul>
+<p>The same can be done with the <a href="/downloads#api">API</a>, under <code>/api/v1/uploads</code>.</p></section></main>
