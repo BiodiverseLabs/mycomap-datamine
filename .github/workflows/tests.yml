@@ -30,6 +30,7 @@ jobs:
       - run: pip install --user --break-system-packages -r chimeras/requirements.txt
       - run: python3 -m pytest -q sequences/tests
       - run: python3 -m pytest -q -W ignore chimeras/tests
+      - run: python3 -m pytest -q uploads/tests
       - run: pip install --user --break-system-packages -r ecology/requirements.txt && python3 -m pytest -q ecology/tests
   site:
     runs-on: ubuntu-24.04
@@ -46,4 +47,6 @@ jobs:
           cargo test --locked --lib
           cargo build --release --locked
           pip install --user --break-system-packages adjusted-identity==0.2.11 pytest
-          python3 -m pytest -q tests/test_adjusted.py
+          pip install --user --break-system-packages -r ../chimeras/requirements.txt
+          python3 -m pytest -q tests/test_adjusted.py tests/test_cut.py
+          cd .. && python3 -m pytest -q site/edition/tests/test_groups.py

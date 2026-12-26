@@ -190,7 +190,7 @@ function sideBySide({ bins, repeated, complete, fungal, checked }) {
   const all = r => bins[r].reduce((n, b) => n + b[2], 0), cell = (n, l) => `<td class="r" data-l="${l}">${n}</td>`;
   $('rt').innerHTML = Object.keys(bins).map(r => `<tr><td class="t ${LOCI.color(LOCI.of(r))}"><i class="sw" style="background:var(--locus)"></i>${LOCI.region(r)}</td>${cell(F(checked[r].samples), 'Samples that read it')}${cell(brief(all(r)), 'Distinct sequences')}${
     cell(brief((complete || repeated)[r]), 'In 2 or more samples')}${cell(fungal?.[r] ? `${Math.round(100 * fungal[r].fungal / (complete[r] || 1))}%` : LOCI.of(r) === 'ITS' ? '–' : 'not marked', 'Likely fungal')}${cell(brief(all(r) - bins[r][0][2]), 'In 2 or more studies')}</tr>`).join('');
-  $('rn').textContent = `Complete sequences, errors included. The last third of 18S V5 is part of V5, and the region for anaerobic gut fungi lies inside 28S D2, so neither is added to a total.${fungal ? ' Likely fungal: the share of those in 2 or more samples that are nearest to a named fungus. ITS isn’t marked. In a test, 1.5% of ITS1 and 3% of ITS2 reads were not fungal, and far more in some plant samples.' : ''}`;
+  $('rn').textContent = `Complete sequences, errors included. The last third of 18S V5 is part of V5, and the region for anaerobic gut fungi lies inside 28S D2, so neither is added to a total.${fungal ? ` Likely fungal: the share of those in 2 or more samples that are nearest to a named fungus.${fungal.ITS2 ? '' : ' ITS isn’t marked. In a test, 1.5% of ITS1 and 3% of ITS2 reads were not fungal, and far more in some plant samples.'}` : ''}`;
 }
 
 // ---------------------------------------------------------------- the catalog
@@ -218,12 +218,12 @@ function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
   const counted = r => /^ITS/.test(r) || (fungal?.[r] && !LOCI.inside[r]);
   const sum = of => Object.keys(of).filter(counted).reduce((n, r) => n + of[r], 0);
-  const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, /^ITS/.test(r) ? n : fungal?.[r]?.fungal])));
+  const all = complete && sum(Object.fromEntries(Object.entries(complete).map(([r, n]) => [r, fungal?.[r]?.fungal ?? n])));
   const asv = s => sources ? sum(sources[s] || {}) : facts.sources.length === 1 ? all : null; // an edition made before 2026-12-25 doesn't count them by source
   const row = (name, about, x, n) => `<tr><td>${E(name)}${about ? `<br><span class="small">${E(about)}</span>` : ''}</td>${[['Studies', F(x.studies)], ['Samples', F(x.samples)], ['Raw data', terabytes(x.raw_bytes)], ['Reads', rounded(x.reads)], ['Exact sequences', n == null ? 'Not counted' : brief(n)]].map(([l, v]) => `<td class="r" data-l="${l}">${v}</td>`).join('')}</tr>`;
   const { studies, samples, reads } = facts.loci?.all || facts.regions.all;
   $('st').innerHTML = facts.sources.map(s => row(...(SOURCES[s.source] || [s.source, '']), s, asv(s.source))).join('') + (facts.sources.length > 1 ? row('All sources', '', { studies, samples, reads, raw_bytes: facts.raw_bytes }, all) : '');
-  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. Exact sequences are counted here if they are in two or more samples, as read and without error correction${fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
+  $('sn').textContent = `Raw data is the size of the original files. It and the reads include control samples, which are not counted as samples. Exact sequences are counted here if they are in two or more samples, as read and without error correction${fungal?.ITS2 ? ', and only if likely fungal' : fungal ? ', those of 18S and 28S only if likely fungal' : ''}.${facts.sources.length > 1 ? ' One found in several sources counts under each, and once in the total. Data held by two archives is listed under one of them.' : ''}`;
   $('sources').hidden = false;
 }
 
@@ -233,11 +233,12 @@ function asvs({ complete, repeated, bins, fungal }) {
   const sum = (x, regions) => regions.reduce((n, r) => n + x[r], 0), ITS = ['ITS1', 'ITS2'], all = Object.fromEntries(Object.entries(bins).map(([r, list]) => [r, list.reduce((n, b) => n + b[2], 0)]));
   const one = (n, what, which) => `<div><b title="${F(n)} ${which}">${brief(n)}</b><span title="${F(n)} ${which}">${what}</span></div>`;
   const which = 'complete ITS1 or ITS2 sequences', others = fungal ? Object.keys(fungal).filter(r => !LOCI.inside[r]) : [];
+  const ofIts = complete && sum(Object.fromEntries(ITS.map(r => [r, fungal?.[r]?.fungal ?? complete[r]])), ITS);
   const likely = l => others.filter(r => LOCI.of(r) === l).reduce((n, r) => n + fungal[r].fungal, 0);
   // The larger number leads. An edition without the counts of complete sequences knows only the other.
   const seen = Object.keys(all).filter(r => !LOCI.inside[r]);
-  $('t-asvs').innerHTML = `<div class="two">${complete ? one(sum(all, seen), 'in all, seen once or more', fungal ? 'complete sequences of ITS, 18S and 28S. Those of 18S and 28S include animals, plants and other life, because one seen once isn’t checked for being fungal' : which) : ''}${
-    fungal ? one(sum(complete, ITS) + likely('18S') + likely('28S'), 'in two or more samples', 'complete sequences, those of 18S and 28S only if likely fungal. Not species')
+  $('t-asvs').innerHTML = `<div class="two">${complete ? one(sum(all, seen), 'in all, seen once or more', fungal ? 'complete sequences of ITS, 18S and 28S. They include animals, plants and other life, because one seen once isn’t checked for being fungal' : which) : ''}${
+    fungal ? one(ofIts + likely('18S') + likely('28S'), 'in two or more samples', `complete sequences, ${fungal.ITS2 ? 'only those that are likely fungal' : 'those of 18S and 28S only if likely fungal'}. Not species`)
       : one(sum(complete || repeated, ITS), 'in two or more samples', complete ? which : 'ITS1 or ITS2 sequences')}</div>`;
 }
 const rounded = n => n >= 1e9 ? `${(n / 1e9).toFixed(1)} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} million` : F(n);
@@ -254,6 +255,8 @@ function aboutNeon({ neon, sources, loci, regions }) {
   $('neon').innerHTML = `<h4>What is NEON?</h4><p>The National Ecological Observatory Network returns to the same places across the United States year after year and samples them all by the same protocols. DataMine holds its fungal ITS1 samples from ${many(neon.sites, 'site')}: ${portion(all.samples, total.samples)} of all samples here and ${portion(all.reads, total.reads)} of all reads, so expect to see it often in results.</p>
 <div class="kinds">${neon.studies.map(s => `<div><h5><a href="/studies/${encodeURIComponent(s.id)}">${E(NAMES[s.id] || s.id)}</a></h5><dl>${facts(s).map(([k, v]) => `<div><dt>${k}</dt><dd>${E(v)}</dd></div>`).join('')}</dl></div>`).join('')}</div>
 <p class="small">Winter is December to February. Control samples are left out here. When DataMine counts how many studies found a sequence, each NEON site counts as one study, although all sites share their protocols. <a href="/methods#neon">How DataMine uses NEON</a></p>`;
+  // Only an edition that holds the numbers of the page about NEON gets a link to it.
+  fetch('/api/v1/neon?limit=0').then(r => { if (r.ok) $('neon').querySelector('p').insertAdjacentHTML('afterend', '<p class="explore"><a class="btn" href="/neon">Explore NEON</a></p>'); }).catch(() => {});
 }
 
 function catalog(facts) {

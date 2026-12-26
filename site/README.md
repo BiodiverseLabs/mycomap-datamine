@@ -28,6 +28,15 @@ python site/edition/loci.py ITS_EDITION NEW_EDITION --counted COUNTED --runs LOC
   --catalog LOCI_TABLES --its-catalog ITS_TABLES --windows sequences/windows-2026-12-23b.tsv --fungal MARKS
 ```
 
+The sequences read twice or more in one sample, and found in no other, are added last, so that search leaves out only true singletons. They
+come from `edition/public.py --one-sample`, run like the main count (`edition/one_sample.py --help`):
+
+```bash
+python site/edition/one_sample.py make EDITION FOLDER --counted ITS_COUNTED ITS_RUNS.csv --counted LOCI_COUNTED LOCI_RUNS.csv \
+  --fungal MARKS --likely-errors likely_errors.parquet
+python site/edition/one_sample.py add EDITION FOLDER NEW_EDITION
+```
+
 Tests: `cargo test` in `site/server`, `python -m pytest site/edition/tests`, and `bash site/deploy/test-box.sh EDITION TABLES`, which sets
 up a whole server in a container and uses it.
 
@@ -65,7 +74,8 @@ up a whole server in a container and uses it.
 - **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
   (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;
   so a day's edition adds about 0.3 GB and shares the rest. It starts from the edition's `vouchers/` folder, which is never served, and refuses files that lost
-  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build. Between updates, the pages
+  over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build.
+  It runs beside the site, so it should stay near 2 GB, as much as the check of an edition takes (`MEMORY`): never hold all rows of a large query in Python at once, because the samples of the commonest sequences alone took 8.7 GB. Between updates, the pages
   ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
 - **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
@@ -82,6 +92,10 @@ up a whole server in a container and uses it.
   same time. A search lines up every match, to work out its adjusted identity, and lists 1,000.
   Fewer files are faster: 2 million sequences in 8 files instead of 1 took 11 to 14 instead of 3 to 4 ms for a typical search, so raise
   `--segment-size` on a machine with the memory for it.
+- **What is rarely wanted stays on the disk.** `edition/shelves.py EDITION NEW` is the last step of a build. It splits each ITS search file over shelves: `main`,
+  `likely_errors` and, where `edition/groups.py` has said the likely groups, `other` for plants, animals and other life that isn't a fungus. Every sequence is on one shelf and keeps its number (`search/src/shelves.rs`). `DATAMINE_ON_DISK` names the shelves that are not loaded into memory and are searched only
+  when someone asks, with `likely_errors=show` or the button on the search page. `loci` there does the same for the memory of 18S and 28S, which are still always searched. With `none` everything is loaded
+  and searched, without a new edition. A search that leaves a shelf out still includes the pasted sequence and those of the specimens it found.
 - **Regions have fixed numbers,** in `edition/regions.py` and `server/src/edition.rs`. `18S_V5S` lies inside `18S_V5` and `28S_AGF` inside `28S_D2`: never add those up.
   An edition without 18S and 28S still opens, and its pages don't mention them (`data-loci` in the HTML, `web/assets/with-loci.js`).
 - **A search of 18S or 28S goes by plain differences first,** and only the closest 1,000 are lined up for their adjusted identity. One window can have tens
@@ -100,14 +114,20 @@ up a whole server in a container and uses it.
   SQLite would take seconds for a filter on a study with 9 million sequences. `edition/study_lists.py make` writes them from a finished edition, on a machine of its own, with the names that
   [`../sequences/closest_names.py`](../sequences/README.md) found, and `add` makes a new edition with them, which the daily and weekly editions keep. They only fit the very `datamine.sqlite` they were made from. Without them the
   page filters by region and likely errors. The page filters the samples itself, because it has them all.
+- The page about NEON (`/neon`) reads the folder `neon/` of an edition, which holds what each NEON sample has in it. `edition/neon.py make` writes it from the counted samples and the closest names in
+  about two minutes, and `edition/neon.py add` makes a new edition with it, after checking that both hold the same samples. An edition without it has no link to the page on its home page, and the page says
+  that the numbers are missing. Make it again whenever NEON samples or names change. `server/src/edition/neon.rs` says how two groups of samples are compared and what counts as a clear difference.
 - **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels, empty files, other genes) from the catalog and the lists of counted runs and
   confirmed copies. What no reason covers has not been collected yet; the program works that out from the catalog as it is now, so a weekly catalog needs no new count. If the reasons no longer add up, the page says nothing.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;
   this site holds only its public key and a session cookie of its own, and cannot write to MycoMap.org.
 - **With `DATAMINE_ACCESS=browse` anyone can read the pages, and the rest needs an account:** searches, saved searches, a sequence's closest relatives, distances, trees, MycoBLAST,
   jobs, `/files` and every API address that no page needs. `for_visitors` in `server/src/site.rs` lists what opens, and a test tries every address signed out, so a new one stays closed until it
-  is added to both. Visitors have at most half of the turns (`visitors`), and a limit for each address: 240 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
+  is added to both. Visitors have at most half of the turns for look-ups (`visitors`), and a limit for each address: 900 requests a minute from the site's own pages, 60 from elsewhere. Search engines may
   list the pages, but not sequences, searches or files. Visitors see the edition's copy of specimen records, with the changes that `datamine-changes` brings, and not the live check.
+- **Searches wait in lines of their own.** A search of all sequences uses every core for seconds. So searches (`searching`) and what follows one or takes many, such as the distance chart, the
+  sequences of a tree, lists and jobs (`after`), don't take the turns of look-ups (`turns`), and pages stay quick while people wait for a search. The chart uses again what its search just found
+  (`Recent` in `server/src/edition/distances.rs`), and the large files under `/data` are packed once for each edition (`packed`).
 - **What MycoMap.org knows about the main name comes from its own public addresses** (`server/src/species.rs`): totals, author and
   DNA name check. Only the name is sent, each answer is kept for a day, and the page works without it.
 - **The search page has a modern and a classic view.** The modern view, shown first, leaves out MycoMap records that are not

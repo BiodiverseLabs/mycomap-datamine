@@ -72,7 +72,8 @@ js: with-loci.js
 <p>For now, yes. On December 24, 2026, with all of North America loaded, one test search for an ITS sequence on the website took 4.5 seconds the first time and 3.4 when repeated. A search for 18S took 1.7. Speed under many searches at once has not been measured on the website.</p>
 <h2>What it misses</h2>
 <ul class="text"><li><b>Distant relatives.</b> Nothing more than 5% different is shown. No match does not mean the fungus is new.</li>
-<li><b>Sequences seen in one sample.</b> For now, the public sequences are only those found in two or more samples.</li>
+<li><b>Likely one-base machine errors.</b> A sequence is flagged when another one base away has at least 200 times as many reads. A search leaves those out unless you choose “Search likely errors too”, which takes longer. The sequence you pasted and those of specimens are always included.</li>
+<li><b>Single reads.</b> A sequence read once, in one sample, is left out. One read twice or more in a single sample is included and marked “One sample”. Many copies in one sample can still come from one molecule copied during PCR.</li>
 <li><b>Small real differences.</b> A species can truly differ from another by the length of a repeat, or by a base between two runs. Those differences are not counted, so two close species can look alike. Open a match to see them in gray.</li>
 <li><b>Matches with long extra pieces.</b> A few close matches lie farther out than DataMine looks: about 1 in 190 in the test above.</li>
 <li><b>Regions cut in two different places.</b> Now and then, DataMine cuts the same ITS1 or ITS2 a few bases apart in two records, and counts a difference that isn’t real. We checked 34,299 cases where a specimen record holds exactly the same ITS1 or ITS2 as the one searched. In 17 of them (0.05%) DataMine counted one difference, and none was pushed past the 3% limit.</li>

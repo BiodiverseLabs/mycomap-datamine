@@ -43,6 +43,8 @@ pub struct Wish {
     /// Also MycoMap records that are not validated, or are flagged.
     pub unvalidated: bool,
     pub likely_errors: bool,
+    /// Whether to look among what is likely not a fungus. None: as the server's settings say.
+    pub non_fungi: Option<bool>,
     /// Only sequences cut at both boundaries.
     pub complete: bool,
     pub min_samples: usize,
@@ -137,10 +139,11 @@ impl Edition {
     }
 
     /// Everything near one region of the pasted sequence. The same bases in both collections are one candidate.
-    fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Vec<Candidate> {
+    fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Result<Vec<Candidate>, Refusal> {
         // A tree is built from the bases themselves, so every difference counts here.
         let vouchers = self.specimens_near(region, q, ends, wish.difference);
-        let samples = search_parts(&self.samples[region], q, ends, wish.difference, 0).rest;
+        let wanted = self.wanted(self.leaves(Omit { errors: Some(!wish.likely_errors), others: wish.non_fungi.map(|n| !n) }));
+        let samples = search_shelves(&self.samples[region], wanted, q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
         let mut list: Vec<Candidate> = Vec::new();
         let found: Vec<(usize, usize, usize)> = vouchers.iter().map(|h| (VOUCHERS, h.id, h.alignment.edits)).chain(samples.into_iter().map(|(edits, id)| (SAMPLES, id, edits))).collect();
@@ -160,7 +163,11 @@ impl Edition {
             list[i].edits = list[i].edits.min(edits);
             if collection == VOUCHERS { list[i].vouchers.push(number) } else { list[i].sample.get_or_insert(number); }
         }
-        list
+        // A specimen's sequence can be on a shelf that wasn't looked at. Its samples are counted all the same.
+        for c in list.iter_mut().filter(|c| c.sample.is_none()) {
+            c.sample = self.unseen(region, wanted, &c.id)?.first().copied();
+        }
+        Ok(list)
     }
 
     fn wanted_record(&self, r: &Value, wish: &Wish) -> Option<Kind> {
@@ -208,8 +215,8 @@ impl Edition {
         if placed.pieces.is_empty() {
             // No boundary was found, so it is one region, whichever has more like it. Joining both would put the same bases in twice.
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
-            let tries = wish.regions.iter().flat_map(|r| [(*r, false), (*r, true)]).map(|(r, back)| (r, back, self.candidates(r, if back { &turned } else { &s }, ends, wish)));
-            if let Some((region, back, found)) = tries.max_by_key(|t| (t.2.len(), std::cmp::Reverse((t.0, t.1)))) {
+            let tries = wish.regions.iter().flat_map(|r| [(*r, false), (*r, true)]).map(|(r, back)| Ok((r, back, self.candidates(r, if back { &turned } else { &s }, ends, wish)?))).collect::<Result<Vec<_>, Refusal>>()?;
+            if let Some((region, back, found)) = tries.into_iter().max_by_key(|t| (t.2.len(), std::cmp::Reverse((t.0, t.1)))) {
                 (candidates, reversed) = (found, back);
                 pieces.push((region, if back { &turned } else { &s }, ends, 0));
             }
@@ -222,7 +229,7 @@ impl Edition {
                 }
             }
             for (region, q, ends, _) in &pieces {
-                candidates.extend(self.candidates(*region, q, *ends, wish));
+                candidates.extend(self.candidates(*region, q, *ends, wish)?);
             }
         }
         if pieces.is_empty() {
@@ -296,6 +303,9 @@ impl Edition {
         }
         let fitting = tips.len();
         let chosen = choose(tips, &candidates, wish);
+        if !wish.likely_errors && self.shelf(LIKELY_ERRORS).is_some() {
+            out["likely_errors"] = Value::Null; // they weren't looked for
+        }
         out["over_limit"] = (fitting - chosen.len()).into();
 
         let query: String = pieces.iter().map(|p| dna::to_string(p.1)).collect();
@@ -418,7 +428,7 @@ mod tests {
     }
 
     fn wish(most: usize, closest: bool) -> Wish {
-        Wish { difference: 0.05, regions: vec![0, 1], kinds: vec![], unvalidated: false, likely_errors: false, complete: false, min_samples: 1, min_studies: 1, only: vec![], most, closest }
+        Wish { difference: 0.05, regions: vec![0, 1], kinds: vec![], unvalidated: false, likely_errors: false, non_fungi: None, complete: false, min_samples: 1, min_studies: 1, only: vec![], most, closest }
     }
 
     #[test]

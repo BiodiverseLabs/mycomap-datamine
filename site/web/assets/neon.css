@@ -1,0 +1,13 @@
+/* The page about NEON's samples. It uses the filters, tables and pages of a study's page, which is loaded first. */
+.hero .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:center}.hero .say{max-width:52ch}
+.held{display:flex;flex-wrap:wrap;gap:10px 30px;margin-top:24px;padding-top:16px;border-top:3px solid var(--green);color:var(--dim)}.held b{display:block;font:600 28px/1.15 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--deep);font-variant-numeric:tabular-nums}
+#map circle{fill:var(--deep);fill-opacity:.62;stroke:#fff;stroke-width:1;cursor:pointer}#map circle.on{fill:var(--brown);fill-opacity:1}#map circle.none{fill:#fff;stroke:#a39486}
+.versus{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;margin-top:16px;padding:14px 16px;border-radius:10px;background:var(--cream)}.versus label{font-weight:600;color:var(--head)}
+.versus select{width:auto;flex:0 1 auto;font:16px ui-sans-serif,system-ui,sans-serif;min-height:44px;padding:0 12px;border:1px solid #d9cdbf;border-radius:8px;background:#fff;color:var(--ink);max-width:100%}#two{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+#verdict{margin-top:18px;max-width:86ch}#verdict p+p{margin-top:8px}#verdict .pills{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.pill{font:600 15px ui-sans-serif,system-ui,sans-serif;min-height:44px;padding:0 16px;border:1.5px solid var(--deep);border-radius:99px;background:#fff;color:var(--deep);cursor:pointer}.pill[aria-pressed=true]{background:var(--deep);color:#fff}
+.only{display:inline-block;padding:1px 9px;border-radius:99px;background:#e1efc2;color:#3f6310;font-size:13px;font-weight:600;white-space:nowrap}
+td button.link{all:unset;cursor:pointer;color:var(--deep);text-decoration:underline;text-underline-offset:3px}td button.link:focus-visible{outline:3px solid var(--green);outline-offset:2px}
+#more{margin-top:18px}#st tr.on td{background:var(--pale)}#st .zero{color:#8b7f74}.limits{max-width:86ch;margin-top:12px}.limits li{padding:12px 0;border-top:1px solid var(--line);color:var(--dim)}.limits b{color:var(--head)}
+@media(max-width:820px){.hero .in{grid-template-columns:minmax(0,1fr)}}
+#verdict .pills[hidden]{display:none}

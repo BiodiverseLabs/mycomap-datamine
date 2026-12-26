@@ -1,0 +1,30 @@
+title: NEON
+section: studies
+css: sequence.css study.css neon.css
+js: map.js neon.js
+---
+<main id="page"><div class="hero" id="top"><div class="in"><div><p class="kind"><a href="/studies">Studies</a> › NEON</p><h1>Fungi at NEON’s sites</h1>
+<p class="say">The National Ecological Observatory Network takes soil, stream bed and water samples at the same places across the United States, year after year, all by the same protocols. See what their fungal DNA shows by site, plot, soil layer, season and year.</p>
+<ul class="held" id="held"></ul></div>
+<figure><svg id="map" viewBox="90 10 800 780" role="img" aria-label="Map of NEON's sites"></svg><p class="cap" id="pick" aria-live="polite">Choose a dot to see one site.</p></figure></div></div>
+<section id="found"><div class="in"><h2>What was found</h2>
+<form class="filters" id="f"><input id="q" type="search" placeholder="Closest species or genus, or a sequence ID" aria-label="Search by closest species, genus or sequence ID">
+<select id="kind" aria-label="What was sampled"></select><select id="site" aria-label="Site"></select><select id="plot" aria-label="Plot"></select><select id="layer" aria-label="Soil layer"></select><select id="surface" aria-label="Stream bed surface"></select><select id="season" aria-label="Season"></select><select id="year" aria-label="Year"></select>
+<select id="of" aria-label="What to list"><option value="">List species names</option><option value="sequences">List exact sequences</option></select><select id="least" aria-label="Share of a sample's reads"><option value="">Any number of reads</option><option value="0.1">0.1% of a sample’s reads or more</option><option value="1">1% of a sample’s reads or more</option></select>
+<button type="button" class="btn" id="clear" hidden>Clear filters</button></form>
+<div class="versus"><label for="compare">Compare</label><select id="compare"><option value="">Nothing, list what is there</option><option value="season">Seasons</option><option value="layer">Soil layers</option><option value="surface">Stream bed surfaces</option><option value="year">Years</option></select><span id="two" hidden><select id="a" aria-label="First group"></select><span>with</span><select id="b" aria-label="Second group"></select></span></div>
+<div id="verdict" hidden></div>
+<div class="bar"><p id="n" role="status">Loading…</p><a class="btn" id="file" download="neon.tsv" hidden>Download</a></div>
+<p class="note" id="which"></p>
+<table class="stack" id="t" hidden><thead></thead><tbody></tbody></table><div class="pager" id="pager" hidden></div></div></section>
+<section id="sites" class="cream"><div class="in"><h2>Samples at each site</h2><p class="sub" id="sitesay"></p>
+<table class="stack" id="st"><thead><tr><th>Site</th><th>Where</th><th class="r">Samples</th><th class="r">Plots</th><th>Years</th><th class="r">Winter</th><th class="r">Spring</th><th class="r">Summer</th><th class="r">Fall</th></tr></thead><tbody></tbody></table><button type="button" class="btn" id="more" hidden></button></div></section>
+<section id="limits"><div class="in"><h2>What these numbers can and can’t say</h2><ul class="limits">
+<li><b>Names are matches, not identifications.</b> A name is given when the DNA is 99.2% or more like a named reference: MycoMap’s specimens first, then GenBank’s types, then UNITE. Most sequences in NEON’s samples have no species name that close.</li>
+<li><b>Not found is not the same as absent.</b> Seasons, layers, sites and years were not sampled equally. A comparison only uses samples that have others from the same site, plot, soil layer or surface, season and year, apart from what is compared.</li>
+<li><b>Later samples were read more deeply.</b> Up to 2019 a typical sample has about 10,000 to 30,000 reads, and from 2020 about 200,000 to 700,000. So a rare fungus is easier to find in later years. Comparisons count something only where it has 0.1% of a sample’s reads or more, and leave out samples with fewer than 5,000. NEON’s laboratories and methods changed over the years too, and a comparison of years can’t tell that from a change in the fungi.</li>
+<li><b>“Clearly” has a fixed meaning.</b> Either something is found in only one group, at three or more sites, where at least five samples of the other should have held it if the groups were alike. Or it is found three times as often in one, counts 40 or more samples, and leans the same way at three quarters of the sites that hold it, and at three or more. DataMine then swaps the two labels at random for all samples of a visit to a site, 20 times, and says how many would look as clear by chance.</li>
+<li><b>DNA outlasts the fungus.</b> Soil keeps DNA of dead fungi and spores for months or longer, which blurs seasons. A mushroom’s season is not the season of its DNA.</li>
+<li><b>NEON’s primers read ITS1,</b> and miss some fungi. All sites share their protocols, so an error made in all of them would show up at many sites.</li>
+<li><b>Exact sequences here are the common ones:</b> those with 0.1% of the reads or more in at least three NEON samples, without likely one-base errors. The study pages for <a href="/studies/NEON-DP1.10108.001">soil</a>, <a href="/studies/NEON-DP1.20280.001">stream beds</a> and <a href="/studies/NEON-DP1.20282.001">water</a> list the rare ones too. They were not checked to be fungal, so some may come from plants or other organisms.</li>
+<li><b>Seasons are by the calendar:</b> winter is December to February, spring March to May, summer June to August and fall September to November, in Alaska and Puerto Rico too. <a href="/methods#neon">Where the data comes from</a></li></ul></div></section></main>

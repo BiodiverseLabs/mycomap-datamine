@@ -3,7 +3,7 @@
 //!                                                hard links to those of DATAMINE_CHECKED, an edition that passed before, are not read again
 //! datamine-server lists EDITION OUT [NAMES]     writes each study's sequences in columns; site/edition/study_lists.py calls it
 
-use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, feedback::Feedback, keys::Keys, library::Library, members::Members, mycoblast::MycoBlast, results::Results, searches::Searches, site, species::Species, trees::Trees};
+use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, feedback::Feedback, keys::Keys, library::Library, members::Members, mycoblast::MycoBlast, results::Results, searches::Searches, site, species::Species, trees::Trees, uploads::Uploads};
 use std::{path::Path, time::Duration};
 
 #[tokio::main]
@@ -28,8 +28,9 @@ async fn main() -> Result<(), Failure> {
             let (results, about_results) = Results::from_env(|name| std::env::var(name).ok());
             let (account, about_account) = Account::from_env(|name| std::env::var(name).ok());
             let (feedback, about_feedback) = Feedback::from_env(|name| std::env::var(name).ok());
+            let (uploads, about_uploads) = Uploads::from_env(|name| std::env::var(name).ok());
             let (members, about_members) = Members::from_env(|name| std::env::var(name).ok());
-            for alert in alerts.into_iter().chain(about_trees).chain(about_keys).chain(about_searches).chain(about_results).chain(about_account).chain(about_members).chain(about_feedback) {
+            for alert in alerts.into_iter().chain(about_trees).chain(about_keys).chain(about_searches).chain(about_results).chain(about_account).chain(about_members).chain(about_feedback).chain(about_uploads) {
                 eprintln!("[CONFIG-ALERT] {alert}");
             }
             // The papers MycoMap Library holds: the file that site/edition/library.py writes.
@@ -41,7 +42,7 @@ async fn main() -> Result<(), Failure> {
             let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
             let listener = tokio::net::TcpListener::bind(address).await?;
             println!("edition {} on http://{address}", edition.name());
-            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
         }
         _ => {
             eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION | lists EDITION OUT [NAMES]");

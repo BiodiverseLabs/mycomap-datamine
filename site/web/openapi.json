@@ -340,8 +340,15 @@
            "show",
            "hide"
           ],
-          "default": "show",
-          "description": "hide leaves out sequences that are probably one-base machine errors."
+          "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included."
+         },
+         "non_fungi": {
+          "type": "string",
+          "enum": [
+           "show",
+           "hide"
+          ],
+          "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error."
          }
         }
        }
@@ -1392,6 +1399,321 @@
     }
    }
   },
+  "/uploads": {
+   "get": {
+    "operationId": "uploads",
+    "summary": "Your private eDNA pools, the newest first.",
+    "responses": {
+     "200": {
+      "description": "Your private eDNA pools, the newest first.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "uploads": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Upload"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "post": {
+    "operationId": "addUpload",
+    "summary": "Makes a private pool. The answer has an address for each file: send its bytes there with PUT, and no other headers than Content-Length.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/NewUpload"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Makes a private pool. The answer has an address for each file: send its bytes there with PUT, and no other headers than Content-Length.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}": {
+   "get": {
+    "operationId": "upload",
+    "summary": "How far a pool is: uploading, waiting, running, done or failed. Ask every 30 seconds or so.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "How far a pool is: uploading, waiting, running, done or failed. Ask every 30 seconds or so.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "removeUpload",
+    "summary": "Removes a pool, its files and its report.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Removes a pool, its files and its report.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/files": {
+   "post": {
+    "operationId": "uploadFiles",
+    "summary": "Fresh addresses for the files that have not arrived in full.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Fresh addresses for the files that have not arrived in full.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/start": {
+   "post": {
+    "operationId": "startUpload",
+    "summary": "Starts the check, once every file has arrived.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Starts the check, once every file has arrived.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/rerun": {
+   "post": {
+    "operationId": "rerunUpload",
+    "summary": "Checks a pool again that is done or failed, with DataMine and the references as they are now.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Checks a pool again that is done or failed, with DataMine and the references as they are now.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/report": {
+   "get": {
+    "operationId": "uploadReport",
+    "summary": "The report as JSON. The answer sends you on to private storage: follow it without your key.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "302": {
+      "description": "The report as JSON. The answer sends you on to private storage: follow it without your key."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/files/{name}": {
+   "get": {
+    "operationId": "uploadFile",
+    "summary": "One file of the report. The answer sends you on to private storage: follow it without your key.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "name",
+      "in": "path",
+      "description": "Which file.",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "report.json",
+        "report.html",
+        "dm_numbers.tsv",
+        "wells.tsv",
+        "reads.tsv",
+        "dropped.tsv.gz"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "302": {
+      "description": "One file of the report. The answer sends you on to private storage: follow it without your key."
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/uploads/{id}/release": {
+   "post": {
+    "operationId": "releaseUpload",
+    "summary": "Marks a pool for the public data. Only DataMine's administrators can. It becomes public with the next data edition.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Marks a pool for the public data. Only DataMine's administrators can. It becomes public with the next data edition.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/releases": {
    "get": {
     "operationId": "releases",
@@ -1755,8 +2077,15 @@
        "show",
        "hide"
       ],
-      "default": "show",
-      "description": "hide leaves out sequences that are probably one-base machine errors."
+      "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included. The answer says in likely_errors what was done."
+     },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error. The answer says in non_fungi what was done."
      },
      "format": {
       "type": "string",
@@ -1830,6 +2159,14 @@
        "show"
       ],
       "default": "hide"
+     },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error."
      },
      "complete": {
       "type": "string",
@@ -2004,8 +2341,15 @@
        "show",
        "hide"
       ],
-      "default": "show",
-      "description": "hide leaves out sequences that are probably one-base machine errors."
+      "description": "hide leaves out sequences that are probably one-base machine errors. Without it, a job that lists sequences includes them, and a job that searches does what a search does."
+     },
+     "non_fungi": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus. Without it, a job that lists sequences includes it, and a job that searches does what a search does."
      },
      "format": {
       "type": "string",
@@ -2014,6 +2358,128 @@
        "fasta"
       ],
       "default": "tsv"
+     }
+    }
+   },
+   "NewUpload": {
+    "type": "object",
+    "required": [
+     "title",
+     "sheet",
+     "files"
+    ],
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 200
+     },
+     "sheet": {
+      "type": "string",
+      "description": "The text of the sample sheet, tab-separated, with a SampleID column. Sample, Replicate, ReplicateKind (extraction or PCR) and WellRole (sample, blank or mock) are read when they are there."
+     },
+     "files": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": {
+       "type": "object",
+       "required": [
+        "name",
+        "bytes"
+       ],
+       "properties": {
+        "name": {
+         "type": "string",
+         "description": "Its SampleID, with .fastq, .fq, .fastq.gz or .fq.gz."
+        },
+        "bytes": {
+         "type": "integer",
+         "description": "Its exact size."
+        }
+       }
+      },
+      "description": "One for each well, 5 GB together."
+     }
+    }
+   },
+   "Upload": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "state": {
+      "type": "string",
+      "enum": [
+       "uploading",
+       "waiting",
+       "running",
+       "done",
+       "failed"
+      ]
+     },
+     "step": {
+      "type": "string",
+      "description": "What is being done, while it runs."
+     },
+     "message": {
+      "type": "string",
+      "description": "What went wrong, when it failed."
+     },
+     "public": {
+      "type": "boolean",
+      "description": "Always false: a pool is private."
+     },
+     "release_asked": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "made": {
+      "type": "string"
+     },
+     "started": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "files": {
+      "type": "integer"
+     },
+     "bytes": {
+      "type": "integer"
+     },
+     "summary": {
+      "type": "object",
+      "description": "Once it is done: reads, counted, dropped, wells, dm_numbers, known, flagged, new and repeated."
+     },
+     "to_send": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string",
+         "description": "Its SampleID, with .fastq, .fq, .fastq.gz or .fq.gz."
+        },
+        "bytes": {
+         "type": "integer",
+         "description": "Its exact size."
+        },
+        "put": {
+         "type": "string",
+         "description": "Where to send it with PUT."
+        }
+       }
+      }
+     },
+     "good_for_seconds": {
+      "type": "integer"
      }
     }
    }

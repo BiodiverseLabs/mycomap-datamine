@@ -1,9 +1,10 @@
-"""Adds the outlines of more countries to land.json, the land behind every map.
+"""Adds the outlines of more countries to land.json, the land behind every map, and writes the same countries by name for the map on the Places page.
 
     python land.py COUNTRIES
 
 COUNTRIES is ne_50m_admin_0_countries.geojson from Natural Earth (public domain). The states and provinces of the USA and Canada, and Mexico, were
-drawn from its files before; this leaves them as they are, and can be run again.
+drawn from its files before; this leaves them as they are, and can be run again. The Places page has its states and provinces from leads.json, and
+the countries from web/assets/countries.js.
 """
 import json
 import os
@@ -13,6 +14,11 @@ from geo import LEFT, TOP, RIGHT, BOTTOM, xy
 
 LAND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "land.json")
 DRAWN = 64  # outlines that were there before
+NAMED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web", "assets", "countries.js")
+# Natural Earth's short names, as the catalog writes them.
+NAMES = {"Antigua and Barb.": "Antigua and Barbuda", "British Virgin Is.": "British Virgin Islands", "Cayman Is.": "Cayman Islands", "Curaçao": "Curacao", "Dominican Rep.": "Dominican Republic",
+         "Falkland Is.": "Falkland Islands", "St-Barthélemy": "Saint Barthelemy", "St-Martin": "Saint Martin", "St. Kitts and Nevis": "Saint Kitts and Nevis",
+         "St. Vin. and Gren.": "Saint Vincent and the Grenadines", "Turks and Caicos Is.": "Turks and Caicos Islands", "U.S. Virgin Is.": "Virgin Islands"}
 SMALL = 3  # islands smaller than this on the map are drawn as a small square, or they would vanish
 
 
@@ -26,8 +32,33 @@ def outline(ring):
     return "M" + "L".join(f"{x} {y}" for x, y in points[:-1]) + "Z"
 
 
+def fine(ring):
+    """The outline to a tenth of a unit, for a map that zooms in on small countries."""
+    points = [xy(lon, lat, 1) for lon, lat, *_ in ring]
+    points = [p for i, p in enumerate(points) if not i or p != points[i - 1]]
+    return "M" + "L".join(f"{x:g} {y:g}" for x, y in points[:-1]) + "Z"
+
+
 def west_of_europe(ring):
     return all(lon < -30 for lon, *_ in ring)
+
+
+def overseas(ring):
+    """The part of France that a ring west of Europe belongs to."""
+    lat = ring[0][1]
+    return "French Guiana" if lat < 10 else "Martinique" if lat < 15.2 else "Guadeloupe"
+
+
+def by_name(found):
+    """{country: outline} of the same countries, with the parts of France apart."""
+    named = {}
+    for x in found:
+        name, shape = x["properties"]["NAME"], x["geometry"]
+        for part in [shape["coordinates"]] if shape["type"] == "Polygon" else shape["coordinates"]:
+            if name != "France" or west_of_europe(part[0]):
+                own = overseas(part[0]) if name == "France" else NAMES.get(name, name)
+                named[own] = named.get(own, "") + fine(part[0])
+    return dict(sorted(named.items()))
 
 
 def country(shape, keep=lambda ring: True):
@@ -47,6 +78,9 @@ def main(countries):
     paths += [country(x["geometry"], *([west_of_europe] if x["properties"]["NAME"] == "France" else [])) for x in found]
     with open(LAND, "w") as f:
         json.dump({"view": [LEFT, TOP, RIGHT - LEFT, BOTTOM - TOP], "paths": paths}, f, separators=(",", ":"))
+    with open(NAMED, "w") as f:
+        f.write("// Made by site/edition/land.py from Natural Earth (public domain): the outlines of the countries that the Places page lists whole, on the plane of geo.py.\n"
+                f"const COUNTRIES = {json.dumps(by_name(found), ensure_ascii=False, separators=(',', ':'))};\n")
     print(f"{len(found)} countries and territories added")
 
 

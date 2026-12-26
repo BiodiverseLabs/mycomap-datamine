@@ -67,6 +67,14 @@ non-fungi. In studies left out while learning, 99.5% of the filled-in cuts were 
 base, so treat the exact base as less certain than for the older rows. pyitsx often cuts these lineages in more than one place; the
 list always uses one. To bring a run made with the older list up to date, rerun `derive.py`. Nothing is downloaded again.
 
+`recut.py` cuts stored observations again with a longer list, without the reads.
+
+`flanks-2026-12-26.tsv` holds every row of that list plus 3,208 flanks that `learn_records.py` learned from GenBank's plants, animals, algae and other
+non-fungi. Most plants had no 5.8S end in the older list, so their ITS2 was never cut. `../uploads` uses it, and so do editions of the
+site built since 2026-12-26, from stored reads that `recut.py` cut again. A boundary is learned from a group only when at least 20 test records, and 90% of those that got
+an answer, are cut at the same base as by the older list. In plants that was 98 to 99%. The weakest ones used are the 5.8S ends of red algae and animals, at 93 and 94%. The new date
+ends in `+`, which lets its flanks shorten a piece whose read ended before a boundary was found. Cuts made by older rows never move.
+
 `flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
 pyitsx because it learned from it, so it was also checked against barrnap's rRNA models, which it never saw. In the pilot, up to
 20 repeated and 20 one-time reads per study: the cut was in the model's usual place in 99.8% (SSU end), 97.7% (5.8S start),
