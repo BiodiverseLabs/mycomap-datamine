@@ -146,6 +146,8 @@ pub struct Base {
     settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
     wide: OnceLock<Vec<questions::Wide>>,
     genera: OnceLock<Vec<(String, Vec<u32>)>>,
+    /// What the latest searches found among the public sequences of ITS. The distance chart asks for the same right after its search.
+    recent: distances::Recent,
 }
 
 /// What a person asked for cannot be answered, and why.
@@ -323,7 +325,7 @@ impl Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), samples, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false,
-            names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(),
+            names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let mut groups = Listed::new();
@@ -676,6 +678,9 @@ impl Edition {
             (self.specimens_close(region, q, ends, limit), samples.join().expect("a search does not fail"))
         });
         let (mut samples, far) = samples;
+        if region < ITS {
+            self.recent.keep(region, q, ends, limit, || samples.iter().map(|c| (c.score.edits, c.hit.id)).collect());
+        }
         if let Some(only) = only {
             self.keep_fitting(region, only, &mut vouchers, &mut samples)?;
         }
