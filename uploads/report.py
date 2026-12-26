@@ -63,8 +63,11 @@ def build(pool, known, names, neighbours, title):
     in_datamine = {(r["region"], r["sequence"]): r for r in rows(f"select * from '{known}'")}
     called = {(r["region"], r["sequence"]): r for r in rows(f"select * from '{names}'")}
     near = defaultdict(list)
-    for r in rows(f"select * from '{neighbours}' where neighbour <> sequence order by edits::double / scored, samples desc nulls last, neighbour"):
-        near[r["region"], r["sequence"]].append(r)
+    # Pieces that stop inside the region have no count of samples, and fit almost anything: they are nobody's neighbour here.
+    for r in rows(f"select * from '{neighbours}' where neighbour <> sequence and samples is not null"):
+        near[r["region"], r["sequence"]].append({**r, "apart": edlib.align(r["sequence"], r["neighbour"])["editDistance"]})
+    for some in near.values():
+        some.sort(key=lambda r: (r["edits"] / r["scored"], r["apart"], -r["samples"], r["neighbour"]))
     found = defaultdict(lambda: dict(wells=Counter(), outcomes=Counter(), errors=Counter(), chimeras=Counter()))
     for run, region, target, outcome, reads, error, chimera in duckdb.execute(f"""select run, region, target, outcome, reads, error_of, chimera_of
             from '{pool}/pieces.parquet' where outcome in {COUNTED} order by all""").fetchall():
@@ -93,7 +96,8 @@ def build(pool, known, names, neighbours, title):
             likely_error_of=f["errors"].most_common(1)[0][0] if f["errors"] else "", chimera_of=f["chimeras"].most_common(1)[0][0] if f["chimeras"] else "",
             name=call.get("name") or "", level=call.get("level") or "", group=call.get("group_") or "unclear", why=call.get("why") or "",
             names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"),
-            neighbours=[dict(dm=dm(x["neighbour"]), differences=x["edits"], identity=round(100 * (1 - x["edits"] / x["scored"]), 2), samples=x["samples"], studies=x["studies"])
+            repeat_of=dm(near[region, s][0]["neighbour"]) if status in ("new", "repeated") and near[region, s] and not near[region, s][0]["edits"] else "",
+            neighbours=[dict(dm=dm(x["neighbour"]), differences=x["edits"], bases_apart=x["apart"], identity=round(100 * (1 - x["edits"] / x["scored"]), 2), samples=x["samples"], studies=x["studies"])
                         for x in near[region, s][:3]]))
     out.sort(key=lambda d: (-d["reads"], d["dm"]))
     close_variants(out)
@@ -152,11 +156,11 @@ def write_tables(data, folder):
     wells = {w["run"]: w for w in data["wells"]}
     table("dm_numbers.tsv", ["dm_number", "region", "length", "status", "reads", "samples", "wells", "reads_in_blanks", "partial_reads", "datamine_reads", "datamine_samples",
                              "datamine_studies", "tentative_name", "name_level", "likely_group", "name_rests_on", "closest_reference", "reference_kind", "percent_identity",
-                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "sequence"],
+                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence"],
           ([d["dm"], d["region"], d["length"], STATUS[d["status"]], d["reads"], d["samples"], d["wells"], d["blank_reads"], d["partial"],
             *([d["datamine"][k] for k in ("reads", "samples", "studies")] if d["datamine"] else ["", "", ""]), d["name"] and f"{d['name']} (tentative)", d["level"], d["group"], d["why"],
             *([m["name"] + " " + m["record"], kind(m), f"{m['identity']:.2f}", m["compared"]] if (m := (d["matches"] or [None])[0]) else ["", "", "", ""]),
-            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0]["dm"], d["neighbours"][0]["identity"]] if d["neighbours"] else ["", ""]), d["sequence"]] for d in data["dm_numbers"]))
+            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"]] for d in data["dm_numbers"]))
     table("wells.tsv", ["dm_number", "region", "well", "sample", "role", "reads"],
           ([d["dm"], d["region"], wells[r]["id"], wells[r]["sample"], wells[r]["role"], n] for d in data["dm_numbers"] for r, n in d["in_wells"]))
     table("reads.tsv", ["well", "sample", "role", "role_assumed", "reads", "counted", *ORDER],

@@ -31,6 +31,7 @@ def test_the_report_lists_every_read(pool, monkeypatch):  # noqa: F811
     by = {x["sequence"]: x for x in data["dm_numbers"]}
     assert (by[LISTED]["status"], by[LISTED]["datamine"]["samples"], by[LISTED]["matches"][0]["kind"]) == ("known", 3, "specimen, GenBank")
     assert by[LISTED]["neighbours"][0]["dm"] == process.dm(FLAGGED)
+    assert by[LISTED]["neighbours"][0]["bases_apart"] > 0 and not by[LISTED]["repeat_of"]
     assert (by[FLAGGED]["status"], by[TWICE]["status"], by[TWICE]["samples"], by[main]["status"]) == ("flagged", "repeated", 2, "new")
     assert ONCE not in by                                   # counted as a singleton, and not reported as new
     page = (d / "report/report.html").read_text()

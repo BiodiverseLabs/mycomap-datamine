@@ -88,7 +88,7 @@ def use(con, runs, out):
     con.execute(f"create table used as select run, study, {group} as study_group, control_role as role, sample, coalesce(nullif(biosample, ''), run) as biosample, row_number() over (order by run)::int as n from read_csv('{runs}', all_varchar = true)")
     # A sample goes by its BioSample. When several share one, each goes by its run, the only name in the archive that is its own.
     con.execute("""create table samples as
-        with s as (select sample, min(run) as run, any_value(study) as study, any_value(study_group) as study_group, arg_min(biosample, run) as biosample from used where role = 'sample' group by sample)
+        with s as (select sample, min(run) as run, arg_min(study, run) as study, arg_min(study_group, run) as study_group, arg_min(biosample, run) as biosample from used where role = 'sample' group by sample)
         select (row_number() over (order by id) - 1)::int as number, * from (
             select case when count(*) over (partition by biosample) = 1 then biosample else run end as id, * from s)""")
     con.execute("create or replace table used as select u.*, s.number as s from used u left join samples s on s.sample = u.sample and u.role = 'sample'")

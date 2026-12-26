@@ -66,7 +66,7 @@ const well = Object.fromEntries(D.wells.map(w => [w.run, w]));
 const kept = D.dm_numbers.filter(d => d.kept);
 
 for (const [label, value] of [["reads", N(D.reads)], ["counted toward a DM number", pct(D.counted, D.reads)], ["DM numbers kept by cleaning", N(kept.length)],
-    ["of those, new to DataMine", N(kept.filter(d => d.status === "new").length)], ["wells", N(D.wells.length)]])
+    ["of those, new to DataMine", N(kept.filter(d => d.status === "new").length)], ["of the new ones, only repeat lengths or ends differ", N(kept.filter(d => d.status === "new" && d.repeat_of).length)], ["wells", N(D.wells.length)]])
   $("facts").append(el("div", {}, el("dt", {textContent: label}), el("dd", {textContent: value})));
 for (const n of D.notes) $("notes").append(el("p", {className: "dim", textContent: n}));
 
@@ -92,8 +92,9 @@ function details(d) {
     if (d.names_close > d.matches.length) box.append(el("p", {className: "dim", textContent: `The closest ${d.matches.length} of ${N(d.names_close)} lines are shown.`}));
   }
   box.append(el("h3", {textContent: "In DataMine"}), el("p", {textContent: d.datamine ? `${N(d.datamine.reads)} reads, observed in ${N(d.datamine.samples)} samples and ${N(d.datamine.studies)} studies.` : "This exact sequence is not in DataMine."}));
-  if (d.neighbours.length) box.append(table(["Nearest other DM numbers", "Identity", "Differences", "Samples", "Studies"], d.neighbours.map(x => el("tr", {}, td(x.dm), td(x.identity.toFixed(2) + "%"), td(N(x.differences)),
-    td(x.samples == null ? "" : N(x.samples)), td(x.studies == null ? "" : N(x.studies))))));
+  if (d.neighbours.length) box.append(table(["Nearest other DM numbers", "Adjusted identity", "Bases that differ", "Samples", "Studies"], d.neighbours.map(x => el("tr", {}, td(x.dm), td(x.identity.toFixed(2) + "%"), td(N(x.bases_apart)),
+    td(x.samples == null ? "" : N(x.samples)), td(x.studies == null ? "" : N(x.studies))))),
+    el("p", {className: "dim", textContent: "Adjusted identity doesn't count how often one base or a pair repeats, or bases past the end of the shorter sequence, and counts any other gap once. Sequencing often gets those wrong. The bases that differ are all of them."}));
   const how = Object.entries(d.outcomes).map(([o, n]) => `${N(n)} ${o}`).join(", ");
   box.append(el("h3", {textContent: "Reads in this pool"}), el("p", {textContent: how + (d.partial ? ". Partial reads cover only part of the sequence." : ".")}),
     table(["Well", "Sample", "Role", "Reads"], d.in_wells.slice(0, 40).map(([r, n]) => el("tr", {}, td(well[r].plate + " " + well[r].well), td(well[r].sample), td(well[r].role), td(N(n))))));
@@ -106,6 +107,7 @@ function row(d) {
   const open = el("button", {className: "dm", textContent: d.dm, ariaExpanded: "false"}), m = d.matches[0];
   const flags = [[d.likely_error_of, "Likely error: one base from "], [d.chimera_of, "Possible chimera of "]].filter(f => f[0]).map(([v, t]) => el("span", {className: "flag", textContent: t + v.replace("+", " and ")}));
   if (d.variant_of) flags.push(el("span", {className: "flag", textContent: `${d.variant_differences === 1 ? "One base" : "Two bases"} from the commoner ${d.variant_of}, in the same wells`}));
+  if (d.repeat_of) flags.push(el("span", {className: "flag", textContent: `Differs from ${d.repeat_of} in DataMine only in the length of repeats or at its ends, which Nanopore often misreads`}));
   if (d.kept && !d.matches.length) flags.push(el("span", {className: "flag", textContent: "No reference is 80% alike, so this may not be ITS"}));
   if (d.partial) flags.push(el("span", {className: "flag", textContent: `${N(d.partial)} partial reads`}));
   const tr = el("tr", {}, td([open, el("small", {textContent: " " + d.region}), ...flags]), td(named(d)), td(d.group), td(m ? [m.name, el("small", {textContent: ` ${m.identity.toFixed(1)}%, ${m.kind}`})] : ""),
