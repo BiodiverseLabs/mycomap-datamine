@@ -23,6 +23,10 @@ use() {
   # Read the search files into memory first, so that the first searches after the switch don't wait for the disk.
   load_search_files "$editions/$1"
   switch "$root/current" "$editions/$1"
+  if [ -n "$before" ] && [ "$(readlink -f "$before")" != "$(readlink -f "$editions/$1")" ]; then
+    forget_search_files "$before" "$editions/$1"
+    load_search_files "$editions/$1"
+  fi
   echo "edition $1 is switched on"
 }
 

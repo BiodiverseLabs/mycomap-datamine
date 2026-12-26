@@ -9,5 +9,5 @@ Type=oneshot
 ExecStart=/usr/local/lib/datamine/uptime.sh
 ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
 # Keep the search files in memory, which the far larger database would otherwise fill. Takes seconds when they are still there.
-ExecStartPost=-/usr/bin/timeout 200 /bin/bash -c '. /usr/local/lib/datamine/lib.sh; load_search_files /srv/datamine/current'
+ExecStartPost=-/usr/bin/timeout 200 /bin/bash -c '. /usr/local/lib/datamine/lib.sh; keep_search_files'
 TimeoutStartSec=5min
