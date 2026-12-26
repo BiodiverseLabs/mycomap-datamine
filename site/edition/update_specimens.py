@@ -12,6 +12,7 @@ they are until an edition is built anew.
 """
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -34,6 +35,8 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
+MEMORY = "2GB"  # in December 2026 1.5 GB was enough only some of the time, and without a limit it takes 3
+ROWS = 100_000  # that many are held in Python at once
 
 
 def download(listed, path):
@@ -44,6 +47,20 @@ def download(listed, path):
             f.write(part)
     if digest.hexdigest() != listed["sha256"]:
         sys.exit(f"{listed['id']} does not match MycoMap.org's checksum")
+
+
+def in_little_memory(step, folder):
+    """Runs `step` with a DuckDB that leaves the server's memory to the searches and keeps what doesn't fit in `folder`. DuckDB can still
+    say that it needs more, now and then with the same files. A day without new specimens would be worse, so it then gets what it asks for."""
+    con = duckdb.connect()
+    con.execute(f"set memory_limit = '{MEMORY}'; set threads = 2; set temp_directory = '{folder}/duckdb'")
+    try:
+        return step(con)
+    except duckdb.OutOfMemoryException as e:
+        print(f"trying again without a limit on memory: {str(e).splitlines()[0]}", file=sys.stderr)
+    finally:
+        con.close()
+    return step(None)
 
 
 def linked_observations(sequences, out):
@@ -72,17 +89,20 @@ def samples_with(con, samples):
     """Fills `numbered` and `found` with the public sequences that have exactly a named specimen's bases, for the home page."""
     ids = con.execute(f"""select distinct v.id, v.region from numbered v join links l on l.region = 'ITS' || v.region and l.number = v.number
         join records r on r.id = l.record where v.collection = {build.VOUCHERS} and v.open_ends = 0 and r.marks & {build.NAMED} > 0""").fetchall()
-    same, found = [], []
-    for sid, region in ids:
-        for number, open_ends in samples.execute(f"select number, open_ends from sequence where id = ? and region = ? and collection = {build.SAMPLES}", (sid, region)):
-            same.append((sid, region, number, open_ends))
-            found += ((region, number, sample, study) for sample, study in samples.execute(
-                "select f.sample, coalesce(json_extract(s.facts, '$.study_group'), s.study) from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?", (region, number)))
+    same = [(sid, region, *row) for sid, region in ids
+            for row in samples.execute(f"select number, open_ends from sequence where id = ? and region = ? and collection = {build.SAMPLES}", (sid, region))]
     if same:
         con.execute(f"insert into numbered select unnest(?::blob[]), unnest(?::int[]), {build.SAMPLES}, unnest(?::bigint[]), unnest(?::int[])", [list(x) for x in zip(*same)])
-    con.execute("create table found (region int, number bigint, sample int, study_group varchar)")
-    if found:
-        con.execute("insert into found select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*found)])
+    # Some at a time: a common sequence is in tens of thousands of samples, and all the rows at once would take gigabytes.
+    con.execute("create table seen (region int, number bigint, sample int)")
+    rows = ((region, number, sample) for _, region, number, _ in same for sample, in samples.execute("select sample from found where region = ? and number = ?", (region, number)))
+    while some := list(itertools.islice(rows, ROWS)):
+        con.execute("insert into seen select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[])", [list(x) for x in zip(*some)])
+    con.execute("create table groups (sample int, study_group varchar)")
+    rows = samples.execute("select number, coalesce(json_extract(facts, '$.study_group'), study) from sample")
+    while some := rows.fetchmany(ROWS):
+        con.execute("insert into groups select unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*some)])
+    con.execute("create view found as select region, number, sample, study_group from seen join groups using (sample)")
 
 
 def specimen_tables(con, path, vouchers):
@@ -114,10 +134,11 @@ def specimens_of(edition, work, sample_sequences=None):
 
     samples = samples_of(edition)
     samples_with(con, samples)
-    listed = [{**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number")]
+    of_its = -1  # all
     if os.path.isdir(f"{edition}/loci"):  # the samples read for 18S or 28S only come after those of ITS
         with open(f"{edition}/pages/pilot.json") as f:
-            listed = listed[:json.load(f)["its"]["samples"]]
+            of_its = json.load(f)["its"]["samples"]
+    listed = ({**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number limit ?", (of_its,)))
     names = build.home_genera(con, f"{edition}/pages/place-genera.json", listed)
     replace(f"{edition}/pages/names.json", lambda path: catalog.dump(path, names))
     counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from main.sequence where collection = {build.SAMPLES}").fetchone()[0]
@@ -154,7 +175,7 @@ def update(old, editions, downloads_url=DOWNLOADS):
             download(files[i], f"{work}/files/{name}")
         made, before = f"{work}/edition/vouchers/voucher_sequences.parquet", f"{old}/vouchers/voucher_sequences.parquet"
         link(old, f"{work}/edition")
-        replace(made, lambda path: voucher_files.main(f"{work}/files", path, before))
+        replace(made, lambda path: in_little_memory(lambda con: voucher_files.main(f"{work}/files", path, before, con), work))
         was, now = (duckdb.connect().execute(f"select count(*), count(*) filter (pilot_core) from '{f}'").fetchone() for f in (before, made))
         if any(n < SMALLEST_SHARE * w for n, w in zip(now, was)):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")
