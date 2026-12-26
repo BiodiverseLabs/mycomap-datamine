@@ -319,7 +319,8 @@ def keep_vouchers(out, vouchers, leave_out):
 
 
 def home_genera(con, place_genera, listed):
-    """Species on vouchers by genus and place, from the one file every page counts from, and the public sequences identical to a genus's vouchers."""
+    """Species on vouchers by genus and place, from the one file every page counts from, and the public sequences identical to a genus's vouchers.
+    `listed` gives the samples in the order of their numbers, one at a time if it likes."""
     base = json.load(open(place_genera))
     country = {"US": "USA", "CA": "Canada", "MX": "Mexico"}  # any other country is one place, whatever state its samples name
     places = {name: i for i, (_, name, *_) in enumerate(base["places"])}
@@ -331,13 +332,14 @@ def home_genera(con, place_genera, listed):
         join links l on l.region = 'ITS' || v.region and l.number = v.number join records r on r.id = l.record
        where p.collection = {SAMPLES} and r.marks & {NAMED} > 0 group by all having count(distinct r.genus) = 1""")
     # Samples from the same spot are one entry, with how many there are: thousands of samples share a few hundred spots.
-    spots, held = {}, {}
+    spots, held, numbers, at = {}, {}, [], []
     for s in listed:
         spot = (*s.get("map", (None, None)), places.get(s.get("state"), places.get(s.get("country"), -1)))
         held[spot] = held.get(spot, 0) + 1
-        s["spot"] = spots.setdefault(spot, len(spots))
+        numbers.append(s["number"])
+        at.append(spots.setdefault(spot, len(spots)))
     con.execute("create table spots (sample int, spot int)")
-    con.execute("insert into spots select unnest(?::int[]), unnest(?::int[])", [[s["number"] for s in listed], [s["spot"] for s in listed]])
+    con.execute("insert into spots select unnest(?::int[]), unnest(?::int[])", [numbers, at])
     public = {}
     for genus, region, sid, studies, found in con.execute("""select genus, 'ITS' || region, lower(substr(hex(id), 1, 32)), count(distinct study_group), list_sort(list(distinct spot))
             from same join found using (region, number) join spots using (sample) group by genus, region, id order by 4 desc, 3""").fetchall():

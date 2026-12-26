@@ -12,6 +12,7 @@ they are until an edition is built anew.
 """
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -34,6 +35,7 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
+ROWS = 100_000  # that many are held in Python at once
 
 
 def download(listed, path):
@@ -61,17 +63,20 @@ def samples_with(con, samples):
     """Fills `numbered` and `found` with the public sequences that have exactly a named specimen's bases, for the home page."""
     ids = con.execute(f"""select distinct v.id, v.region from numbered v join links l on l.region = 'ITS' || v.region and l.number = v.number
         join records r on r.id = l.record where v.collection = {build.VOUCHERS} and v.open_ends = 0 and r.marks & {build.NAMED} > 0""").fetchall()
-    same, found = [], []
-    for sid, region in ids:
-        for number, open_ends in samples.execute(f"select number, open_ends from sequence where id = ? and region = ? and collection = {build.SAMPLES}", (sid, region)):
-            same.append((sid, region, number, open_ends))
-            found += ((region, number, sample, study) for sample, study in samples.execute(
-                "select f.sample, coalesce(json_extract(s.facts, '$.study_group'), s.study) from found f join sample s on s.number = f.sample where f.region = ? and f.number = ?", (region, number)))
+    same = [(sid, region, *row) for sid, region in ids
+            for row in samples.execute(f"select number, open_ends from sequence where id = ? and region = ? and collection = {build.SAMPLES}", (sid, region))]
     if same:
         con.execute(f"insert into numbered select unnest(?::blob[]), unnest(?::int[]), {build.SAMPLES}, unnest(?::bigint[]), unnest(?::int[])", [list(x) for x in zip(*same)])
-    con.execute("create table found (region int, number bigint, sample int, study_group varchar)")
-    if found:
-        con.execute("insert into found select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*found)])
+    # Some at a time: a common sequence is in tens of thousands of samples, and all the rows at once would take gigabytes.
+    con.execute("create table seen (region int, number bigint, sample int)")
+    rows = ((region, number, sample) for _, region, number, _ in same for sample, in samples.execute("select sample from found where region = ? and number = ?", (region, number)))
+    while some := list(itertools.islice(rows, ROWS)):
+        con.execute("insert into seen select unnest(?::int[]), unnest(?::bigint[]), unnest(?::int[])", [list(x) for x in zip(*some)])
+    con.execute("create table groups (sample int, study_group varchar)")
+    rows = samples.execute("select number, coalesce(json_extract(facts, '$.study_group'), study) from sample")
+    while some := rows.fetchmany(ROWS):
+        con.execute("insert into groups select unnest(?::int[]), unnest(?::varchar[])", [list(x) for x in zip(*some)])
+    con.execute("create view found as select region, number, sample, study_group from seen join groups using (sample)")
 
 
 def specimen_tables(con, path, vouchers):
@@ -103,10 +108,11 @@ def specimens_of(edition, work, sample_sequences=None):
 
     samples = sqlite3.connect(f"file:{edition}/datamine.sqlite?immutable=1", uri=True)
     samples_with(con, samples)
-    listed = [{**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number")]
+    of_its = -1  # all
     if os.path.isdir(f"{edition}/loci"):  # the samples read for 18S or 28S only come after those of ITS
         with open(f"{edition}/pages/pilot.json") as f:
-            listed = listed[:json.load(f)["its"]["samples"]]
+            of_its = json.load(f)["its"]["samples"]
+    listed = ({**json.loads(facts), "number": number} for number, facts in samples.execute("select number, facts from sample order by number limit ?", (of_its,)))
     names = build.home_genera(con, f"{edition}/pages/place-genera.json", listed)
     replace(f"{edition}/pages/names.json", lambda path: catalog.dump(path, names))
     counts["sequence"] += sample_sequences or samples.execute(f"select count(*) from sequence where collection = {build.SAMPLES}").fetchone()[0]
