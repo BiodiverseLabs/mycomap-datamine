@@ -19,6 +19,8 @@ Environment=DATAMINE_FEEDBACK=/var/lib/datamine-feedback/feedback.sqlite
 StateDirectory=datamine-searches datamine-account datamine-feedback datamine-results
 StateDirectoryMode=0700
 EnvironmentFile=/etc/datamine/datamine.env
+# The storage and key for private eDNA pools, once uploads-setup.sh has made them.
+EnvironmentFile=-/etc/datamine/uploads.env
 ExecStart=/srv/datamine/release/datamine-server serve /srv/datamine/current/ /srv/datamine/release/web 127.0.0.1:5200
 Restart=always
 RestartSec=5
