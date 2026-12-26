@@ -35,7 +35,7 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
-MEMORY = "600MB"
+MEMORY = "1500MB"  # 600 MB is too little for a night's files, as of December 2026
 ROWS = 100_000  # that many are held in Python at once
 
 
