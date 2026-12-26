@@ -57,7 +57,7 @@ SEARCH = next((p for p in (os.path.join(os.path.dirname(HERE), "search"), os.pat
 sys.path.insert(0, SEARCH)
 import prepare_vouchers  # noqa: E402
 
-FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-23.tsv")
+FLANKS = os.path.join(REPO, "sequences", "flanks-2026-12-26.tsv")
 PREVIEW = [os.path.join(REPO, "preview", name) for name in ("README.md", "repeated_sequences.parquet", "repeated_counts.parquet", "runs.csv", "credits.csv")]
 VOUCHER_FILES = ("voucher_sequences.parquet", "type_sequences.parquet", "linked_observations.csv")
 REGIONS = {"ITS1": 1, "ITS2": 2}
