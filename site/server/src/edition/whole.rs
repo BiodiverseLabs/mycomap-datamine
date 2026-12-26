@@ -10,8 +10,8 @@ pub const SHAPE: u32 = 1;
 
 impl Edition {
     /// Everything but the live names, which come from MycoMap.org (`current.rs`).
-    pub fn whole(&self, bases: &str, difference: f64) -> Result<Value, Refusal> {
-        let found = self.find(bases, difference)?;
+    pub fn whole(&self, bases: &str, difference: f64, hide_errors: Option<bool>) -> Result<Value, Refusal> {
+        let found = self.find(bases, difference, hide_errors)?;
         let pieces: Vec<&Value> = found["pieces"].as_array().into_iter().flatten().collect();
         let region = |p: &Value| p["region"].as_str().and_then(region_of).expect("a piece has a region");
         let matches = |p: &Value| p["matches"].as_array().cloned().unwrap_or_default();
@@ -60,15 +60,16 @@ impl Edition {
         if placed && pieces.iter().filter(|p| region(p) < ITS).count() > 1 {
             shown.push((0..ITS).collect());
         }
-        // The button that hides likely errors is only there if a match is one.
+        // The button that hides likely errors is only there if they were searched and a match is one.
+        let hidden = found["likely_errors"] == "hide";
         let errors = pieces.iter().any(|p| matches(p).iter().any(|m| m["likely_error"] == true));
         let looked = distances::Looked::default();
         let (mut checked, mut distances) = (Map::new(), Map::new());
         for among in shown {
             let name = if let [one] = among[..] { REGIONS[one] } else { "both" };
             checked.insert(name.into(), self.together(&among, &[])?["checked"].take());
-            for (what, hide) in [("show", false), ("hide", true)].into_iter().take(1 + usize::from(errors)) {
-                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, hide, &looked) {
+            for (what, hide) in [("show", false), ("hide", true)].into_iter().filter(|x| x.1 == hidden || errors && !hidden) {
+                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, Some(hide), &looked) {
                     Ok(counted) => counted,
                     Err(Refusal::Bad(why) | Refusal::Missing(why)) => json!({"error": why}),
                     Err(other) => return Err(other),

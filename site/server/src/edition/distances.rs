@@ -67,8 +67,8 @@ struct Limits {
     listed: f64,
 }
 
-/// What was compared: a region, the pasted bases of it, its open ends, how far it looked and how far a search lists.
-type Compared = (usize, Vec<u8>, u8, u64, u64);
+/// What was compared: a region, the shelves, the pasted bases of it, its open ends, how far it looked and how far a search lists.
+type Compared = (usize, Wanted, Vec<u8>, u8, u64, u64);
 
 /// The comparisons already made for one pasted sequence. They take nearly all the time, and hiding likely errors or looking farther
 /// for the next cluster repeats some of them.
@@ -85,16 +85,16 @@ pub struct Looked {
 #[derive(Default)]
 pub struct Recent(Mutex<VecDeque<(Search, Arc<Vec<(usize, usize)>>)>>);
 
-/// A region, the bases of it, its open ends and how far a search looked.
-type Search = (usize, Vec<u8>, u8, u64);
+/// A region, the shelves looked at, the bases of it, its open ends and how far a search looked.
+type Search = (usize, Wanted, Vec<u8>, u8, u64);
 
 /// Most searches kept, and most matches of them all: 64 MB.
 const MOST_RECENT: usize = 200;
 const MOST_RECENT_MATCHES: usize = 4_000_000;
 
 impl Recent {
-    pub fn keep(&self, region: usize, q: &[u8], ends: u8, limit: f64, found: impl FnOnce() -> Vec<(usize, usize)>) {
-        let search = (region, q.to_vec(), ends, limit.to_bits());
+    pub fn keep(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, found: impl FnOnce() -> Vec<(usize, usize)>) {
+        let search = (region, wanted, q.to_vec(), ends, limit.to_bits());
         if self.find(&search).is_some() {
             return;
         }
@@ -126,11 +126,12 @@ impl Edition {
     fn around(&self, region: usize, q: &[u8], ends: u8, limits: &Limits, hide_errors: bool, looked: &Looked) -> Result<Vec<Near>, Refusal> {
         let own = identify(&dna::to_string(q));
         let (mut at, mut list, mut t): (HashMap<[u8; 32], usize>, Vec<Near>, _) = (HashMap::new(), Vec::new(), Vec::new());
-        let compared = |limit: f64| (region, q.to_vec(), ends, limit.to_bits(), limits.listed.to_bits());
+        let wanted = self.wanted(hide_errors);
+        let compared = |limit: f64| (region, wanted, q.to_vec(), ends, limit.to_bits(), limits.listed.to_bits());
         let (vouchers, samples) = std::thread::scope(|scope| {
             // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
-            let samples = scope.spawn(|| self.recent.find(&(region, q.to_vec(), ends, limits.samples.to_bits())).unwrap_or_else(|| once(&looked.samples, compared(limits.samples), || {
-                let (close, rest) = self.samples_close(region, q, ends, limits.samples, 0);
+            let samples = scope.spawn(|| self.recent.find(&(region, wanted, q.to_vec(), ends, limits.samples.to_bits())).unwrap_or_else(|| once(&looked.samples, compared(limits.samples), || {
+                let (close, rest) = self.samples_close(region, wanted, q, ends, limits.samples, 0);
                 close.iter().map(|c| (c.score.edits, c.hit.id)).chain(rest).collect::<Vec<_>>()
             })));
             let vouchers = once(&looked.vouchers, compared(limits.vouchers), || {
@@ -151,33 +152,39 @@ impl Edition {
             list[i].records.extend(records);
         }
         // Whether a public sequence is one of those is told by its number, which takes less time than reading them all.
-        let mut known: HashMap<usize, usize> = HashMap::new();
+        let (mut known, mut unseen): (HashMap<usize, usize>, _) = (HashMap::new(), Vec::new());
         for (id, i) in at.iter().filter(|(_, i)| limits.samples > limits.listed || list[**i].listed) {
-            let numbers: Vec<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 1")?
-                .query_map(params![&id[..], region + 1], |r| r.get(0))?.collect())?;
+            let numbers = self.public_numbers(region, id)?;
+            // One on a shelf that wasn't looked at is found by its specimen.
+            unseen.extend(numbers.iter().filter(|n| wanted >> self.samples[region].shelf_of(**n) & 1 == 0).map(|_| *i));
             known.extend(numbers.into_iter().map(|n| (n, *i)));
         }
-        let own = at.get(&own).copied();
+        unseen.into_iter().for_each(|i| list[i].in_samples = true);
+        // What was pasted is a match too, if a sample has it and no shelf or specimen gave it.
+        if !at.contains_key(&own) && !self.unseen(region, wanted, &own)?.is_empty() {
+            list.push(Near { edits: 0, listed: true, in_samples: true, records: Vec::new() });
+        }
+        // The pasted sequence itself stays too, but not another one that only differs in repeats, which don't count.
+        let pasted = if hide_errors { self.public_numbers(region, &own)? } else { Vec::new() };
         // A common species has hundreds of thousands to look up.
         let is_error = in_parts(&samples, 2_000, |part| {
-            part.iter().map(|&(edits, number)| {
-                let i = known.get(&number).copied();
-                Ok(hide_errors && edits > 0 && (i.is_none() || i != own) && self.flagged(region, Some(number))? == true)
+            part.iter().map(|&(_, number)| {
+                // Those of specimens stay, as they do in the list of matches.
+                Ok(hide_errors && !pasted.contains(&number) && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
             }).collect::<Result<Vec<bool>, Refusal>>()
         }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
-        let mut errors = HashSet::new();
         for (&(edits, number), is_error) in samples.iter().zip(is_error) {
-            let i = known.get(&number).copied();
             if is_error {
-                errors.extend(i);
-            } else if let Some(i) = i {
+                continue;
+            }
+            if let Some(&i) = known.get(&number) {
                 list[i].in_samples = true;
                 list[i].edits = list[i].edits.min(edits);
             } else {
                 list.push(Near { edits, listed: true, in_samples: true, records: Vec::new() });
             }
         }
-        Ok(list.into_iter().enumerate().filter(|(i, _)| !errors.contains(i)).map(|x| x.1).collect())
+        Ok(list)
     }
 
     /// A record if the search page's modern view shows it.
@@ -188,7 +195,8 @@ impl Edition {
 
     /// `region` is ITS1, ITS2 or none for both. For both, what a specimen has is one sequence. A public read holds one of them, which says
     /// how far it is at least, so reads count only as far as a search within `listed` shows them.
-    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, hide_errors: bool, looked: &Looked) -> Result<Value, Refusal> {
+    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, hide_errors: Option<bool>, looked: &Looked) -> Result<Value, Refusal> {
+        let hide_errors = self.hides_errors(hide_errors);
         let s = Self::parse(bases)?;
         let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
@@ -201,7 +209,7 @@ impl Edition {
                 // No boundary found, so it is the whole sequence, the way round that a search within `listed` finds more.
                 let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
                 // Only one way round finds much, so the other is searched first, and this one only if that found anything.
-                let fits = |q: &[u8]| { let near = self.find_in(region, q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
+                let fits = |q: &[u8]| { let near = self.find_in(region, self.wanted(hide_errors), q, ends, listed, None)?; Ok::<_, Refusal>(near.found.len() + near.rest.len()) };
                 let other = fits(&turned)?;
                 pieces.push((region, if other > 0 && other > fits(&s)? { &turned } else { &s }, ends));
             }
@@ -332,15 +340,16 @@ mod tests {
     #[test]
     fn what_a_search_found_is_kept_for_the_same_question_and_the_oldest_goes_first() {
         let recent = Recent::default();
-        recent.keep(0, b"ACGT", 0, 0.1, || vec![(1, 7)]);
-        recent.keep(0, b"ACGT", 0, 0.1, || panic!("it is known"));
-        let ask = |q: &[u8], region, ends, limit: f64| recent.find(&(region, q.to_vec(), ends, limit.to_bits()));
+        recent.keep(0, 1, b"ACGT", 0, 0.1, || vec![(1, 7)]);
+        recent.keep(0, 1, b"ACGT", 0, 0.1, || panic!("it is known"));
+        let ask = |q: &[u8], region, ends, limit: f64| recent.find(&(region, 1, q.to_vec(), ends, limit.to_bits()));
         assert_eq!(*ask(b"ACGT", 0, 0, 0.1).unwrap(), [(1, 7)]);
         assert!(ask(b"ACGA", 0, 0, 0.1).is_none() && ask(b"ACGT", 1, 0, 0.1).is_none() && ask(b"ACGT", 0, 1, 0.1).is_none() && ask(b"ACGT", 0, 0, 0.05).is_none());
-        recent.keep(1, b"A", 0, 0.1, || vec![(0, 0); MOST_RECENT_MATCHES]);
+        assert!(recent.find(&(0, 3, b"ACGT".to_vec(), 0, 0.1f64.to_bits())).is_none(), "another shelf was looked at too");
+        recent.keep(1, 1, b"A", 0, 0.1, || vec![(0, 0); MOST_RECENT_MATCHES]);
         assert!(ask(b"ACGT", 0, 0, 0.1).is_none() && ask(b"A", 1, 0, 0.1).is_some());
         for n in 0..=MOST_RECENT {
-            recent.keep(2, &n.to_le_bytes(), 0, 0.1, Vec::new);
+            recent.keep(2, 1, &n.to_le_bytes(), 0, 0.1, Vec::new);
         }
         assert_eq!(recent.0.lock().unwrap().len(), MOST_RECENT);
     }

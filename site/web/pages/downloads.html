@@ -89,14 +89,14 @@ found &lt;- read.delim("michigan.tsv.gz")</pre>
 <tr><td><code>region</code></td><td><code>ITS1</code>, <code>ITS2</code> or <code>both</code>, the usual.</td></tr>
 <tr><td><code>country</code>, <code>state</code>, <code>material</code>, <code>habitat</code>, <code>host</code>, <code>study</code></td><td>Only public samples like that are counted. Country and state also apply to specimens. The names in use are at <a href="/api/v1/samples/totals"><code>/api/v1/samples/totals</code></a>, and one that is not in use is refused.</td></tr>
 <tr><td><code>min_samples</code>, <code>min_studies</code></td><td>Only sequences found in at least this many samples or studies, among those that fit. A search keeps a sequence that a specimen also has.</td></tr>
-<tr><td><code>likely_errors</code></td><td><code>hide</code> leaves out sequences that are probably one-base machine errors. They are shown and marked otherwise.</td></tr></tbody></table>
+<tr><td><code>likely_errors</code></td><td><code>hide</code> leaves out sequences that are probably one-base machine errors, and <code>show</code> includes and marks them. Without this filter a list has them, and a search leaves them out: with <code>show</code> it takes longer. A search always includes the sequence you sent and those of specimens. Its answer says in <code>likely_errors</code> what it did.</td></tr></tbody></table>
 <p>No match does not mean that a fungus is absent. <code>checked</code>, or <code>samples_checked</code> in a table, says how many samples that fit have reads of that region, and so could have shown it.</p>
 <h3 id="jobs">Background jobs</h3>
 <p>A job makes a compressed file to download, with a list of the studies to credit. There are two kinds:</p>
 <ul><li><code>{"kind": "sequences", …}</code> lists every public sequence that fits the filters, up to 1,000,000, with its counts and bases.</li>
 <li><code>{"kind": "search", "sequences": "…", …}</code> searches up to 2,000 sequences, in a request of up to 1 MB.</li></ul>
 <p>The format is <code>tsv</code> or <code>fasta</code>. You can start 5 jobs a day. They run one at a time, and results are kept for 30 days. A list for one place reads everything the site holds, so it can take a few minutes. Use a search job rather than <code>/search</code> for many sequences of common fungi: each can have a hundred thousand matches, and a request that takes over 100 seconds is cut off.</p>
-<p>The site holds sequences found in two or more samples, and those of specimens. Sequences seen in only one sample can’t be searched here yet.</p>
+<p>The site holds sequences read at least twice, within a sample or between samples, and those of specimens. Sequences with a single read can’t be searched here. Ask for <code>min_samples=2</code> to leave out those found in one sample only.</p>
 <div id="my-jobs" class="own" hidden><b>Your jobs</b><ul id="job-list"></ul></div>
 <h3 id="uploads">Private eDNA pools</h3>
 <p>Send demultiplexed Nanopore reads, one FASTQ file for each well, with their sample sheet. DataMine cuts out every ITS1 and ITS2, looks each one up, and reports on every read. A pool stays private: it is not in the public pages, files or counts unless it is released. An account has to be allowed to upload first; ask at info@mycomap.org. There is <a href="/uploads">a page</a> for it too.</p>

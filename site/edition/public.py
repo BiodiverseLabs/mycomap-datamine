@@ -6,9 +6,10 @@ build.py runs this first. By hand: python public.py --observations 'OBS/*.parque
 --runs          run, study, control_role, sample and biosample, from sequences/run_list.py. Runs that are not in it are left out.
                 A sample is what the submitter sampled: one BioSample can hold many.
                 Studies with the same study_group deposited the same samples and count as one study. Without that column, each counts.
+--one-sample    count the others instead: the sequences read twice or more in one sample and found in no other, for one_sample.py
 --parts         how many parts the sequences are counted in, one at a time (default 32). Each should fit in memory about twice
 
-OUT gets, for the sequences found in two or more samples:
+OUT gets, for the sequences found in two or more samples (or, with --one-sample, for those others):
 
     sequences.parquet   key, region (its number in regions.py), id (SHA-256 of the bases), open_ends, sequence. Cut at both boundaries anywhere counts as whole.
     found.parquet       key, sample, reads
@@ -31,6 +32,9 @@ import duckdb
 from regions import NUMBERS, number_of
 
 LEAST_SAMPLES = 2
+# Which sequences are kept. A single read that nothing repeats, within a sample or between samples, is in neither.
+REPEATED = f"count(*) >= {LEAST_SAMPLES}"
+ONE_SAMPLE = "count(*) = 1 and sum(reads) >= 2"
 PARTS = 32
 
 
@@ -51,8 +55,8 @@ def split(con, observations, out, parts=PARTS):
         to '{out}' (format parquet, compression zstd, partition_by (b), overwrite_or_ignore)""")
 
 
-def count(con, folder, out, parts=PARTS):
-    """Counts each part and joins the results."""
+def count(con, folder, out, parts=PARTS, keep=REPEATED):
+    """Counts each part and joins the results. `keep` says which sequences to list."""
     con.execute("create table totals (n int, r tinyint, reads bigint); create table bins (r tinyint, studies int, sequences bigint)")
     for name in ("sequences", "found", "controls"):
         os.makedirs(f"{out}/{name}", exist_ok=True)
@@ -66,7 +70,7 @@ def count(con, folder, out, parts=PARTS):
         con.execute("""insert into bins select r, studies, count(*) from (select r, sequence, count(distinct study_group)::int as studies from counts group by all having bool_or(whole)) group by all""")
         con.execute(f"""create or replace temp table kept as select {b}::bigint * 1000000000 + row_number() over () as key, * from (
             select r, sequence, case when bool_or(whole) then 0 else (not bool_or(starts))::int + 2 * (not bool_or(stops))::int end as open_ends
-              from counts group by all having count(*) >= {LEAST_SAMPLES})""")
+              from counts group by all having {keep})""")
         con.execute(f"copy (select key, r as region, unhex(sha256(sequence)) as id, open_ends, sequence from kept) to '{out}/sequences/{b}.parquet' (format parquet, compression zstd)")
         con.execute(f"copy (select key, s as sample, reads from counts join kept using (r, sequence)) to '{out}/found/{b}.parquet' (format parquet, compression zstd)")
         con.execute(f"""copy (select key, count(distinct n) filter (role = 'negative') as negatives, count(distinct n) filter (role = 'mock') as mocks
@@ -96,12 +100,12 @@ def use(con, runs, out):
     con.execute(f"copy (select run, study, role, s as sample from used order by run) to '{out}/runs.parquet' (format parquet)")
 
 
-def main(observations, runs, out, memory=None, parts=PARTS):
+def main(observations, runs, out, memory=None, parts=PARTS, keep=REPEATED):
     os.makedirs(out, exist_ok=True)
     con = connect(f"{out}/public.duckdb", memory, parts)
     use(con, runs, out)
     split(con, observations, f"{out}/parts", parts)
-    count(con, f"{out}/parts", out, parts)
+    count(con, f"{out}/parts", out, parts, keep)
     con.close()
     os.remove(f"{out}/public.duckdb")
     shutil.rmtree(f"{out}/parts", ignore_errors=True)
@@ -113,5 +117,6 @@ if __name__ == "__main__":
         p.add_argument(f"--{x}", required=True)
     p.add_argument("--memory")
     p.add_argument("--parts", type=int, default=PARTS)
+    p.add_argument("--one-sample", action="store_true")
     a = p.parse_args()
-    main(a.observations, a.runs, a.out, a.memory, a.parts)
+    main(a.observations, a.runs, a.out, a.memory, a.parts, ONE_SAMPLE if a.one_sample else REPEATED)
