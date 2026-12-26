@@ -66,7 +66,8 @@ now_at "Finding the closest references and neighbours"
 must "$python" program/uploads/neighbours.py to_near.parquet have/edition have/near neighbours.parquet --counted have/counted
 must wait "$naming"
 now_at "Writing the report"
-must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" --about have/about.json
+about=(); [ ! -f have/about.json ] || about=(--about have/about.json)
+must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" ${about[@]+"${about[@]}"}
 for f in report.json:application/json report.html:text/html dm_numbers.tsv:text/tab-separated-values wells.tsv:text/tab-separated-values reads.tsv:text/tab-separated-values dropped.tsv.gz:application/gzip; do
   must aws s3 cp --quiet "pool/report/${f%%:*}" "$mine/report/${f%%:*}" --content-type "${f#*:}"
 done

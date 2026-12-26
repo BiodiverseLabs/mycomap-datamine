@@ -82,6 +82,7 @@ def run(tmp_path, pool, lists, change=lambda folder: None):  # noqa: F811
     for x in ("references", "edition", "counted/sequences", "counted/found"):
         (worker / x).mkdir(parents=True)
     (worker / "edition" / "samples.ITS2.seg").touch()
+    (worker / "about.json").write_text('{"edition": "2026-01-02", "references": "2026-01-01"}')
     con = duckdb.connect()
     with gzip.open(worker / "references" / "u.tsv.gz", "wt"):
         pass
@@ -110,6 +111,7 @@ def test_a_pool_from_storage_to_report(tmp_path, pool, lists):  # noqa: F811
     assert status["summary"]["reads"] == pool[3] and status["summary"]["wells"] == 2
     assert sorted(x.name for x in (mine / "report").iterdir()) == ["dm_numbers.tsv", "dropped.tsv.gz", "reads.tsv", "report.html", "report.json", "wells.tsv"]
     data = json.loads((mine / "report" / "report.json").read_text())
+    assert data["data"]["edition"] == "2026-01-02"
     assert data["title"] == 'Oaks <b> "and" $elms'
     kept = next(d for d in data["dm_numbers"] if d["sequence"] == pool[2])
     assert (kept["neighbours"][0]["differences"], kept["neighbours"][0]["samples"], kept["neighbours"][0]["studies"]) == (2, 1, 1)
