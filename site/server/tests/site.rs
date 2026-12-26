@@ -2401,11 +2401,12 @@ async fn a_release_lists_its_files_with_checksums_and_a_key_can_download_them() 
 async fn finished_job(app: &Router, key: &str, body: Value) -> Value {
     let (status, mut job) = script(app, key, "POST", "/api/v1/jobs", body).await;
     assert_eq!(status, 200, "{job}");
-    for _ in 0..500 {
+    // A key may ask 120 times in a minute, so a slow computer has 6 seconds.
+    for _ in 0..110 {
         if !["waiting", "running"].contains(&job["state"].as_str().unwrap()) {
             return job;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
         job = script(app, key, "GET", &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), Value::Null).await.1;
     }
     panic!("the job never ended: {job}");
@@ -2990,6 +2991,12 @@ async fn uploads_say_what_is_wrong_before_anything_is_sent() {
         assert_eq!(status, code, "{at} {value}: {why}");
     }
     assert!(a.lock().unwrap().files.is_empty());
+    // Only the page that sends files may reach the storage.
+    for (path, may) in [("/uploads", true), ("/downloads", false)] {
+        let (status, headers, _) = ask_as(&app, &admin, "GET", path, "").await;
+        assert_eq!((status, headers["content-security-policy"].to_str().unwrap().contains(&format!("connect-src 'self' {address};"))), (200, may), "{path}");
+    }
+    assert_ne!(ask(&app, "GET", "/uploads", "").await.0, 200);
     // Off, and the key of another server.
     let (off, [ada, ..]) = signed_in_to("upload-off", alone());
     assert_eq!(upload(&off, &ada, "GET", "", Value::Null).await.0, 503);

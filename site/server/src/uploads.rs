@@ -402,7 +402,7 @@ impl Uploads {
             return Err(Refused(409, "not_done", format!("There is no report yet: the state of this pool is {}.", state["state"].as_str().unwrap_or("unknown"))));
         }
         let cloud = &self.store()?.cloud;
-        let query = [("response-content-disposition", format!("attachment; filename=\"datamine-{id}-{name}\"")), ("response-content-type", (*kind).to_owned())];
+        let query = [("response-content-disposition", format!("{}; filename=\"datamine-{id}-{name}\"", if name == "report.html" { "inline" } else { "attachment" })), ("response-content-type", (*kind).to_owned())];
         Ok(cloud.signer.sign("s3", "GET", &cloud.storage, &format!("/uploads/{id}/report/{name}"), &query, &[], TO_READ, now))
     }
 

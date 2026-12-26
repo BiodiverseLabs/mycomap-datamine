@@ -235,7 +235,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let Services { library, mycoblast, species, current, trees, keys, searches, results, fungai, news, account, members, feedback, uploads } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -350,7 +350,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
                 Access::Open => "User-agent: *\nDisallow: /api/\n".to_owned(),
@@ -421,7 +421,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
             _ => false,
         };
     }
-    read && !["/api", "/search", "/files"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    read && !["/api", "/search", "/files", "/uploads"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
