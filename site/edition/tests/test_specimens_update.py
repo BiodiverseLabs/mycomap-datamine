@@ -169,6 +169,23 @@ def test_the_nights_files_become_an_edition_with_todays_specimens_and_the_old_on
     assert sorted(p.name for p in live.parent.iterdir()) == ["2026-12-22", "2026-12-23-specimens", "2026-12-24-specimens"], "nothing is left behind"
 
 
+def test_rows_are_held_some_at_a_time_and_none_is_lost(live, tmp_path, monkeypatch):
+    url = night(tmp_path / "next", "2026-12-23", NEXT)
+    db = sqlite3.connect(live / "datamine.sqlite")
+    db.execute("insert into found values (2, 0, 1, 5)")  # so that MM2's bases are in two samples of two studies
+    db.commit()
+    db.close()
+    at_once = update_specimens.update(str(live), str(live.parent), url)
+    whole = checksum(f"{at_once}/pages/names.json")
+    shutil.rmtree(at_once)
+    monkeypatch.setattr(update_specimens, "ROWS", 1)
+    one_by_one = update_specimens.update(str(live), str(live.parent), url)
+    assert checksum(f"{one_by_one}/pages/names.json") == whole
+    names = json.load(open(f"{one_by_one}/pages/names.json"))
+    found = {x[0]: x[2:] for x in names["genera"]["Psathyrella"][1]}
+    assert found[hashlib.sha256(its(2).encode()).hexdigest()[:32]] == [2, [0, 1]], "both studies and both places"
+
+
 def test_an_edition_installed_after_the_days_update_gets_that_days_specimens_too(live, tmp_path):
     url = night(tmp_path / "next", "2026-12-23", NEXT)
     first = update_specimens.update(str(live), str(live.parent), url)

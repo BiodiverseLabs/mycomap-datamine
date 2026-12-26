@@ -33,10 +33,11 @@ def cut(rows, flanks, out):
     return [f"{out}.{i:02}" for i in range(parts)]
 
 
-def main(vouchers, flanks, out, leave_out=None):
+def main(vouchers, flanks, out, leave_out=None, con=None):
+    """`con` is a new connection to DuckDB, for a caller that limits its memory."""
     work = os.path.join(out, "work")
     os.makedirs(work, exist_ok=True)
-    con = duckdb.connect()
+    con = con or duckdb.connect()
     con.execute(f"""create table records as
         select mm_id as record, sequence, start_58S, end_58S, ssu_end, lsu_start, its1, its2
           from '{vouchers}/voucher_sequences.parquet'

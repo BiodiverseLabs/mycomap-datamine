@@ -101,8 +101,15 @@ def rows(con, query, *args):
     """Query results as dictionaries, without the empty fields."""
     found = con.execute(query, *args)
     names = [d[0] for d in found.description]
-    for row in found.fetchall():
+    for row in some_at_a_time(found):
         yield {k: v for k, v in zip(names, row) if v not in (None, "") and v == v}
+
+
+def some_at_a_time(found):
+    """The rows of a query. All of them at once as Python's objects take many times the memory that DuckDB needs for them.
+    The connection can't be asked anything else until they are all read."""
+    while some := found.fetchmany(10_000):
+        yield from some
 
 
 def text(value):
@@ -303,11 +310,11 @@ def records(con, db, vouchers):
           from '{vouchers}/type_sequences.parquet' join specimens s on s.id = accession where accession in (select record from links))""")
     for r in rows(con, "select * from records order by number"):
         db.execute("insert into record values (?, ?, ?)", (r.pop("number"), r["id"], text(on_map(r))))
-    db.executemany("insert into link values (?, ?, ?)", ((REGIONS[g], n, r) for g, n, r in con.execute(
-        "select distinct region, l.number, r.number from links l join records r on r.id = l.record").fetchall()))
+    db.executemany("insert into link values (?, ?, ?)", ((REGIONS[g], n, r) for g, n, r in some_at_a_time(con.execute(
+        "select distinct region, l.number, r.number from links l join records r on r.id = l.record"))))
     # Which voucher sequences have a named or a type record at all, so that a search for the nearest need not open every record.
-    db.executemany("insert into marks values (?, ?, ?)", ((REGIONS[g], n, m) for g, n, m in con.execute(
-        "select region, l.number, bit_or(marks) from links l join records r on r.id = l.record group by all").fetchall()))
+    db.executemany("insert into marks values (?, ?, ?)", ((REGIONS[g], n, m) for g, n, m in some_at_a_time(con.execute(
+        "select region, l.number, bit_or(marks) from links l join records r on r.id = l.record group by all"))))
 
 
 def keep_vouchers(out, vouchers, leave_out):

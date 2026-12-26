@@ -35,6 +35,7 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
+MEMORY = "600MB"
 ROWS = 100_000  # that many are held in Python at once
 
 
@@ -46,6 +47,13 @@ def download(listed, path):
             f.write(part)
     if digest.hexdigest() != listed["sha256"]:
         sys.exit(f"{listed['id']} does not match MycoMap.org's checksum")
+
+
+def small(folder):
+    """A DuckDB that leaves the server's memory to the searches. What doesn't fit waits in `folder`."""
+    con = duckdb.connect()
+    con.execute(f"set memory_limit = '{MEMORY}'; set threads = 2; set temp_directory = '{folder}/duckdb'")
+    return con
 
 
 def linked_observations(sequences, out):
@@ -93,10 +101,10 @@ def specimens_of(edition, work, sample_sequences=None):
     """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts.
     `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file."""
     vouchers = f"{edition}/vouchers"
-    build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt")
+    build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt", small(work))
     for region in build.REGIONS:
         replace(f"{edition}/vouchers.{region}.seg", lambda path: os.rename(f"{work}/{region}.seg", path))
-    con = duckdb.connect()
+    con = small(work)
     build.voucher_numbers(con, work)
     if os.path.exists(f"{edition}/specimens.sqlite"):
         os.remove(f"{edition}/specimens.sqlite")
@@ -149,7 +157,7 @@ def update(old, editions, downloads_url=DOWNLOADS):
             download(files[i], f"{work}/files/{name}")
         made, before = f"{work}/edition/vouchers/voucher_sequences.parquet", f"{old}/vouchers/voucher_sequences.parquet"
         link(old, f"{work}/edition")
-        replace(made, lambda path: voucher_files.main(f"{work}/files", path, before))
+        replace(made, lambda path: voucher_files.main(f"{work}/files", path, before, small(work)))
         was, now = (duckdb.connect().execute(f"select count(*), count(*) filter (pilot_core) from '{f}'").fetchone() for f in (before, made))
         if any(n < SMALLEST_SHARE * w for n, w in zip(now, was)):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")
