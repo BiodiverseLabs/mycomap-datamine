@@ -35,7 +35,7 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
-MEMORY = "1500MB"  # 600 MB is too little for a night's files, as of December 2026
+MEMORY = "2GB"  # in December 2026 1.5 GB was enough only some of the time, and without a limit it takes 3
 ROWS = 100_000  # that many are held in Python at once
 
 
@@ -49,11 +49,18 @@ def download(listed, path):
         sys.exit(f"{listed['id']} does not match MycoMap.org's checksum")
 
 
-def small(folder):
-    """A DuckDB that leaves the server's memory to the searches. What doesn't fit waits in `folder`."""
+def in_little_memory(step, folder):
+    """Runs `step` with a DuckDB that leaves the server's memory to the searches and keeps what doesn't fit in `folder`. DuckDB can still
+    say that it needs more, now and then with the same files. A day without new specimens would be worse, so it then gets what it asks for."""
     con = duckdb.connect()
     con.execute(f"set memory_limit = '{MEMORY}'; set threads = 2; set temp_directory = '{folder}/duckdb'")
-    return con
+    try:
+        return step(con)
+    except duckdb.OutOfMemoryException as e:
+        print(f"trying again without a limit on memory: {str(e).splitlines()[0]}", file=sys.stderr)
+    finally:
+        con.close()
+    return step(None)
 
 
 def linked_observations(sequences, out):
@@ -101,10 +108,10 @@ def specimens_of(edition, work, sample_sequences=None):
     """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts.
     `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file."""
     vouchers = f"{edition}/vouchers"
-    build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt", small(work))
+    build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt")
     for region in build.REGIONS:
         replace(f"{edition}/vouchers.{region}.seg", lambda path: os.rename(f"{work}/{region}.seg", path))
-    con = small(work)
+    con = duckdb.connect()
     build.voucher_numbers(con, work)
     if os.path.exists(f"{edition}/specimens.sqlite"):
         os.remove(f"{edition}/specimens.sqlite")
@@ -157,7 +164,7 @@ def update(old, editions, downloads_url=DOWNLOADS):
             download(files[i], f"{work}/files/{name}")
         made, before = f"{work}/edition/vouchers/voucher_sequences.parquet", f"{old}/vouchers/voucher_sequences.parquet"
         link(old, f"{work}/edition")
-        replace(made, lambda path: voucher_files.main(f"{work}/files", path, before, small(work)))
+        replace(made, lambda path: in_little_memory(lambda con: voucher_files.main(f"{work}/files", path, before, con), work))
         was, now = (duckdb.connect().execute(f"select count(*), count(*) filter (pilot_core) from '{f}'").fetchone() for f in (before, made))
         if any(n < SMALLEST_SHARE * w for n, w in zip(now, was)):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")

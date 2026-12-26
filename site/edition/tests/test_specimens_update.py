@@ -186,6 +186,21 @@ def test_rows_are_held_some_at_a_time_and_none_is_lost(live, tmp_path, monkeypat
     assert found[hashlib.sha256(its(2).encode()).hexdigest()[:32]] == [2, [0, 1]], "both studies and both places"
 
 
+def test_the_update_goes_on_without_a_limit_when_the_limit_is_too_low(live, tmp_path, monkeypatch, capsys):
+    url, limits, main = night(tmp_path / "next", "2026-12-23", NEXT), [], voucher_files.main
+
+    def needs_much(downloads, out, earlier, con):
+        limits.append(con and con.execute("select current_setting('memory_limit')").fetchone()[0])
+        if con:
+            open(out, "w").write("half")
+            raise duckdb.OutOfMemoryException("Out of Memory Error: failed to allocate")
+        main(downloads, out, earlier)
+    monkeypatch.setattr(voucher_files, "main", needs_much)
+    made = update_specimens.update(str(live), str(live.parent), url)
+    assert limits[0] and limits[1:] == [None] and "trying again" in capsys.readouterr().err
+    assert ("MM201",) in sqlite3.connect(f"{made}/specimens.sqlite").execute("select id from record").fetchall()
+
+
 def test_an_edition_installed_after_the_days_update_gets_that_days_specimens_too(live, tmp_path):
     url = night(tmp_path / "next", "2026-12-23", NEXT)
     first = update_specimens.update(str(live), str(live.parent), url)
