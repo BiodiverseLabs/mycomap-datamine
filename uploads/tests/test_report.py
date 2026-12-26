@@ -21,7 +21,8 @@ def test_the_report_lists_every_read(pool, monkeypatch):  # noqa: F811
     match = [dict(name="<b>Rosa</b> alba", record="X1", identity=99.5, compared=170, differences=1, mark="voucher", source="GenBank")]
     duckdb.execute(f"copy (select 'ITS2' region, ? sequence, 'Rosa' as name, 'genus' as level, 'plant' as group_, 'one' as why, ? as matches, 1 as close) to '{d}/n.parquet' (format parquet)", [LISTED, json.dumps(match)])
     duckdb.execute(f"copy (select 'ITS2' region, ? sequence, 1 edits, 170 scored, ? neighbour, 9 reads, 4 samples, 2 studies) to '{d}/x.parquet' (format parquet)", [LISTED, FLAGGED])
-    monkeypatch.setattr(sys, "argv", ["report.py", str(d), f"{d}/k.parquet", f"{d}/n.parquet", f"{d}/x.parquet", "--title", "A <pool>"])
+    monkeypatch.setattr(sys, "argv", ["report.py", str(d), f"{d}/k.parquet", f"{d}/n.parquet", f"{d}/x.parquet", "--title", "A <pool>", "--about", f"{d}/about.json"])
+    (d / "about.json").write_text('{"edition": "2026-01-02", "references": "2026-01-01"}')
     report.main()
     data = json.loads((d / "report/report.json").read_text())
     with gzip.open(d / "report/dropped.tsv.gz", "rt") as f:
@@ -33,6 +34,7 @@ def test_the_report_lists_every_read(pool, monkeypatch):  # noqa: F811
     assert by[LISTED]["neighbours"][0]["dm"] == process.dm(FLAGGED)
     assert by[LISTED]["neighbours"][0]["bases_apart"] > 0 and not by[LISTED]["repeat_of"]
     assert (by[FLAGGED]["status"], by[TWICE]["status"], by[TWICE]["samples"], by[main]["status"]) == ("flagged", "repeated", 2, "new")
+    assert by[LISTED]["page"] and not by[main]["page"] and data["data"] == {"edition": "2026-01-02", "references": "2026-01-01"} and "2026-01-02" in data["notes"][-1]
     assert ONCE not in by                                   # counted as a singleton, and not reported as new
     page = (d / "report/report.html").read_text()
     assert "A &lt;pool>" in page or "A &lt;pool&gt;" in page
