@@ -185,6 +185,9 @@ def main():
     write_tables(data, folder)
     text = json.dumps(data, separators=(",", ":"))
     (folder / "report.json").write_text(text)
+    status = Counter(d["status"] for d in data["dm_numbers"])
+    (Path(a.pool) / "summary.json").write_text(json.dumps(dict(reads=data["reads"], counted=data["counted"], dropped=dropped, wells=len(data["wells"]),
+        dm_numbers=len(data["dm_numbers"]), **{s: status[s] for s in STATUS})))
     page = (process.HERE / "report.html").read_text(encoding="utf-8")
     (folder / "report.html").write_text(page.replace("{{title}}", html.escape(a.title)).replace("{{data}}", text.replace("<", "\\u003c")), encoding="utf-8")
     print(f"{len(data['dm_numbers'])} DM numbers, {data['counted']} of {data['reads']} reads counted, {dropped} listed as dropped")
