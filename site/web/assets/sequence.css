@@ -225,3 +225,17 @@ main .big{margin-top:8px}
 .cols{font-size:13px;gap:4px}
 .cols div{font-size:13px}}
 .kind a{color:var(--dim)}a.btn{display:inline-flex;align-items:center;text-decoration:none}.wait{padding-block:60px}.wait p{max-width:60ch;margin-top:14px}.source{padding-block:26px}.warn{background:#fdf3e4;border-radius:8px;padding:10px 14px;margin-top:16px!important;font-size:15px}.dark a{color:#cbe690}
+
+/* The other half of ITS, and lists that open on request. */
+.pts{list-style:none;margin:22px 0 0;padding:0;border-bottom:1px solid var(--line)}
+.pt{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(4,minmax(0,1fr));gap:4px 22px;padding:14px 0;border-top:1px solid var(--line);font-size:15px}
+.pt .dm{font-weight:600;color:var(--head)}
+.pt .w{display:block;color:var(--dim);font-size:14px}
+.pt.weak .dm{font-weight:400}
+.pt>small,.pt>details{grid-column:1/-1}
+.pt summary,.every summary{cursor:pointer;color:var(--head);font-size:14px}
+.pt details ul{margin:8px 0;padding-inline-start:18px;font-size:14px}
+.vt.set .v{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.6fr) minmax(0,1.6fr)}.vt.set .v>:last-child{text-align:start;overflow-wrap:anywhere}
+@media(max-width:600px){.vt.set .v{grid-template-columns:minmax(0,1fr)}.vt.set .v>*{grid-row:auto!important}}
+.every{margin-top:30px}.every summary{font-size:16px;font-weight:600}.every ul{margin-top:12px}
+@media(max-width:760px){.pt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.pt>:first-child{grid-column:1/-1}}

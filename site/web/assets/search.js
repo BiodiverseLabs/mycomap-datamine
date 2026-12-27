@@ -12,7 +12,7 @@ const ABOUT_DATABASE = {
   unite: 'The UNITE fungal ITS database and its species hypotheses.', trash: 'Sequences MycoMap’s curators have thrown out, to spot a shared problem.',
 };
 
-let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE, hideErrors = false, hideOthers = false;
+let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE, hideErrors = false, hideOthers = false, onlySpecimens = false;
 let searchErrors = false, searchOthers = false; // whether likely errors, and what is likely not a fungus, were asked for where the server leaves them out
 const moreToSearch = () => ({ ...(searchErrors && { likely_errors: 'show' }), ...(searchOthers && { non_fungi: 'show' }) });
 const MERGE_AT = 99.2; // percent identical to the pasted sequence
@@ -262,7 +262,7 @@ async function search(before, sameView = false) {
   const mine = ++job, limit = Number(limitBox.value);
   if ($('bases').value !== submitted) link = null;
   results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; choose(0);
-  if (before) lookAgain(before); else { searchErrors = searchOthers = false; if (!sameView) view = 'modern'; }
+  if (before) lookAgain(before); else { searchErrors = searchOthers = onlySpecimens = false; if (!sameView) view = 'modern'; }
   $('out').innerHTML = ''; draw();
   if (!saved) tell({ type: 'searching', difference: limit });
   say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
@@ -294,6 +294,26 @@ async function withMore(one, what) {
     bringUpToDate(one); say('Done.');
   } catch (e) { if (mine !== job) return; [searchErrors, searchOthers] = before; say(e.message); }
   one.adding = ''; redraw(`[data-${what}]`);
+}
+/** What MycoMap's curators set aside, near one sequence: only when asked for, and in a list of its own. */
+async function searchAside(one) {
+  if (one.aside === 'waiting') return;
+  const mine = job, difference = searched;
+  one.aside = 'waiting'; redraw('[data-aside]'); say('Searching what MycoMap set aside.');
+  try {
+    const { results: [answer] } = await ask('search', { sequences: `>1\n${one.bases}`, difference, set_aside: 'show' });
+    if (answer.error) throw new Error(answer.error);
+    one.aside = answer.pieces.filter(p => p.set_aside).map(p => ({ region: p.region, ...p.set_aside }));
+    if (mine === job) say('Done.');
+  } catch (e) { one.aside = null; if (mine === job) say(e.message); }
+  if (mine === job) redraw('[data-aside]');
+}
+function asidePart(one, p) {
+  if (saved || shownBy || !isITS(p)) return '';
+  if (!Array.isArray(one.aside)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-aside ${one.aside ? 'disabled' : ''}>${one.aside ? 'Searching what MycoMap set aside…' : 'Search what MycoMap set aside'}</button></div>`;
+  const lists = one.aside.filter(x => p.region === 'both' || x.region === p.region), total = lists.reduce((n, x) => n + x.total, 0);
+  const row = (x, m) => `<li><a href="/sequences/${m.id}?region=${x.region}#aside">${short(m.id)}</a> ${x.region}, ${m.differences ? many(m.differences, 'difference') : 'no difference counted'}. ${many(m.record_count, 'sequence')} set aside: ${E([...new Set(m.records.flatMap(r => r.reasons))].join(', ') || 'no reason given')}</li>`;
+  return `<div class="wrap aside" data-aside tabindex="-1"><h3>Set aside on MycoMap</h3> <span class="soft">${total ? `${many(total, 'sequence')} within ${searched * 100}% that MycoMap’s curators took out of its collection. They are in no list, count or name above.` : `Nothing within ${searched * 100}%, or this edition doesn’t have the list.`}</span>${lists.map(x => x.matches.length ? `<ul>${x.matches.slice(0, 50).map(m => row(x, m)).join('')}</ul>${x.total > 50 ? `<span class="soft">The closest 50 of ${F(x.total)} ${x.region} are listed.</span>` : ''}` : '').join('')}</div>`;
 }
 let keepResults = false; // whether the other site wants each search saved, for a version of its own
 /** Has the server save what was found, by a search of its own, so that nothing in it comes from this browser. */
@@ -749,6 +769,7 @@ const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or mor
 const isOther = h => h.fungal === 'not fungal';
 /** The matches without likely one-base machine errors, and without what is likely not a fungus, if that was asked for. The sequence that was pasted always stays, and so do those of specimens. */
 function filtered(p) {
+  if (onlySpecimens) { const hits = p.hits.filter(h => h.records.some(x => /^MM\d+$/.test(x.record))); p = { ...p, hits, total: p.total - p.hits.length + hits.length, withoutSpecimens: p.hits.length - hits.length }; }
   if (!hideErrors && !hideOthers) return p;
   const wrong = h => hideErrors && !h.same && !h.records.length && h.likelyError, other = h => hideOthers && !h.same && !h.records.length && !wrong(h) && isOther(h);
   const hits = p.hits.filter(h => !wrong(h) && !other(h));
@@ -777,7 +798,7 @@ function join(pieces) {
   const hits = [...lines.values()].map(x => ({ ...x, edits: sum(x.parts, y => y.h.edits), span: sum(x.parts, y => y.h.span), same: x.parts.length === pieces.length && x.parts.every(y => y.h.same), likelyError: x.parts.some(y => y.h.likelyError), fungal: x.parts.some(y => isOther(y.h)) ? 'not fungal' : null }))
     .sort((a, b) => a.edits - b.edits || b.same - a.same || b.span - a.span || b.records.length - a.records.length);
   const left = pieces[0].unseen && specimensLeftOut(new Map(pieces.flatMap(p => [...p.unseen])), hits);
-  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0), hiddenOthers: sum(pieces, p => p.hiddenOthers || 0) };
+  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0), hiddenOthers: sum(pieces, p => p.hiddenOthers || 0), withoutSpecimens: sum(pieces, p => p.withoutSpecimens || 0) };
 }
 
 let loci = false; // whether the edition that answers also has 18S and 28S
@@ -792,7 +813,7 @@ fetch('/data/facts.json').then(x => x.json()).then(f => {
 }).catch(() => {});
 let usual = ''; // the region a result opens with
 function piecesOf(r) {
-  const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors} ${hideOthers}`;
+  const alone = r.pieces.map(seen).map(filtered), how = `${view} ${hideErrors} ${hideOthers} ${onlySpecimens}`;
   const its = alone.filter(isITS); // the only two regions that specimens tie together
   if (r.placed && its.length > 1 && r.both?.how !== how) r.both = { how, piece: join(its) };
   const pieces = r.placed && its.length > 1 ? [r.both.piece, ...alone] : alone;
@@ -942,11 +963,13 @@ ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : LOCI.region(x.region)} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${r.errorsLeftOut ? saved ? '' : `<button type="button" class="b" data-errors ${one.adding ? 'disabled' : ''}>${one.adding === 'errors' ? 'Searching likely errors…' : 'Search likely errors too'}</button>` : p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
 ${withoutOthers ? saved ? '' : `<button type="button" class="b" data-others ${one.adding ? 'disabled' : ''}>${one.adding === 'others' ? 'Searching plants and animals…' : 'Search plants and animals too'}</button>` : p.hiddenOthers || p.hits.some(isOther) ? `<button type="button" class="b" data-others aria-pressed="${hideOthers}">${hideOthers ? 'Show' : 'Hide'} likely non-fungi</button>` : ''}
+${isITS(p) && (onlySpecimens || p.hits.some(h => h.records.some(x => /^MM\d+$/.test(x.record)))) ? `<button type="button" class="b" data-specimens aria-pressed="${onlySpecimens}">Only MycoMap specimens</button>` : ''}
 ${p.total ? `${classic ? '' : '<span class="key"><i></i>Differs, counted</span><span class="key"><i class="ig"></i>Differs, not counted</span>'}<button type="button" class="lk" id="copy">Copy this list as a table</button>` : ''}${shownBy && !link && maySearch ? `<button type="button" class="lk" data-share title="This saves your sequence and its name.">Get a link to these results</button><span class="soft" id="share-note"></span>` : ''}</div>
 ${shownBy && link ? `<div class="wrap">${linkTools()}</div>` : ''}
 ${!p.total && !shownBy ? '' : `<div class="wrap tools slimmer">${p.total ? mergeTools(inside) : ''}</div>`}
 ${classic ? '' : leftOutPart(p)}
 ${withoutOthers && p.hits.some(h => h.same && isOther(h)) ? `<div class="wrap left"><span><b>Your sequence is likely not from a fungus.</b> Its close relatives among plants, animals and other life were not searched.</span></div>` : ''}
+${p.withoutSpecimens ? `<div class="wrap left"><span>${many(p.withoutSpecimens, 'sequence')} that no MycoMap specimen has ${p.withoutSpecimens === 1 ? 'is' : 'are'} hidden from this list.${bars ? ' The chart still counts them.' : ''}</span></div>` : ''}
 ${p.hiddenOthers ? `<div class="wrap left"><span>${many(p.hiddenOthers, 'sequence')} of plants, animals or other life hidden from this list, by the named references they are closest to. That is a prediction.${bars ? ' The chart still counts them.' : ''}</span></div>` : ''}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
 ${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
@@ -958,7 +981,7 @@ ${section('No difference counted', p.region === 'both' ? `${many(rest.length - a
 ${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
-    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit >= .05 ? 'Nothing here is that close.' : maySearch ? 'Try allowing more difference.' : ''} That does not mean the fungus is new: a search covers public samples of North and South America only, and sequences read at least twice in them.${r.errorsLeftOut ? ' Likely one-base machine errors were left out.' : ''}${withoutOthers ? ' So was what is likely a plant, an animal or other life that isn’t a fungus.' : ''}</p></div>`}`;
+    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit >= .05 ? 'Nothing here is that close.' : maySearch ? 'Try allowing more difference.' : ''} That does not mean the fungus is new: a search covers public samples of North and South America only, and sequences read at least twice in them.${r.errorsLeftOut ? ' Likely one-base machine errors were left out.' : ''}${withoutOthers ? ' So was what is likely a plant, an animal or other life that isn’t a fungus.' : ''}</p></div>`}${asidePart(one, p)}`;
 }
 
 /** The samples that hold any match up to so many differences, each counted once, as the server added them up. */
@@ -1302,6 +1325,8 @@ $('out').addEventListener('click', e => {
   else if ('errors' in b.dataset) { hideErrors = !hideErrors; page = PAGE; redraw('[data-errors]'); }
   if ('others' in b.dataset && results[shown].result.othersLeftOut) withMore(results[shown], 'others');
   else if ('others' in b.dataset) { hideOthers = !hideOthers; page = PAGE; redraw('[data-others]'); }
+  if ('specimens' in b.dataset) { onlySpecimens = !onlySpecimens; page = PAGE; redraw('[data-specimens]'); }
+  if ('aside' in b.dataset) searchAside(results[shown]);
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
   if (mergeTo) {
