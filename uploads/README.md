@@ -17,8 +17,8 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `worker.sh` | Puts the programs and the data they need where that machine finds them |
 
 ```
-python process.py cut POOL sheet.tsv FASTQ_DIR --flanks ../sequences/flanks-2026-12-26.tsv
-python process.py count POOL --known known.parquet --flanks ../sequences/flanks-2026-12-26.tsv
+python process.py cut POOL sheet.tsv FASTQ_DIR --flanks ../sequences/flanks-2026-12-27.tsv
+python process.py count POOL --known known.parquet --flanks ../sequences/flanks-2026-12-27.tsv
 ```
 
 `known.parquet` holds the pool's sequences that DataMine already has: region, sequence, and `neighbour_copies`, which is empty unless DataMine

@@ -57,7 +57,7 @@ the version of this code, such as `flanks-2026-12-22+2`. Files labelled without 
 2. Run pyitsx on those and on a sample of the `deferred` reads, then `learn_flanks.py --extend` to add what the list lacks.
 3. Rerun `derive.py`. Reads seen once that still cannot be placed are `deferred` and cost nothing until something matches them.
 
-`flanks-2026-12-23.tsv` is the list to use. It holds every row of `flanks-2026-12-22.tsv` plus 989 flanks with a date in the `added`
+`flanks-2026-12-23.tsv` holds every row of `flanks-2026-12-22.tsv` plus 989 flanks with a date in the `added`
 column, learned from pyitsx's results on 532,359 pilot reads (`learn_flanks.py --extend`). Those are tried only on reads the older rows
 left `unplaced` or `incomplete`, and only fill in missing boundaries, so no cut moves and no count falls. They matter most for long
 reads, whose end of 5.8S was often unknown to the list and which are nearly all seen once, so they were never sent to pyitsx. In
@@ -74,6 +74,15 @@ non-fungi. Most plants had no 5.8S end in the older list, so their ITS2 was neve
 site built since 2026-12-26, from stored reads that `recut.py` cut again. A boundary is learned from a group only when at least 20 test records, and 90% of those that got
 an answer, are cut at the same base as by the older list. In plants that was 98 to 99%. The weakest ones used are the 5.8S ends of red algae and animals, at 93 and 94%. The new date
 ends in `+`, which lets its flanks shorten a piece whose read ended before a boundary was found. Cuts made by older rows never move.
+
+`flanks-2026-12-27.tsv` is the list to use now. It adds 40 starts of 5.8S, for reads that end at a primer inside 5.8S. Without its own start in the list, such a
+read was cut only if the anchor 36 bases inside the gene was known, and that anchor lies on the ITS2 primer. In a primer that is a mix, as ITS2ngs, the same DNA
+was then cut or missed depending on which copy of the primer it got. The alga *Poteriospumella* (`ACAGTTTCAGCAACGA`) lost most of its reads that way in one pool. The
+other starts came from the stored reads of the Americas: seen beside something that looks like 5.8S in 10 or more studies, and in sequences
+with 10 or more copies in a run in 2 or more of them. Five were in the list since 2026-12-23, whose date has no `+`, so reads that ended inside 5.8S never got them. The commonest start of
+plants was one. In 216,992 stored
+reads that they complete, 87% of the cuts fall on the base where the anchor would put them, and 98% within one: a base lost or gained between the two moves the anchor's cut, not theirs. No row was added for the unlisted versions of the primer mix: a primer writes its own bases into
+whatever it copies, so they say nothing about the read. Of the stored reads that hold one, 84% have no 5.8S before it. Stored reads have to be cut again with `recut.py` before an edition is built with this list.
 
 `flanks-2026-12-22.tsv` was learned from 49 runs outside the pilot set and 2,997 MycoMap specimen sequences. It agrees with
 pyitsx because it learned from it, so it was also checked against barrnap's rRNA models, which it never saw. In the pilot, up to
