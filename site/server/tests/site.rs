@@ -3091,3 +3091,154 @@ async fn uploads_say_what_is_wrong_before_anything_is_sent() {
     let response = reader.oneshot(Request::builder().uri("/api/v1/uploads").header("authorization", format!("Bearer {}", "k".repeat(40))).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(), 403);
 }
+
+/// The specimens of an edition with both halves of ITS, as site/edition/update_specimens.py leaves them: MM number, observation, marks, flags, ITS1 and ITS2.
+type Half<'a> = Option<(&'a str, u8)>;
+fn with_halves(folder: &Path, records: &[(&str, &str, u8, &str, Half, Half)]) {
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch("delete from sequence where collection = 0; delete from record; delete from link; delete from marks").unwrap();
+    for (n, (id, observation, marks, flags, ..)) in records.iter().enumerate() {
+        let mut facts = json!({"id": id, "source": "mycomap", "name": "Psathyrella candolleana", "genus": "Psathyrella", "observation": observation, "url": format!("https://www.inaturalist.org/observations/{}", observation.trim_start_matches("inat:")), "marks": marks});
+        if !flags.is_empty() {
+            facts["flags"] = (*flags).into();
+        }
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
+    }
+    for region in [1, 2] {
+        let list: Vec<(usize, &str, u8)> = records.iter().enumerate().filter_map(|(n, r)| if region == 1 { r.4 } else { r.5 }.map(|(b, open)| (n, b, open))).collect();
+        let (made, numbers) = segment::build(&list.iter().map(|x| (dna::parse(x.1.as_bytes()).unwrap(), x.2)).collect::<Vec<_>>(), true).unwrap();
+        std::fs::write(folder.join(format!("vouchers.ITS{region}.seg")), made).unwrap();
+        for ((record, bases, open), number) in list.iter().zip(&numbers) {
+            db.execute("insert or ignore into sequence values (?, ?, 0, ?, ?)", rusqlite::params![identify(bases).to_vec(), region, number, open]).unwrap();
+            db.execute("insert into link values (?, ?, ?)", rusqlite::params![region, number, record]).unwrap();
+            db.execute("insert into marks values (?1, ?2, ?3) on conflict do update set marks = marks | ?3", rusqlite::params![region, number, records[*record].2]).unwrap();
+        }
+    }
+    let count = |t: &str| db.query_row(&format!("select count(*) from {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    let counts = [("sequence", count("sequence")), ("record", count("record"))];
+    drop(db);
+    list_again(folder, &["vouchers.ITS1.seg", "vouchers.ITS2.seg", "datamine.sqlite"], &counts);
+}
+
+fn list_again(folder: &Path, files: &[&str], counts: &[(&str, i64)]) {
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    for f in files {
+        manifest["files"][f] = json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))});
+    }
+    for (name, n) in counts {
+        manifest["counts"][name] = (*n).into();
+    }
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+/// What MycoMap set aside, the way site/edition/set_aside.py writes it: whole ITS2 sequences.
+fn with_set_aside(folder: &Path, records: &[(&str, &str, Value)]) {
+    let script = include_str!("../../edition/set_aside.py");
+    let db = rusqlite::Connection::open(folder.join("aside.sqlite")).unwrap();
+    db.execute_batch(script.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    let (made, numbers) = segment::build(&records.iter().map(|r| (dna::parse(r.1.as_bytes()).unwrap(), 0)).collect::<Vec<_>>(), true).unwrap();
+    std::fs::write(folder.join("aside.ITS2.seg"), made).unwrap();
+    std::fs::write(folder.join("aside.ITS1.seg"), segment::build(&[], true).unwrap().0).unwrap();
+    for (n, (id, bases, facts)) in records.iter().enumerate() {
+        let mut facts = facts.clone();
+        facts["id"] = (*id).into();
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
+        db.execute("insert or ignore into sequence values (?, 2, ?, 0)", rusqlite::params![identify(bases).to_vec(), numbers[n]]).unwrap();
+        db.execute("insert into link values (2, ?, ?)", rusqlite::params![numbers[n], n]).unwrap();
+    }
+    drop(db);
+    list_again(folder, &["aside.sqlite", "aside.ITS1.seg", "aside.ITS2.seg"], &[]);
+}
+
+const GOOD: u8 = 9; // validated and named
+
+#[tokio::test]
+async fn an_its1_lists_the_its2_read_with_it_and_how_strong_that_is_both_ways() {
+    let (a, b, d, e) = (bases(31, 150), bases(32, 150), bases(33, 150), bases(34, 150));
+    let (a1, b1, c1, e1) = (bases(41, 180), bases(42, 180), bases(43, 180), bases(44, 180));
+    let (a2, mixed, cut) = (change(&a1, 50), format!("{}R{}", &b1[..90], &b1[91..]), bases(45, 180));
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("halves");
+    with_halves(&folder, &[
+        ("MM11", "inat:1", GOOD, "", whole(&a), whole(&a1)), ("MM12", "inat:1", GOOD, "low", whole(&a), whole(&a1)), ("MM13", "inat:2", GOOD, "", whole(&a), whole(&a1)),
+        ("MM14", "inat:3", GOOD, "", whole(&a), whole(&a2)),
+        ("MM15", "inat:4", GOOD, "", whole(&b), whole(&b1)), ("MM16", "inat:5", GOOD, "", whole(&b), whole(&b1)), ("MM17", "inat:6", GOOD, "", whole(&a), whole(&b1)),
+        ("MM18", "inat:7", 0, "", whole(&a), whole(&c1)), ("MM19", "inat:8", GOOD, "wrong", whole(&a), whole(&c1)), ("MM20", "inat:9", GOOD, "contaminant,low", whole(&a), whole(&c1)),
+        ("MM21", "inat:10", GOOD, "", whole(&d), Some((&cut, 2))), ("MM22", "inat:11", 0, "", whole(&e), whole(&e1)), ("MM23", "inat:12", GOOD, "", whole(&b), whole(&mixed)),
+    ]);
+    Edition::open(&folder).unwrap().check(None).unwrap();
+    let app = site_at(&folder, "open");
+    let page = async |bases: &str| json_of(&app, &format!("/api/v1/sequences/{}", short(bases))).await.1;
+    let of = |linked: &Value, bases: &str| linked["partners"].as_array().unwrap().iter().find(|p| p["id"] == hex(&identify(bases))).cloned().unwrap_or(Value::Null);
+
+    let linked = page(&a).await["linked"].clone();
+    assert_eq!((&linked["region"], &linked["total"], &linked["why_none"], &linked["set_aside"]), (&json!("ITS2"), &json!(3), &Value::Null, &Value::Null));
+    assert_eq!(linked["sources"]["mycomap"], json!({"specimens": 4, "specimens_with_this": 4, "left_out": 3}), "not validated, non-target and wrong ones count for nothing");
+    let first = &linked["partners"][0];
+    assert_eq!((&first["id"], &first["weak"], &first["names"]), (&json!(hex(&identify(&a1))), &json!(false), &json!([["Psathyrella candolleana", 2]])), "the strongest is first");
+    let counts = |p: &Value| { let m = &p["sources"]["mycomap"]; [&m["specimens"], &m["of_this"], &m["of_partner"], &m["record_count"]].map(|n| n.as_i64().unwrap()) };
+    assert_eq!(counts(first), [2, 4, 2, 3], "two sequences of one specimen are one find");
+    let records: Vec<_> = first["sources"]["mycomap"]["records"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["flags"].as_str())).collect();
+    assert_eq!(records, [("MM11", None), ("MM12", Some("low")), ("MM13", None)], "a flag that isn't about whose DNA it is stays with the sequence");
+    let (near, joined) = (of(&linked, &a2), of(&linked, &b1));
+    assert_eq!((counts(&near), &near["weak"], &near["possible_join"], &near["all_differences"]), ([1, 4, 1, 1], &json!(true), &Value::Null, &json!(1)), "a rare link is shown as weak, and nothing else is known of its other half");
+    assert_eq!((counts(&joined), &joined["weak"], &joined["possible_join"], &joined["all_differences"]), ([1, 4, 3, 1], &json!(true), &json!(true), &Value::Null), "neither half is like any other partner of the other");
+    assert_eq!(of(&linked, &c1), Value::Null);
+
+    let back = page(&a1).await["linked"].clone();
+    assert_eq!((&back["region"], &back["total"], counts(&back["partners"][0])), (&json!("ITS1"), &json!(1), [2, 2, 4, 3]), "the same link seen from its ITS2, and b, which a shares an ITS2 with, is not chained to it");
+    let other = page(&b).await["linked"].clone();
+    assert_eq!((&other["total"], &other["total_unmixed"], &of(&other, &mixed)["mixed"]), (&json!(2), &json!(1), &json!(true)), "a consensus with mixed letters is not one real copy");
+
+    for (bases, why, left) in [(&d, "no_full_length", 0), (&e, "left_out", 1), (&cut, "partial", 0), (&sequences().shared, "no_specimen", 0)] {
+        let linked = page(bases).await["linked"].clone();
+        assert_eq!((&linked["why_none"], &linked["total"], &linked["sources"]["mycomap"]["left_out"]), (&json!(why), &json!(0), &json!(left)));
+    }
+}
+
+#[tokio::test]
+async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
+    let (s, x, z, own) = (sequences(), bases(51, 180), bases(52, 180), bases(53, 180));
+    let folder = edition("set-aside");
+    with_halves(&folder, &[("MM13", "inat:2", GOOD, "", None, Some((&own, 0)))]);
+    let without = site_at(&folder, "open");
+    let of = |b: &str| format!("/api/v1/sequences/{}", short(b));
+    let before = json_of(&without, &of(&own)).await.1;
+    assert_eq!((&before["set_aside"], json_of(&without, &of(&x)).await.0), (&Value::Null, 404));
+
+    let filed = |relation: &str, reasons: Value| json!({"relation": relation, "reasons": reasons, "observation": "inat:5", "observation_url": "https://www.inaturalist.org/observations/5", "run": "Run162", "reads": 7});
+    with_set_aside(&folder, &[("MM901", &own, filed("was filed under", json!(["wrong specimen"]))), ("MM902", &x, filed("found with", json!(["non-target"]))), ("MM13", &z, filed("filed under", json!([]))),
+        ("MM903", &s.shared, filed("filed under", json!(["few reads"])))]);
+    Edition::open(&folder).unwrap().check(None).unwrap();
+    let app = site_at(&folder, "open");
+
+    let page = json_of(&app, &of(&own)).await.1;
+    assert_eq!((&page["set_aside"]["total"], &page["set_aside"]["records"][0]["id"], &page["set_aside"]["records"][0]["same_dna_on"][0]["observation"]), (&json!(1), &json!("MM901"), &json!("inat:2")), "where the DNA may have come from");
+    assert_eq!(page["only_set_aside"], false);
+    let rest = |v: &Value| { let mut v = v.clone(); v["set_aside"].take(); v };
+    assert_eq!(rest(&page), rest(&before), "nothing else on the page changes");
+    let public = json_of(&app, &of(&s.shared)).await.1;
+    assert_eq!((&public["counts"]["samples"], &public["vouchers"], &public["set_aside"]["total"]), (&json!(3), &json!([]), &json!(1)));
+
+    let (status, page) = json_of(&app, &of(&x)).await;
+    assert_eq!((status, &page["only_set_aside"], &page["bases"], &page["vouchers"], &page["counts"]["samples"], &page["linked"]["total"]), (200, &json!(true), &json!(x), &json!([]), &json!(0), &json!(0)));
+    assert_eq!((&page["set_aside"]["records"][0]["relation"], &page["set_aside"]["records"][0]["same_dna_on"]), (&json!("found with"), &Value::Null));
+    assert_eq!(json_of(&app, &of(&z)).await.0, 404, "one that is a specimen's sequence again is not set aside any more");
+    assert_eq!(json_of(&app, "/api/v1/vouchers/MM902/matches").await.0, 404);
+
+    let search = async |more: Value| {
+        let mut ask = json!({"sequences": x});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask_json(&app, "/api/v1/search", &ask).await
+    };
+    let pieces = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().clone();
+    let (_, _, usual) = search(json!({})).await;
+    assert!(pieces(&usual).iter().all(|p| p["total"] == 0 && p["set_aside"].is_null()) && !usual.to_string().contains("MM902"), "a search says nothing of it unless asked");
+    for more in [json!({"set_aside": "show"}), json!({"set_aside": "show", "state": "Ohio"})] {
+        let (_, _, found) = search(more).await;
+        let near: Vec<Value> = pieces(&found).iter().filter(|p| p["region"] == "ITS2").map(|p| p["set_aside"].clone()).collect();
+        assert_eq!((&near[0]["total"], &near[0]["matches"][0]["records"][0]["id"]), (&json!(1), &json!("MM902")));
+        assert!(pieces(&found).iter().all(|p| p["total"] == 0), "and then in a list of its own");
+    }
+    assert_eq!(search(json!({"set_aside": "yes"})).await.0, 400);
+}

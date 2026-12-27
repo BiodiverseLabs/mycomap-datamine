@@ -142,7 +142,7 @@ impl Edition {
     fn candidates(&self, region: usize, q: &[u8], ends: u8, wish: &Wish) -> Result<Vec<Candidate>, Refusal> {
         // A tree is built from the bases themselves, so every difference counts here.
         let vouchers = self.specimens_near(region, q, ends, wish.difference);
-        let wanted = self.wanted(self.leaves(Omit { errors: Some(!wish.likely_errors), others: wish.non_fungi.map(|n| !n) }));
+        let wanted = self.wanted(self.leaves(Omit { errors: Some(!wish.likely_errors), others: wish.non_fungi.map(|n| !n), ..Omit::default() }));
         let samples = search_shelves(&self.samples[region], wanted, q, ends, wish.difference, 0).rest;
         let mut at: HashMap<[u8; 32], usize> = HashMap::new();
         let mut list: Vec<Candidate> = Vec::new();

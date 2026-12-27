@@ -77,6 +77,14 @@ up a whole server in a container and uses it.
   over 2% of their sequences or named specimens. GenBank's types, the list of records to leave out and the species counts on Places stay until a build.
   It runs beside the site, so it should stay near 2 GB, as much as the check of an edition takes (`MEMORY`): never hold all rows of a large query in Python at once, because the samples of the commonest sequences alone took 8.7 GB. Between updates, the pages
   ask MycoMap.org for names, validation, flags and places as they are now (`server/src/current.rs`).
+- **MycoMap is a source of its own.** `edition/mycomap_source.py` counts its specimens, sequences and DM numbers in every daily update (`pages/mycomap.json`), and writes two lists
+  to download. They are never added to the counts of public samples. A specimen's sequences are one find. Which DM numbers a public sample has is kept in `specimens.sqlite`, because
+  looking them all up reads much of the samples' file; the next day only new ones are looked up.
+- **A link between an ITS1 and an ITS2 needs one molecule or one consensus.** `server/src/edition/linked.rs` works them out when a page asks, from the records that hold a whole one
+  of each. Only validated records count, without those flagged as non-target or as on the wrong specimen. Links are never chained, each source keeps its own counts, and a rare link is
+  shown as weak, not hidden.
+- **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map, link or
+  search, unless a search asks for it (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
 - **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
   front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly

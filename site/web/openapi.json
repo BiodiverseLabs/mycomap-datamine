@@ -90,7 +90,7 @@
     ],
     "responses": {
      "200": {
-      "description": "One sequence: its samples, studies, checks and nearest specimens. checks.chimera.result is suspected, disputed, seen without parents, matches specimens, not flagged or not testable, and chimera is null where nothing was checked. The first four come with the numbers behind them: the studies tested, those in which two more common sequences could be joined to make it (explained), those without possible parents, and, from the run with the most copies, the two parents, the range of the join and the edits to the nearer parent. No count is changed. See /methods/chimeras. counts.institutions is the number of institutions that sent in the studies in counts.studies, with NEON as one, and counts.studies_without_institution is how many of those studies name none.",
+      "description": "One sequence: its samples, studies, checks and nearest specimens. checks.chimera.result is suspected, disputed, seen without parents, matches specimens, not flagged or not testable, and chimera is null where nothing was checked. The first four come with the numbers behind them: the studies tested, those in which two more common sequences could be joined to make it (explained), those without possible parents, and, from the run with the most copies, the two parents, the range of the join and the edits to the nearer parent. No count is changed. See /methods/chimeras. linked lists the whole sequences of the other ITS region read in one consensus with this one: partners, the strongest first, with separate counts for each source, never added up; why_none says why there are none (partial, no_specimen, no_full_length or left_out). set_aside lists MycoMap sequences with the same bases that its curators took out; they are in no count, and only_set_aside is true if the sequence is nowhere else. counts.institutions is the number of institutions that sent in the studies in counts.studies, with NEON as one, and counts.studies_without_institution is how many of those studies name none.",
       "content": {
        "application/json": {
         "schema": {
@@ -2086,6 +2086,14 @@
        "hide"
       ],
       "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error. The answer says in non_fungi what was done."
+     },
+     "set_aside": {
+      "type": "string",
+      "enum": [
+       "show",
+       "hide"
+      ],
+      "description": "show adds to each ITS1 and ITS2 a list, set_aside, of close sequences that MycoMap's curators took out of its collection, with the reasons. They are never among the matches, nor in a table or FASTA. The usual is hide."
      },
      "format": {
       "type": "string",

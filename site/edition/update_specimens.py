@@ -27,6 +27,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
 import build  # noqa: E402
 import catalog  # noqa: E402
+import mycomap_source  # noqa: E402
+import set_aside  # noqa: E402
 import voucher_files  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import fetch, link  # noqa: E402
@@ -35,6 +37,8 @@ DOWNLOADS = "https://mycomap.org/api/downloads"
 TABLES = ("sequence", "record", "marks", "link")
 # Files that lost this much are more likely a failed export than withdrawn specimens.
 SMALLEST_SHARE = 0.98
+# Curators take sequences back from the Trash more freely.
+SMALLEST_TRASH = 0.9
 MEMORY = "2GB"  # in December 2026 1.5 GB was enough only some of the time, and without a limit it takes 3
 ROWS = 100_000  # that many are held in Python at once
 
@@ -115,9 +119,33 @@ def specimen_tables(con, path, vouchers):
     return db
 
 
-def specimens_of(edition, work, sample_sequences=None):
+def set_aside_of(files, edition, work):
+    """Indexes the day's Trash. A day on which MycoMap.org doesn't give it, or gives something that can't be read or lost much, keeps what the edition
+    before had, because the specimens matter more. Returns the counts, or None."""
+    try:
+        live = {i for i, in duckdb.connect().execute(f"select mm_id from '{edition}/vouchers/voucher_sequences.parquet'").fetchall()}
+        with tempfile.TemporaryDirectory(dir=work) as made:
+            for name in ("downloads", "work"):
+                os.mkdir(f"{made}/{name}")
+            os.link(f"{edition}/flanks.tsv", f"{made}/flanks.tsv")
+            counts = set_aside.main(files, made, f"{made}/work", live)
+            before = f"{edition}/aside.sqlite"
+            if os.path.exists(before):
+                with contextlib.closing(sqlite3.connect(f"file:{before}?immutable=1", uri=True)) as db:
+                    was = db.execute("select count(*) from record").fetchone()[0]
+                if counts["sequences"] < SMALLEST_TRASH * was:
+                    raise ValueError(f"it has {counts['sequences']:,} sequences, down from {was:,}")
+            for name in set_aside.MADE:
+                replace(f"{edition}/{name}", lambda path: os.rename(f"{made}/{name}", path))
+        return counts
+    except Exception as e:  # noqa: BLE001
+        print(f"MycoMap.org's Trash of the day is not used: {e}", file=sys.stderr)
+        return None
+
+
+def specimens_of(edition, work, sample_sequences=None, old=None):
     """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts.
-    `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file."""
+    `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file. `old` is the edition before."""
     vouchers = f"{edition}/vouchers"
     build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt")
     for region in build.REGIONS:
@@ -127,12 +155,17 @@ def specimens_of(edition, work, sample_sequences=None):
     if os.path.exists(f"{edition}/specimens.sqlite"):
         os.remove(f"{edition}/specimens.sqlite")
     db = specimen_tables(con, f"{edition}/specimens.sqlite", vouchers)
+    samples = samples_of(edition)
+    source = mycomap_source.main(con, edition, work, samples, db, old)
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in TABLES}
+    if os.path.exists(f"{edition}/aside.sqlite"):
+        with contextlib.closing(sqlite3.connect(f"file:{edition}/aside.sqlite?immutable=1", uri=True)) as aside:
+            source["set_aside"] = aside.execute("select count(*) from record").fetchone()[0]
+    print(mycomap_source.write(edition, source))
     db.close()
 
-    samples = samples_of(edition)
     samples_with(con, samples)
     of_its = -1  # all
     if os.path.isdir(f"{edition}/loci"):  # the samples read for 18S or 28S only come after those of ITS
@@ -173,6 +206,9 @@ def update(old, editions, downloads_url=DOWNLOADS):
         os.mkdir(f"{work}/files")
         for i, name in voucher_files.FILES.items():
             download(files[i], f"{work}/files/{name}")
+        has_trash = set_aside.FILES.keys() <= files.keys()
+        for i, name in set_aside.FILES.items() if has_trash else ():
+            download(files[i], f"{work}/files/{name}")
         made, before = f"{work}/edition/vouchers/voucher_sequences.parquet", f"{old}/vouchers/voucher_sequences.parquet"
         link(old, f"{work}/edition")
         replace(made, lambda path: in_little_memory(lambda con: voucher_files.main(f"{work}/files", path, before, con), work))
@@ -181,7 +217,9 @@ def update(old, editions, downloads_url=DOWNLOADS):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")
         replace(f"{work}/edition/vouchers/linked_observations.csv", lambda path: linked_observations(made, path))
         os.mkdir(f"{work}/search")
-        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"))
+        if has_trash:
+            set_aside_of(f"{work}/files", f"{work}/edition", work)
+        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old)
         write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"), old)
         os.rename(f"{work}/edition", target)
     return target

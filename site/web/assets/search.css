@@ -428,3 +428,7 @@ a.lk { display: inline-flex; align-items: center; }
 /* The regions of 18S and 28S. */
 .region[data-name^="18S"], .reg.l-18s { background: #cfe3ea; }
 .region[data-name^="28S"], .reg.l-28s { background: #f3dcc3; }
+.aside { margin-top: 26px; padding-bottom: 10px; }
+.aside h3 { display: inline; }
+.aside ul { margin: 12px 0; padding-inline-start: 18px; }
+.aside li { margin: 6px 0; }

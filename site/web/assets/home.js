@@ -364,6 +364,14 @@ Promise.all([counted, ground]).then(async ([p]) => {
   if (!genus && !new URLSearchParams(location.hash.slice(1)).get('genus')) await showExample(0);
 }).catch(noExample);
 Promise.all([facts, counted]).then(([f, p]) => bySource(f, p)).catch(console.error); // the messages of the other two say that figures are missing
+/** MycoMap's specimens, counted apart from the public samples. An edition made before 2026-12-28 doesn't have the counts. */
+json('/data/mycomap.json').then(m => {
+  const { ITS1, ITS2 } = m.regions, share = r => `${F(r.nowhere_else)} <span class="small">(${Math.round(100 * r.nowhere_else / r.sequences)}%)</span>`;
+  const row = (what, a, b) => `<tr><td>${what}</td><td class="r" data-l="ITS1">${a}</td><td class="r" data-l="ITS2">${b}</td></tr>`;
+  $('mm').innerHTML = row('Different whole sequences, each with a DM number', F(ITS1.sequences), F(ITS2.sequences)) + row('Of those, found nowhere else', share(ITS1), share(ITS2));
+  $('mn').textContent = `From ${F(m.sequences)} sequences of ${F(m.specimens)} specimens, ${F(m.validated_specimens)} of them validated. Nowhere else means in none of the public samples searched so far and on no GenBank type record. ${F(m.links.specimens)} validated specimens have a whole ITS1 and a whole ITS2 read together, which links ${F(m.links.pairs)} different pairs, ${F(m.links.unmixed_pairs)} of them without mixed letters such as R or Y. Each sequence’s page lists its links.`;
+  $('mycomap').hidden = false;
+}).catch(() => {});
 facts.then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 json('/data/names.json').then(n => {
   names = n;
