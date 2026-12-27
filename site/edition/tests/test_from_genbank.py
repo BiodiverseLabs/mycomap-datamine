@@ -118,3 +118,36 @@ def test_a_set_is_one_record(made):
     about = json.loads(db.execute("select facts from about").fetchone()[0])
     assert (about["sets"], about["projects"], about["listed"], about["placed"]) == (2, 1, 4, 4)
     assert db.execute("select count(*) from record").fetchone() == (2,) and db.execute("select count(*) from link").fetchone() == (4,)
+
+
+def rows(path):
+    with gzip.open(path, "rt") as f:
+        head, *rest = (line.rstrip("\n").split("\t") for line in f)
+    return [dict(zip(head, x)) for x in rest]
+
+
+def test_links_count_each_record_once_and_environmental_ones_apart(made):
+    db = sqlite3.connect(made / "genbank.sqlite")
+    assert [i for i, in db.execute("select id from record order by number")] == ["AA1", "AA3", "AA4", "AA2", "AA6", "AA5"], "specimens, then what doesn't say, then environmental ones"
+    assert sorted(db.execute("select records, environmental, on_mycomap from pair")) == [(1, 0, 1)] * 3
+    by_id = {sid[:12]: n for sid, *n in db.execute("select lower(hex(id)), records, environmental, records_with_both, environmental_with_both from held join sequence using (region, number)")}
+    pairs, listed = rows(made / "genbank-its1-its2.tsv.gz"), {r["accession"]: r for r in rows(made / "genbank-records.tsv.gz")}
+    assert {(p["accessions"], p["records"], p["records_with_ITS1"], p["records_with_ITS2"]) for p in pairs} == {("AA1", "1", "2", "2"), ("AA2", "1", "2", "1"), ("AA4", "1", "1", "2")}
+    # AA3 stops inside its ITS1, so its whole ITS2 is linked to nothing. It still counts as a record with it.
+    assert by_id[listed["AA3"]["ITS2"][2:]] == [2, 0, 1, 0] and (listed["AA3"]["ITS1_whole"], listed["AA3"]["ITS2_whole"]) == ("no", "yes")
+    assert (listed["AA2"]["mycomap_specimen"], listed["AA6"]["ITS1"], listed["AA5"]["kind"]) == ("inat:22222222", "", "environmental")
+
+
+def test_an_edition_gets_it_without_changing_the_old_one(made, tmp_path):
+    old = tmp_path / "old"
+    (old / "pages").mkdir(parents=True)
+    (old / "genbank.sqlite").write_text("before")
+    (old / "manifest.json").write_text(json.dumps({"edition": "old", "counts": {"x": 1}, "checks": [], "specimens": "2026-12-27", "files": {}}))
+    genbank.add(str(made), str(old), str(tmp_path / "new"))
+    manifest = json.loads((tmp_path / "new/manifest.json").read_text())
+    assert (old / "genbank.sqlite").read_text() == "before" and manifest["edition"] == "new" and manifest["specimens"] == "2026-12-27"
+    assert {*genbank.FILES, "pages/genbank.json", *(f"downloads/{n}" for n in genbank.LISTS)} <= manifest["files"].keys()
+    page = json.loads((tmp_path / "new/pages/genbank.json").read_text())
+    assert (page["records"]["records"], page["sets"]["sets"]) == (6, 2)
+    with pytest.raises(SystemExit):
+        genbank.add(str(made), str(old), str(tmp_path / "new"))

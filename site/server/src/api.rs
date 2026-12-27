@@ -517,7 +517,7 @@ pub fn is_for_one(body: &[u8]) -> bool {
 /// Searches each sequence.
 pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = object(body)?;
-    options(&fields, &["sequences", "difference", "format", "set_aside"])?;
+    options(&fields, &["sequences", "difference", "format", "set_aside", "genbank"])?;
     let ask = Value::Object(fields);
     let (difference, narrow) = (share(&ask["difference"], 0.03)?, narrow(&ask)?);
     let format = ask["format"].as_str().unwrap_or(if ask["format"].is_null() { "json" } else { "" });
@@ -821,13 +821,13 @@ fn asked(ask: &Value) -> Result<Omit, Refusal> {
         Some("hide") => Ok(Some(true)),
         _ => bad(format!("{name} is show or hide")),
     };
-    let set_aside = match &ask["set_aside"] {
-        Value::Null => false,
-        v if v == "hide" => false,
-        v if v == "show" => true,
-        _ => return bad("set_aside is show or hide"),
+    let show = |name: &str| match &ask[name] {
+        Value::Null => Ok(false),
+        v if v == "hide" => Ok(false),
+        v if v == "show" => Ok(true),
+        _ => bad(format!("{name} is show or hide")),
     };
-    Ok(Omit { errors: hide("likely_errors")?, others: hide("non_fungi")?, set_aside })
+    Ok(Omit { errors: hide("likely_errors")?, others: hide("non_fungi")?, set_aside: show("set_aside")?, genbank: show("genbank")? })
 }
 
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.

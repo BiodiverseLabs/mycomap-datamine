@@ -3242,3 +3242,106 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
     }
     assert_eq!(search(json!({"set_aside": "yes"})).await.0, 400);
 }
+
+/// GenBank, the way site/edition/from_genbank.py writes it: accession, kind, the MycoMap specimen that it is of, ITS1 and ITS2.
+fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, Half)]) {
+    let script = include_str!("../../edition/from_genbank.py");
+    let db = rusqlite::Connection::open(folder.join(format!("{stem}.sqlite"))).unwrap();
+    db.execute_batch(script.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    db.execute_batch("create temp table said (record int, environmental bool, joined bool)").unwrap();
+    for (n, (id, kind, specimen, ..)) in records.iter().enumerate() {
+        let mut facts = json!({"id": id, "name": "Psathyrella of someone", "url": format!("https://www.ncbi.nlm.nih.gov/nuccore/{id}"), "kind": kind, "country": "Italy"});
+        if !specimen.is_empty() {
+            facts["specimen"] = (*specimen).into();
+        }
+        db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
+        db.execute("insert into said values (?, ?, ?)", rusqlite::params![n, *kind == "environmental", !specimen.is_empty()]).unwrap();
+    }
+    for region in [1, 2] {
+        let list: Vec<(usize, &str, u8)> = records.iter().enumerate().filter_map(|(n, r)| if region == 1 { r.3 } else { r.4 }.map(|(b, open)| (n, b, open))).collect();
+        let (made, numbers) = segment::build(&list.iter().map(|x| (dna::parse(x.1.as_bytes()).unwrap(), x.2)).collect::<Vec<_>>(), true).unwrap();
+        std::fs::write(folder.join(format!("{stem}.ITS{region}.seg")), made).unwrap();
+        for ((record, bases, open), number) in list.iter().zip(&numbers) {
+            db.execute("insert or ignore into sequence values (?, ?, ?, ?)", rusqlite::params![identify(bases).to_vec(), region, number, open]).unwrap();
+            db.execute("insert into link values (?, ?, ?)", rusqlite::params![region, number, record]).unwrap();
+        }
+    }
+    db.execute_batch("create temp view listing as select s.region, s.number, open_ends, record, environmental, joined from link join sequence s using (region, number) join said using (record);
+        create temp view together as select a.number as one, b.number as two, record, a.environmental, a.joined from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
+        insert into pair select one, two, sum(not environmental), sum(environmental), sum(joined) from together group by 1, 2;
+        insert into held select region, number, sum(not environmental), sum(environmental), sum(not environmental and open_ends = 0 and record in (select record from together)),
+            sum(environmental and open_ends = 0 and record in (select record from together)) from listing group by 1, 2;").unwrap();
+    drop(db);
+    list_again(folder, &[&format!("{stem}.sqlite"), &format!("{stem}.ITS1.seg"), &format!("{stem}.ITS2.seg")], &[]);
+}
+
+#[tokio::test]
+async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
+    let (a, b, d, only) = (bases(61, 150), bases(62, 150), bases(63, 150), bases(64, 150));
+    let (a1, b1, c1, d1, in_set) = (bases(71, 180), bases(72, 180), bases(73, 180), bases(74, 180), bases(75, 180));
+    let shared = sequences().shared;
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("genbank");
+    with_halves(&folder, &[("MM11", "inat:1", GOOD, "", whole(&a), whole(&a1)), ("MM12", "inat:2", GOOD, "", whole(&d), whole(&d1))]);
+    let without = site_at(&folder, "open");
+    let of = |b: &str| format!("/api/v1/sequences/{}", short(b));
+    let before = [json_of(&without, &of(&a)).await.1, json_of(&without, &of(&shared)).await.1];
+    assert!(before.iter().all(|p| p["genbank"].is_null() && p["linked"]["sources"]["genbank"].is_null()));
+    with_genbank(&folder, "genbank", &[
+        ("AA1", "specimen", "inat:1", whole(&a), whole(&a1)), ("AA2", "specimen", "", whole(&a), whole(&b1)), ("AA3", "culture", "", whole(&a), whole(&b1)), ("AA4", "unsaid", "", whole(&only), whole(&b1)),
+        ("AA5", "unsaid", "", whole(&b), None), ("AA6", "specimen", "inat:2", whole(&d), whole(&d1)), ("AA7", "unsaid", "", None, whole(&shared)),
+        ("AA8", "environmental", "", whole(&a), whole(&c1)), ("AA9", "environmental", "", Some((&only[..100], 2)), whole(&c1)),
+    ]);
+    with_genbank(&folder, "genbank-sets", &[("KAAA00000000", "set", "", None, whole(&in_set)), ("KAAB00000000", "set", "", None, whole(&a1))]);
+    Edition::open(&folder).unwrap().check(None).unwrap();
+    let app = site_at(&folder, "open");
+    let page = async |b: &str| json_of(&app, &of(b)).await.1;
+    let ids = |list: &Value| list.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    // What was there stays as it was.
+    let now = [page(&a).await, page(&shared).await];
+    for (now, before) in now.iter().zip(&before) {
+        for part in ["counts", "vouchers", "nearest_vouchers", "nearest_type", "samples", "checks"] {
+            assert_eq!(now[part], before[part], "{part}");
+        }
+        assert_eq!(now["only_genbank"], false);
+    }
+    assert_eq!((&now[1]["genbank"]["records"], ids(&now[1]["genbank"]["listed"])), (&json!(1), vec!["AA7".into()]));
+    let on = &now[0]["genbank"];
+    assert_eq!((&on["records"], &on["environmental"], ids(&on["listed"])), (&json!(3), &json!(1), ["AA1", "AA2", "AA3", "AA8"].map(String::from).to_vec()));
+
+    // Its links stand beside MycoMap's, never added to them.
+    let linked = &now[0]["linked"];
+    assert_eq!((&linked["total"], &linked["sources"]), (&json!(3), &json!({"mycomap": {"specimens": 1, "specimens_with_this": 1, "left_out": 0}, "genbank": {"records": 3, "records_with_this": 3, "environmental": 1, "environmental_with_this": 1}})));
+    let partners: Vec<_> = linked["partners"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap().to_owned(), p["weak"].clone())).collect();
+    let (id1, id2, id3) = (hex(&identify(&b1)), hex(&identify(&a1)), hex(&identify(&c1)));
+    assert_eq!(partners, [(id1, json!(false)), (id2, json!(true)), (id3, json!(true))], "the specimen of AA1 is that of MM11, so that link is of one specimen");
+    let found = |n: usize| { let g = &linked["partners"][n]["sources"]["genbank"]; (["record_count", "of_this", "of_partner", "environmental", "on_mycomap"].map(|k| g[k].as_i64().unwrap()), ids(&g["records"])) };
+    assert_eq!(found(0), ([2, 3, 3, 0, 0], vec!["AA2".into(), "AA3".into()]));
+    assert_eq!(found(1), ([1, 3, 1, 0, 1], vec!["AA1".into()]));
+    assert_eq!(found(2), ([0, 3, 0, 1, 0], vec!["AA8".into()]), "AA9 stops inside its ITS1 and links nothing");
+    assert_eq!((&linked["partners"][0]["sources"]["mycomap"]["specimens"], &linked["partners"][0]["names"]), (&json!(0), &json!([])), "a submitter's name names nothing");
+    assert_eq!((page(&d).await["linked"]["partners"][0]["weak"].clone(), page(&b).await["linked"]["why_none"].clone()), (json!(false), json!("no_specimen")));
+
+    // What only GenBank has gets a page too, a cut-off one as well.
+    let (new, cut, set) = (page(&only).await, page(&only[..100]).await, page(&in_set).await);
+    assert_eq!((&new["only_genbank"], &new["counts"]["samples"], &new["vouchers"], &new["bases"], &new["linked"]["total"]), (&json!(true), &json!(0), &json!([]), &json!(only), &json!(1)));
+    assert_eq!((&cut["complete"], &cut["genbank"]["environmental"], &cut["genbank"]["listed"][0]["complete"], &cut["linked"]["why_none"]), (&json!(false), &json!(1), &json!(false), &json!("partial")));
+    assert_eq!((&set["only_genbank"], &set["genbank"]["records"], &set["genbank"]["sets"]["total"], &set["linked"]["total"]), (&json!(true), &json!(0), &json!(1), &json!(0)));
+
+    // A search has a list of its own for it, and only when asked.
+    let search = async |more: Value| {
+        let mut ask = json!({"sequences": change(&a1, 50)});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask_json(&app, "/api/v1/search", &ask).await
+    };
+    let of_its2 = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").unwrap().clone();
+    let (_, _, usual) = search(json!({})).await;
+    assert_eq!((&of_its2(&usual)["genbank"], &of_its2(&usual)["total"]), (&Value::Null, &json!(1)));
+    for more in [json!({"genbank": "show"}), json!({"genbank": "show", "state": "Ohio"})] {
+        let near = of_its2(&search(more).await.2)["genbank"].clone();
+        let m = &near["matches"][0];
+        assert_eq!((&near["total"], &m["id"], &m["differences"], &m["record_count"], &m["sets"], &m["in_samples"]), (&json!(1), &json!(hex(&identify(&a1))), &json!(1), &json!(1), &json!(1), &json!(false)));
+    }
+    assert_eq!(search(json!({"genbank": "yes"})).await.0, 400);
+}

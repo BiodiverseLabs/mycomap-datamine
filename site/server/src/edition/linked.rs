@@ -1,4 +1,4 @@
-//! Which ITS1 and ITS2 were read in one molecule, by what MycoMap's specimens hold. Nothing is chained: A with B and B with C says nothing of A and C.
+//! Which ITS1 and ITS2 were read in one molecule, by what MycoMap's specimens and GenBank's records hold. Nothing is chained: A with B and B with C says nothing of A and C.
 //! And what MycoMap's curators set aside (site/edition/set_aside.py), which counts for nothing and is shown apart.
 
 use super::*;
@@ -27,6 +27,21 @@ struct Held {
 struct Partner {
     specimens: HashSet<String>,
     records: Vec<Value>,
+    genbank: Option<genbank::Pair>,
+}
+
+impl Partner {
+    /// What the best single source says, because sources are never added up.
+    fn most(&self) -> usize {
+        self.specimens.len().max(self.genbank.as_ref().map_or(0, |g| g.records))
+    }
+
+    /// Whether only one specimen or record has the link. A GenBank record of a specimen that MycoMap has is that same specimen.
+    fn is_single(&self) -> bool {
+        let g = self.genbank.unwrap_or_default();
+        self.specimens.len() < 2 && g.records < 2 && g.environmental < 2
+            && usize::from(!self.specimens.is_empty()) + usize::from(g.records > if self.specimens.is_empty() { 0 } else { g.on_mycomap }) + usize::from(g.environmental > 0) < 2
+    }
 }
 
 /// Whether a record is flagged as another organism's or another specimen's, as SOMETHING_ELSE of site/edition/voucher_files.py says.
@@ -97,6 +112,8 @@ impl Edition {
         let mut t = Vec::new();
         if let Some(n) = self.whole_numbers(region, id)?.first() {
             self.read(region, VOUCHERS, *n, &mut t);
+        } else if let Some(on) = self.on_genbank(region, id)? {
+            self.read(region, GENBANK, on.number, &mut t);
         }
         Ok(t)
     }
@@ -108,14 +125,23 @@ impl Edition {
             return Ok(Value::Null);
         }
         let other = 1 - region;
-        let nothing = |why: &str, held: Option<&Held>| json!({"region": REGIONS[other], "why_none": why, "total": 0, "partners": [],
-            "sources": {"mycomap": {"specimens": 0, "specimens_with_this": held.map_or(0, |h| h.specimens.len()), "left_out": held.map_or(0, |h| h.left_out)}}});
+        let on = if open == 0 { self.on_genbank(region, id)? } else { None };
+        let sources = |of_this: usize, held: Option<&Held>| {
+            let mut all = json!({"mycomap": {"specimens": of_this, "specimens_with_this": held.map_or(0, |h| h.specimens.len()), "left_out": held.map_or(0, |h| h.left_out)}});
+            if self.genbank.is_some() {
+                let g = on.unwrap_or_default();
+                all["genbank"] = json!({"records": g.both, "records_with_this": g.records, "environmental": g.environmental_both, "environmental_with_this": g.environmental});
+            }
+            all
+        };
+        let nothing = |why: &str, held: Option<&Held>| json!({"region": REGIONS[other], "why_none": why, "total": 0, "partners": [], "sources": sources(0, held)});
         if open != 0 {
             return Ok(nothing("partial", None));
         }
         let mut ids = HashMap::new();
         let held = self.held_with(region, id, &mut ids)?;
-        if held.both.is_empty() {
+        let pairs = on.map_or(Ok(Vec::new()), |on| self.genbank_pairs(region, on.number))?;
+        if held.both.is_empty() && pairs.is_empty() {
             let why = if !held.specimens.is_empty() { "no_full_length" } else if held.left_out > 0 { "left_out" } else { "no_specimen" };
             return Ok(nothing(why, Some(&held)));
         }
@@ -127,18 +153,27 @@ impl Edition {
                 p.records.push(facts.clone());
             }
         }
+        for pair in pairs {
+            partners.entry(self.genbank_id(other, pair.number)).or_default().genbank = Some(pair);
+        }
         let of_this = held.both.iter().map(|b| b.0.as_str()).collect::<HashSet<_>>().len();
         let mut order: Vec<([u8; 32], Partner)> = partners.into_iter().collect();
-        order.sort_by(|a, b| b.1.specimens.len().cmp(&a.1.specimens.len()).then(a.0.cmp(&b.0)));
+        order.sort_by(|a, b| {
+            let strength = |p: &Partner| (p.most(), p.specimens.len(), p.genbank.map_or(0, |g| g.environmental));
+            strength(&b.1).cmp(&strength(&a.1)).then(a.0.cmp(&b.0))
+        });
         let total = order.len();
         let all: Vec<Vec<u8>> = order.iter().map(|p| self.whole_bases(other, &p.0)).collect::<Result<_, _>>()?;
         let (mut list, mut back) = (Vec::new(), HashMap::new());
         for (i, (partner, p)) in order.iter().enumerate().take(MOST_PARTNERS) {
             let theirs = self.held_with(other, partner, &mut back)?;
             let of_partner = theirs.both.iter().map(|b| b.0.as_str()).collect::<HashSet<_>>().len();
-            // One specimen among several, on either side, is weak evidence, and never hidden.
-            let weak = p.specimens.len() == 1 && (of_this > 1 || of_partner > 1);
-            let joined = if weak { self.may_be_joined(region, bases, id, &all, i, &theirs)? } else { Value::Null };
+            let their = self.on_genbank(other, partner)?;
+            // One specimen or record among several, on either side, is weak evidence, and never hidden.
+            let g = p.genbank.unwrap_or_default();
+            let more = |mycomap: usize, on: &Option<genbank::On>| mycomap > p.specimens.len() || on.is_some_and(|o| o.both > g.records || o.environmental_both > g.environmental);
+            let weak = p.is_single() && (more(of_this, &on) || more(of_partner, &their));
+            let joined = if weak { self.may_be_joined(region, bases, id, &all, i, &theirs, their)? } else { Value::Null };
             let samples: Option<(i64, i64)> = match self.public_numbers(other, partner)?.first() {
                 Some(n) => self.with(|db| db.prepare_cached("select samples, studies from summary where region = ? and number = ?")?.query_row(params![other + 1, n], |r| Ok((r.get(0)?, r.get(1)?))).optional())?,
                 None => None,
@@ -157,35 +192,42 @@ impl Edition {
             }).collect();
             // From the first partner of the list. Null when more than a fifth of the bases differ.
             let apart = if i == 0 { Some((0, 0, 0)) } else { differ(&all[0], &all[i]) };
+            let mut found = json!({"mycomap": {"specimens": p.specimens.len(), "of_this": of_this, "of_partner": of_partner, "record_count": p.records.len(), "records": records}});
+            if let (Some(pair), Some(on), Some(their)) = (&p.genbank, &on, &their) {
+                found["genbank"] = json!({"record_count": pair.records, "of_this": on.both, "of_partner": their.both, "environmental": pair.environmental, "on_mycomap": pair.on_mycomap,
+                    "records": self.genbank_records_of(region, on, their, MOST_RECORDS)?});
+            }
             list.push(json!({
                 "id": hex(partner), "length": all[i].len(), "mixed": mixed(&all[i]), "weak": weak, "possible_join": joined,
                 "differences": apart.map(|d| d.0), "all_differences": apart.map(|d| d.2),
                 "names": names.iter().take(MOST_NAMES).collect::<Vec<_>>(), "name_count": names.len(),
                 "samples": samples.map_or(0, |s| s.0), "studies": samples.map_or(0, |s| s.1),
-                "sources": {"mycomap": {"specimens": p.specimens.len(), "of_this": of_this, "of_partner": of_partner, "record_count": p.records.len(), "records": records}},
+                "sources": found,
             }));
         }
         Ok(json!({"region": REGIONS[other], "why_none": null, "total": total, "total_unmixed": if mixed(bases) { 0 } else { all.iter().filter(|b| !mixed(b)).count() }, "mixed": mixed(bases), "partners": list,
-            "sources": {"mycomap": {"specimens": of_this, "specimens_with_this": held.specimens.len(), "left_out": held.left_out}}}))
+            "sources": sources(of_this, Some(&held))}))
     }
 
     /// Whether a rare link looks like two strands that joined inside 5.8S, as Pairs in chimeras/evidence.py judges it: this sequence has other partners,
     /// the partner has too, and neither half is like any of them. Null when one of the two is known from this link alone, which says nothing.
-    fn may_be_joined(&self, region: usize, bases: &[u8], id: &[u8; 32], partners: &[Vec<u8>], at: usize, theirs: &Held) -> Result<Value, Refusal> {
+    fn may_be_joined(&self, region: usize, bases: &[u8], id: &[u8; 32], partners: &[Vec<u8>], at: usize, theirs: &Held, on: Option<genbank::On>) -> Result<Value, Refusal> {
         let ours: Vec<[u8; 32]> = theirs.both.iter().flat_map(|b| &b.2).filter(|o| *o != id).copied().collect::<HashSet<_>>().into_iter().collect();
-        if partners.len() < 2 || ours.is_empty() {
+        let more = on.map_or(Ok(Vec::new()), |on| self.genbank_pairs(1 - region, on.number))?;
+        let mut others: Vec<Vec<u8>> = ours.iter().map(|o| self.whole_bases(region, o)).collect::<Result<_, _>>()?;
+        others.extend(more.iter().take(MOST_PARTNERS).map(|pair| {
+            let mut t = Vec::new();
+            self.read(region, GENBANK, pair.number, &mut t);
+            t
+        }).filter(|t| t != bases));
+        if partners.len() < 2 || others.is_empty() {
             return Ok(Value::Null);
         }
         let near = |a: &[u8], b: &[u8]| differ(a, b).is_some_and(|(edits, of, _)| (edits as f64) < JOINED * of as f64);
         if partners.iter().enumerate().any(|(i, p)| i != at && near(&partners[at], p)) {
             return Ok(false.into());
         }
-        for o in ours {
-            if near(bases, &self.whole_bases(region, &o)?) {
-                return Ok(false.into());
-            }
-        }
-        Ok(true.into())
+        Ok((!others.iter().any(|o| near(bases, o))).into())
     }
 
     // ------------------------------------------------------------ set aside on MycoMap
