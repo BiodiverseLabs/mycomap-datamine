@@ -5,7 +5,8 @@ downloads/mycomap-sequences.tsv.gz      each sequence, by its MycoMap number, wi
 downloads/mycomap-its1-its2.tsv.gz      each ITS1 and ITS2 read in one consensus, with how many specimens have them. The server works out the same
                                         for the pages (site/server/src/edition/linked.rs)
 
-A DM number is counted here if it was read from end to end. It is "nowhere else" if it is in no public sample and on none of GenBank's type records.
+A DM number is counted here if it was read from end to end. It is "nowhere else" if it is not among the public sequences of the edition,
+which leave out those with a single read, and on none of GenBank's type records.
 Links are of validated specimens, without what is flagged as non-target or as on the wrong specimen. They are never chained.
 """
 import itertools
