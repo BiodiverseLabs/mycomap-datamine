@@ -237,6 +237,29 @@ pub fn samples(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
         "collected_precision", "material", "material_group", "habitat", "setting", "host", "host_relation", "ecoregion", "instrument"])
 }
 
+/// GenBank's records under a name, old or current.
+pub fn genbank(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["name", "limit", "offset", "format"])?;
+    let Some(name) = q.get("name") else { return bad("give a name: a genus or a species") };
+    let (offset, limit) = page(q)?;
+    let limit = limit.min(1000);
+    let mut found = e.genbank_named(name, offset, limit)?;
+    let mut rows = match found["records"].take() { Value::Array(list) => list, _ => Vec::new() };
+    if q.get("format").is_some_and(|f| f == "tsv") {
+        for r in &mut rows {
+            r["accession"] = r["id"].clone();
+            r["current_name_on_mycomap"] = r["current"]["names"].clone();
+        }
+    }
+    let total = found["total"].as_u64().unwrap_or(0) as usize;
+    let mut answer = one_page(e, "records", &rows, total, offset, q, &["accession", "name", "current_name_on_mycomap", "kind", "voucher", "isolate", "strain", "country", "collected", "flags", "ITS1", "ITS2", "url"])?;
+    if let Answer::Json(out) = &mut answer {
+        out["environmental"] = found["environmental"].take();
+        out["names"] = found["names"].take();
+    }
+    Ok(answer)
+}
+
 pub fn studies(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["q", "status", "country", "state", "region", "platform", "sampled", "habitat", "host", "searched", "limit", "offset", "format"])?;
     let searched = match q.get("searched").map(String::as_str) {

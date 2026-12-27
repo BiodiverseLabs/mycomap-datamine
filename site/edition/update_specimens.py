@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 import duckdb
 
@@ -29,6 +30,7 @@ import build  # noqa: E402
 import catalog  # noqa: E402
 import mycomap_source  # noqa: E402
 import set_aside  # noqa: E402
+import synonymy  # noqa: E402
 import voucher_files  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import fetch, link  # noqa: E402
@@ -180,8 +182,9 @@ def specimens_of(edition, work, sample_sequences=None, old=None):
     return counts
 
 
-def update(old, editions, downloads_url=DOWNLOADS):
+def update(old, editions, downloads_url=DOWNLOADS, names_url=None):
     old = os.path.realpath(old)
+    names_url = names_url or urllib.parse.urljoin(downloads_url, "/api/species/synonymy")
     with open(f"{old}/manifest.json") as f:
         manifest = json.load(f)
     if not os.path.isdir(f"{old}/vouchers"):
@@ -217,6 +220,7 @@ def update(old, editions, downloads_url=DOWNLOADS):
             sys.exit(f"the files of {date} have {now[0]:,} specimen sequences, {now[1]:,} of them named, down from {was[0]:,} and {was[1]:,}: look at them before using them")
         replace(f"{work}/edition/vouchers/linked_observations.csv", lambda path: linked_observations(made, path))
         os.mkdir(f"{work}/search")
+        synonymy.update(f"{work}/edition", fetch, names_url)
         if has_trash:
             set_aside_of(f"{work}/files", f"{work}/edition", work)
         counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old)

@@ -75,10 +75,12 @@ def made(tmp_path, monkeypatch):
     db.commit()
     vouchers = tmp_path / "vouchers"
     vouchers.mkdir()
-    duckdb.sql(f"""copy (select *, 'verified' as validation, 'yes' as on_validated_record from (values ('MM1', 'AA1.1', 'inat:11111111', '', 'Russula'),
-        ('MM2', '', 'inat:22222222', '', 'Russula'), ('MM3', '', 'mo:123456', '', 'Amanita')) t(mm_id, genbank_accession, observation, record_number, genus)) to '{vouchers}/voucher_sequences.parquet'""")
+    duckdb.sql(f"""copy (select *, 'verified' as validation, 'yes' as on_validated_record from (values ('MM1', 'AA1.1', 'inat:11111111', '', 'Russula', 'Russula renamed', true),
+        ('MM2', '', 'inat:22222222', '', 'Russula', 'Russula two', true), ('MM3', '', 'mo:123456', '', 'Amanita', 'Amanita wrong', false)) t(mm_id, genbank_accession, observation, record_number, genus, name, pilot_core)) to '{vouchers}/voucher_sequences.parquet'""")
     duckdb.sql(f"copy (select 'AA9' as accession) to '{vouchers}/type_sequences.parquet'")
     (vouchers / "linked_observations.csv").write_text("inat,mo,from_inat\n99,98,true\n")
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "pages/synonymy.json").write_text(json.dumps({"as_of": "", "names": {"russula one": ["Russula older list"], "amanita four": ["Amanita iv", "Amanita 4"]}}))
     sets = tmp_path / "sets"
     sets.mkdir()
     listed = {n: {"accession": n, "organism": "soil metagenome", "lineage": "", "title": "TLS", "created": None, "updated": None, "source": {}, "paper": None, "project": "PRJ1", "sequences": 2}
@@ -135,6 +137,10 @@ def test_links_count_each_record_once_and_environmental_ones_apart(made):
     assert {(p["accessions"], p["records"], p["records_with_ITS1"], p["records_with_ITS2"]) for p in pairs} == {("AA1", "1", "2", "2"), ("AA2", "1", "2", "1"), ("AA4", "1", "1", "2")}
     # AA3 stops inside its ITS1, so its whole ITS2 is linked to nothing. It still counts as a record with it.
     assert by_id[listed["AA3"]["ITS2"][2:]] == [2, 0, 1, 0] and (listed["AA3"]["ITS1_whole"], listed["AA3"]["ITS2_whole"]) == ("no", "yes")
+    # A specimen's own name on MycoMap comes before the list of earlier names, but only if it is a confirmed one.
+    assert {k: v["current_name_on_mycomap"] for k, v in listed.items() if v["current_name_on_mycomap"]} == {"AA1": "Russula renamed", "AA4": "Amanita iv or Amanita 4"}
+    assert json.loads(db.execute("select facts from record where id = 'AA4'").fetchone()[0])["mycomap"] == "MM3"
+    assert db.execute("select name.name, records, environmental, count(*) from name join named on named.name = name.number group by 1 order by 1").fetchone() == ("amanita four", 1, 0, 1)
     assert (listed["AA2"]["mycomap_specimen"], listed["AA6"]["ITS1"], listed["AA5"]["kind"]) == ("inat:22222222", "", "environmental")
 
 

@@ -148,6 +148,8 @@ pub struct Base {
     /// The sequences of GenBank's records and of its bulk amplicon sets, by region, if the edition holds them.
     genbank: Option<[Parts<Mmap>; ITS]>,
     genbank_sets: Option<[Parts<Mmap>; ITS]>,
+    /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
+    synonymy: genbank::Synonymy,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
@@ -435,10 +437,12 @@ impl Edition {
         let not_searched = folder.join("pages/not-searched.json");
         let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
         let kinds = if holds("pages/groups.json".into()) { Some(kinds(&folder, &samples)?) } else { None };
+        let synonymy = folder.join(genbank::SYNONYMY);
+        let synonymy = if synonymy.exists() { genbank::Synonymy::read(&read_json(synonymy)?) } else { Default::default() };
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, genbank, genbank_sets, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, genbank, genbank_sets, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());

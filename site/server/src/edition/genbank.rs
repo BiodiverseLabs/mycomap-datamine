@@ -9,10 +9,12 @@ const MOST_SETS: usize = 50;
 const MOST_NEAR: usize = 200;
 const MOST_BRIEF: usize = 5;
 /// What a list of matches or links says of a record. Its own list on a sequence's page has everything.
-const BRIEF: [&str; 10] = ["id", "name", "url", "kind", "voucher", "isolate", "strain", "country", "flags", "specimen"];
+const BRIEF: [&str; 11] = ["id", "name", "url", "kind", "voucher", "isolate", "strain", "country", "flags", "specimen", "current"];
 
-pub(super) const RECORDS: [&str; 5] = [linked::ASIDE[0], linked::ASIDE[1], linked::ASIDE[2],
-    "select region, number, records, environmental, records_with_both, environmental_with_both from held limit 1", "select one, two, records, environmental, on_mycomap from pair limit 1"];
+pub(super) const RECORDS: [&str; 7] = [linked::ASIDE[0], linked::ASIDE[1], linked::ASIDE[2],
+    "select region, number, records, environmental, records_with_both, environmental_with_both from held limit 1", "select one, two, records, environmental, on_mycomap from pair limit 1",
+    "select number, name, records, environmental from name limit 1", "select name, record from named limit 1"];
+pub(super) const SYNONYMY: &str = "pages/synonymy.json";
 
 /// A whole sequence of GenBank's records, and how many have it. Environmental records are counted apart from all others everywhere.
 #[derive(Clone, Copy, Default)]
@@ -44,7 +46,101 @@ fn facts_in(texts: Vec<String>) -> Vec<Value> {
     texts.iter().map(|t| serde_json::from_str(t).expect("facts are JSON")).collect()
 }
 
+/// A name as names are matched, as `key` in site/edition/synonymy.py writes it: without quotes, in small letters.
+pub(super) fn key_of(name: &str) -> String {
+    name.replace(['"', '\'', '‘', '’', '“', '”'], "").to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// MycoMap.org's list of earlier names, by `key_of`. It says how a submitter's name would read there today, and names no sequence.
+#[derive(Default)]
+pub(super) struct Synonymy {
+    current: HashMap<String, Vec<String>>,
+    earlier: HashMap<String, Vec<String>>,
+}
+
+impl Synonymy {
+    pub(super) fn read(page: &Value) -> Synonymy {
+        let mut all = Synonymy::default();
+        for (earlier, names) in page["names"].as_object().into_iter().flatten() {
+            let names: Vec<String> = names.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+            for n in &names {
+                all.earlier.entry(key_of(n)).or_default().push(earlier.clone());
+            }
+            all.current.insert(earlier.clone(), names);
+        }
+        all
+    }
+
+    /// Every way to write the name that someone looks for: itself, what it is called now, and the earlier names of both. Of a genus, those of its species.
+    fn writings(&self, name: &str) -> std::collections::BTreeSet<String> {
+        let name = key_of(name);
+        let within = |other: &str| other == name || other.strip_prefix(&name).is_some_and(|rest| rest.starts_with(' '));
+        let now: Vec<String> = if name.contains(' ') { self.current.get(&name).into_iter().flatten().map(|n| key_of(n)).collect() } else { Vec::new() };
+        let earlier = self.earlier.iter().filter(|(current, _)| within(current) || now.contains(current)).flat_map(|(_, earlier)| earlier.iter().cloned());
+        earlier.chain(now.iter().cloned()).chain([name.clone()]).collect()
+    }
+}
+
 impl Edition {
+    /// Adds what MycoMap calls it now, where that is another name: the specimen's own name if MycoMap has it, or else what its list of earlier names says.
+    /// The submitter's name stays as it is.
+    fn with_current(&self, mut r: Value) -> Result<Value, Refusal> {
+        let written = key_of(r["name"].as_str().unwrap_or(""));
+        let own: Option<Value> = match r["mycomap"].as_str() {
+            Some(id) => self.with(|db| db.prepare_cached("select facts from record where id = ?")?.query_row([id], |r| r.get::<_, String>(0)).optional())?
+                .map(|t| serde_json::from_str(&t).expect("facts are JSON")).filter(|m| marks(m) & NAMED != 0),
+            None => None,
+        };
+        let (names, by) = match (own.as_ref().and_then(|m| m["name"].as_str()), self.synonymy.current.get(&written)) {
+            (Some(name), _) => (vec![name.to_owned()], "specimen"),
+            (None, Some(names)) => (names.clone(), "list"),
+            _ => return Ok(r),
+        };
+        if names.iter().all(|n| key_of(n) != written) {
+            r["current"] = json!({"names": names, "by": by});
+        }
+        Ok(r)
+    }
+
+    /// GenBank's records under a name, the names that MycoMap.org files with it today, and for a genus those of its species. How many there are, and some.
+    pub fn genbank_named(&self, name: &str, offset: usize, limit: usize) -> Result<Value, Refusal> {
+        if self.genbank.is_none() {
+            return Err(Refusal::Missing("this edition doesn't have GenBank's records".into()));
+        }
+        if key_of(name).len() < 3 {
+            return Err(Refusal::Bad("name is a genus or a species, such as Psathyrella candolleana".into()));
+        }
+        let mut found: Vec<(usize, String, i64, i64)> = Vec::new();
+        for writing in self.synonymy.writings(name) {
+            // "agaricus " to "agaricus!" is every name that starts with that word, because "!" comes right after the space.
+            found.extend(self.with(|db| db.prepare_cached("select number, name, records, environmental from gb.name where name = ?1 or name >= ?1 || ' ' and name < ?1 || '!'")?
+                .query_map([&writing], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<Vec<_>, _>>())?);
+        }
+        found.sort();
+        found.dedup();
+        found.sort_by_key(|n| std::cmp::Reverse(n.2));
+        // Records are numbered with types first and environmental ones last.
+        let numbers = serde_json::to_string(&found.iter().map(|n| n.0).collect::<Vec<_>>()).expect("numbers");
+        let rows: Vec<(usize, String)> = self.with(|db| db.prepare_cached("select r.number, r.facts from (select n.record from json_each(?) j cross join gb.named n on n.name = j.value order by n.record limit ? offset ?) x
+                join gb.record r on r.number = x.record order by r.number")?
+            .query_map(params![numbers, limit, offset], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        let mut records = Vec::new();
+        for (number, text) in rows {
+            let mut r = self.with_current(serde_json::from_str(&text).expect("facts are JSON"))?;
+            let held: Vec<(usize, usize)> = self.with(|db| db.prepare_cached("select region - 1, number from gb.link where record = ? order by region, number")?.query_map([number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+            for (region, n) in held {
+                let id = hex(&self.genbank_id(region, n));
+                if r[REGIONS[region]].is_null() {
+                    r[REGIONS[region]] = json!([]);
+                }
+                r[REGIONS[region]].as_array_mut().expect("a list").push(id.into());
+            }
+            records.push(r);
+        }
+        Ok(json!({"total": found.iter().map(|n| n.2).sum::<i64>(), "environmental": found.iter().map(|n| n.3).sum::<i64>(),
+            "names": found.iter().take(MOST_RECORDS).map(|n| json!({"name": n.1, "records": n.2})).collect::<Vec<_>>(), "records": records}))
+    }
+
     /// A whole sequence among GenBank's records. None for one that they don't have, or only cut short.
     pub(super) fn on_genbank(&self, region: usize, id: &[u8; 32]) -> Result<Option<On>, Refusal> {
         if self.genbank.is_none() {
@@ -76,7 +172,7 @@ impl Edition {
         let found = self.with(|db| db.prepare_cached("select r.facts from gb.link a cross join gb.link b on b.region = ? and b.number = ? and b.record = a.record cross join gb.record r on r.number = a.record
                 where a.region = ? and a.number = ? order by a.record limit ?")?
             .query_map(params![many.0 + 1, many.1.number, few.0 + 1, few.1.number, most], |r| r.get(0))?.collect::<Result<Vec<String>, _>>())?;
-        Ok(facts_in(found).iter().map(in_brief).collect())
+        facts_in(found).into_iter().map(|r| Ok(in_brief(&self.with_current(r)?))).collect()
     }
 
     /// Where a sequence stands that no public sample and no specimen has, among GenBank's records or else in its bulk sets.
@@ -109,8 +205,8 @@ impl Edition {
         let listed: Vec<Value> = listed.into_iter().map(|(text, open)| {
             let mut r: Value = serde_json::from_str(&text).expect("facts are JSON");
             r["complete"] = (open == 0).into();
-            r
-        }).collect();
+            self.with_current(r)
+        }).collect::<Result<_, _>>()?;
         Ok(json!({"records": records, "environmental": environmental, "listed": listed, "sets": self.genbank_sets_with(region, id, MOST_SETS)?}))
     }
 

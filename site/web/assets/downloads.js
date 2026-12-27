@@ -41,5 +41,7 @@ fetch('/data/mycomap.json').then(r => r.ok && r.json()).then(m => {
   $('set-aside').hidden = !m.set_aside;
   if (location.hash === '#mycomap') $('mycomap').scrollIntoView();
 }).catch(() => {});
+// The same for GenBank.
+fetch('/data/genbank.json').then(r => { if (!r.ok) return; $('genbank').hidden = false; if (location.hash === '#genbank') $('genbank').scrollIntoView(); }).catch(() => {});
 fetch('/auth/me').then(r => r.json()).then(me => { $('files-need').hidden = me.files; if (me.signed_in) return showJobs(); }).catch(() => {});
 }

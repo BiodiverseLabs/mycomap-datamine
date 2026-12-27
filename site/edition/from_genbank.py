@@ -9,7 +9,8 @@ the folder with every sequence of the public samples, those read once included, 
 no public sample has. OUT gets, for the records, and for the sets under genbank-sets:
 
     genbank.sqlite     sequence, record and link, as in specimens.sqlite, and `about`: the counts that the pages show, as JSON. `held` counts the
-                       records of each sequence, and `pair` those that hold a whole ITS1 and a whole ITS2 together
+                       records of each sequence, and `pair` those that hold a whole ITS1 and a whole ITS2 together.
+                       `name` has each submitted name as synonymy.key writes it, and `named` its records
     genbank.ITS1.seg   the search file of each region
     genbank-records.tsv.gz, genbank-its1-its2.tsv.gz    the same to download
 
@@ -19,7 +20,7 @@ A record counts as one record, never as a sample, a study or reads. Its name is 
 `kind` says what the record is of: a specimen (it names a voucher), a culture (a strain or a culture collection), environmental (DNA from soil, roots or
 another mix, as "uncultured fungus"), or unsaid. Where a record is of a specimen that MycoMap has, by accession or by an iNaturalist or Mushroom
 Observer number, `specimen` is that specimen's key, so that both count once. MO is also the herbarium of the Missouri Botanical Garden, so a Mushroom
-Observer number counts only if the genus is the same too.
+Observer number counts only if the genus is the same too. `mycomap` is then a MycoMap number of that specimen, by which the site finds its name of today.
 Records are numbered in the order they are listed in: types, specimens, cultures, unsaid, environmental. Environmental ones are counted apart everywhere.
 A record that is cut inside ITS1 or ITS2 has a partial one there (open_ends), which makes no link.
 
@@ -41,8 +42,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
 import build  # noqa: E402
 import catalog  # noqa: E402
+import synonymy  # noqa: E402
 from layout import write_manifest  # noqa: E402
-from refresh import link  # noqa: E402
+from refresh import fetch, link  # noqa: E402
 from specimens import specimens  # noqa: E402
 
 prepare_vouchers = build.prepare_vouchers
@@ -54,13 +56,15 @@ create index link_record on link (record);
 create table held (region int, number int, records int, environmental int, records_with_both int, environmental_with_both int, primary key (region, number)) without rowid;
 create table pair (one int, two int, records int, environmental int, on_mycomap int, primary key (one, two)) without rowid;
 create index pair_two on pair (two, one);
+create table name (number integer primary key, name text unique, records int, environmental int);
+create table named (name int, record int, primary key (name, record)) without rowid;
 create table about (facts text);
 """
 KINDS = ("specimen", "culture", "unsaid", "environmental")
 FILES = tuple(f"{stem}.{end}" for stem in ("genbank", "genbank-sets") for end in ("sqlite", "ITS1.seg", "ITS2.seg"))
 LISTS = ("genbank-records.tsv.gz", "genbank-its1-its2.tsv.gz")
 COLUMNS = ("accession", "url", "name_on_record", "kind", "voucher", "isolate", "strain", "clone", "culture", "type", "country", "collected", "host", "from", "paper", "journal", "year",
-           "pubmed", "doi", "created", "updated", "flags", "observation", "mycomap_specimen")
+           "pubmed", "doi", "created", "updated", "flags", "observation", "mycomap_specimen", "current_name_on_mycomap")
 MIXED = "[^ACGT]"
 SHORTEST = 40  # a partial ITS1 or ITS2 of fewer bases says nothing
 INAT = re.compile(r"\binat(?:uralist)?(?:\.org/observations/|[\s:#_-]*(?:observation|obs\.?|no\.?)?[\s:#_-]*)(\d{4,10})\b", re.I)
@@ -172,9 +176,9 @@ def order_of(organism, lineage, source):
     return 0 if "type_material" in source and k < 3 else k + 1
 
 
-def as_row(r):
+def as_row(r, current):
     """A record for the table to download. What a submitter wrote can hold anything."""
-    said = r | r.get("paper", {}) | {"accession": r["id"], "name_on_record": r["name"], "paper": r.get("paper", {}).get("title"), "mycomap_specimen": r.get("specimen")}
+    said = r | r.get("paper", {}) | {"accession": r["id"], "name_on_record": r["name"], "paper": r.get("paper", {}).get("title"), "mycomap_specimen": r.get("specimen"), "current_name_on_mycomap": " or ".join(current)}
     return "\t".join(re.sub(r"\s+", " ", str(said.get(c) or "")) for c in COLUMNS) + "\n"
 
 
@@ -215,12 +219,18 @@ def records(con, path, vouchers, work, out, listed_in):
     db = database(f"{out}/genbank.sqlite")
     numbered(con, db, work, out, "genbank")
     specimens(con, vouchers)
-    ours = dict(con.execute(f"""select split_part(trim(genbank_accession), '.', 1), min(specimen) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id
-        where genbank_accession <> '' group by 1""").fetchall())
-    genera = {}
-    for s, genus in con.execute(f"select distinct specimen, genus from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id").fetchall():
+    ours = {a: s for a, *s in con.execute(f"""select split_part(trim(genbank_accession), '.', 1), min_by(specimen, mm_id), min(mm_id) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id
+        where genbank_accession <> '' group by 1""").fetchall()}
+    genera, number_of = {}, {}
+    for s, genus, mm in con.execute(f"select specimen, genus, min(mm_id) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id group by all order by all").fetchall():
         genera.setdefault(s, set()).add(genus)
+        number_of.setdefault(s, mm)
     twins = {f"mo:{mo}": f"inat:{inat}" for inat, mo in con.execute(f"select min(inat), mo from read_csv('{vouchers}/linked_observations.csv') group by mo").fetchall()}
+    named = dict(con.execute(f"select mm_id, name from '{vouchers}/voucher_sequences.parquet' where pilot_core").fetchall())
+    current = {}
+    if os.path.exists(f"{vouchers}/../{synonymy.PAGE}"):
+        with open(f"{vouchers}/../{synonymy.PAGE}") as f:
+            current = json.load(f)["names"]
     kinds, joined, of = {}, {"accession": 0, "observation": 0}, set()
     numbers = con.cursor().execute("select record, number from listed order by record")
     asked = source.execute("select accession, organism, lineage, title, created, updated, source, paper from record order by accession")
@@ -229,7 +239,7 @@ def records(con, path, vouchers, work, out, listed_in):
             accession, number = numbers.fetchone()
             assert accession == row[0], "both are in the order of their accessions"
             r, seen = facts(*row)
-            specimen = ours.get(r["id"])
+            specimen, mm = ours.get(r["id"], (None, None))
             joined["accession"] += specimen is not None
             if not specimen and seen:
                 sure = seen.startswith("inat:")
@@ -238,19 +248,23 @@ def records(con, path, vouchers, work, out, listed_in):
                 if sure or specimen:
                     r["observation"] = seen
             if specimen:
-                r["specimen"] = specimen
+                r["specimen"], r["mycomap"] = specimen, mm or number_of[specimen]
                 of.add(specimen)
             kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
-            f.write(f"{number}\t{r['kind'] == 'environmental'}\t{specimen is not None}\n")
-            g.write(as_row(r))
+            f.write(f"{number}\t{r['kind'] == 'environmental'}\t{specimen is not None}\t{synonymy.key(r['name'])}\n")
+            now = [named[r["mycomap"]]] if r.get("mycomap") in named else current.get(synonymy.key(r["name"]), [])
+            g.write(as_row(r, [n for n in now if synonymy.key(n) != synonymy.key(r["name"])]))
             db.execute("insert into record values (?, ?, ?)", (number, r["id"], build.text(r)))
-    con.execute(f"create or replace table said as from read_csv('{work}/said.tsv', auto_detect=false, delim='\t', header=false, columns={{'record': 'bigint', 'environmental': 'bool', 'joined': 'bool'}})")
+    con.execute(f"create or replace table said as from read_csv('{work}/said.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{'record': 'bigint', 'environmental': 'bool', 'joined': 'bool', 'name': 'varchar'}})")
     con.execute("""create or replace table linked as select distinct n.region, n.number, l.number as record from pieces p join listed l using (record)
         join numbers n on n.region = right(p.region, 1)::int and n.id = sha256(p.bases) and n.open_ends = p.open_ends""")
     build.copy(con, db, "link", "from linked order by all")
     links(con)
     build.copy(con, db, "held", "from held order by region, number")
     build.copy(con, db, "pair", "select * exclude (accessions) from pairs order by one, two")
+    con.execute("create or replace table names as select row_number() over (order by name) - 1 as number, name, count(*) as records, count(*) filter (environmental) as environmental from said group by name")
+    build.copy(con, db, "name", "from names order by number")
+    build.copy(con, db, "named", "select number, record from said join names using (name) order by all")
     lists(con, work, out)
     con.execute(f"create or replace table mixed as select n.region, n.number from wanted w join numbers n on n.id = w.id and n.open_ends = w.open_ends and 'ITS' || n.region = w.region where regexp_matches(bases, '{MIXED}')")
     n, both, pairs, clean = con.execute("""select (select count(*) from listed), (select count(distinct record) from together), count(*),
@@ -291,7 +305,7 @@ def counts_in(path):
         return json.loads(db.execute("select facts from about").fetchone()[0])
 
 
-def add(made, edition, target):
+def add(made, edition, target, names=None):
     """The edition with GenBank in it, beside the old one. Everything else is shared with it."""
     target = target.rstrip("/")
     if os.path.exists(target):
@@ -313,6 +327,8 @@ def add(made, edition, target):
         if os.path.exists(f"{work}/pages/genbank.json"):
             os.remove(f"{work}/pages/genbank.json")
         catalog.dump(f"{work}/pages/genbank.json", page)
+        if names and not os.path.exists(f"{work}/{synonymy.PAGE}"):
+            synonymy.update(work, fetch, names)
         write_manifest(work, os.path.basename(target), old["counts"], old["checks"], old.get("catalog", old["edition"]), old.get("specimens"), old.get("changes_after"), edition)
         os.rename(work, target)
     finally:
@@ -333,7 +349,7 @@ def main():
         a.add_argument(x)
     a = p.parse_args()
     if a.action == "add":
-        return add(a.made, a.edition, a.target)
+        return add(a.made, a.edition, a.target, synonymy.ADDRESS)
     work = f"{a.out}/work-{a.action}"
     os.makedirs(work, exist_ok=True)
     con = duckdb.connect(f"{work}/genbank.duckdb")

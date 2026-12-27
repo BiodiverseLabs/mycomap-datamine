@@ -11,7 +11,7 @@ DataMine's copy of what GenBank holds of fungal ITS. It is a source of its own b
 
 ## Rules
 
-- **Names are the submitter's.** They are shown as such. They name no DM number and change no name.
+- **Names are the submitter's.** They are shown as such. They name no DM number and change no name. Beside one stands what MycoMap calls it today, if that differs, and a search by either name finds the record.
 - **One specimen counts once.** A record goes with a specimen of MycoMap if it has the same accession, or names the same iNaturalist or Mushroom Observer observation.
 - **Uncultured and environmental records are marked,** and kept apart from specimens and cultures.
 - **Only whole pieces make links** between ITS1 and ITS2. Many records stop inside one of them.

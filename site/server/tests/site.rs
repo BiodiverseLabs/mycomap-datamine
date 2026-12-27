@@ -3248,14 +3248,16 @@ fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, H
     let script = include_str!("../../edition/from_genbank.py");
     let db = rusqlite::Connection::open(folder.join(format!("{stem}.sqlite"))).unwrap();
     db.execute_batch(script.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
-    db.execute_batch("create temp table said (record int, environmental bool, joined bool)").unwrap();
+    db.execute_batch("create temp table said (record int, environmental bool, joined bool, name text)").unwrap();
+    let written = |id: &str| if id == "AA3" { "Psathyrella oldname" } else { "Psathyrella of someone" };
     for (n, (id, kind, specimen, ..)) in records.iter().enumerate() {
-        let mut facts = json!({"id": id, "name": "Psathyrella of someone", "url": format!("https://www.ncbi.nlm.nih.gov/nuccore/{id}"), "kind": kind, "country": "Italy"});
+        let mut facts = json!({"id": id, "name": written(id), "url": format!("https://www.ncbi.nlm.nih.gov/nuccore/{id}"), "kind": kind, "country": "Italy"});
         if !specimen.is_empty() {
             facts["specimen"] = (*specimen).into();
+            facts["mycomap"] = format!("MM1{}", specimen.trim_start_matches("inat:")).into();
         }
         db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
-        db.execute("insert into said values (?, ?, ?)", rusqlite::params![n, *kind == "environmental", !specimen.is_empty()]).unwrap();
+        db.execute("insert into said values (?, ?, ?, ?)", rusqlite::params![n, *kind == "environmental", !specimen.is_empty(), written(id).to_lowercase()]).unwrap();
     }
     for region in [1, 2] {
         let list: Vec<(usize, &str, u8)> = records.iter().enumerate().filter_map(|(n, r)| if region == 1 { r.3 } else { r.4 }.map(|(b, open)| (n, b, open))).collect();
@@ -3270,7 +3272,9 @@ fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, H
         create temp view together as select a.number as one, b.number as two, record, a.environmental, a.joined from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
         insert into pair select one, two, sum(not environmental), sum(environmental), sum(joined) from together group by 1, 2;
         insert into held select region, number, sum(not environmental), sum(environmental), sum(not environmental and open_ends = 0 and record in (select record from together)),
-            sum(environmental and open_ends = 0 and record in (select record from together)) from listing group by 1, 2;").unwrap();
+            sum(environmental and open_ends = 0 and record in (select record from together)) from listing group by 1, 2;
+        insert into name select row_number() over (order by name) - 1, name, count(*), sum(environmental) from said group by name;
+        insert into named select n.number, record from said join name n using (name);").unwrap();
     drop(db);
     list_again(folder, &[&format!("{stem}.sqlite"), &format!("{stem}.ITS1.seg"), &format!("{stem}.ITS2.seg")], &[]);
 }
@@ -3293,6 +3297,9 @@ async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
         ("AA8", "environmental", "", whole(&a), whole(&c1)), ("AA9", "environmental", "", Some((&only[..100], 2)), whole(&c1)),
     ]);
     with_genbank(&folder, "genbank-sets", &[("KAAA00000000", "set", "", None, whole(&in_set)), ("KAAB00000000", "set", "", None, whole(&a1))]);
+    let names = json!({"as_of": "2026-12-27", "names": {"psathyrella oldname": ["Newgenus oldname"], "coprinus oldname": ["Newgenus oldname"], "psathyrella of someone": ["Psathyrella sp. 'Of Someone'"]}});
+    std::fs::write(folder.join("pages/synonymy.json"), names.to_string()).unwrap();
+    list_again(&folder, &["pages/synonymy.json"], &[]);
     Edition::open(&folder).unwrap().check(None).unwrap();
     let app = site_at(&folder, "open");
     let page = async |b: &str| json_of(&app, &of(b)).await.1;
@@ -3309,6 +3316,21 @@ async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
     assert_eq!((&now[1]["genbank"]["records"], ids(&now[1]["genbank"]["listed"])), (&json!(1), vec!["AA7".into()]));
     let on = &now[0]["genbank"];
     assert_eq!((&on["records"], &on["environmental"], ids(&on["listed"])), (&json!(3), &json!(1), ["AA1", "AA2", "AA3", "AA8"].map(String::from).to_vec()));
+
+    // What MycoMap calls it now stands beside the submitter's name: the specimen's own name first, or else what the list of earlier names says.
+    let named = |n: usize| (on["listed"][n]["name"].as_str().unwrap(), on["listed"][n]["current"].clone());
+    assert_eq!(named(0), ("Psathyrella of someone", json!({"names": ["Psathyrella candolleana"], "by": "specimen"})));
+    assert_eq!(named(2), ("Psathyrella oldname", json!({"names": ["Newgenus oldname"], "by": "list"})));
+    let filed = async |name: &str| { let v = json_of(&app, &format!("/api/v1/genbank?name={name}")).await.1; (v["total"].as_i64().unwrap(), v["records"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()) };
+    for name in ["newgenus+oldname", "Psathyrella%20oldname", "Coprinus+oldname", "Newgenus"] {
+        assert_eq!(filed(name).await, (1, vec!["AA3".to_owned()]), "{name}: an old name and the current one find the same records");
+    }
+    assert_eq!((filed("Psathyrella").await.0, filed("Psath").await.0), (9, 0), "a genus has all its species, and half a word is no name");
+    let (_, rows) = json_of(&app, "/api/v1/genbank?name=newgenus&limit=1").await;
+    assert_eq!((&rows["records"][0]["ITS1"], &rows["records"][0]["ITS2"]), (&json!([hex(&identify(&a))]), &json!([hex(&identify(&b1))])));
+    let table = ask(&app, "GET", "/api/v1/genbank?name=newgenus&format=tsv", "").await.2;
+    assert!(table.lines().nth(1).unwrap().starts_with("AA3\tPsathyrella oldname\tNewgenus oldname\t"), "{table}");
+    assert_eq!((json_of(&app, "/api/v1/genbank").await.0, json_of(&without, "/api/v1/genbank?name=Agaricus").await.0), (400, 404));
 
     // Its links stand beside MycoMap's, never added to them.
     let linked = &now[0]["linked"];

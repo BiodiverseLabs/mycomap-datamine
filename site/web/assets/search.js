@@ -13,6 +13,9 @@ const ABOUT_DATABASE = {
 };
 
 let job = 0, searched = .03, results = [], shown = 0, tab = 'datamine', region = '', cut = null, page = PAGE, hideErrors = false, hideOthers = false, onlySpecimens = false;
+/** Whether searches look on GenBank too. The browser remembers it. */
+let withGenBank = true;
+try { withGenBank = localStorage.getItem('datamine-genbank') !== 'out'; } catch { /* storage is blocked */ }
 let searchErrors = false, searchOthers = false; // whether likely errors, and what is likely not a fungus, were asked for where the server leaves them out
 const moreToSearch = () => ({ ...(searchErrors && { likely_errors: 'show' }), ...(searchOthers && { non_fungi: 'show' }) });
 const MERGE_AT = 99.2; // percent identical to the pasted sequence
@@ -269,7 +272,8 @@ async function search(before, sameView = false) {
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
   for (const [i, one] of list.entries()) {
     try {
-      const { results: [answer] } = await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit, ...moreToSearch() });
+      const { results: [answer] } = await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit, ...moreToSearch(), ...(withGenBank && !saved && !shownBy && { genbank: 'show' }) });
+      one.genbank = genbankIn(answer);
       one.result = prepare(answer, one.bases);
     } catch (e) { one.result = { error: e.message, code: e.code }; }
     if (mine !== job) return;
@@ -307,6 +311,35 @@ async function searchAside(one) {
     if (mine === job) say('Done.');
   } catch (e) { one.aside = null; if (mine === job) say(e.message); }
   if (mine === job) redraw('[data-aside]');
+}
+/** GenBank's sequences near one sequence, by region. Null when they were not asked for, and empty when the edition doesn't have them. */
+const genbankIn = answer => answer.pieces?.some(p => 'genbank' in p) ? answer.pieces.filter(p => p.genbank).map(p => ({ region: p.region, ...p.genbank })) : null;
+async function toggleGenBank(one) {
+  const mine = job, difference = searched;
+  if (one.genbank === 'waiting') return;
+  withGenBank = !Array.isArray(one.genbank);
+  try { localStorage.setItem('datamine-genbank', withGenBank ? 'in' : 'out'); } catch { /* storage is blocked, so it holds for this page only */ }
+  if (!withGenBank) { one.genbank = null; redraw('[data-genbank]'); return; }
+  one.genbank = 'waiting'; redraw('[data-genbank]'); say('Searching GenBank.');
+  try {
+    const { results: [answer] } = await ask('search', { sequences: `>1\n${one.bases}`, difference, genbank: 'show' });
+    if (answer.error) throw new Error(answer.error);
+    one.genbank = genbankIn(answer);
+    if (mine === job) say('Done.');
+  } catch (e) { one.genbank = null; if (mine === job) say(e.message); }
+  if (mine === job) redraw('[data-genbank]');
+}
+/** What GenBank has nearby: a list of its own, because its records are neither samples nor MycoMap's specimens, and its names are only what was written there. */
+function genbankPart(one, p) {
+  if (saved || shownBy || !isITS(p)) return '';
+  const waiting = one.genbank === 'waiting';
+  if (!Array.isArray(one.genbank)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-genbank ${waiting ? 'disabled' : ''}>${waiting ? 'Searching GenBank…' : 'Search GenBank too'}</button></div>`;
+  if (!one.genbank.length) return '';
+  const lists = one.genbank.filter(x => p.region === 'both' || x.region === p.region), total = lists.reduce((n, x) => n + x.total, 0);
+  const row = (x, m) => { const names = [...new Map(m.records.map(r => [r.name, r])).values()], held = [m.record_count && many(m.record_count, 'record'), m.environmental && many(m.environmental, 'environmental record'), m.sets && many(m.sets, 'bulk set')].filter(Boolean);
+    return `<li><a href="/sequences/${m.id}?region=${x.region}#genbank">${short(m.id)}</a> ${x.region}${m.complete ? '' : ' (partial)'}, ${m.differences ? many(m.differences, 'difference') : 'no difference counted'}. ${names.length ? `Submitted as ${names.slice(0, 3).map(r => styled(r.name) + (r.current ? ` (now ${r.current.names.map(styled).join(' or ')} on MycoMap)` : '')).join(', ')}${names.length > 3 ? ' and others' : ''}. ` : ''}<span class="soft">${held.join(', ')}${m.in_samples ? '' : '. Not in the public samples searched'}</span></li>`; };
+  const part = x => !x.matches.length ? '' : `<ul>${x.matches.slice(0, 10).map(m => row(x, m)).join('')}</ul>${x.matches.length > 10 ? `<details><summary>${F(x.matches.length - 10)} more ${x.region}</summary><ul>${x.matches.slice(10).map(m => row(x, m)).join('')}</ul></details>` : ''}${x.total > x.matches.length ? `<p class="soft">The closest ${F(x.matches.length)} of ${F(x.total)} ${x.region} are listed.</p>` : ''}`;
+  return `<div class="wrap aside" data-genbank tabindex="-1"><h3>On GenBank</h3> <span class="soft">${total ? `${many(total, 'different sequence')} within ${searched * 100}%. They are in no list or count above, and each name is only what the submitter wrote.` : `Nothing within ${searched * 100}%.`} <button type="button" class="lk" data-genbank>Leave GenBank out</button></span>${lists.map(part).join('')}</div>`;
 }
 function asidePart(one, p) {
   if (saved || shownBy || !isITS(p)) return '';
@@ -981,7 +1014,7 @@ ${section('No difference counted', p.region === 'both' ? `${many(rest.length - a
 ${section('Close matches', `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')}, up to ${many(upTo, 'difference')}`, listed.filter(h => h.edits))}
 ${foot}`
     : p.lost?.length ? `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match from a public sample or a validated specimen.</b> Everything this close was left out.</p></div>`
-    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit >= .05 ? 'Nothing here is that close.' : maySearch ? 'Try allowing more difference.' : ''} That does not mean the fungus is new: a search covers public samples of North and South America only, and sequences read at least twice in them.${r.errorsLeftOut ? ' Likely one-base machine errors were left out.' : ''}${withoutOthers ? ' So was what is likely a plant, an animal or other life that isn’t a fungus.' : ''}</p></div>`}${asidePart(one, p)}`;
+    : `<div class="wrap idle"><p><b>No ${named(p).replace('and', 'or')} match ${limit ? `within ${limit * 100}%` : 'is identical'}.</b> ${limit >= .05 ? 'Nothing here is that close.' : maySearch ? 'Try allowing more difference.' : ''} That does not mean the fungus is new: a search covers public samples of North and South America only, and sequences read at least twice in them.${r.errorsLeftOut ? ' Likely one-base machine errors were left out.' : ''}${withoutOthers ? ' So was what is likely a plant, an animal or other life that isn’t a fungus.' : ''}</p></div>`}${genbankPart(one, p)}${asidePart(one, p)}`;
 }
 
 /** The samples that hold any match up to so many differences, each counted once, as the server added them up. */
@@ -1326,6 +1359,7 @@ $('out').addEventListener('click', e => {
   if ('others' in b.dataset && results[shown].result.othersLeftOut) withMore(results[shown], 'others');
   else if ('others' in b.dataset) { hideOthers = !hideOthers; page = PAGE; redraw('[data-others]'); }
   if ('specimens' in b.dataset) { onlySpecimens = !onlySpecimens; page = PAGE; redraw('[data-specimens]'); }
+  if ('genbank' in b.dataset) toggleGenBank(results[shown]);
   if ('aside' in b.dataset) searchAside(results[shown]);
   if (again) { blast(results[shown], again); redraw(`[data-tab="${again}"]`); }
   if (spacer) { region = spacer; cut = null; page = PAGE; redraw(`[data-region="${spacer}"]`); }
