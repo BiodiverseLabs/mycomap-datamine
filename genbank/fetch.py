@@ -37,11 +37,14 @@ TABLES = f"""
 """
 
 
+genbank.GAP = 0.75                                  # so that fetch_sets.py can run beside this without asking too often
+
+
 def ask(what, **said):
-    for wait in (5, 20, 60, None):
+    for wait in (5, 60, 300, None):
         try:
             return genbank.ask(what, **said)
-        except http.client.HTTPException:           # an answer that stops in the middle
+        except (http.client.HTTPException, OSError):  # an answer that stops in the middle, or NCBI is busy for longer
             if wait is None:
                 raise
             time.sleep(wait)
