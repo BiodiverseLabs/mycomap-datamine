@@ -1,6 +1,6 @@
 """Keep a copy of GenBank's fungal ITS records, with everything their records say about the specimen and the paper.
 
-  python fetch.py records.sqlite          # the first time about 2.35 million records, one to two hours. Stop and start it as you like
+  python fetch.py records.sqlite          # the first time about 2.35 million records, two to five hours. Stop and start it as you like
   python fetch.py records.sqlite          # later: only what is new or changed since, and what was withdrawn is taken out
 
 Every run asks NCBI for the list of all records that fit, and compares it with the copy: a record that is not in the copy, or has another version, is
@@ -31,6 +31,7 @@ import genbank  # noqa: E402
 SPACER = '("internal transcribed spacer 1" OR "internal transcribed spacer 2" OR "internal transcribed spacer" OR ITS1 OR ITS2 OR "ITS region")'
 WANTED = f"Fungi[orgn] AND {SPACER} AND 50:20000[slen]"
 BATCH, LISTED = 500, 5000
+AT_ONCE = 24                     # NCBI takes over a minute for 500 older records and a few seconds for newer ones. GAP keeps us within its limit
 LOSS = 0.02
 COLUMNS = ("accession", "version", "taxid", "organism", "lineage", "title", "created", "updated", "keywords", "project", "sample", "source", "paper",
            "submitter", "sequence")
@@ -143,7 +144,7 @@ def update(path):
     said = dict(con.execute("select name, value from said"))
     have = dict(con.execute("select version, accession from record"))
     today = date.today().isoformat()
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(AT_ONCE) as pool:
         now = listed(WANTED, pool)
         if "full_on" in said and len(now) < (1 - LOSS) * len(have):
             sys.exit(f"NCBI lists {len(now):,} records and the copy has {len(have):,}. Nothing was changed.")
