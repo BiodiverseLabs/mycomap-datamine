@@ -9,6 +9,7 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 - [`terms/`](terms/README.md): putting what was sampled, habitat, host and location into consistent terms.
 - [`controls/`](controls/README.md): each study's labelled blanks and mock communities, and what was found in them.
 - [`ecology/`](ecology/README.md): where each sequence turns up more often than usual, and the lifestyle predicted from its closest relatives.
+- [`specimens/`](specimens/README.md): the variants and other organisms in the raw reads of MycoMap's specimens.
 - [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.
 - [`site/`](site/README.md): the website, its search and API, and the server it runs on.
 
