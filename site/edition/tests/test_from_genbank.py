@@ -87,11 +87,13 @@ def made(tmp_path, monkeypatch):
     for n, second in ("KAAA", b), ("KAAB", c):                                              # the third has not come yet
         with gzip.open(sets / f"{n}00000000.tsv.gz", "wt") as f:
             f.write(f"{n}01000001\t/{b}\n{n}01000002\t/{second}~\n")
-    known = tmp_path / "known.parquet"
-    duckdb.sql(f"copy (select 1 as region, sha256('{a}') as id) to '{known}'")
+    listed = tmp_path / "listed"
+    listed.mkdir()
+    duckdb.sql(f"copy (select 'ITS1' as region, substr(sha256('{a}'), 1, 32)::uuid as key, 3 as samples) to '{listed}/00.parquet'")
     out = tmp_path / "out"
-    parser = type("Asked", (), {"records": str(tmp_path / "records.sqlite"), "vouchers": str(vouchers), "out": str(out), "sets": str(sets), "known": str(known), "memory": "1GB"})
-    genbank.make(parser)
+    for asked in (["records", tmp_path / "records.sqlite", vouchers], ["sets", sets]):
+        monkeypatch.setattr(sys, "argv", [str(x) for x in ("from_genbank.py", *asked, out, "--listed", listed, "--memory", "1GB")])
+        genbank.main()
     return out
 
 

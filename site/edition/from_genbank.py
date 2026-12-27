@@ -1,9 +1,11 @@
 """GenBank as a source of its own: every fungal ITS record, beside the public samples and MycoMap's specimens.
 
-    python from_genbank.py make RECORDS VOUCHERS OUT [--sets SETS] [--known KNOWN]
+    python from_genbank.py records RECORDS VOUCHERS OUT [--listed LISTED]
+    python from_genbank.py sets SETS OUT [--listed LISTED]
 
-RECORDS is records.sqlite from ../../genbank/fetch.py, SETS the folder of ../../genbank/fetch_sets.py, VOUCHERS an edition's folder vouchers/, and KNOWN
-a file of the sequences here that public samples have (region, id). OUT gets, for the records, and for the sets under genbank-sets:
+RECORDS is records.sqlite from ../../genbank/fetch.py, SETS the folder of ../../genbank/fetch_sets.py and VOUCHERS an edition's folder vouchers/. LISTED is
+the folder with every sequence of the public samples, those read once included, from ../../uploads/listed.py: with it, the counts say how many sequences
+no public sample has. OUT gets, for the records, and for the sets under genbank-sets:
 
     genbank.sqlite     sequence, record and link, as in specimens.sqlite, and `about`: the counts that the pages show, as JSON
     genbank.ITS1.seg   the search file of each region
@@ -22,6 +24,7 @@ import gzip
 import json
 import os
 import re
+import shutil
 import sqlite3
 import sys
 
@@ -113,15 +116,17 @@ def numbered(con, db, work, out, name):
     build.copy(con, db, "sequence", "select unhex(id), region, number, open_ends from numbers order by all")
 
 
-def counts(con, known):
-    """Counts of the numbered sequences, which are never added to another source's. `known` is the file of those that public samples have."""
+def counts(con, listed):
+    """Counts of the numbered sequences, which are never added to another source's."""
     whole = "open_ends = 0"
     said = {"sequences": dict(con.execute(f"select 'ITS' || region, count(*) from numbers where {whole} group by all order by 1").fetchall()),
             "partial": dict(con.execute(f"""select 'ITS' || region, count(distinct id) from numbers n where not {whole}
                 and not exists (from numbers w where w.region = n.region and w.id = n.id and w.{whole}) group by all order by 1""").fetchall())}
-    if known:
-        said["not_in_samples"] = dict(con.execute(f"""select 'ITS' || region, count(*) from numbers n
-            where {whole} and not exists (from '{known}' k where k.region = n.region and k.id = n.id) group by all order by 1""").fetchall())
+    if listed:
+        con.execute(f"""create or replace table known as select region, id, samples from (select distinct region, id, substr(id, 1, 32)::uuid as key from numbers where {whole}) n
+            join (select right(region, 1)::int as region, key, samples from read_parquet('{listed}/*.parquet') where region in ('ITS1', 'ITS2')) l using (region, key)""")
+        said["in_samples"] = dict(con.execute("select 'ITS' || region, count(*) from known group by all order by 1").fetchall())
+        said["not_in_samples"] = {region: n - said["in_samples"].get(region, 0) for region, n in said["sequences"].items()}
     return said
 
 
@@ -140,7 +145,7 @@ def finish(db, about):
     db.close()
 
 
-def records(con, path, vouchers, work, out, known):
+def records(con, path, vouchers, work, out, listed_in):
     source = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     with open(f"{work}/raw.tsv", "w") as f, open(f"{work}/listed.tsv", "w") as g:
         for number, (accession, bases) in enumerate(source.execute("select accession, sequence from record order by accession")):
@@ -181,14 +186,14 @@ def records(con, path, vouchers, work, out, known):
     n, both, links, clean = con.execute(f"""select (select count(*) from listed), count(distinct record), count(distinct (first, second)),
         count(distinct (first, second)) filter (not regexp_matches(first || second, '{MIXED}')) from {pairs}""").fetchone()
     about = {"records": n, "kinds": kinds, "placed": con.execute("select count(distinct record) from pieces").fetchone()[0], "with_both": both, "links": links, "links_without_mixed_letters": clean,
-             "also_on_mycomap": {"records": sum(joined.values()), "specimens": len(of), "by": joined}, **counts(con, known)}
+             "also_on_mycomap": {"records": sum(joined.values()), "specimens": len(of), "by": joined}, **counts(con, listed_in)}
     if on := source.execute("select value from said where name = 'full_on'").fetchone():
         about["as_of"] = on[0]
     finish(db, about)
     return about
 
 
-def sets(con, folder, work, out, known):
+def sets(con, folder, work, out, listed_in):
     with open(f"{folder}/sets.json") as f:
         listed = [s for _, s in sorted(json.load(f).items()) if os.path.exists(f"{folder}/{s['accession']}.tsv.gz")]
     with open(f"{work}/raw.tsv", "w") as f:
@@ -206,28 +211,30 @@ def sets(con, folder, work, out, known):
     build.copy(con, db, "link", """select distinct n.region, n.number, l.number from pieces p join listed l on regexp_extract(l.record, '^[A-Z]+') = regexp_extract(p.record, '^[A-Z]+')
         join numbers n on n.region = right(p.region, 1)::int and n.id = sha256(p.bases) and n.open_ends = p.open_ends order by all""")
     about = {"sets": len(listed), "projects": len({s["project"] for s in listed}), "listed": sum(s["sequences"] for s in listed),
-             "placed": con.execute("select count(distinct record) from pieces").fetchone()[0], **counts(con, known)}
+             "placed": con.execute("select count(distinct record) from pieces").fetchone()[0], **counts(con, listed_in)}
     finish(db, about)
     return about
 
 
-def make(a):
-    work = f"{a.out}/work"
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="action", required=True)
+    for action, folders in ("records", ("records", "vouchers", "out")), ("sets", ("sets", "out")):
+        a = sub.add_parser(action)
+        for x in folders:
+            a.add_argument(x)
+        a.add_argument("--listed")
+        a.add_argument("--memory", default="6GB")
+    a = p.parse_args()
+    work = f"{a.out}/work-{a.action}"
     os.makedirs(work, exist_ok=True)
     con = duckdb.connect(f"{work}/genbank.duckdb")
     con.execute(f"set memory_limit = '{a.memory}'; set preserve_insertion_order = false")
-    print(json.dumps(records(con, a.records, a.vouchers, work, a.out, a.known), indent=1), flush=True)
-    if a.sets:
-        print(json.dumps(sets(con, a.sets, work, a.out, a.known), indent=1), flush=True)
+    about = records(con, a.records, a.vouchers, work, a.out, a.listed) if a.action == "records" else sets(con, a.sets, work, a.out, a.listed)
+    con.close()
+    shutil.rmtree(work)
+    print(json.dumps(about, indent=1))
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = p.add_subparsers(dest="action", required=True)
-    m = sub.add_parser("make")
-    for x in ("records", "vouchers", "out"):
-        m.add_argument(x)
-    m.add_argument("--sets")
-    m.add_argument("--known")
-    m.add_argument("--memory", default="6GB")
-    make(p.parse_args())
+    main()
