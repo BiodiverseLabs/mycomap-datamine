@@ -2629,7 +2629,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
     }
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/names/{genus}",
-        "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches",
+        "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches", "/api/v1/vouchers/{id}/reads",
         "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/saved-results/{id}"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
     expected.extend(["POST /auth/logout", "POST /api/v1/feedback", "POST /api/v1/sequences/{id}/samples/rows"].map(String::from));
@@ -3241,4 +3241,79 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
         assert!(pieces(&found).iter().all(|p| p["total"] == 0), "and then in a list of its own");
     }
     assert_eq!(search(json!({"set_aside": "yes"})).await.0, 400);
+}
+
+/// The raw reads of specimens, the way site/edition/specimen_reads.py writes them. A find: region, bases, well, reads, belongs, standing, stray of.
+/// A well: run, its MycoMap sequences.
+fn with_reads(folder: &Path, wells: &[(i64, &[&str])], finds: &[(usize, &str, i64, i64, &str, &str, &str)], pairs: &[(&str, &str, i64, i64)]) {
+    let script = include_str!("../../edition/specimen_reads.py");
+    let db = rusqlite::Connection::open(folder.join("reads.sqlite")).unwrap();
+    db.execute_batch(script.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    for (n, (run, ids)) in wells.iter().enumerate() {
+        db.execute("insert or ignore into run values (?1, 'Run' || ?1, 'saved', 9)", [run]).unwrap();
+        db.execute("insert into well values (?, ?, 'inat:0', '1', 'A01', 'specimen', ?)", rusqlite::params![n + 1, run, json!(ids).to_string()]).unwrap();
+    }
+    let mut numbered = HashMap::new();
+    for region in [1, 2] {
+        let mut list: Vec<&str> = finds.iter().filter(|f| f.0 == region).map(|f| f.1).collect();
+        list.sort();
+        list.dedup();
+        let (made, numbers) = segment::build(&list.iter().map(|b| (dna::parse(b.as_bytes()).unwrap(), 0)).collect::<Vec<_>>(), true).unwrap();
+        std::fs::write(folder.join(format!("reads.ITS{region}.seg")), made).unwrap();
+        for (b, n) in list.iter().zip(numbers) {
+            db.execute("insert into sequence values (?, ?, ?)", rusqlite::params![identify(b).to_vec(), region, n]).unwrap();
+            db.execute("insert into name values (?, ?, 'Cladosporium', 'genus', 'fungus', '9 species are this close')", rusqlite::params![region, n]).unwrap();
+            numbered.insert(*b, n);
+        }
+    }
+    for (region, b, well, reads, belongs, standing, stray) in finds {
+        db.execute("insert into find values (?, ?, ?, ?, ?, ?, 0.5, 0, ?)", rusqlite::params![region, numbered[b], well, reads, belongs, standing, stray]).unwrap();
+    }
+    for (a, b, well, reads) in pairs {
+        db.execute("insert into pair values (?, ?, ?, ?)", rusqlite::params![numbered[a], numbered[b], well, reads]).unwrap();
+    }
+    drop(db);
+    list_again(folder, &["reads.sqlite", "reads.ITS1.seg", "reads.ITS2.seg"], &[]);
+}
+
+#[tokio::test]
+async fn what_raw_reads_hold_is_shown_apart_and_follows_the_specimens() {
+    let (a, a2, mold, mold1, gone) = (bases(61, 150), bases(62, 180), bases(63, 170), bases(64, 160), bases(65, 170));
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("raw-reads");
+    with_halves(&folder, &[("MM11", "inat:1", GOOD, "", whole(&a), whole(&a2)), ("MM12", "inat:1", 0, "contaminant", whole(&a), None), ("MM13", "inat:2", GOOD, "", whole(&a), whole(&a2)), ("MM14", "inat:3", GOOD, "wrong", whole(&a), None)]);
+    let own = format!("/api/v1/sequences/{}", short(&a2));
+    let app = site_at(&folder, "open");
+    let before = json_of(&app, &own).await.1;
+    assert_eq!((&before["specimen_reads"], &before["only_specimen_reads"]), (&Value::Null, &json!(false)), "an edition without raw reads says nothing of them");
+    assert_eq!(json_of(&app, "/api/v1/vouchers/MM11/reads").await.0, 404);
+
+    // Wells 1 and 2 are two specimens in two runs, 3 has only a sequence on the wrong specimen, and 4 one that is not public any more.
+    with_reads(&folder, &[(1, &["MM12", "MM11"]), (2, &["MM13"]), (2, &["MM14"]), (2, &["MM99"])], &[
+        (2, &a2, 1, 60, "own", "kept", ""), (2, &a2, 2, 4, "own", "error", ""),
+        (2, &mold, 1, 20, "other", "kept", ""), (2, &mold, 2, 9, "other", "kept", "inat:8"), (2, &mold, 3, 9, "other", "kept", ""), (2, &mold, 4, 9, "other", "kept", ""), (1, &mold1, 1, 20, "other", "kept", ""),
+        (2, &gone, 4, 9, "other", "kept", ""),
+    ], &[(&mold1, &mold, 1, 18)]);
+    Edition::open(&folder).unwrap().check(None).unwrap();
+    let app = site_at(&folder, "open");
+
+    let page = json_of(&app, &own).await.1;
+    let reads = &page["specimen_reads"];
+    assert_eq!((&reads["own"]["specimens"], &reads["own"]["doubtful_specimens"], &reads["found_with"]["total"]), (&json!(1), &json!(1), &json!(0)), "a likely error is listed and not counted");
+    let rest = |v: &Value| { let mut v = v.clone(); v["specimen_reads"].take(); v };
+    assert_eq!(rest(&page), rest(&before), "no other count changes");
+
+    let (status, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&mold))).await;
+    assert_eq!((status, &page["only_specimen_reads"], &page["bases"], &page["counts"]["samples"], &page["vouchers"]), (200, &json!(true), &json!(mold), &json!(0), &json!([])));
+    let with = &page["specimen_reads"]["found_with"];
+    assert_eq!((&with["specimens"], &with["possible_strays"], &with["runs"], &with["runs_without_strays"]), (&json!(2), &json!(1), &json!(2), &json!(1)), "a stray is no second find, and a well without a specimen says nothing");
+    assert_eq!((&with["hosts"], &with["finds"][0]["id"], &with["finds"][0]["run"]), (&json!([["Psathyrella candolleana", 2]]), &json!("MM11"), &json!("Run1")), "the validated sequence says what the specimen is, not the non-target one");
+    assert_eq!(page["specimen_reads"]["tentative"]["name"], "Cladosporium");
+    assert_eq!(page["specimen_reads"]["read_together"]["partners"], json!([{"id": hex(&identify(&mold1)), "specimens_own": 0, "specimens_found_with": 1, "specimens_unclear": 0, "reads": 18}]));
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&gone))).await.0, 404, "nothing is left of a well whose sequences are not public");
+
+    let (status, well) = json_of(&app, "/api/v1/vouchers/MM11/reads").await;
+    assert_eq!((status, well["wells"].as_array().unwrap().len(), well["wells"][0]["finds"].as_array().unwrap().len()), (200, 1, 3));
+    assert_eq!(json_of(&app, "/api/v1/vouchers/MM99/reads").await.0, 404);
+    assert_eq!(json_of(&app, "/api/v1/vouchers/MM14/reads").await.0, 404);
 }
