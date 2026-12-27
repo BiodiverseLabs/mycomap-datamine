@@ -124,9 +124,9 @@ def fetch(run, jobs):
 # ------------------------------------------------------------------------------------------------ cut
 
 def wells_of(info):
-    """[{well, observation, plate, position, kind, files}]. A saved file on the wrong specimen or in the Trash is not read as that specimen's."""
+    """[{well, observation, plate, position, kind, sequences, files}], sequences being the numbers of its public ones. A saved file on the wrong specimen or in the Trash is not read as that specimen's."""
     if info["reads_from"] == "whole wells":
-        return [dict(well=f"W{i:04}", observation=w.get("observation") or "", plate=str(w["plate"]), position=w["well"], kind=w["kind"], files=w["reads"])
+        return [dict(well=f"W{i:04}", observation=w.get("observation") or "", plate=str(w["plate"]), position=w["well"], kind=w["kind"], sequences=w.get("sequences") or [], files=w["reads"])
                 for i, w in enumerate(info["wells"], 1) if w.get("reads")]
     by = defaultdict(list)
     for s in info["sequences"]:
@@ -137,7 +137,7 @@ def wells_of(info):
         files = {f["url"]: f for s in held for f in s["fastq"]}
         places = {(str(s.get("plate") or ""), s.get("well") or "") for s in held}
         plate, position = places.pop() if len(places) == 1 else ("", "")
-        out.append(dict(well=f"W{i:04}", observation=observation, plate=plate, position=position, kind="specimen", files=list(files.values())))
+        out.append(dict(well=f"W{i:04}", observation=observation, plate=plate, position=position, kind="specimen", sequences=[s["id"] for s in held], files=list(files.values())))
     return out
 
 

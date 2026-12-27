@@ -23,6 +23,7 @@ pub mod distances;
 pub mod institutions;
 mod genbank;
 mod linked;
+mod reads;
 pub mod lists;
 pub mod neon;
 pub mod narrow;
@@ -59,6 +60,8 @@ const VOUCHERS: usize = 0;
 const SAMPLES: usize = 1;
 /// What MycoMap's curators set aside (site/edition/set_aside.py). It is in no table of the edition's but its own.
 const SET_ASIDE: usize = 2;
+/// What the raw reads of specimens hold (site/edition/specimen_reads.py), in tables of its own too.
+const FROM_READS: usize = 3;
 /// GenBank's records, and its bulk amplicon sets (site/edition/from_genbank.py), each in files of their own too.
 const GENBANK: usize = 4;
 const GENBANK_SETS: usize = 5;
@@ -150,6 +153,8 @@ pub struct Base {
     genbank_sets: Option<[Parts<Mmap>; ITS]>,
     /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
     synonymy: genbank::Synonymy,
+    /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
+    reads: Option<[Parts<Mmap>; ITS]>,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
@@ -428,6 +433,7 @@ impl Edition {
             Ok(Some([Parts(vec![open(file(0))?]), Parts(vec![open(file(1))?])]))
         };
         let set_aside = apart("aside", &linked::ASIDE)?;
+        let reads = apart("reads", &reads::READS)?;
         let (genbank, genbank_sets) = (apart("genbank", &genbank::RECORDS)?, apart("genbank-sets", &linked::ASIDE)?);
         // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
@@ -442,7 +448,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, genbank, genbank_sets, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -634,6 +640,9 @@ impl Edition {
                     if held.is_some() {
                         db.execute(&format!("attach ? as {name}"), [format!("file:{}?immutable=1", self.folder.join(file).display())])?;
                     }
+                }
+                if self.reads.is_some() {
+                    db.execute("attach ? as reads", [format!("file:{}?immutable=1", self.folder.join("reads.sqlite").display())])?;
                 }
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
@@ -834,6 +843,7 @@ impl Edition {
         let apart = match collection {
             VOUCHERS => return self.vouchers[region].read(number, out),
             SET_ASIDE => &self.set_aside,
+            FROM_READS => &self.reads,
             GENBANK => &self.genbank,
             GENBANK_SETS => &self.genbank_sets,
             _ => return self.samples[region].read(number, out),
@@ -1115,6 +1125,9 @@ impl Edition {
             rows = self.find_genbank(&low, &high, region)?;
         }
         if rows.is_empty() {
+            rows = self.find_reads(&low, &high, region)?.into_iter().map(|(id, region, number, open)| (id, region, FROM_READS, number, open)).collect();
+        }
+        if rows.is_empty() {
             rows = self.find_aside(&low, &high, region)?.into_iter().map(|(id, region, number, open)| (id, region, SET_ASIDE, number, open)).collect();
         }
         let ids: Vec<String> = rows.iter().map(|r| hex(&r.0)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -1198,6 +1211,7 @@ impl Edition {
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "linked": linked, "set_aside": set_aside, "only_set_aside": collection == SET_ASIDE,
             "genbank": genbank, "only_genbank": matches!(collection, GENBANK | GENBANK_SETS),
+            "specimen_reads": self.reads_with(region, &id)?, "only_specimen_reads": collection == FROM_READS,
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
         }))
     }

@@ -30,6 +30,7 @@ import build  # noqa: E402
 import catalog  # noqa: E402
 import mycomap_source  # noqa: E402
 import set_aside  # noqa: E402
+import specimen_reads  # noqa: E402
 import synonymy  # noqa: E402
 import voucher_files  # noqa: E402
 from layout import write_manifest  # noqa: E402
@@ -165,6 +166,8 @@ def specimens_of(edition, work, sample_sequences=None, old=None):
     if os.path.exists(f"{edition}/aside.sqlite"):
         with contextlib.closing(sqlite3.connect(f"file:{edition}/aside.sqlite?immutable=1", uri=True)) as aside:
             source["set_aside"] = aside.execute("select count(*) from record").fetchone()[0]
+    if os.path.exists(f"{edition}/reads.sqlite"):
+        source["reads"] = specimen_reads.summary(edition, samples)
     print(mycomap_source.write(edition, source))
     db.close()
 
@@ -223,6 +226,8 @@ def update(old, editions, downloads_url=DOWNLOADS, names_url=None):
         synonymy.update(f"{work}/edition", fetch, names_url)
         if has_trash:
             set_aside_of(f"{work}/files", f"{work}/edition", work)
+        if os.path.exists(f"{work}/edition/reads.sqlite"):
+            specimen_reads.write_list(f"{work}/edition")
         counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old)
         write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"), old)
         os.rename(f"{work}/edition", target)

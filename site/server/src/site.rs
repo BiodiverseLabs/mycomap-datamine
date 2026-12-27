@@ -320,6 +320,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/sequences/{id}/samples", get(|State(s): State<Shared>, InPath(id): InPath<String>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sequence_samples(&s.edition(), &id, &q))))
         .route("/species/{name}", get(about_species))
         .route("/current", post(|State(s): State<Shared>, body: Bytes| saved(s, move |s| s.current.about(&body))))
+        .route("/vouchers/{id}/reads", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition().reads_of(&id).map(Answer::Json))))
         .route("/vouchers/{id}/matches", get(|State(s): State<Shared>, InPath(id): InPath<String>| answer(s, move |s| s.edition().voucher(&id).map(Answer::Json))))
         .route("/samples", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::samples(&s.edition(), &q))))
         .route("/samples/totals", get(|State(s): State<Shared>, InQuery(q): InQuery<Query>| answer(s, move |s| api::sample_totals(&s.edition(), &q))))
@@ -428,7 +429,7 @@ fn for_visitors(method: &Method, path: &str) -> bool {
     if let Some(rest) = path.strip_prefix("/api/v1/") {
         return match rest.split('/').collect::<Vec<_>>()[..] {
             ["sequences", _, "samples", "rows"] => *method == Method::POST,
-            ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches"]
+            ["sequences", _] | ["sequences", _, "samples"] | ["sequences", _, "samples", "columns" | "saying"] | ["checked"] | ["vouchers", _, "matches" | "reads"]
             | ["studies"] | ["studies", _] | ["studies", _, "sequences" | "names"] | ["neon"] | ["releases"] | ["openapi.json"] => read,
             _ => false,
         };

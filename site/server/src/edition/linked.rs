@@ -45,7 +45,7 @@ impl Partner {
 }
 
 /// Whether a record is flagged as another organism's or another specimen's, as SOMETHING_ELSE of site/edition/voucher_files.py says.
-fn something_else(r: &Value) -> bool {
+pub(super) fn something_else(r: &Value) -> bool {
     let flags = r["flags"].as_str().unwrap_or("").to_lowercase().replace(['-', '_', ' '], "");
     ["contaminant", "nontarget", "wrong"].iter().any(|f| flags.contains(f))
 }
