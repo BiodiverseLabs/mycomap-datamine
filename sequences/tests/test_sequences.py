@@ -1,3 +1,4 @@
+import itertools
 import math
 import random
 import sys
@@ -209,6 +210,20 @@ def test_a_date_with_a_plus_may_shorten_a_piece_with_an_open_end():
     inside = boundaries.Flanks(KNOWN, added={"2026-12-26+": {ITS2[50:66]: [("s58_end", 0, 5)]}})
     whole = S58 + ITS2 + LSU
     assert boundaries.place(whole, inside) == boundaries.place(whole, flanks)
+
+
+def test_an_alga_is_cut_the_same_whichever_copy_of_a_mixed_primer_its_read_ends_with():
+    # Poteriospumella, DM6FEACF488ED6. ITS2ngs is a mix, and lies on the anchor of the 5.8S start.
+    its1 = ("CCATACTACCAAAACCAATTTGCAAAGCAGGAATCGGGCGACCGTAGTACTGCTTTGTTCGTCTCGTGATACCTATCACACATCTATTATCCACTATGCTTCGAATACGATG"
+            "TAGTCCAGGCGTCATTGCCGAGACAGAAGTATGTGAAGATACCAACTATTACCCCGAGAACTTCGTCGAAATCTGTCGTCAGACATGATTGAAATATATCAATGACCAA")
+    flanks = boundaries.load(sorted(Path(boundaries.__file__).parent.glob("flanks-*.tsv"))[-1])
+    ssu = next(f for f, hits in flanks.known.items() if hits[0][:2] == ("ssu_end", 0))
+    for mix in itertools.product("CT", "AC", "G", "CT", "AG", "A", "A"):
+        s = ssu + its1 + "ACAGTTTCAGCAACGAATGTCTAGGTTCCTACAACGATGAAGAACG" + "".join(mix)
+        for read in (s, reverse_complement(s)):
+            p = boundaries.place(read, flanks)
+            o = reverse_complement(read) if p.reversed else read
+            assert [(n, o[i:j], *e) for n, i, j, *e in boundaries.regions(o, p.cuts, flanks)] == [("ITS1", its1, "closed", "closed")], mix
 
 
 def test_extending_the_list_keeps_old_rows_and_drops_stray_flanks(tmp_path):

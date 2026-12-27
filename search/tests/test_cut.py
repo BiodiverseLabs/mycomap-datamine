@@ -12,7 +12,7 @@ TOOL = os.path.join(HERE, "..", "target", "release", "its-search")
 
 
 @pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")
-@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23", "2026-12-26"])
+@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23", "2026-12-26", "2026-12-27"])
 def test_same_cuts_as_the_reads(version):
     sys.path.insert(0, SEQUENCES)
     import boundaries
