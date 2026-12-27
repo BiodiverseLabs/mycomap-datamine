@@ -69,7 +69,7 @@ impl Edition {
             let name = if let [one] = among[..] { REGIONS[one] } else { "both" };
             checked.insert(name.into(), self.together(&among, &[])?["checked"].take());
             for (what, hide) in [("show", false), ("hide", true)].into_iter().filter(|x| x.1 == hidden || errors && !hidden) {
-                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, Omit { errors: Some(hide), others: Some(found["non_fungi"] == "hide") }, &looked) {
+                let counted = match self.distances(bases, if name == "both" { None } else { Some(among[0]) }, difference, Omit { errors: Some(hide), others: Some(found["non_fungi"] == "hide"), ..Omit::default() }, &looked) {
                     Ok(counted) => counted,
                     Err(Refusal::Bad(why) | Refusal::Missing(why)) => json!({"error": why}),
                     Err(other) => return Err(other),

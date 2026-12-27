@@ -346,7 +346,59 @@ ${!names.length && exact.length ? `<p class="warn" style="margin-bottom:22px">${
 ${lines.length ? `<h3 style="margin-bottom:10px">${main ? 'Other names, closest first' : 'Next closest names'}</h3><ul class="nx">${lines.map(line).join('')}</ul>${names.length > 13 ? `<p class="note">${many(names.length - 13, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Each name is compared by its nearest specimen. The percentage is the share of compared bases that are the same. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
 ${flagged.length ? `<p class="note">${many(flagged.length, 'other record')} with these bases ${flagged.length === 1 ? 'is' : 'are'} flagged as a contaminant or as the wrong sequence, and left out here.</p>` : ''}
 ${unnamed ? `<p class="note">${many(unnamed, 'more record')} with these bases ${unnamed === 1 ? 'is' : 'are'} not counted, because the name is not confirmed or stops above genus.</p>` : ''}
-${listed.length ? `<h3 style="margin:38px 0 8px">The ${listed.length === 1 ? '' : `${F(listed.length)} `}${names.length ? 'specimen' : 'record'}${listed.length === 1 ? '' : 's'} with exactly this ${part}</h3><ul id="vouchers" class="vt"></ul><button type="button" class="btn more" id="more-vouchers">Show 25 more</button>` : ''}</div></section>`;
+${listed.length ? `<h3 style="margin:38px 0 8px">The ${listed.length === 1 ? '' : `${F(listed.length)} `}${names.length ? 'specimen' : 'record'}${listed.length === 1 ? '' : 's'} with exactly this ${part}</h3><ul id="vouchers" class="vt"></ul><button type="button" class="btn more" id="more-vouchers">Show 25 more</button>` : ''}${everyRecord()}</div></section>`;
+}
+
+/** Every MycoMap sequence with exactly these bases, with its number there and its specimen's record, those that count for nothing too. */
+/** MycoMap's flags in words, as site/edition/set_aside.py puts them. One it adds later is shown as it is. */
+const FLAGS = { low: 'few reads', wrong: 'wrong specimen', contaminant: 'non-target', review: 'needs review', firstspecies: 'first of its species', firstgenotype: 'first of its genotype', multigenotype: 'several genotypes' };
+const flagsOf = v => v.flags.split(',').map(f => FLAGS[f.trim()] || f.trim()).join(', ');
+const mmLink = v => `<a href="https://mycomap.org/sequences/${E(v.id.replace(/^MM/, ''))}">${E(v.id)}</a>`;
+function everyRecord() {
+  const all = s.vouchers.filter(v => v.source === 'mycomap');
+  return all.length ? `<details class="every"><summary>${all.length === 1 ? 'The MycoMap sequence' : `All ${F(all.length)} MycoMap sequences`} with exactly this ${s.complete ? s.region : `partial ${s.region}`}</summary><ul class="vt">${all.map(v => `<li class="v"><b>${mmLink(v)}</b><span>${styled(v.name)}</span><span>${link(v.url, recordName(v))}</span><span>${v.validated ? 'Validated' : 'Not validated'}${v.flags ? `<br><small>${E(capital(flagsOf(v)))}</small>` : ''}</span></li>`).join('')}</ul></details>` : '';
+}
+
+// ---------------------------------------------------------------- the other half of ITS, and what MycoMap set aside
+
+let partnersShown = 10;
+const outOf = (n, of) => `<b>${F(n)}</b> of ${F(of)}`;
+/** One ITS1 or ITS2 that was read in the same consensus as this one. */
+function partner(p, x) {
+  const m = p.sources.mycomap, more = m.record_count - m.records.length;
+  const notes = [p.possible_join && `Neither half is like any other partner of the other one, so two strands may have joined in the lab.`, p.weak && !p.possible_join && 'One specimen only, so this link is weak.', p.mixed && 'Holds mixed letters such as R or Y, so it isn’t one real copy.'].filter(Boolean);
+  return `<li class="pt${p.weak ? ' weak' : ''}"><div><a class="dm" href="/sequences/${p.id}?region=${x.region}">${short(p.id)}</a><span class="w">${p.names.length ? p.names.slice(0, 3).map(n => styled(n[0])).join(', ') + (p.name_count > 3 ? ` and ${many(p.name_count - 3, 'more name')}` : '') : 'No confirmed name'}</span></div>
+<div>${outOf(m.specimens, m.of_this)}<span class="w">${m.of_this === 1 ? 'specimen' : 'specimens'} with this ${s.region} ${m.specimens === 1 ? 'has' : 'have'} it</span></div><div>${outOf(m.specimens, m.of_partner)}<span class="w">with this ${x.region} have this ${s.region}</span></div>
+<div>${p === x.partners[0] ? (x.partners.length > 1 ? 'The strongest' : 'The only one') : p.all_differences === null ? 'Over 20%' : p.all_differences ? many(p.all_differences, 'base') : 'Mixed letters only'}<span class="w">${p === x.partners[0] ? '' : 'different from the strongest'}</span></div>
+<div>${p.samples ? `<b>${F(p.samples)}</b>` : 'None'}<span class="w">${p.samples ? `public ${p.samples === 1 ? 'sample' : 'samples'} hold this ${x.region}, in ${many(p.studies, 'study', 'studies')}` : `of the public samples holds this ${x.region}`}</span></div>
+${notes.length ? `<small>${notes.join(' ')}</small>` : ''}<details><summary>${many(m.record_count, 'MycoMap sequence')}</summary><ul>${m.records.map(v => `<li>${mmLink(v)} <span>${link(v.url, recordName(v))}</span>${v.name ? `, ${styled(v.name)}` : ''}${v.flags ? ` <span class="tag">${E(capital(flagsOf(v)))}</span>` : ''}</li>`).join('')}</ul>${more > 0 ? `<p class="note">And ${many(more, 'more')}. All are in the <a href="/downloads#mycomap">list of links</a>.</p>` : ''}</details></li>`;
+}
+function linkedBand() {
+  const x = s.linked;
+  if (!x) return '';
+  const m = x.sources.mycomap, left = m.left_out ? ` ${many(m.left_out, 'more sequence')} ${m.left_out === 1 ? 'holds' : 'hold'} both, but ${m.left_out === 1 ? 'is' : 'are'} not validated or ${m.left_out === 1 ? 'is' : 'are'} flagged as non-target or on the wrong specimen, and not counted.` : '';
+  const why = { partial: `This ${s.region} stops before its end. Only whole ones are linked, because a cut-off one can fit several.`,
+    no_specimen: `No specimen on MycoMap has exactly this ${s.region}, so no full-length sequence holds it yet. Most public reads hold only one of the two.`,
+    no_full_length: `${many(m.specimens_with_this, 'validated specimen')} ${m.specimens_with_this === 1 ? 'has' : 'have'} this ${s.region}, but no sequence there also holds a whole ${x.region}.${left}`,
+    left_out: `No counted sequence holds both.${left}` }[x.why_none];
+  return `<section id="linked" class="cream"><div class="in"><h2>Linked ${x.region}</h2><p class="sub">${why || `The ${x.region} sequences read together with this ${s.region} in one MycoMap consensus sequence. ${many(m.specimens, 'validated specimen')} ${m.specimens === 1 ? 'has' : 'have'} a whole one of each, with ${many(x.total, `different ${x.region}`, `different ${x.region}`)}${x.mixed || x.total_unmixed === x.total ? '' : `, ${F(x.total_unmixed)} of them without mixed letters`}.${left}`}</p>
+${x.partners.length ? `<ul class="pts" id="partners"></ul><button type="button" class="btn more" id="more-partners"></button>${x.total > x.partners.length ? `<p class="note">The ${F(x.partners.length)} strongest of ${F(x.total)} are here. All are in the <a href="/downloads#mycomap">list of links</a>.</p>` : ''}<p class="note">A consensus is built from many molecules of one specimen. Links are never chained: close species can share an ${x.region}, so two ${s.region} with the same one need not belong together.${x.mixed ? ` This ${s.region} holds mixed letters such as R or Y itself, so it isn’t one real copy.` : ''}</p>` : ''}</div></section>`;
+}
+function drawPartners() {
+  const all = s.linked?.partners || [];
+  if (!all.length) return;
+  $('partners').innerHTML = all.slice(0, partnersShown).map(p => partner(p, s.linked)).join('');
+  $('more-partners').hidden = all.length <= partnersShown;
+  $('more-partners').textContent = `Show ${Math.min(25, all.length - partnersShown)} more`;
+}
+/** A closed list of what MycoMap's curators set aside. It is in no count, name or link. DNA on the wrong specimen gets nothing of that specimen's. */
+function asideBand() {
+  const x = s.set_aside;
+  if (!x?.total) return '';
+  const where = r => [r.run, r.plate && `plate ${r.plate}`, r.well && `well ${r.well}`].filter(Boolean).join(', ');
+  const row = r => `<li class="v"><b>${mmLink(r)}</b><span>${E(capital(r.reasons.join(', '))) || 'No reason given'}<br><small>${r.reads ? many(r.reads, 'read') : 'Reads not stated'}</small></span>
+<span>${E(capital(r.relation))} ${r.observation ? link(r.observation_url, recordName({ id: r.id, observation: r.observation })) : 'no specimen'}${r.name ? `<br><small>Labeled ${styled(r.name)}</small>` : ''}${r.same_dna_on?.length ? `<br><small>The same DNA is on ${r.same_dna_on.map(v => `${link(v.url, recordName(v))}${v.name ? `, ${styled(v.name)}` : ''}`).join('; ')}</small>` : ''}</span><span><small>${E(where(r)) || 'Run not stated'}</small></span></li>`;
+  return `<section id="aside"><div class="in"><details class="every"><summary>Set aside on MycoMap (${F(x.total)})</summary><p class="note">MycoMap’s curators took ${x.total === 1 ? 'this sequence' : 'these sequences'} out of its collection. The bases are exactly the same as here. ${x.total === 1 ? 'It is' : 'They are'} in none of the counts, names, maps or links on this site, and few reads are weak evidence. Where a sequence was on the wrong specimen, that specimen’s name, place and date say nothing about this DNA.</p><ul class="vt set">${x.records.map(row).join('')}</ul>${x.total > x.records.length ? `<p class="note">The first ${F(x.records.length)} are here. All are in the <a href="/downloads#mycomap">list of what was set aside</a>.</p>` : ''}</details></div></section>`;
 }
 
 /** 18S and 28S: MycoMap's specimens are ITS only, so there is no specimen to compare, and other organisms have these genes too. */
@@ -381,14 +433,14 @@ function hero() {
     ...(c.samples ? [['evidence', F(c.studies), one, one ? 'study, not yet replicated' : 'separate studies found it', `${sentBy(c) && `${sentBy(c)}, `}${many(c.reads, 'read')} in all`]] : []),
     !isITS() ? ['specimens', { fungal: 'Yes', unclear: 'Unclear', 'not fungal': 'No' }[s.fungal] || '–', s.fungal !== 'fungal', 'likely a fungus', 'by its closest named references'] : ['specimens', names.length ? 'Exact' : near ? `${near.identity}%` : 'None', !names.length, names.length ? `match to ${many(alike.length === 1 ? names[0][1] : named.length, 'specimen')}` : near ? 'similar to the closest specimen' : 'close among the specimens', names.length ? styled(names[0][0]) : near ? styled(near.name) : 'within 20%'],
   ];
-  return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${other ? `<b>${other}</b>, by the named references it is closest to. That is a prediction. DataMine keeps DNA of every kind that these studies read. ` : ''}${say}</p>${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
+  return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${other ? `<b>${other}</b>, by the named references it is closest to. That is a prediction. DataMine keeps DNA of every kind that these studies read. ` : ''}${say}</p>${s.only_set_aside ? '<p class="say">MycoMap’s curators set aside every sequence with these bases, and no public sample searched so far has them. <a href="#aside">Why</a></p>' : ''}${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
 ${['suspected', 'disputed'].includes(s.checks.chimera?.result) && s.checks.chimera.explained * 2 >= s.checks.chimera.studies ? `<p class="say">It is flagged as a <a href="#evidence">${s.checks.chimera.result} chimera</a>: two sequences that may have been joined by accident in the lab.</p>` : ''}
 <div class="facts">${facts.map(([to, value, soft, strong, note]) => `<a href="#${to}"><b${soft ? ' class="soft"' : ''}>${value}</b><span><strong>${strong}</strong>${note}</span></a>`).join('')}${c.samples ? '' : `<a class="less" href="/methods"><b>Not found yet</b><span>in public samples. Only ${F(c.samples_checked)}${total ? ` of ${F(total)}` : ''} have been checked so far.</span></a>`}</div>
 <div class="tip"><div class="cap">${[c.samples && ['noed', '', s.samples.length - lost, `eDNA ${s.samples.length - lost === 1 ? 'sample' : 'samples'}`], mapped && ['nosp', ' class="s"', mapped, mapped === 1 ? 'specimen' : 'specimens']].filter(Boolean).map(([hide, look, n, word]) => `<label><input type="checkbox" data-hide="${hide}" checked><span><i${look}></i><b>${F(n)}</b> ${word}</span></label>`).join('')}<label><input type="checkbox" data-hide="hide" checked><span><i class="o"></i>Checked, not found yet</span></label></div>
 <p id="spot" aria-live="polite">${c.samples && mapped ? 'Select a dot or a diamond to see what it is. Larger dots hold a larger share of the reads.' : c.samples ? 'Select a green dot to see its sample. Larger dots hold a larger share of the reads.' : mapped ? 'Select a diamond to see its specimen.' : 'The map shows the samples checked so far. They are a small part of the public data.'}${hidden.length ? ` Not on the map: ${and(hidden)}, without a usable location.` : ''}</p></div></div>
 <figure><svg id="map" viewBox="110 10 770 770" role="group" aria-describedby="spot" aria-label="Map of the samples checked in North and South America, with those holding this sequence filled in, and of the specimens with exactly these bases"></svg></figure></div></div>`;
 }
-const jump = () => `<nav class="jump" aria-label="On this page"><div class="in">${[...(s.counts.samples ? [['where', 'Where'], ...(s.ecology?.predicted && !s.ecology.may_not_be_a_fungus ? [['lifestyle', 'Lifestyle']] : []), ['evidence', 'Evidence']] : []), ['specimens', isITS() ? 'Closest specimens' : 'Is it a fungus?'], ...(s.counts.samples ? [['studies', 'Studies and papers'], ['samples', 'Samples']] : []), ['similar', 'Similar sequences'], ['use', 'Use this data']].map(([to, label]) => `<a href="#${to}">${label}</a>`).join('')}</div></nav>`;
+const jump = () => `<nav class="jump" aria-label="On this page"><div class="in">${[...(s.counts.samples ? [['where', 'Where'], ...(s.ecology?.predicted && !s.ecology.may_not_be_a_fungus ? [['lifestyle', 'Lifestyle']] : []), ['evidence', 'Evidence']] : []), ['specimens', isITS() ? 'Closest specimens' : 'Is it a fungus?'], ...(s.linked ? [['linked', `Linked ${s.linked.region}`]] : []), ...(s.counts.samples ? [['studies', 'Studies and papers'], ['samples', 'Samples']] : []), ['similar', 'Similar sequences'], ['use', 'Use this data']].map(([to, label]) => `<a href="#${to}">${label}</a>`).join('')}</div></nav>`;
 
 const whereBand = () => `<section id="where"><div class="in"><div class="top"><div><h2>${s.counts.studies === 1 ? 'Where it turned up' : 'Where it turns up most'}</h2><p class="sub">The share of checked samples of each kind that have this sequence. Select a row to filter the map and the sample list. Gray bars rest on fewer than 20 samples.</p></div></div><div class="two"><div><h3 style="margin-bottom:10px">What was sampled</h3><div id="groups"></div></div><div><h3 style="margin-bottom:10px">Habitat</h3><div id="habitats"></div></div></div></div></section>`;
 
@@ -482,9 +534,11 @@ function draw() {
   listed = names.length ? named = exact.filter(v => v.name_counted) : exact;
   document.title = `${short(s.id)} | MycoMap DataMine`;
   const some = s.counts.samples > 0;
-  $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + (isITS() ? specimenBand() : kindBand()) + (some ? studiesBand() + samplesBand() : '') + lastBand();
+  $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + (isITS() ? specimenBand() + linkedBand() : kindBand()) + (some ? studiesBand() + samplesBand() : '') + lastBand() + asideBand();
   zoomMap($('map')).frame(land.view);
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
+  drawPartners();
+  if ($('more-partners')) $('more-partners').onclick = () => { partnersShown += 25; drawPartners(); };
   aboutSpecies();
   if (some) { recall(); redraw(); drawStudies(); listen(); if (words) find(); } else drawMap();
   for (const box of document.querySelectorAll('[data-hide]')) box.onchange = () => { $('map').classList.toggle(box.dataset.hide, !box.checked); reachable(); };
@@ -494,7 +548,13 @@ function draw() {
   $('fasta').onclick = e => say(e.target, `>${short(s.id).replaceAll(' ', '')} ${s.region}\n${s.bases}\n`);
   $('near').onclick = () => { sessionStorage.setItem('datamine-search', `>${short(s.id)} ${s.region}\n${s.bases}`); location.assign('/search'); };
 }
-const toHash = () => { if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView(); };
+const toHash = () => {
+  const to = location.hash && document.getElementById(location.hash.slice(1));
+  if (!to) return;
+  if (to.id === 'aside') to.querySelector('details').open = true;
+  to.scrollIntoView();
+};
+addEventListener('hashchange', () => { if (location.hash === '#aside') toHash(); });
 function listen() {
   const change = (key, value) => { filter[key] = value; samplesShown = 12; redraw(); remember(); };
   $('where').onclick = e => {

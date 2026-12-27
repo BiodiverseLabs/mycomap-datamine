@@ -34,5 +34,12 @@ async function showJobs() {
   }));
   if (jobs.some(j => ['waiting', 'running'].includes(j.state))) setTimeout(() => showJobs().catch(() => {}), 15_000);
 }
+// An edition made before 2026-12-28 has none of these lists, and one can lack the last.
+fetch('/data/mycomap.json').then(r => r.ok && r.json()).then(m => {
+  if (!m) return;
+  $('mycomap').hidden = false;
+  $('set-aside').hidden = !m.set_aside;
+  if (location.hash === '#mycomap') $('mycomap').scrollIntoView();
+}).catch(() => {});
 fetch('/auth/me').then(r => r.json()).then(me => { $('files-need').hidden = me.files; if (me.signed_in) return showJobs(); }).catch(() => {});
 }

@@ -94,10 +94,11 @@ impl Edition {
 
     /// `find` among what fits.
     pub fn find_narrowed(&self, bases: &str, limit: f64, wish: &Narrow) -> Result<Value, Refusal> {
-        if *wish == Narrow::default() {
-            return self.find(bases, limit, Omit::default());
+        let plain = Omit { set_aside: wish.leave.set_aside, ..Omit::default() };
+        if *wish == (Narrow { leave: plain, ..Narrow::default() }) {
+            return self.find(bases, limit, plain);
         }
-        self.find_fitting(bases, limit, self.wanted(self.leaves(wish.leave)), Some(&self.fits(wish)?))
+        self.find_fitting(bases, limit, self.wanted(self.leaves(wish.leave)), Some(&self.fits(wish)?), wish.leave.set_aside)
     }
 
     /// Drops the matches that don't fit. A public sequence with too few samples stays if a fitting specimen has it, so that its counts are shown.
