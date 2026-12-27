@@ -39,6 +39,7 @@ fetch('/data/mycomap.json').then(r => r.ok && r.json()).then(m => {
   if (!m) return;
   $('mycomap').hidden = false;
   $('set-aside').hidden = !m.set_aside;
+  $('read-finds').hidden = !m.reads;
   if (location.hash === '#mycomap') $('mycomap').scrollIntoView();
 }).catch(() => {});
 fetch('/auth/me').then(r => r.json()).then(me => { $('files-need').hidden = me.files; if (me.signed_in) return showJobs(); }).catch(() => {});

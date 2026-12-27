@@ -239,3 +239,6 @@ main .big{margin-top:8px}
 @media(max-width:600px){.vt.set .v{grid-template-columns:minmax(0,1fr)}.vt.set .v>*{grid-row:auto!important}}
 .every{margin-top:30px}.every summary{font-size:16px;font-weight:600}.every ul{margin-top:12px}
 @media(max-width:760px){.pt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.pt>:first-child{grid-column:1/-1}}
+#reads h3{margin:34px 0 8px}#reads .every{margin-top:14px}
+.in-well{padding:0;border:0;background:none;color:var(--head);font:inherit;font-size:14px;text-decoration:underline;cursor:pointer}
+.whole-well{padding:4px 0 14px 18px;font-size:14px;list-style:none}.whole-well ul{margin:4px 0 10px!important;padding-inline-start:18px}.whole-well p{margin:8px 0 0}

@@ -85,6 +85,10 @@ up a whole server in a container and uses it.
   shown as weak, not hidden.
 - **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map, link or
   search, unless a search asks for it (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
+- **What raw reads hold is shown apart.** `edition/specimen_reads.py` puts the runs that `../specimens/wells.py` finished into an edition (`reads.*`): each specimen's own variants, the
+  other organisms found with it, and likely errors, flagged. What was read only once or twice stays in the run's files. A DM page shows them in a section of their own, and
+  `/api/v1/vouchers/{id}/reads` lists all of a well. They are in no other count, name, map, link or search. A well has no name or place of its own: it lists its MycoMap sequences, and shows
+  the specimen as it is now, or nothing when none of them is public any more. The daily update carries the files on and writes the list to download anew.
 - **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
   front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly

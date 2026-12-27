@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod distances;
 pub mod institutions;
 mod linked;
+mod reads;
 pub mod lists;
 pub mod neon;
 pub mod narrow;
@@ -58,6 +59,8 @@ const VOUCHERS: usize = 0;
 const SAMPLES: usize = 1;
 /// What MycoMap's curators set aside (site/edition/set_aside.py). It is in no table of the edition's but its own.
 const SET_ASIDE: usize = 2;
+/// What the raw reads of specimens hold (site/edition/specimen_reads.py), in tables of its own too.
+const FROM_READS: usize = 3;
 /// Every region an edition can hold, as site/edition/regions.py numbers them from 1. The windows of 18S and 28S are only in editions made with them.
 pub const REGIONS: [&str; 11] = ["ITS1", "ITS2", "18S_V2", "18S_V4", "18S_V5", "18S_V5S", "18S_V7V8", "18S_V9", "28S_D1", "28S_D2", "28S_AGF"];
 const ALL: usize = REGIONS.len();
@@ -141,6 +144,8 @@ pub struct Base {
     has_one_sample: bool,
     /// The sequences that MycoMap's curators set aside, by region, if the edition holds them.
     set_aside: Option<[Parts<Mmap>; ITS]>,
+    /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
+    reads: Option<[Parts<Mmap>; ITS]>,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
@@ -413,6 +418,11 @@ impl Edition {
             let [one, two] = [open(aside_file(0))?, open(aside_file(1))?];
             Some([Parts(vec![one]), Parts(vec![two])])
         } else { None };
+        let reads_file = |r: usize| format!("reads.{}.seg", REGIONS[r]);
+        let reads = if (0..ITS).all(|r| holds(reads_file(r))) && has_extra(&folder, "reads.sqlite", &reads::READS) {
+            let [one, two] = [open(reads_file(0))?, open(reads_file(1))?];
+            Some([Parts(vec![one]), Parts(vec![two])])
+        } else { None };
         // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
             l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
@@ -424,7 +434,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -611,6 +621,9 @@ impl Edition {
                 }
                 if self.set_aside.is_some() {
                     db.execute("attach ? as aside", [format!("file:{}?immutable=1", self.folder.join("aside.sqlite").display())])?;
+                }
+                if self.reads.is_some() {
+                    db.execute("attach ? as reads", [format!("file:{}?immutable=1", self.folder.join("reads.sqlite").display())])?;
                 }
                 if let Some((news, _)) = &self.news {
                     db.execute("attach ? as news", [format!("file:{}?immutable=1", news.join("news.sqlite").display())])?;
@@ -810,6 +823,8 @@ impl Edition {
     fn read(&self, region: usize, collection: usize, number: usize, out: &mut Vec<u8>) {
         if collection == SET_ASIDE {
             self.set_aside.as_ref().expect("the edition holds them")[region].read(number, out);
+        } else if collection == FROM_READS {
+            self.reads.as_ref().expect("the edition holds them")[region].read(number, out);
         } else if collection == VOUCHERS {
             self.vouchers[region].read(number, out);
         } else {
@@ -1081,6 +1096,9 @@ impl Edition {
         })?;
         let mut rows: Vec<Row> = rows.into_iter().filter(|r| region.is_none_or(|x| x == r.1)).collect();
         if rows.is_empty() {
+            rows = self.find_reads(&low, &high, region)?.into_iter().map(|(id, region, number, open)| (id, region, FROM_READS, number, open)).collect();
+        }
+        if rows.is_empty() {
             rows = self.find_aside(&low, &high, region)?.into_iter().map(|(id, region, number, open)| (id, region, SET_ASIDE, number, open)).collect();
         }
         let ids: Vec<String> = rows.iter().map(|r| hex(&r.0)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -1162,6 +1180,7 @@ impl Edition {
             "samples": first, "studies": studies,
             "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
             "linked": linked, "set_aside": set_aside, "only_set_aside": collection == SET_ASIDE,
+            "specimen_reads": self.reads_with(region, &id)?, "only_specimen_reads": collection == FROM_READS,
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
         }))
     }
