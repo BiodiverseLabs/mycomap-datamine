@@ -60,8 +60,8 @@ const SAMPLES: usize = 1;
 /// What MycoMap's curators set aside (site/edition/set_aside.py). It is in no table of the edition's but its own.
 const SET_ASIDE: usize = 2;
 /// GenBank's records, and its bulk amplicon sets (site/edition/from_genbank.py), each in files of their own too.
-const GENBANK: usize = 3;
-const GENBANK_SETS: usize = 4;
+const GENBANK: usize = 4;
+const GENBANK_SETS: usize = 5;
 /// Every region an edition can hold, as site/edition/regions.py numbers them from 1. The windows of 18S and 28S are only in editions made with them.
 pub const REGIONS: [&str; 11] = ["ITS1", "ITS2", "18S_V2", "18S_V4", "18S_V5", "18S_V5S", "18S_V7V8", "18S_V9", "28S_D1", "28S_D2", "28S_AGF"];
 const ALL: usize = REGIONS.len();
