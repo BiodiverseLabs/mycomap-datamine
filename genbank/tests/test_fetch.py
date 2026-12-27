@@ -1,7 +1,9 @@
+import io
 import json
 import os
 import sqlite3
 import sys
+import urllib.error
 
 import pytest
 
@@ -102,3 +104,19 @@ def test_a_stop_in_the_middle_goes_on(archive, tmp_path):
     archive.fetched.clear()
     fetch.update(path)
     assert len(archive.fetched) == 6 and len(rows(path)) == 10
+
+
+def test_when_asked_too_often_ncbi_says_how_long_to_wait(monkeypatch):
+    answers, slept = [("429", "2"), ("429", "2"), ("500", None), None], []
+
+    def urlopen(address, said, timeout):
+        a = answers.pop(0)
+        if a:
+            raise urllib.error.HTTPError(address, int(a[0]), "", {"Retry-After": a[1]} if a[1] else {}, None)
+        return io.BytesIO(b"good")
+    monkeypatch.setattr(fetch.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(fetch.random, "random", lambda: 0)
+    monkeypatch.setattr(fetch.genbank, "GAP", 0)
+    assert fetch.ask("efetch.fcgi", db="nuccore") == "good"
+    assert [s for s in slept if s] == [2, 2, fetch.WAITS[0]]

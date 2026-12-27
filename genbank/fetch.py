@@ -14,9 +14,13 @@ import argparse
 import http.client
 import json
 import os
+import random
 import sqlite3
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -38,16 +42,31 @@ TABLES = f"""
 
 
 genbank.GAP = 0.75                                  # so that fetch_sets.py can run beside this without asking too often
+WAITS = (2, 5, 10, 20, 30, 60, 60, 120, 300, 300)
 
 
 def ask(what, **said):
-    for wait in (5, 60, 300, None):
-        try:
-            return genbank.ask(what, **said)
-        except (http.client.HTTPException, OSError):  # an answer that stops in the middle, or NCBI is busy for longer
-            if wait is None:
-                raise
-            time.sleep(wait)
+    """NCBI's answer. When it is asked too often it says how long to wait, mostly two seconds, and that is all we wait."""
+    told = 0
+    for wait in (*WAITS, None):
+        while True:
+            with genbank.lock:
+                time.sleep(max(0, genbank.last[0] + genbank.GAP - time.time()))
+                genbank.last[0] = time.time()
+            try:
+                with urllib.request.urlopen(genbank.SITE + what, urllib.parse.urlencode(said).encode(), timeout=180) as r:
+                    return r.read().decode()
+            except urllib.error.HTTPError as e:
+                after = e.headers.get("Retry-After", "")
+                if e.code != 429 or not after.isdigit() or told == 100:
+                    break
+                told += 1
+                time.sleep(int(after) + random.random())
+            except (http.client.HTTPException, OSError):    # an answer that stops in the middle, or NCBI is busy for longer
+                break
+        if wait is None:
+            raise OSError(f"NCBI does not answer {what}")
+        time.sleep(wait)
 
 
 def listed(term, pool):
@@ -119,7 +138,7 @@ def fetch(versions):
 
 
 def update(path):
-    con = sqlite3.connect(path)
+    con = sqlite3.connect(path, timeout=300)        # a copy may be made of it meanwhile
     con.executescript("pragma synchronous = normal;" + TABLES)
     said = dict(con.execute("select name, value from said"))
     have = dict(con.execute("select version, accession from record"))
