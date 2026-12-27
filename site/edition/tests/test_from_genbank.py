@@ -1,0 +1,118 @@
+import gzip
+import json
+import os
+import sqlite3
+import sys
+
+import duckdb
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(HERE, "../../../genbank"))
+import fetch  # noqa: E402
+import from_genbank as genbank  # noqa: E402
+
+# In place of its-search. `cut` takes "ITS1/ITS2" as a sequence, where ~ at an end of a piece means that the record stops inside it.
+TOOL = """#!{python}
+import sys
+rows = [line.rstrip("\\n").split("\\t") for line in sys.stdin]
+if sys.argv[1] == "cut":
+    for record, bases in rows:
+        if "/" not in bases:
+            print(record, "unplaced", "", "", "", "", sep="\\t")
+            continue
+        for region, piece in zip(("ITS1", "ITS2"), bases.split("/")):
+            if piece:
+                left, right = ("open" if piece[i] == "~" else "closed" for i in (0, -1))
+                print(record, "placed", region, left, right, piece.strip("~"), sep="\\t")
+else:
+    order = {{x: n for n, x in enumerate(sorted({{(r[1], r[2]) for r in rows}}))}}
+    open(sys.argv[2], "w").write(repr(order))
+    for key, *x in rows:
+        print(key, order[tuple(x)], sep="\\t")
+"""
+
+
+@pytest.mark.parametrize("said, seen", [
+    ("iNat130176619", "inat:130176619"), ("CA FUNDIS iNaturalist # 219151435", "inat:219151435"), ("https://www.inaturalist.org/observations/98765432", "inat:98765432"),
+    ("HUH iNat#184918039 v1", "inat:184918039"), ("MO123456", "mo:123456"), ("Mushroom Observer 54321", "mo:54321"), ("CORMO12345", None), ("MOR 12345", None), ("DAVFP:28197", None), ("MO1", None)])
+def test_only_a_named_site_makes_an_observation(said, seen):
+    assert genbank.observation({"specimen_voucher": [said]}) == seen
+
+
+def test_what_a_record_is_of():
+    assert genbank.kind("uncultured fungus", "Eukaryota; Fungi", {}) == "environmental"
+    assert genbank.kind("Russula sp.", "Fungi; environmental samples", {"specimen_voucher": ["x"]}) == "environmental"
+    assert genbank.kind("Russula sp.", "", {"specimen_voucher": ["x"], "strain": ["y"]}) == "specimen"
+    assert genbank.kind("Fusarium sp.", "", {"strain": ["y"]}) == "culture"
+    assert genbank.kind("Fusarium sp.", "", {"isolate": ["y"]}) == "unsaid"
+
+
+def record(accession, name, bases, title="", **source):
+    row = dict.fromkeys(fetch.COLUMNS) | {"accession": accession, "version": f"{accession}.1", "organism": name, "lineage": "Fungi", "title": title, "sequence": bases,
+                                          "source": json.dumps({k: [v] for k, v in source.items()})}
+    return tuple(row.values())
+
+
+@pytest.fixture
+def made(tmp_path, monkeypatch):
+    tool = tmp_path / "tool"
+    tool.write_text(TOOL.format(python=sys.executable))
+    tool.chmod(0o755)
+    monkeypatch.setattr(genbank.prepare_vouchers, "TOOL", str(tool))
+    a, b, c, d = "ACGT" * 15, "GGCC" * 15, "TTAA" * 15, "CCAA" * 15
+    db = sqlite3.connect(tmp_path / "records.sqlite")
+    db.executescript(fetch.TABLES)
+    db.executemany(f"insert into record values ({', '.join('?' * len(fetch.COLUMNS))})", [
+        record("AA1", "Russula one", f"{a}/{b}", specimen_voucher="X1"),                    # MM1's own accession
+        record("AA2", "Russula two", f"{a}/{c}", isolate="iNat 22222222", lat_lon="40.12345 N 86.1 W"),
+        record("AA3", "Quercus alba", f"~{a}/{c}", specimen_voucher="MO 123456"),           # of the herbarium in Missouri
+        record("AA4", "Amanita four", f"{d}R/{b}", specimen_voucher="MO 123456"),
+        record("AA5", "uncultured fungus", f"~ACG/{b}~", title="UNVERIFIED: uncultured fungus"),
+        record("AA6", "Russula six", "ACGT")])
+    db.execute("insert into said values ('full_on', '2026-12-27')")
+    db.commit()
+    vouchers = tmp_path / "vouchers"
+    vouchers.mkdir()
+    duckdb.sql(f"""copy (select *, 'verified' as validation, 'yes' as on_validated_record from (values ('MM1', 'AA1.1', 'inat:11111111', '', 'Russula'),
+        ('MM2', '', 'inat:22222222', '', 'Russula'), ('MM3', '', 'mo:123456', '', 'Amanita')) t(mm_id, genbank_accession, observation, record_number, genus)) to '{vouchers}/voucher_sequences.parquet'""")
+    duckdb.sql(f"copy (select 'AA9' as accession) to '{vouchers}/type_sequences.parquet'")
+    (vouchers / "linked_observations.csv").write_text("inat,mo,from_inat\n99,98,true\n")
+    sets = tmp_path / "sets"
+    sets.mkdir()
+    listed = {n: {"accession": n, "organism": "soil metagenome", "lineage": "", "title": "TLS", "created": None, "updated": None, "source": {}, "paper": None, "project": "PRJ1", "sequences": 2}
+              for n in ("KAAA00000000", "KAAB00000000", "KAAC00000000")}
+    (sets / "sets.json").write_text(json.dumps(listed))
+    for n, second in ("KAAA", b), ("KAAB", c):                                              # the third has not come yet
+        with gzip.open(sets / f"{n}00000000.tsv.gz", "wt") as f:
+            f.write(f"{n}01000001\t/{b}\n{n}01000002\t/{second}~\n")
+    known = tmp_path / "known.parquet"
+    duckdb.sql(f"copy (select 1 as region, sha256('{a}') as id) to '{known}'")
+    out = tmp_path / "out"
+    parser = type("Asked", (), {"records": str(tmp_path / "records.sqlite"), "vouchers": str(vouchers), "out": str(out), "sets": str(sets), "known": str(known), "memory": "1GB"})
+    genbank.make(parser)
+    return out
+
+
+def test_records_are_counted_once_and_joined_with_mycomap(made):
+    db = sqlite3.connect(made / "genbank.sqlite")
+    facts = {r["id"]: r for r in (json.loads(f) for f, in db.execute("select facts from record"))}
+    assert {k: v.get("specimen") for k, v in facts.items()} == {"AA1": "inat:11111111", "AA2": "inat:22222222", "AA3": None, "AA4": "mo:123456", "AA5": None, "AA6": None}
+    assert "observation" not in facts["AA3"] and facts["AA5"]["flags"] == "unverified" and "40.12" not in json.dumps(facts)
+    about = json.loads(db.execute("select facts from about").fetchone()[0])
+    assert (about["records"], about["placed"], about["with_both"], about["links"], about["links_without_mixed_letters"]) == (6, 5, 3, 3, 2)
+    assert about["also_on_mycomap"] == {"records": 3, "specimens": 3, "by": {"accession": 1, "observation": 2}}
+    # The bases of AA3 stop inside ITS1, but AA1 has the same ones whole.
+    assert about["sequences"] == {"ITS1": 2, "ITS2": 2} and about["partial"] == {} and about["not_in_samples"] == {"ITS1": 1, "ITS2": 2}
+    whole = "select distinct record, region, id from link join sequence using (region, number) where open_ends = 0"
+    assert len(db.execute(f"select distinct a.id, b.id from ({whole}) a join ({whole}) b using (record) where a.region = 1 and b.region = 2").fetchall()) == 3
+    linked = db.execute("select region, number, count(*) from link group by 1, 2 order by 3 desc").fetchall()
+    assert sum(n for *_, n in linked) == 9, "a piece of three bases says nothing"
+
+
+def test_a_set_is_one_record(made):
+    db = sqlite3.connect(made / "genbank-sets.sqlite")
+    about = json.loads(db.execute("select facts from about").fetchone()[0])
+    assert (about["sets"], about["projects"], about["listed"], about["placed"]) == (2, 1, 4, 4)
+    assert db.execute("select count(*) from record").fetchone() == (2,) and db.execute("select count(*) from link").fetchone() == (4,)
