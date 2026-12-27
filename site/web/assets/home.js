@@ -396,7 +396,7 @@ json('/data/genbank.json').then(({ records: g, sets }) => {
       if (!g.total) return;
       $('gr').querySelector('tbody').insertAdjacentHTML('beforeend', g.records.map(row).join(''));
       const more = $('gr').querySelector('button');
-      more.hidden = to >= g.total; more.textContent = 'Show 25 more'; more.onclick = () => find(name, to);
+      more.hidden = to >= g.total; more.textContent = `Show ${F(Math.min(25, g.total - to))} more`; more.onclick = () => find(name, to);
     } catch (e) { if (me === mine) $('gr').textContent = e.message; }
   };
   $('gf').onsubmit = e => { e.preventDefault(); find($('gq').value.trim()); };
