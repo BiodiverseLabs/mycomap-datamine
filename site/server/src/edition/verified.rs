@@ -49,7 +49,7 @@ fn stays(facts: &str, specimen: &str) -> bool {
 }
 
 impl Edition {
-    fn has_verified(&self) -> Result<bool, Refusal> {
+    pub(super) fn has_verified(&self) -> Result<bool, Refusal> {
         Ok(self.folder.join("specimens.sqlite").exists() && self.with(|db| db.prepare("select 1 from own.sqlite_master where name = 'other_find'")?.exists([]))?)
     }
 

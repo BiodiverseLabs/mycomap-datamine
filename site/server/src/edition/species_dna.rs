@@ -1,8 +1,8 @@
 //! Where the DNA of one species was found, added up over all its MycoMap specimens, for the DataMine tab of MycoMap.org's species pages.
 //!
 //! MycoMap.org decides which sequences belong to a species' page and sends their numbers. Its page also takes in whatever else is filed under those
-//! records, such as a yeast from the same well, so what counts as the species' own DNA is decided here: a whole ITS1 or ITS2 of a validated record that has one
-//! of the species' names and no flag, and that is like the species' other sequences. What is left out is said, with the reason. Each public sample and each study counts once,
+//! records, such as a yeast from the same well, so what counts as the species' own DNA is decided here: a whole ITS1 or ITS2, unflagged, whose validated record has one
+//! of the species' names, and that is like the species' other sequences. What is left out is said, with the reason. Each public sample and each study counts once,
 //! however many of the species' sequences it holds, in one region or both.
 
 use super::linked::{differ, something_else};
@@ -67,6 +67,18 @@ fn dm(id: &[u8; 32]) -> String {
 }
 
 impl Edition {
+    /// The name of the validated record that a sequence is on. The sequence itself can still carry an older one, or that of another specimen.
+    /// It is the sequence's own where the edition doesn't know the record's.
+    fn record_name(&self, r: &Value, known: bool) -> Result<String, Refusal> {
+        let named = if known { self.with(|db| db.prepare_cached("select name from own.specimen_name where specimen = ?")?.query_row([specimen_of(r)], |r| r.get::<_, String>(0)).optional())? } else { None };
+        Ok(named.filter(|n| !n.is_empty()).unwrap_or_else(|| r["name"].as_str().unwrap_or("").to_owned()))
+    }
+
+    /// Whether MycoMap.org changed a record after the edition was made. Then its sequence's name is newer than the one of the validated record here.
+    fn is_changed(&self, id: &str) -> Result<bool, Refusal> {
+        Ok(self.news.is_some() && self.with(|db| db.prepare_cached("select 1 from news.record where id = ?")?.exists([id]))?)
+    }
+
     /// Where each sample was taken: its latitude and longitude, or not numbers.
     fn spots(&self) -> &[[f32; 2]] {
         self.spots.get_or_init(|| {
@@ -80,6 +92,7 @@ impl Edition {
     /// `without_shared` leaves out the samples that hold only sequences another species has too.
     pub fn species_dna(&self, name: &str, names: &[String], records: &[String], without_shared: bool) -> Result<Value, Refusal> {
         let names: HashSet<String> = names.iter().map(|n| key(n)).collect();
+        let known = self.has_verified()?;
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
         let mut other_names: HashMap<String, usize> = HashMap::new();
         let mut found: HashMap<(usize, usize), (HashSet<String>, usize)> = HashMap::new(); // by region and number among the specimens' sequences
@@ -101,10 +114,10 @@ impl Edition {
                 leave("not_validated");
                 continue;
             }
-            let called = r["name"].as_str().unwrap_or("");
-            if !names.contains(&key(called)) {
+            let called = self.record_name(&r, known)?;
+            if !names.contains(&key(&called)) && !(self.is_changed(id)? && names.contains(&key(r["name"].as_str().unwrap_or("")))) {
                 leave("other_name");
-                *other_names.entry(called.to_owned()).or_default() += 1;
+                *other_names.entry(called).or_default() += 1;
                 continue;
             }
             let held: Vec<(usize, usize)> = self.with(|db| db.prepare_cached("select region - 1, number from link where record = ? and region <= 2")?.query_map([number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
@@ -165,7 +178,7 @@ impl Edition {
             let (bases, _) = mains[own.region].as_ref().expect("a region with a sequence has a main one");
             match apart(bases, &own.bases).filter(|d| *d <= UNLIKE) {
                 Some(d) => {
-                    let others = self.other_species(&own, &names, &specimens)?;
+                    let others = self.other_species(&own, &names, &specimens, known)?;
                     kept.push((own, held, d, others));
                 }
                 None => unlike.push(json!({"dm": dm(&own.id), "id": hex(&own.id), "region": ITS_NAMES[own.region], "specimens": own.specimens.len(), "samples": held.len()})),
@@ -228,16 +241,18 @@ impl Edition {
     }
 
     /// The validated specimens of other species that have a sequence too. A specimen of this species that somebody also filed under another name is not one.
-    fn other_species(&self, own: &Own, names: &HashSet<String>, specimens: &HashSet<String>) -> Result<Vec<(String, usize)>, Refusal> {
+    fn other_species(&self, own: &Own, names: &HashSet<String>, specimens: &HashSet<String>, known: bool) -> Result<Vec<(String, usize)>, Refusal> {
         let numbers: Vec<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = 0 and open_ends = 0")?
             .query_map(params![&own.id[..], own.region + 1], |r| r.get(0))?.collect())?;
         let mut others: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for n in numbers {
             for r in self.with(|db| records_of(db, own.region, n))? {
-                let called = r["name"].as_str().unwrap_or("");
-                let counts = r["source"] == "mycomap" && marks(&r) & VALIDATED != 0 && !something_else(&r);
-                if counts && is_species(called) && !names.contains(&key(called)) && !specimens.contains(specimen_of(&r)) {
-                    others.entry(tidy(called)).or_default().insert(specimen_of(&r).to_owned());
+                if r["source"] != "mycomap" || marks(&r) & VALIDATED == 0 || something_else(&r) || specimens.contains(specimen_of(&r)) {
+                    continue;
+                }
+                let called = self.record_name(&r, known)?;
+                if is_species(&called) && !names.contains(&key(&called)) {
+                    others.entry(tidy(&called)).or_default().insert(specimen_of(&r).to_owned());
                 }
             }
         }
