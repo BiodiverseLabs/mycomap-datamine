@@ -4,7 +4,7 @@
 
 Reads MycoMap.org's list of runs (docs/run-changes.md of its code) on from where it stopped, and makes the report of each run that is new, that came again,
 or whose edition is a newer one, and of all runs when this program or run_report.html changed. A report is only written when something in it or its files changed. A run waits until the edition has its sequences, which is the
-next daily update at the latest.
+next daily update at the latest. New and changed runs come first, and a round stops after ten minutes: the next one goes on.
 
 REPORTS_DIR gets reports.sqlite, which the site reads (site/server/src/reports.rs):
 
@@ -37,6 +37,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import traceback
 import urllib.error
 import urllib.parse
@@ -56,6 +57,7 @@ NOISY = 0.01                            # read error of a well from which on a v
 COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
 OWN, OTHER = 0.03, 0.10                 # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
+ROUND = 10 * 60                         # seconds after which the rest waits for the next round, so that a new run needn't wait for all others
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
 MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
 SCHEMA = """
@@ -530,10 +532,15 @@ def main(folder, reports, references=None, site=SITE):
         entry = json.loads(entry)
         done = f"{edition_id} {program} {entry['version']} {whole(run, entry) and os.path.getmtime(whole(run, entry) + '/finds.parquet')}"
         if made_from != done:
-            waiting.append((run, entry, done))
+            waiting.append((run, entry, done, (made_from or "").split(" ")[2:] == done.split(" ")[2:]))
+    # First the runs that are new, changed or were read since. Those that only a newer edition or program makes again come after.
+    waiting.sort(key=lambda w: w[3])
     if waiting:
         edition, named, failed = Edition(folder), closest_names(references, db), []
-        for run, entry, done in waiting:
+        began = time.monotonic()
+        for run, entry, done, _ in waiting:
+            if time.monotonic() - began > ROUND:
+                break
             gone = entry.get("removed")
             if gone:
                 shutil.rmtree(f"{reports}/wells/{run}", ignore_errors=True)
