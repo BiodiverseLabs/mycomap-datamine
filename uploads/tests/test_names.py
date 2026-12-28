@@ -207,12 +207,14 @@ def test_older_names_are_replaced_before_the_vote(tmp_path):
         (tmp_path / f"{source}.ITS2.names.tsv").write_text("")
     duckdb.execute(f"copy (select 0 number, '' accession, '' mark, '' name, false named, '' genus, '' family, '' phylum, '' kingdom limit 0) to '{tmp_path}/P.ITS2.names.parquet' (format parquet)")
     (tmp_path / "U.ITS2.names.tsv").write_text("0\tPhellinus gilvus\tPhellinus\t1\tA\n1\tFuscoporia gilva\tFuscoporia\t1\tB\n2\tPhellinus rosea\tPhellinus\t1\tC\n")
+    (tmp_path / "M.ITS2.names.tsv").write_text("0\tClavulina sp. 'IN04'\tClavulina\t1\tMM1\n1\tClavulina sp. 'IN-04'\tClavulina\t1\tMM2\n")
 
     def named():
         return {m["record"]: (m["name"], m["genus"], m["family"]) for m in names.References(tmp_path, near).matches({"a": "ACGT"}, "ITS2")["a"]}
     assert named()["A"] == ("Phellinus gilvus", "Phellinus", "Old family")
     (tmp_path / "taxonomy.json").write_text(json.dumps({"taxonomy_of": "2026-12-28", "genera": {"Fuscoporia": {"family": "Hymenochaetaceae", "phylum": "Basidiomycota"}},
-        "names": [["phellinus Gilvus", "Fuscoporia gilva"], ["Phellinus rosea", "Rosea alba var. rosea"]]}))
+        "names": [["phellinus Gilvus", "Fuscoporia gilva"], ["Clavulina sp. 'IN04'", "Clavulina decolorans"], ["Phellinus rosea", "Rosea alba var. rosea"]]}))
     assert named()["A"] == ("Fuscoporia gilva", "Fuscoporia", "Hymenochaetaceae")
     assert named()["C"] == ("Rosea alba var. rosea", "Rosea", "Old family"), "as MycoMap.org writes it"
+    assert (named()["MM1"][0], named()["MM2"][0]) == ("Clavulina decolorans", "Clavulina sp. 'IN-04'"), "a specimen's name too, but only one that is on the list as written"
     assert names.References(tmp_path, near).taxonomy_of == "2026-12-28"

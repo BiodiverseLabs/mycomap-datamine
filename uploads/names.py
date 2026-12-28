@@ -10,8 +10,8 @@ REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
     P  plants, animals, algae and other non-fungi from GenBank (P.REGION.names.parquet, from references.py)
     E  GenBank's environmental records of these, such as "uncultured Chlorophyta" (E.REGION.names.parquet, from references.py)
 u.tsv.gz, UNITE's ranks for each fungal genus, and taxonomy.json when there is one: MycoMap.org's list of older names and those it uses instead
-({"taxonomy_of": when, "names": [[older, current]], "genera": {genus: {"family", "phylum", ...}}}). The names of GenBank and UNITE are replaced before anything else
-looks at them, so that records of one species under two names count together.
+({"taxonomy_of": when, "names": [[older, current]], "genera": {genus: {"family", "phylum", ...}}}). The names of all references, MycoMap's specimens too, are replaced
+before anything else looks at them, so that records of one species under two names count together. A name is looked up as it is written, apart from capitals.
 
 A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each step is only for what the one before leaves without a name:
     1. MycoMap's validated specimens vote, one vote for each specimen: two or more match exactly and all of those agree, or 70% of those
@@ -170,7 +170,7 @@ class References:
                 key, number, edits, scored, bases = line.split("\t")
                 for name, named, genus, family, phylum, kingdom, record, mark, records, specimens in names.get(int(number), ()):
                     name = name.rstrip(" ,")
-                    if source in "TUP" and name.lower() in self.current:
+                    if name.lower() in self.current:
                         name, genus, family, phylum = self.today(name, genus, family, phylum)
                     found[key].append(dict(identity=100 * (1 - int(edits) / int(scored)), differences=int(edits), compared=int(scored), source=SOURCES[source], mark=mark,
                         record=record, name=name, named=bool(named) and "/" not in name and (source != "M" or is_species(name)), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
