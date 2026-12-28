@@ -122,19 +122,28 @@ class MycoMap(http.server.BaseHTTPRequestHandler):
              'observation': 'inat:1', 'record_number': None, 'validation': 'verified', 'on_validated_record': True, 'in_reference_set': True, 'in_blast_db': True, 'scientific_name': 'Testus novus', 'state': 'Ohio',
              'country': 'US', 'latitude': 40.0, 'longitude': -83.0, 'coordinates_obscured': False, 'observed_on': '2026-01-01', 'fungarium_specimen': False, 'bases': open('/test/bases').read().strip()}
         self.send_response(200 if known else 401); self.end_headers()
+        if '/api/runs/changes' in self.path:
+            well = {'plate': 1, 'well': 'A01', 'number': 1, 'kind': 'specimen', 'observation': 'inat:1', 'sequences': [int(open('/test/mm').read())]}
+            run = {'id': 9, 'name': 'Run999', 'removed': False, 'version': 1, 'changed_at': '2020-01-01T00:00:00Z', 'reads_status': 'none', 'wells': [well]}
+            return self.wfile.write(json.dumps({'runs': [run] if 'after=0' in self.path else [], 'next': '1', 'more': False}).encode())
         self.wfile.write(json.dumps({'changes': [x] if first else [], 'next': '6', 'more': False}).encode())
     def log_message(self, *a): pass
 http.server.HTTPServer(('127.0.0.1', 5298), MycoMap).serve_forever()
 PY
 /srv/datamine/python/bin/python -c \"import duckdb; print(duckdb.sql(\\\"select sequence from '/srv/datamine/editions/$name/vouchers/voucher_sequences.parquet' where region = 'full ITS' limit 1\\\").fetchall()[0][0])\" > /test/bases
-systemctl stop datamine-changes.timer; systemd-run --unit=test-changes python3 /test/changes.py; sleep 1
-mkdir -p /run/systemd/system/datamine-changes.service.d; printf '[Service]\nEnvironment=DATAMINE_MYCOMAP=http://127.0.0.1:5298\n' > /run/systemd/system/datamine-changes.service.d/test.conf; systemctl daemon-reload"
+/srv/datamine/python/bin/python -c \"import duckdb; print(duckdb.sql(\\\"select substr(mm_id, 3) from '/srv/datamine/editions/$name/vouchers/voucher_sequences.parquet' where mm_id like 'MM%' limit 1\\\").fetchall()[0][0])\" > /test/mm
+systemctl stop datamine-changes.timer datamine-runs.timer datamine-reads.timer; systemd-run --unit=test-changes python3 /test/changes.py; sleep 1
+mkdir -p /run/systemd/system/datamine-changes.service.d; printf '[Service]\nEnvironment=DATAMINE_MYCOMAP=http://127.0.0.1:5298\n' > /run/systemd/system/datamine-changes.service.d/test.conf
+mkdir -p /run/systemd/system/datamine-runs.service.d; cp /run/systemd/system/datamine-changes.service.d/test.conf /run/systemd/system/datamine-runs.service.d/; systemctl daemon-reload"
   check "without a key nothing is asked" 'systemctl start datamine-changes && [ ! -e /srv/datamine/changes/state.sqlite ]'
   run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=wrong/' /etc/datamine/datamine.env"
   check "a key that MycoMap.org refuses is in the login banner" '! systemctl start datamine-changes; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-changes failing"'
   run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=$(printf 'k%.0s' $(seq 40))/' /etc/datamine/datamine.env"
   check "a new specimen is on the site without a restart" 'pid=$(systemctl show -p MainPID --value datamine); systemctl start datamine-changes && sleep 12 && curl -fsS http://127.0.0.1:5200/healthz | grep -q "specimens_read\":\"20" && runuser -u datamine -- grep -qa "Testus novus" /srv/datamine/changes/current/news.sqlite && [ "$(systemctl show -p MainPID --value datamine)" = "$pid" ] && ! /usr/local/lib/datamine/alert.sh --summary | grep changes'
-  check "the key is in no log and no file of that account" '! journalctl | grep -qF kkkkkkkkkkkkkkkkkkkk && ! grep -rqF kkkkkkkkkkkkkkkkkkkk /srv/datamine/changes'
+  run "sed -i 's/^DATAMINE_REPORTS_KEY=.*/DATAMINE_REPORTS_KEY=$(printf reports | sha256sum | cut -c1-64)/' /etc/datamine/datamine.env; systemctl restart datamine; sleep 5"
+  check "a sequencing run gets its report, which only its key opens" 'systemctl start datamine-runs && curl -fsS -H "Authorization: Bearer reports" "http://127.0.0.1:5200/api/v1/runs/reports?after=0" | grep -qF Run999 && ! curl -fsS "http://127.0.0.1:5200/api/v1/runs/reports?after=0"'
+  check "there are no reads to clean, and that is no failure" 'touch /srv/datamine/references/u.tsv.gz && systemctl start datamine-reads && [ ! -e /srv/datamine/reports/wells ]; rm /srv/datamine/references/u.tsv.gz; ! /usr/local/lib/datamine/alert.sh --summary | grep -E "runs|reads"'
+  check "the key is in no log and no file of that account" '! journalctl | grep -qF kkkkkkkkkkkkkkkkkkkk && ! grep -rqF kkkkkkkkkkkkkkkkkkkk /srv/datamine/changes /srv/datamine/reports'
   check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 fi
 

@@ -28,6 +28,14 @@ def test_a_run_is_known_by_its_number_and_a_rerun_is_another(name, run):
     assert carryover.run_of(name) == run
 
 
+def test_a_number_whose_parts_have_other_specimens_in_the_same_wells_is_several_runs():
+    first = [("Run138_Summary", "1", f"A0{n}", f"a{n}") for n in (1, 2, 3)]
+    other = [("Run138_Lichen", "1", f"A0{n}", f"b{n}") for n in (1, 2)]
+    assert carryover.runs_of(first + other) == {"Run138_Summary": "run 138: Run138_Summary", "Run138_Lichen": "run 138: Run138_Lichen"}
+    again = [("Run138_Short", *w[1:]) for w in first]
+    assert set(carryover.runs_of(first + again + other[:1]).values()) == {"run 138"}, "one well with a mistake is no other run"
+
+
 @pytest.mark.parametrize("plate, place, flags, run, said", [
     ("1", "H12", "contaminant", "run 1", {"o"}), ("7", "A01", "contaminant,low", "run 1", {"o"}), ("7", "H12", "contaminant", "run 1", set()),
     ("1", "H12", "", "run 1", set()), ("1", "H12", "contaminant,wrong", "run 1", set()), ("1", "H12", "contaminant", "run 2", set()), ("", "", "contaminant", "run 1", set())])
