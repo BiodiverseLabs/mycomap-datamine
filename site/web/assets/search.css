@@ -279,11 +279,9 @@ a.lk { display: inline-flex; align-items: center; }
 .fine { margin-top: 18px; font-size: 13px; color: var(--soft); }
 .fine span { display: block; max-width: 105ch; }
 
-.about { background: var(--panel); border-top: 1px solid var(--line); padding: 28px 0; }
-.about h2 { font-size: 22px; }
-.about ul { margin: 10px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 0 36px; }
-.about li { border-top: 1px solid var(--edge); padding: 12px 0; color: var(--soft); }
-.about strong { display: block; color: var(--ink); font-size: 15px; }
+.learn { background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0; }
+.learn a { display: inline-block; padding: 10px 0; font-weight: 600; }
+.kept { margin: 10px 0 0; font-size: 13px; }
 
 .sum { padding: 20px 24px 22px; border-radius: 12px; background: var(--lead); }
 .sum .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 10px 24px; }
