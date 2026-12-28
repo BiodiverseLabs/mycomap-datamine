@@ -84,6 +84,21 @@ def test_a_run_counts_what_it_added_by_what_public_samples_and_other_specimens_h
     assert all(f["observations"] == ["inat:2"] and f["has_page"] for f in report["first_specimen"])
 
 
+def test_a_copy_on_the_observation_of_a_specimen_of_the_run_is_no_other_specimen(edition):
+    counts = lambda: [make(edition, entry())["totals"][k] for k in ("variants_new", "variants_specimens_only", "links_new")]
+    records = f"{edition}/vouchers/voucher_sequences.parquet"
+
+    def change(what):
+        duckdb.execute(f"copy (select * replace ({what}) from '{records}') to '{records}.next' (format parquet)")
+        os.replace(f"{records}.next", records)
+    change("case when mm_id = 'MM1010' then 'mushroom_observer' else 'ont' end as method")
+    assert counts() == [8, 2, 5], "of another specimen"
+    change("case when mm_id = 'MM1010' then 'inat:4' else observation end as observation")
+    assert counts() == [10, 0, 6]
+    change("'ont' as method")
+    assert counts() == [8, 2, 5], "an earlier run had it"
+
+
 def test_other_dna_is_told_apart_from_what_most_likely_came_from_another_well(edition):
     report = make(edition, entry())
     assert [(f["mm"], f["group"], f["in_trash"], f["plate"], f["well"], f["specimen_name"]) for f in report["finds"]] == [

@@ -17,7 +17,8 @@ A report has specimens that are public, and no people or places. Every one that 
 that the JSON doesn't, so that MycoMap.org can leave out what became private before the report is made again. The words are the ones MycoMap.org shows:
 
   variant           an exact ITS1 or ITS2, whole at both ends and without mixed letters
-  new               in no public sample of the edition, which leaves out what was read once in all, and in no MycoMap specimen outside the run
+  new               in no public sample of the edition, which leaves out what was read once in all, and in no MycoMap sequence outside the run. A copy on the
+                    iNaturalist or Mushroom Observer page of a specimen of the run does not count
   first specimen    public samples have it, but no specimen outside the run
   find              DNA over 10% from the validated sequence of its specimen, in one of four groups: see `Kinds`
 """
@@ -52,6 +53,7 @@ from update_specimens import samples_of  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
+COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
 OTHER = 0.10                            # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
@@ -77,9 +79,9 @@ class Edition:
         self.samples, self.own = samples_of(self.folder), self.open("specimens.sqlite")
         self.aside = self.open("aside.sqlite") if os.path.exists(f"{folder}/aside.sqlite") else None
         self.reads = self.open("reads.sqlite") if os.path.exists(f"{folder}/reads.sqlite") else None
-        columns = "mm_id, observation, flags, record_read, coalesce(record_name, name), reads_in_consensus"
-        self.about = {i: dict(specimen=o or i, flags=f.lower(), main=read == "main", second=read == "second", name=name or "", reads=int(n) if (n or "").isdigit() else None)
-                      for i, o, f, read, name, n in duckdb.execute(f"select {columns} from '{folder}/vouchers/voucher_sequences.parquet'").fetchall()}
+        columns = "mm_id, observation, flags, record_read, coalesce(record_name, name), reads_in_consensus, method"
+        self.about = {i: dict(specimen=o or i, flags=f.lower(), main=read == "main", second=read == "second", name=name or "", reads=int(n) if (n or "").isdigit() else None, copy=method in COPIES)
+                      for i, o, f, read, name, n, method in duckdb.execute(f"select {columns} from '{folder}/vouchers/voucher_sequences.parquet'").fetchall()}
         self.links_aside = None
         self.by_specimen = collections.defaultdict(list)
         for i, a in self.about.items():
@@ -118,11 +120,12 @@ class Edition:
                     out[i][region] = whole[number]
         return out
 
-    def elsewhere(self, region, sid, run):
-        """The MycoMap sequences outside a run that hold this one, but for those filed on the wrong specimen."""
+    def elsewhere(self, region, sid, run, specimens):
+        """The MycoMap sequences outside a run that hold this one, but for those filed on the wrong specimen, and for what iNaturalist or Mushroom Observer
+        says of the run's own specimens: that is most often a copy of what the run read."""
         found = self.own.execute(f"""select r.id from sequence s join link l on l.region = s.region and l.number = s.number join record r on r.number = l.record
             where s.id = ? and s.region = ? and s.collection = {build.VOUCHERS} and s.open_ends = 0""", (bytes.fromhex(sid), build.REGIONS[region]))
-        return {i for i, in found if i in self.about and i not in run and "wrong" not in self.about[i]["flags"]}
+        return {i for i, in found if i in self.about and i not in run and "wrong" not in self.about[i]["flags"] and not (self.about[i]["copy"] and self.about[i]["specimen"] in specimens)}
 
     def public(self, region, sid):
         """(samples, studies) that have it. One that the summary doesn't list is in a single sample."""
@@ -283,14 +286,14 @@ def make(entry, edition, named, folder=None):
                 has[region, p.id].add(i)
 
     def standing(region, sid):
-        others, samples = edition.elsewhere(region, sid, run), edition.public(region, sid)
+        others, samples = edition.elsewhere(region, sid, run, specimens), edition.public(region, sid)
         return ("known" if others else "first_specimen") if samples else "specimens_only" if others else "new"
     stands = {key: standing(*key) for key in counted}
     of = lambda kind, region=None: [k for k, s in stands.items() if s == kind and region in (None, k[0])]
     who = lambda key: {specimen_at[i] for i in has[key]}
     pair = lambda i: tuple(pieces[i][r].id for r in build.REGIONS) if all((r, pieces.get(i, {}).get(r, Piece("", "")).id) in counted for r in build.REGIONS) else None
     links = {p: i for i in public if (p := pair(i))}
-    linked = lambda p: edition.elsewhere("ITS1", p[0], run) & edition.elsewhere("ITS2", p[1], run)
+    linked = lambda p: edition.elsewhere("ITS1", p[0], run, specimens) & edition.elsewhere("ITS2", p[1], run, specimens)
     totals = {"specimens": len(specimens), "variants": len(counted), **{f"variants_{k}": len(of(k)) for k in ("new", "first_specimen", "specimens_only", "known")},
               "variants_new_in_2_specimens": sum(len(who(k)) > 1 for k in of("new")), "specimens_with_new": len({s for k in of("new") for s in who(k)}),
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
