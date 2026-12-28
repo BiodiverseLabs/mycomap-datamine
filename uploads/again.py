@@ -29,8 +29,9 @@ def rename(data, called, date):
         new = d["name"], d["level"], d["group"]
         if new != old:
             changed.append((d["dm"], d["region"], d["reads"], *old, *new))
-    before = data["data"].get("references")
-    data["data"]["references"] = date
+    about = data.get("data") or {}                       # the first reports didn't say which data they were made with
+    before = about.get("references")
+    data["data"] = {**about, "references": date}
     data["notes"] = [n.replace(NAMED + str(before), NAMED + date) for n in data["notes"]]
     return changed
 

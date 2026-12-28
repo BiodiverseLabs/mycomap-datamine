@@ -1,12 +1,14 @@
 """Write the report of a pool that process.py has counted.
 
-  python report.py POOL KNOWN NAMES NEIGHBOURS --title "Pool name" [--about about.json]
+  python report.py POOL KNOWN NAMES NEIGHBOURS --title "Pool name" [--about about.json] [--others OTHERS]
 
 KNOWN       region, sequence, copies, samples, studies, neighbour_copies: what DataMine has of the pool's sequences
 NAMES       region, sequence, name, level, group_, why, matches (JSON, closest lines of names.table), close (lines found): from names.py
 NEIGHBOURS  region, sequence, edits, scored, neighbour, reads, samples, studies: the nearest other sequences in DataMine
 
 about.json  says which data the pool was compared with: {"edition": "2026-12-26-plants", "references": "2026-12-26"}
+
+OTHERS      what other private pools hold of the pool's sequences (pools.py). With it, the report says so without naming any of them, and that this pool counts too
 
 POOL gets a folder `report` with:
 
@@ -38,6 +40,7 @@ REASONS = {
     "placed": "A kept sequence of the well, with a few read errors",
     "flagged": "Exactly a sequence that DataMine lists as a likely error",
     "repeated": "Read twice or more in this pool, and not in DataMine yet",
+    "elsewhere": "Read once in this pool, and also found in another private eDNA project",
     "partial": "Part of one sequence of this pool",
     "shared": "Part of several sequences of this pool, so it counts toward none of them",
     "singleton": "Read once in this pool, and not in DataMine",
@@ -49,7 +52,9 @@ REASONS = {
     "no ITS": "No ITS was found",
     "tiny": "Under 150 bases, and no ITS was found",
 }
-STATUS = {"known": "In DataMine", "flagged": "In DataMine, as a likely error", "new": "New", "repeated": "Repeated here, not in DataMine yet"}
+JOINS = ("This pool counts in DataMine. Until it is released, others see its sequences only as found in a private eDNA project, "
+         "without its owner, title, places, dates or samples.")
+STATUS = {"known": "In DataMine", "flagged": "In DataMine, as a likely error", "new": "New", "repeated": "Repeated here, not in DataMine yet", "elsewhere": "In another private project, not in DataMine yet"}
 
 
 def rows(query):
@@ -58,12 +63,13 @@ def rows(query):
     return [dict(zip(names, x)) for x in r.fetchall()]
 
 
-def build(pool, known, names, neighbours, title, about=None):
+def build(pool, known, names, neighbours, title, about=None, others=None):
     info = json.loads((Path(pool) / "wells.json").read_text())
     wells = {w["run"]: w for w in info["wells"]}
     totals = json.loads((Path(pool) / "outcomes.json").read_text())
     in_datamine = {(r["region"], r["sequence"]): r for r in rows(f"select * from '{known}'")}
     called = {(r["region"], r["sequence"]): r for r in rows(f"select * from '{names}'")}
+    private = {(r["region"], r["sequence"]): r for r in rows(f"select * from '{others}'")} if others else {}
     near = defaultdict(list)
     # Pieces that stop inside the region have no count of samples, and fit almost anything: they are nobody's neighbour here.
     for r in rows(f"select * from '{neighbours}' where neighbour <> sequence and samples is not null"):
@@ -84,7 +90,7 @@ def build(pool, known, names, neighbours, title, about=None):
     for (region, s), f in found.items():
         have, call = in_datamine.get((region, s)), called.get((region, s), {})
         kept = f["outcomes"]["kept"] + f["outcomes"]["placed"] > 0
-        status = ("flagged" if have["neighbour_copies"] is not None else "known") if have else "new" if kept else "repeated"
+        status = ("flagged" if have["neighbour_copies"] is not None else "known") if have else "new" if kept else "elsewhere" if set(f["outcomes"]) == {"elsewhere"} else "repeated"
         samples = defaultdict(int)
         for run, n in f["wells"].items():
             samples[wells[run]["role"], wells[run]["sample"]] += n
@@ -95,6 +101,7 @@ def build(pool, known, names, neighbours, title, about=None):
             blank_reads=sum(n for (role, _), n in samples.items() if role == "blank"),
             in_wells=[[run, n] for run, n in f["wells"].most_common()],
             datamine=dict(reads=have["copies"], samples=have["samples"], studies=have["studies"]) if have else None,
+            private=dict(reads=other["reads"], samples=other["samples"]) if (other := private.get((region, s))) else None,
             page=bool(have) and have["copies"] > 1,  # DataMine's search and pages hold all but what was read once
             likely_error_of=f["errors"].most_common(1)[0][0] if f["errors"] else "", chimera_of=f["chimeras"].most_common(1)[0][0] if f["chimeras"] else "",
             name=call.get("name") or "", level=call.get("level") or "", group=call.get("group_") or "unclear", why=call.get("why") or "",
@@ -111,7 +118,7 @@ def build(pool, known, names, neighbours, title, about=None):
                    reads=sum(by_well[r].values()), counted=sum(by_well[r][o] for o in COUNTED), outcomes=dict(by_well[r])) for r, w in wells.items()]
     about = {k: (about or {}).get(k) for k in ("edition", "references")}
     notes = info["notes"] + ([f"Compared with DataMine's data {about['edition']}, and named with the references of {about['references']}."] if about["edition"] else [])
-    return dict(title=title, format=1, data=about, cut_with=info["flanks"], notes=notes, reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
+    return dict(title=title, format=1, joins=others is not None, data=about, cut_with=info["flanks"], notes=notes, reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
                 outcomes=[dict(outcome=o, reads=totals[o], counted=o in COUNTED, meaning=REASONS[o]) for o in ORDER], wells=listed, dm_numbers=out)
 
 
@@ -161,11 +168,11 @@ def write_tables(data, folder):
     wells = {w["run"]: w for w in data["wells"]}
     table("dm_numbers.tsv", ["dm_number", "region", "length", "status", "reads", "samples", "wells", "reads_in_blanks", "partial_reads", "datamine_reads", "datamine_samples",
                              "datamine_studies", "tentative_name", "name_level", "likely_group", "name_rests_on", "closest_reference", "reference_kind", "percent_identity",
-                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence", "datamine_page"],
+                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence", "datamine_page", "other_private_samples"],
           ([d["dm"], d["region"], d["length"], STATUS[d["status"]], d["reads"], d["samples"], d["wells"], d["blank_reads"], d["partial"],
             *([d["datamine"][k] for k in ("reads", "samples", "studies")] if d["datamine"] else ["", "", ""]), d["name"] and f"{d['name']} (tentative)", d["level"], d["group"], d["why"],
             *([m["name"] + " " + m["record"], kind(m), f"{m['identity']:.2f}", m["compared"]] if (m := (d["matches"] or [None])[0]) else ["", "", "", ""]),
-            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"], "yes" if d["page"] else "no"] for d in data["dm_numbers"]))
+            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"], "yes" if d.get("page") else "no", d["private"]["samples"] if d.get("private") else ""] for d in data["dm_numbers"]))
     table("wells.tsv", ["dm_number", "region", "well", "sample", "role", "reads"],
           ([d["dm"], d["region"], wells[r]["id"], wells[r]["sample"], wells[r]["role"], n] for d in data["dm_numbers"] for r, n in d["in_wells"]))
     table("reads.tsv", ["well", "sample", "role", "role_assumed", "reads", "counted", *ORDER],
@@ -185,7 +192,7 @@ def write(data, folder):
     text = json.dumps(data, separators=(",", ":"))
     (folder / "report.json").write_text(text)
     page = (process.HERE / "report.html").read_text(encoding="utf-8")
-    (folder / "report.html").write_text(page.replace("{{title}}", html.escape(data["title"])).replace("{{data}}", text.replace("<", "\\u003c")), encoding="utf-8")
+    (folder / "report.html").write_text(page.replace("{{title}}", html.escape(data["title"])).replace("{{private}}", html.escape(JOINS) if data.get("joins") else "This pool is not in DataMine's public data or counts.").replace("{{data}}", text.replace("<", "\\u003c")), encoding="utf-8")
 
 
 def main():
@@ -194,10 +201,11 @@ def main():
         p.add_argument(x)
     p.add_argument("--title", required=True)
     p.add_argument("--about", help="a JSON file that says which data the pool was compared with")
+    p.add_argument("--others", help="what other private pools hold of it, from pools.py")
     a = p.parse_args()
     folder = Path(a.pool) / "report"
     folder.mkdir(exist_ok=True)
-    data = build(a.pool, a.known, a.names, a.neighbours, a.title, json.loads(Path(a.about).read_text()) if a.about else None)
+    data = build(a.pool, a.known, a.names, a.neighbours, a.title, json.loads(Path(a.about).read_text()) if a.about else None, a.others)
     dropped = write_dropped(a.pool, folder / "dropped.tsv.gz", {w["run"]: w for w in data["wells"]})
     if dropped != data["reads"] - data["counted"]:
         raise SystemExit(f"{dropped} reads are listed as dropped, but {data['reads'] - data['counted']} were not counted")

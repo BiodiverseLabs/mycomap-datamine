@@ -12,6 +12,7 @@ import pytest
 
 from test_uploads import FLAGGED, HERE, LISTED, ONCE, TWICE, pool  # noqa: F401
 import listed
+import pools
 import process
 
 ROOT = HERE.parent.parent
@@ -62,7 +63,7 @@ def test_what_datamine_has(pool, lists, tmp_path):  # noqa: F811
     shutil.copy(lists / "01.parquet", lists / "00.parquet")
 
 
-def run(tmp_path, pool, lists, change=lambda folder: None):  # noqa: F811
+def run(tmp_path, pool, lists, change=lambda folder: None, job=None):  # noqa: F811
     d, flanks, *_ = pool
     store, bin_, program = tmp_path / "store", tmp_path / "bin", tmp_path / "program"
     mine, worker = store / "b" / "uploads" / "x1", store / "b" / "worker"
@@ -71,7 +72,7 @@ def run(tmp_path, pool, lists, change=lambda folder: None):  # noqa: F811
     for f in (d / "fastq").iterdir():
         (mine / "fastq" / f"{f.name}.gz").write_bytes(gzip.compress(f.read_bytes()))
     shutil.copy(d / "sheet.tsv", mine / "sheet.tsv")
-    (mine / "job.json").write_text(json.dumps({"id": "x1", "run": "r9", "title": "Oaks <b> \"and\" $elms"}))
+    (mine / "job.json").write_text(json.dumps({"id": "x1", "run": "r9", "title": "Oaks <b> \"and\" $elms", **(job or {})}))
     change(mine)
     for part in ("uploads", "sequences", "chimeras"):
         shutil.copytree(ROOT / part, program / part, ignore=shutil.ignore_patterns("tests", "flanks-*", "__pycache__"))
@@ -116,6 +117,51 @@ def test_a_pool_from_storage_to_report(tmp_path, pool, lists):  # noqa: F811
     kept = next(d for d in data["dm_numbers"] if d["sequence"] == pool[2])
     assert (kept["neighbours"][0]["differences"], kept["neighbours"][0]["samples"], kept["neighbours"][0]["studies"]) == (2, 1, 1)
     assert next(d for d in data["dm_numbers"] if d["sequence"] == LISTED)["datamine"] == {"reads": 5, "samples": 2, "studies": 1}
+
+
+def counts(folder, name, rows, replaces=""):
+    (folder / name / "report").mkdir(parents=True)
+    duckdb.execute(f"""copy (select *, '{name}' pool, '{replaces}' replaces from (values {', '.join(map(str, rows))}) t(region, sequence, sample, reads, error))
+        to '{folder / name}/report/counts.parquet' (format parquet)""")
+
+
+def test_a_pool_that_joins_learns_from_the_others_and_leaves_its_counts(tmp_path, pool, lists):  # noqa: F811
+    def others(mine):
+        counts(mine.parent, "p2", [("ITS2", ONCE, "a", 1, False), ("ITS2", ONCE, "b", 3, False), ("ITS2", TWICE, "a", 9, True)])
+        counts(mine.parent, "old", [("ITS2", ONCE, "z", 50, False)])                     # x1 replaces it
+        counts(mine.parent, "gone", [("ITS2", ONCE, "z", 70, False)])                    # p3 replaced it
+        counts(mine.parent, "p3", [("ITS1", ONCE, "z", 5, False)], replaces="gone")
+        counts(mine.parent, "x1", [("ITS2", ONCE, "z", 90, False)])                      # its own, from an earlier check
+    status, mine, log = run(tmp_path, pool, lists, others, {"joins": True, "replaces": "old"})
+    assert status["state"] == "done", log
+    data = json.loads((mine / "report" / "report.json").read_text())
+    of = {d["sequence"]: d for d in data["dm_numbers"]}
+    assert of[ONCE]["status"] == "elsewhere" and of[ONCE]["private"] == {"reads": 4, "samples": 2} and of[ONCE]["outcomes"] == {"elsewhere": 1}
+    assert of[TWICE]["status"] == "repeated" and of[TWICE]["private"] == {"reads": 9, "samples": 1}
+    assert of[LISTED]["private"] is None and data["joins"] is True and status["summary"]["counted"] + status["summary"]["dropped"] == pool[3]
+    assert not any(x in json.dumps(data) for x in ("p2", "gone"))
+    assert "others see its sequences only as found in a private eDNA project" in (mine / "report" / "report.html").read_text()
+    left = duckdb.execute(f"select sequence, sample, reads, error, pool, replaces from '{mine}/report/counts.parquet' where region = 'ITS2'").fetchall()
+    assert {(s, w, n, e) for s, w, n, e, *_ in left} >= {(ONCE, "Oak", 1, False), (TWICE, "Oak", 1, False), (TWICE, "Elm", 1, False), (FLAGGED, "Oak", 1, True)}
+    assert {x[4:] for x in left} == {("x1", "old")}
+
+
+def test_a_pool_that_does_not_join_stays_by_itself(tmp_path, pool, lists):  # noqa: F811
+    status, mine, log = run(tmp_path, pool, lists, lambda mine: counts(mine.parent, "p2", [("ITS2", ONCE, "a", 1, False)]))
+    assert status["state"] == "done", log
+    data = json.loads((mine / "report" / "report.json").read_text())
+    assert ONCE not in {d["sequence"] for d in data["dm_numbers"]} and data["joins"] is False and not (mine / "report" / "counts.parquet").exists()
+    assert "is not in DataMine\'s public data or counts" in (mine / "report" / "report.html").read_text().replace("&#x27;", "\'")
+
+
+def test_blanks_leave_no_counts_and_copies_of_one_sample_are_one(tmp_path):
+    wells = [dict(run=r, sample=s, role=role) for r, s, role in (("r1", "Oak", "sample"), ("r2", "Oak", "sample"), ("r3", "Empty", "blank"), ("r4", "Mix", "mock"))]
+    (tmp_path / "wells.json").write_text(json.dumps({"wells": wells}))
+    rows = [("r1", "S", "kept", "S", 5, ""), ("r2", "S", "kept", "S", 4, ""), ("r3", "S", "kept", "S", 8, ""), ("r4", "S", "kept", "S", 8, ""), ("r1", "E", "repeated", "E", 2, "DM"), ("r1", "X", "errors", "", 2, "")]
+    duckdb.execute(f"""copy (select run, 'ITS2' region, sequence, outcome, target, reads, error_of from (values {', '.join(map(str, rows))}) t(run, sequence, outcome, target, reads, error_of))
+        to '{tmp_path}/pieces.parquet' (format parquet)""")
+    pools.write(tmp_path, "me", tmp_path / "out.parquet")
+    assert duckdb.execute(f"select sequence, sample, reads, error from '{tmp_path}/out.parquet' order by 1").fetchall() == [("E", "Oak", 2, True), ("S", "Oak", 9, False)]
 
 
 @pytest.mark.parametrize("change, says", [
