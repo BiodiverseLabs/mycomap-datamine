@@ -25,13 +25,13 @@ def rename(data, called, date):
     for d in data["dm_numbers"]:
         call = called[d["region"], d["sequence"]]
         old = d["name"], d["level"], d["group"]
-        d.update(name=call["name"], level=call["level"], group=call["group_"], why=call["why"], names_close=call["close"], matches=json.loads(call["matches"]))
+        d.update(name=call["name"], level=call["level"], group=call["group_"], why=call["why"], names_close=call["close"], cannot_tell_from=json.loads(call["alike"]), matches=json.loads(call["matches"]))
         new = d["name"], d["level"], d["group"]
         if new != old:
             changed.append((d["dm"], d["region"], d["reads"], *old, *new))
     about = data.get("data") or {}                       # the first reports didn't say which data they were made with
     before = about.get("references")
-    data["data"] = {**about, "references": date}
+    data["data"], data["named_with"] = {**about, "references": date}, names.RULE
     data["notes"] = [n.replace(NAMED + str(before), NAMED + date) for n in data["notes"]]
     return changed
 
@@ -43,13 +43,10 @@ def main():
     p.add_argument("--references-of", required=True, metavar="DATE")
     a = p.parse_args()
     reports = {f.parent.name: json.loads(f.read_text()) for f in sorted(Path(a.reports).glob("*/report.json"))}
-    references, matches = names.References(a.references, a.near), {}
+    references, called = names.References(a.references, a.near), {}
     for region in ("ITS1", "ITS2"):
         sequences = sorted({d["sequence"] for data in reports.values() for d in data["dm_numbers"] if d["region"] == region})
-        found = references.matches({str(i): s for i, s in enumerate(sequences)}, region)
-        matches.update({(region, s): found.get(str(i), []) for i, s in enumerate(sequences)})
-        print(f"{region}: {len(sequences)} sequences, {len(found)} with a reference", flush=True)
-    called = {(r["region"], r["sequence"]): r for r in names.table(matches).to_dict("records")}
+        called.update({(region, r["sequence"]): r for r in names.look_up(references, sequences, region).to_dict("records")})
     for name, data in reports.items():
         folder = Path(a.out) / name
         folder.mkdir(parents=True)

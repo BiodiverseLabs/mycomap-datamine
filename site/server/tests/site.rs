@@ -3018,9 +3018,16 @@ async fn a_pool_goes_from_files_to_a_report() {
     machine_says(&a, &id, json!({"state": "running", "step": "Cutting the reads"}));
     let look = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
     assert_eq!((&look["state"], &look["step"]), (&json!("running"), &json!("Cutting the reads")));
-    machine_says(&a, &id, json!({"state": "done", "summary": {"reads": 9}}));
+    assert_eq!((&look["report_version"], &look["named_with"]), (&Value::Null, &Value::Null), "nothing to fetch yet");
+    machine_says(&a, &id, json!({"state": "done", "at": now(), "summary": {"reads": 9, "named_with": "rule 1"}}));
     let look = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
     assert_eq!((&look["state"], &look["summary"]["reads"]), (&json!("done"), &json!(9)));
+    // New names in a finished report change its version, and the name of the rule.
+    let first = look["report_version"].clone();
+    machine_says(&a, &id, json!({"state": "done", "at": now() + 60, "summary": {"reads": 9, "named_with": "rule 2"}}));
+    let again = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert!(first.is_number() && again["report_version"].as_u64() > first.as_u64(), "{first} {again}");
+    assert_eq!((&look["named_with"], &again["named_with"]), (&json!("rule 1"), &json!("rule 2")));
     let (status, to, _) = upload(&app, &ada, "GET", &format!("/{id}/files/dropped.tsv.gz"), Value::Null).await;
     assert!(status == 302 && to.starts_with(&format!("{address}/uploads/{id}/report/dropped.tsv.gz?")), "{status} {to}");
     assert_eq!(upload(&app, &ada, "GET", &format!("/{id}/files/sheet.tsv"), Value::Null).await.0, 404);
