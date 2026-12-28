@@ -121,7 +121,7 @@ found &lt;- read.delim("michigan.tsv.gz")</pre>
 <p>The site holds sequences read at least twice, within a sample or between samples, and those of specimens. Sequences with a single read can’t be searched here. Ask for <code>min_samples=2</code> to leave out those found in one sample only.</p>
 <div id="my-jobs" class="own" hidden><b>Your jobs</b><ul id="job-list"></ul></div>
 <h3 id="uploads">Private eDNA pools</h3>
-<p>Send demultiplexed Nanopore reads, one FASTQ file for each well, with their sample sheet. DataMine cuts out every ITS1 and ITS2, looks each one up, and reports on every read. A pool stays private: it is not in the public pages, files or counts unless it is released. Pools that MycoMap.org sends for its eDNA projects are different: they count in DataMine at once, and until one is released, others see its sequences only as found in a private eDNA project, without its owner, title, places, dates or samples. An account has to be allowed to upload first; ask at info@mycomap.org. There is <a href="/uploads">a page</a> for it too.</p>
+<p>Send demultiplexed Nanopore reads, one FASTQ file for each well, with their sample sheet. DataMine cuts out every ITS1 and ITS2, looks each one up, and reports on every read. A pool stays private: it is not in the public pages, files or counts unless it is released. An account has to be allowed to upload first; ask at info@mycomap.org. There is <a href="/uploads">a page</a> for it too.</p>
 <pre>import os, pathlib, requests, time
 
 site = "https://datamine.mycomap.org/api/v1"
