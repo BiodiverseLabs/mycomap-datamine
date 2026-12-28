@@ -54,7 +54,7 @@ from update_specimens import samples_of  # noqa: E402
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
 COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
-OTHER = 0.10                            # as in ../../specimens/wells.py
+OWN, OTHER = 0.03, 0.10                 # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
 MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
@@ -299,12 +299,25 @@ def make(entry, edition, named, folder=None):
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
               "links": len(links), "links_new": sum(not linked(p) for p in links), "raw_variants": None, "raw_variants_new": None, "raw_variants_unconfirmed": None}
 
-    good = lambda i: edition.about[i]["main"] and not edition.about[i]["flags"] and edition.about[i]["name"] not in ("", "Fungi")
+    # The specimens' validated sequences: a main one, and often a second one, which is another copy of the same organism's. They may be of another run.
+    owner = {w[:2]: w[2] for w in wells if w[2]}
+    filed = {i: specimen_at.get(i) or owner.get(place_of[i]) for i in public + trashed}
+    validated = {i: s for s in set(filed.values()) | set(owner.values()) if s for i in edition.by_specimen.get(s, ()) if (edition.about[i]["main"] or edition.about[i]["second"]) and not re.search("contaminant|wrong", edition.about[i]["flags"])}
+    own = collections.defaultdict(set)
+    for i, found in edition.pieces(validated).items():
+        for region, p in found.items():
+            own[validated[i], region].add(p.bases)
+    named_well = lambda i: not edition.about[i]["flags"] and edition.about[i]["name"] not in ("", "Fungi")
+    good = lambda i: named_well(i) and (edition.about[i]["main"] or edition.about[i]["second"])
     names = {k: {edition.about[i]["name"] for i in has[k] if good(i)} for k in counted}
+    # A genus also gets what else was read of its specimens' own DNA. What is far from the validated sequence may be another organism's.
+    told = {s: edition.about[i]["name"] for i, s in validated.items() if edition.about[i]["main"] and named_well(i)}
+    near_own = lambda i, k: (d := differs(counted[k], own[specimen_at[i], k[0]])) is not None and d <= OWN
     genera = collections.defaultdict(set)
-    for key, found in names.items():
-        for name in found:
-            genera[name.split()[0]].add(key)
+    for key in counted:
+        for i in has[key]:
+            if good(i) or not edition.about[i]["flags"] and specimen_at[i] in told and near_own(i, key):
+                genera[told.get(specimen_at[i], edition.about[i]["name"]).split()[0]].add(key)
     genera_new = sorted(({"genus": g, "variants_new": sum(stands[k] == "new" for k in keys), "variants": len(keys)} for g, keys in genera.items()), key=lambda g: (-g["variants_new"], g["genus"]))
     first = []
     for region, sid in of("first_specimen"):
@@ -313,14 +326,7 @@ def make(entry, edition, named, folder=None):
             first.append({"name": min(names[region, sid]), "region": region, "dm": dm(sid), "studies": studies, "samples": samples, "has_page": edition.has_page(region, sid), "observations": sorted(who((region, sid)))})
     first.sort(key=lambda f: (-f["studies"], -f["samples"], f["dm"]))
 
-    # What else is in its wells. The specimen's validated sequences may be of another run
-    owner = {w[:2]: w[2] for w in wells if w[2]}
-    filed = {i: specimen_at.get(i) or owner.get(place_of[i]) for i in public + trashed}
-    validated = {i: s for s in set(filed.values()) | set(owner.values()) if s for i in edition.by_specimen.get(s, ()) if (edition.about[i]["main"] or edition.about[i]["second"]) and not re.search("contaminant|wrong", edition.about[i]["flags"])}
-    own = collections.defaultdict(set)
-    for i, found in edition.pieces(validated).items():
-        for region, p in found.items():
-            own[validated[i], region].add(p.bases)
+    # What else is in its wells
     kinds = Kinds(places)
     for i in public:
         for region, p in pieces.get(i, {}).items():
