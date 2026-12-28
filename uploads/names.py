@@ -7,6 +7,7 @@ A name can change when the references do. The DM number depends only on the base
 REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
     M  MycoMap's specimens   G  specimens named only to genus   T  GenBank's fungal types   U  UNITE   (X.REGION.names.tsv: number, name, genus, records, one record)
     P  plants, animals, algae and other non-fungi from GenBank (P.REGION.names.parquet, from references.py)
+    E  GenBank's environmental records of these, such as "uncultured Chlorophyta" (E.REGION.names.parquet, from references.py)
 and u.tsv.gz, UNITE's ranks for each fungal genus.
 
 The level of a name depends on the closest match by adjusted identity:
@@ -14,6 +15,8 @@ The level of a name depends on the closest match by adjusted identity:
     genus    98% or more, and at least 90% of the closest references are of that genus
     family   90% or more, and at least 90% of the closest references are of that family
 Otherwise only the likely group is given, from a match of 80% or more, or nothing.
+An environmental record never gives a name or a group, because nobody saw its organism: some of GenBank's soil "animals" are fungi. Where one is much closer
+than every other reference and says another group than they do, the group is unclear.
 
 These limits were tested by naming references from the others, with each one's own sequence left out. For ITS2, the species was right for 291 of 301 fungi, 1,354 of
 1,449 animals and 281 of 316 plants. With one agreeing sequence enough, plants would have been right for only 627 of 857.
@@ -22,18 +25,20 @@ import argparse
 import csv
 import gzip
 import json
+import os
 import subprocess
 from collections import Counter, defaultdict
 
 import duckdb
 
 SPECIES, GENUS, FAMILY, GROUP = 99.2, 98, 90, 80
+MUCH = 5                        # percent closer that an environmental record has to be to cast doubt on a group
 AGREE = 0.9                     # some GenBank records of plants hold the DNA of a mold on them, so one odd record must not undo a genus
 SHOWN = 5                       # matches kept for each source
 LINES = 8                       # lines of matches in a report
 # Percent by adjusted identity, percent by plain count, and matches kept for each source: all that count for a species, the closest few, and far ones.
 SEARCHES = ((100 - SPECIES, 4, 100), (5, 8, SHOWN), (100 - GROUP, 25, SHOWN))
-SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank"}
+SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank", "E": "GenBank environmental"}
 GROUPS = {"Fungi": "fungus", "Viridiplantae": "plant", "Nematoda": "nematode", "Metazoa": "other animal", "Rhodophyta": "alga", "Chlorophyta": "alga"}
 
 
@@ -50,8 +55,8 @@ class References:
         """{number: [(name, is it a species, genus, family, phylum, kingdom, record, mark)]}"""
         if (source, region) not in self.names:
             out = defaultdict(list)
-            if source == "P":
-                for row in duckdb.execute(f"""select number, name, named, genus, family, phylum, kingdom, accession, mark from '{self.folder}/P.{region}.names.parquet'
+            if source in "PE":
+                for row in duckdb.execute(f"""select number, name, named, genus, family, phylum, kingdom, accession, mark from '{self.folder}/{source}.{region}.names.parquet'
                         order by number, mark = 'type' desc, mark = 'voucher' desc, accession""").fetchall():
                     out[row[0]].append(row[1:])
             else:
@@ -68,17 +73,22 @@ class References:
         found = defaultdict(list)
         for percent, look, top in SEARCHES[:2]:
             self.search(found, sequences, region, percent, look, top)
-        far = {k: s for k, s in sequences.items() if k not in found}         # looking far is slow, so only where nothing is near
+        # Looking far is slow, so only where nothing is near, or nothing that can give a group.
+        far = {k: s for k, s in sequences.items() if not any(counts(m) for m in found.get(k, ()))}
         self.search(found, far, region, *SEARCHES[2])
         order, out = list(SOURCES.values()), {}
         for key, matches in found.items():
-            unique = {(m["record"], m["name"]): m for m in matches}
+            unique = {}
+            for m in matches:                                                # a type that UNITE holds too stays a type
+                unique.setdefault((m["record"], m["name"]), m)
             out[key] = sorted(unique.values(), key=lambda m: (-m["identity"], order.index(m["source"]), m["mark"] == "", m["record"]))
         return out
 
     def search(self, found, sequences, region, percent, look, top):
         text = "".join(f"{k}\t{s}\n" for k, s in sequences.items())
         for source in SOURCES if sequences else ():
+            if source == "E" and not os.path.exists(f"{self.folder}/E.{region}.seg"):      # references made before 2026-12-28 have none
+                continue
             names = self.of(source, region)
             done = subprocess.run([self.near, f"{self.folder}/{source}.{region}.seg", f"{percent:.1f}", str(look), str(top)], input=text, capture_output=True, text=True, check=True)
             for line in done.stdout.splitlines():
@@ -98,6 +108,11 @@ def group_of(match):
     return GROUPS.get(match["phylum"]) or GROUPS.get(match["kingdom"]) or "other"
 
 
+def counts(match):
+    """Whether a match can give a name or a group."""
+    return match["source"] != SOURCES["E"]
+
+
 def one(values):
     values = set(values)
     return values.pop() if len(values) == 1 and "" not in values else ""
@@ -114,10 +129,15 @@ def name(matches):
     """(name, level, group, why) from the matches of one sequence."""
     if not matches:
         return "", "", "unclear", f"no reference {GROUP}% or more alike"
-    best = matches[0]["identity"]
-    closest = [m for m in matches if m["identity"] >= best - 1e-9]
+    seen, environmental = [m for m in matches if counts(m)], [m for m in matches if not counts(m)]
+    if not seen:
+        return "", "", "unclear", "only environmental records are close"
+    best = seen[0]["identity"]
+    closest = [m for m in seen if m["identity"] >= best - 1e-9]
     group = most(group_of(m) for m in closest) or "unclear"
-    near = [m for m in matches if m["identity"] >= SPECIES - 1e-9 and m["named"]]
+    if environmental and environmental[0]["identity"] > best + MUCH and any(group_of(m) != group for m in environmental if m["identity"] >= environmental[0]["identity"] - 1e-9):
+        group = "unclear"
+    near = [m for m in seen if m["identity"] >= SPECIES - 1e-9 and m["named"]]
     why = ""
     if near:
         species = one(m["name"] for m in near)

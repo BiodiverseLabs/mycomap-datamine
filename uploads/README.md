@@ -13,6 +13,7 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `listed.py` | `make` lists every ITS sequence of DataMine once for each edition. `find` looks a pool's sequences up in it |
 | `neighbours.py` | Finds the nearest other sequences in DataMine |
 | `report.py`, `report.html` | Write the report: a page, JSON and tables, with every read that was dropped |
+| `again.py` | Gives finished reports new names and groups, after a change to `names.py` or its references, without checking the pools again |
 | `pool.sh` | Runs all of this for one pool, on the machine that the site's server starts |
 | `worker.sh` | Puts the programs and the data they need where that machine finds them |
 
@@ -37,6 +38,8 @@ MycoMap.org may pass that on, with the account number and the name of who asked.
 - A sequence read twice or more in the pool, but not in DataMine, is reported apart from the kept ones, with a note when it is one base from a much
   commoner sequence of the same well.
 - A single read that matches nothing is counted as a singleton and not reported as a new sequence.
+- A GenBank record of something nobody saw, such as "uncultured Chlorophyta" or a killifish "environmental sample" from soil, gives neither a name nor a
+  group. Records that GenBank marks as filed under a doubtful organism are left out, and so is one large submission from soil (`references.py`).
 - Sequences get a DM number whether or not they are fungal. The number depends only on the bases, so names and groups can change and it can't.
 
 - A name is tentative, and says what it rests on. When the closest references disagree, the genus or family they agree on is given instead of a species.
