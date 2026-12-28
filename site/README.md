@@ -292,7 +292,7 @@ Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
 | Copy the saved searches, cited results, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |
-| Put a copy back (`searches`, `cited`, `account` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
+| Put a copy back (`searches`, `cited`, `account`, `uploads` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
 | Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
@@ -300,7 +300,7 @@ message, because the newer one is still there: remove that folder, or wait for t
 
 ### Copies
 
-Saved searches, cited results, keys, the list of background jobs and feedback exist only on this server. (Other saved results are not copied: see Rules.) They are copied once a day to `/var/lib/datamine-backups` and kept
+Saved searches, cited results, keys, the lists of background jobs and of private eDNA pools, and feedback exist only on this server. (The pools' files are in storage of their own.) (Other saved results are not copied: see Rules.) They are copied once a day to `/var/lib/datamine-backups` and kept
 14 days, which the search page tells people. An hour later they are also sent to a private bucket on Amazon S3, which keeps them as long, for the day the
 server is lost. `offsite-setup.sh` makes the bucket and a key that can only add new files to it; how to run it is in its first lines. Try it with
 `sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in
