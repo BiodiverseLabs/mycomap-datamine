@@ -81,6 +81,9 @@ fn edition(name: &str) -> PathBuf {
     if name == "stops-at-the-boundary" {
         whole.push((s.shared.clone(), 1));
     }
+    if name == "species" {
+        whole.extend([(s.neighbour.clone(), 0), (bases(3, 190), 0)]);
+    }
     let numbers = save("samples.ITS2.1.seg", &second.iter().map(|b| (b.as_str(), 0)).collect::<Vec<_>>());
     let samples = [0, segment::number(1, numbers[0] as usize) as u32];
     if name.starts_with("grouped") {
@@ -112,6 +115,20 @@ fn edition(name: &str) -> PathBuf {
         db.execute("insert into sequence values (?, 2, 0, ?, 1)", rusqlite::params![identify(&s.shared).to_vec(), vouchers[2]]).unwrap();
         db.execute("insert into record values (4, 'MM4', ?)", [json!({"id": "MM4", "source": "mycomap", "name": "Psathyrella candolleana", "marks": 9}).to_string()]).unwrap();
         db.execute("insert into link values (2, ?, 4)", [vouchers[2]]).unwrap();
+    }
+    if name == "species" {
+        // Its neighbour is a second variant that two specimens of another species have too, and one of the specimens also holds a yeast that nobody flagged.
+        for (b, number) in [(&s.neighbour, vouchers[2]), (&bases(3, 190), vouchers[3])] {
+            db.execute("insert into sequence values (?, 2, 0, ?, 0)", rusqlite::params![identify(b).to_vec(), number]).unwrap();
+        }
+        let p = "Psathyrella candolleana";
+        for (n, id, called, of, marks, flags, at) in [(4, "MM4", p, "mo:7", 9, "", 0), (5, "MM5", p, "mo:8", 9, "", 2), (6, "MM6", p, "mo:8", 9, "", 3), (7, "MM7", "Candolleomyces typhae", "mo:9", 9, "", 2),
+            (8, "MM8", "Candolleomyces typhae", "mo:10", 9, "", 2), (9, "MM9", "Candida sp.", "mo:8", 1, "", 3), (10, "MM10", p, "mo:11", 1, "Non-target", 0), (11, "MM11", p, "mo:12", 0, "", 0)] {
+            // The copy on Mushroom Observer of the specimen that MM1 is of.
+            let facts = json!({"id": id, "source": "mycomap", "name": called, "observation": of, "specimen": if id == "MM4" { "MM1" } else { "" }, "marks": marks, "flags": flags});
+            db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
+            db.execute("insert into link values (2, ?, ?)", [vouchers[at], n]).unwrap();
+        }
     }
     for (n, study, state) in [(0, "SRP1", "Indiana"), (1, "SRP1", "Ohio"), (2, "SRP2", "Ohio")] {
         let id = format!("SAMN{n}");
@@ -927,6 +944,43 @@ async fn linked_records_of_one_specimen_count_once() {
     for (name, specimens) in [("linked", 1), ("linked-to-nothing", 2)] {
         let (_, found) = json_of(&site(name, "open"), "/api/v1/studies/SRP1/sequences").await;
         assert_eq!(found["sequences"][0]["specimens"], specimens, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_dna_of_a_species_is_added_up_from_its_own_sequences_and_counts_each_sample_once() {
+    let (folder, s) = (edition("species"), sequences());
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute_batch("update sample set facts = json_set(facts, '$.latitude', 39.7712, '$.longitude', -86.1581, '$.collected_from', '2020-09-03', '$.collected_to', '2020-09-03') where number < 2").unwrap();
+    let app = site_at(&folder, "open");
+    let of = |body: Value| { let app = app.clone(); async move { let (status, _, text) = ask(&app, "POST", "/api/v1/species/dna", &body.to_string()).await; (status, serde_json::from_str::<Value>(&text).unwrap()) } };
+    let all: Vec<String> = (1..=12).map(|n| format!("MM{n}")).collect();
+    let (status, page) = of(json!({"name": "Psathyrella candolleana", "sequences": all})).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["records"], json!({"asked": 12, "counted": 4, "left_out": {"flagged": 1, "not_here": 1, "not_validated": 3, "other_name": 3}, "other_names": [["Candolleomyces typhae", 2], ["Candida sp.", 1]]}));
+    assert_eq!(page["specimens"], 2, "a pair of linked observations is one specimen");
+    let rows: Vec<Value> = page["sequences"]["list"].as_array().unwrap().iter().map(|r| json!([r["id"], r["main"], r["specimens"], r["samples"], r["studies"], r["shared"], r["other_species"]])).collect();
+    assert_eq!(rows, [json!([hex(&identify(&s.shared)), true, 1, 3, 2, false, []]), json!([hex(&identify(&s.neighbour)), false, 1, 1, 1, true, [{"name": "Candolleomyces typhae", "specimens": 2}]])]);
+    assert_eq!(page["sequences"]["unlike"], json!([{"dm": format!("DM{}", short(&bases(3, 190)).to_uppercase()), "id": hex(&identify(&bases(3, 190))), "region": "ITS2", "specimens": 1, "samples": 0}]), "the yeast adds nothing");
+    let found = &page["found"];
+    assert_eq!((&found["samples"], &found["studies"], &found["samples_only_shared"]), (&json!(3), &json!(2), &json!(0)), "the sample with both variants counts once");
+    assert_eq!(found["searched"], json!({"samples": 3, "studies": 2}));
+    assert_eq!(found["points"], json!([[39.77, -86.16, 2, 1]]));
+    assert_eq!((&found["samples_without_point"], &found["months"][8], &found["years"], &found["samples_without_date"]), (&json!(1), &json!(2), &json!({"2020": 2}), &json!(1)));
+    assert_eq!(found["places"]["list"][0], json!({"state": "Ohio", "country": "USA", "samples": 2, "studies": 2, "searched_samples": 2, "searched_studies": 2}));
+    assert_eq!(found["materials"]["list"][0]["name"], "soil");
+    assert_eq!(found["by_share"]["samples"], json!([0, 0, 0, 3]));
+    assert_eq!(page["ecology"], Value::Null, "this edition has none");
+
+    // The other species: it shares its only sequence, and no sample would show it by anything else.
+    let (_, page) = of(json!({"name": "Candolleomyces typhae", "sequences": ["mm7", "MM8"]})).await;
+    assert_eq!((&page["found"]["samples"], &page["found"]["samples_only_shared"], &page["sequences"]["list"][0]["shared"]), (&json!(1), &json!(0), &json!(false)), "one specimen of another species can be a mistake");
+    let (_, page) = of(json!({"name": "Candolleomyces typhae", "names": ["Psathyrella candolleana"], "sequences": ["MM1", "MM7"]})).await;
+    assert_eq!(page["records"]["counted"], 2, "a page can gather several names");
+    let (status, page) = of(json!({"name": "Nothing here", "sequences": ["MM99"]})).await;
+    assert_eq!((status, &page["found"]["samples"], &page["sequences"]["total"]), (200, &json!(0), &json!(0)));
+    for wrong in [json!({"sequences": ["MM1"]}), json!({"name": "A b"}), json!({"name": "A b", "sequences": [1]}), json!({"name": "A b", "sequences": vec!["MM1"; 3001]}), json!({"name": "A b", "sequences": [], "limit": 1})] {
+        assert_eq!(of(wrong.clone()).await.0, 400, "{}", wrong.to_string().chars().take(60).collect::<String>());
     }
 }
 
@@ -2489,7 +2543,7 @@ async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
 }
 
 /// The addresses that are for the site's own pages or for MycoMap.org alone, and may change with them.
-const PAGES_OWN: [&str; 17] = ["/runs/reports", "/runs/{id}/report", "/runs/{id}/report.html", "/runs/{id}/finds.csv", "/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+const PAGES_OWN: [&str; 18] = ["/species/dna", "/runs/reports", "/runs/{id}/report", "/runs/{id}/report.html", "/runs/{id}/finds.csv", "/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {
@@ -4110,6 +4164,8 @@ async fn only_mycomap_reads_the_reports_of_runs_and_its_key_opens_nothing_else()
         assert_eq!(get("reports-key", &format!("/api/v1/runs/{gone}")).await.0, 404, "{gone}");
     }
     assert_eq!(get("reports-key", "/api/v1/samples").await.0, 401, "the key opens nothing else");
+    let species = Request::post("/api/v1/species/dna").header("authorization", "Bearer reports-key").body(Body::from(r#"{"name": "Psathyrella candolleana", "sequences": ["MM1"]}"#)).unwrap();
+    assert_eq!(app.clone().oneshot(species).await.unwrap().status(), 200, "but the DNA of a species' specimens, for its page there");
     assert_eq!(get("a-key", "/api/v1/samples").await.0, 200);
     for path in ["/api/v1/runs/reports", "/api/v1/runs/1/report", "/api/v1/runs/1/report.html", "/api/v1/runs/1/finds.csv"] {
         assert_eq!(get("a-key", path).await.0, 403, "{path}");
