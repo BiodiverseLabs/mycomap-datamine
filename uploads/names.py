@@ -16,14 +16,14 @@ A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each 
        99.5% alike or more. One specimen is enough when it is the only one there
     2. they vote again, at least two and 70% of those 99.2% alike or more, unless a specimen or a type of another species is closer than the one that wins
     3. every validated specimen with a species name that is 99.5% alike or more is of one species. When they are of several, only their genus or family is given
-    4. where no validated specimen with a species name is that close: 90% of the records with a species name in GenBank and UNITE that are 99.5% alike or more, in the
-       genus of the specimens when there are any
+    4. where no validated specimen with a species name is that close: 70% of the records with a species name in GenBank and UNITE that are 99.5% alike or more, in the
+       genus of the specimens when there are any. One record is enough when it is the only one
     5. the same at 99.2%, unless a validated specimen that close is of another species. A single specimen there can stop a name but not give one
 A genus with a single specimen at 99.5% or more is passed over when GenBank and UNITE have species that close and none of them is of that genus. Some validated specimens
 hold the DNA of a mold on them, and such a specimen would give its name to every read of that mold.
 MycoMap comes first because many records in GenBank and UNITE have a wrong name. A specimen that isn't validated decides nothing; it is only listed.
 Only references that the whole sequence is close to count for this, not those with a long piece missing.
-For anything else, all named references at 99.2% or more have to be of the same species, and a plant needs two different sequences that agree.
+Anything else gets its species by steps 4 and 5. A plant's name that rests on one sequence is marked (one_sequence), because plants often share their ITS.
 
 Without a species, the closest match by adjusted identity gives
     genus    98% or more, and at least 90% of the closest references are of that genus
@@ -32,9 +32,11 @@ Otherwise only the likely group is given, from a match of 80% or more, or nothin
 An environmental record never gives a name or a group, because nobody saw its organism: some of GenBank's soil "animals" are fungi. Where one is much closer
 than every other reference and says another group than they do, the group is unclear.
 
-The rule for fungi was tried on 6,000 specimens and 6,000 GenBank types, each with its own records left out: 5,310 specimens got their own name, 186 another and 504 none.
-Of the types, 3,066 got their own, 676 another, many of them synonyms or species that ITS can't tell apart, and 2,258 none.
-For ITS2, the species was right for 1,354 of 1,449 animals and 281 of 316 plants, named the same way. With one agreeing sequence enough, plants would have been right for only 627 of 857.
+The rule for fungi was tried on 6,000 specimens and 6,000 GenBank types, each with its own records left out: 5,308 specimens got their own name, 189 another and 503 none.
+Of the types, 3,250 got their own, 926 another, many of them synonyms or species that ITS can't tell apart, and 1,824 none.
+Eight thousand GenBank records of other groups were tried the same way, 1,000 of each region for each group. Their own name, another, none:
+    plants 861, 140 and 999, and of those that rest on one sequence 316 and 91; nematodes 1,617, 65 and 318; other animals 1,443, 89 and 468; algae 1,394, 100 and 506.
+With 90% of the records needed, 437 fewer of the fungal types had a name, 185 their own and 252 another. Nearly all of these share their ITS with the other species.
 """
 import argparse
 import csv
@@ -50,10 +52,13 @@ import duckdb
 FIRST, SPECIES, GENUS, FAMILY, GROUP = 99.5, 99.2, 98, 90, 80
 # Settings of the rule for fungi. Specimens that have to agree at each limit, which part of those that vote, and whether MycoMap goes before GenBank and UNITE.
 LEAST, SHARE, MYCOMAP_FIRST = {FIRST: 1, SPECIES: 2}, 0.7, True
-RULE = f"MycoMap specimens {FIRST}% then {SPECIES}%, 2026-12-28"      # says in a report which rule named it. Change the date with the rule
 MUCH = 5                        # percent closer that an environmental record has to be to cast doubt on a group
+DATABASES_SHARE = 0.7           # of the named records in GenBank and UNITE that have to be of one species
 AGREE = 0.9                     # some GenBank records of plants hold the DNA of a mold on them, so one odd record must not undo a genus
+RULE = f"MycoMap specimens {FIRST}% then {SPECIES}%, then others {DATABASES_SHARE:.0%}, 2026-12-28"      # says in a report which rule named it. Change the date with the rule
 UNSURE = "not validated"
+RECORDS = "named references"      # in the reason for a name that specimens did not give
+ONE = ", all with one sequence"  # of a plant
 PART = 5000                     # sequences named at a time
 SHOWN = 5                       # matches kept for each source
 LINES = 8                       # lines of matches in a report
@@ -143,8 +148,9 @@ class References:
             for line in done.stdout.splitlines():
                 key, number, edits, scored, bases = line.split("\t")
                 for name, named, genus, family, phylum, kingdom, record, mark, records, specimens in names.get(int(number), ()):
+                    name = name.rstrip(" ,")
                     found[key].append(dict(identity=100 * (1 - int(edits) / int(scored)), differences=int(edits), compared=int(scored), source=SOURCES[source], mark=mark,
-                        record=record, name=name, named=bool(named) and (source != "M" or is_species(name)), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
+                        record=record, name=name, named=bool(named) and "/" not in name and (source != "M" or is_species(name)), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
                         records=records, specimens=specimens, whole=whole))
 
 
@@ -161,11 +167,6 @@ def group_of(match):
 def counts(match):
     """Whether a match can give a name. An environmental record can't, and neither can a specimen that isn't validated."""
     return match["source"] != SOURCES["E"] and match["mark"] != UNSURE
-
-
-def one(values):
-    values = set(values)
-    return values.pop() if len(values) == 1 and "" not in values else ""
 
 
 def most(values):
@@ -235,18 +236,38 @@ def fungus(matches):
         named = [m for m in near if m["named"] and m["percent"] >= limit and not (MYCOMAP_FIRST and m.get("specimens"))]
         if MYCOMAP_FIRST and there and any(m["genus"] != genus for m in named):
             return "", "GenBank and UNITE name another genus than MycoMap's validated specimens"
-        if won := often([(m["name"], m.get("records", 1)) for m in named], AGREE):
+        if won := often([(m["name"], m.get("records", 1)) for m in named], DATABASES_SHARE):
             if most(group_of(m) for m in named if same(m["name"]) == same(won[0])) == "fungus":
                 if MYCOMAP_FIRST and any(m["named"] and m["percent"] >= limit and same(m["name"]) != same(won[0]) for m in voters):
                     return "", "GenBank and UNITE name another species than the closest validated MycoMap specimen"
-                return won[0], f"{won[1]} of {won[2]} named references at {limit}% or more agree"
+                return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree"
     return None
 
 
-def as_close(name, matches):
-    """The other species that ITS can't tell this one from: those with a reference as close as its own closest, or closer. The closest first."""
-    of_fungi = [m for m in matches if (m.get("specimens") or m["named"] and m["source"] in DATABASES) and m.get("whole", True)]
-    near = without_odd_ones([dict(m, percent=p) for m in of_fungi if (p := round(m["identity"], 2)) >= SPECIES])
+def other_organism(matches, group):
+    """The species of a plant, animal or alga, or of something that may be one: (species, why, whether it rests on one sequence), or None."""
+    near = [dict(m, percent=p) for m in matches if m["named"] and m.get("whole", True) and (p := round(m["identity"], 2)) >= SPECIES]
+    for limit in (FIRST, SPECIES):
+        named = [m for m in near if m["percent"] >= limit]
+        if won := often([(m["name"], m.get("records", 1)) for m in named], DATABASES_SHARE):
+            those = [m for m in named if same(m["name"]) == same(won[0])]
+            kind = most(group_of(m) for m in those)
+            if kind == "fungus" or group not in (kind, "unclear"):
+                return None
+            return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree", len({m["bases"] for m in those}) == 1
+    return None
+
+
+def one_sequence(why):
+    """{"one_sequence": True} for a plant's name that rests on one sequence, else nothing."""
+    return {"one_sequence": True} if (why or "").endswith(ONE) else {}
+
+
+def as_close(name, matches, every=False):
+    """The other species that ITS can't tell this one from: those with a reference as close as its own closest, or closer. The closest first.
+    Specimens, types and UNITE count, and `every` source where the records gave the name."""
+    those = [m for m in matches if (m.get("specimens") or m["named"] and (every or m["source"] in DATABASES)) and counts(m) and m.get("whole", True)]
+    near = without_odd_ones([dict(m, percent=p) for m in those if (p := round(m["identity"], 2)) >= SPECIES])
     near = [m for m in near if m["named"]]          # specimens named to genus only do count above, where a lone one is passed over
     own = max((m["percent"] for m in near if same(m["name"]) == same(name)), default=None)
     if own is None:
@@ -259,34 +280,30 @@ def as_close(name, matches):
 
 
 def name(matches):
-    """(name, level, group, why) from the matches of one sequence."""
+    """(name, level, group, why) from the matches of one sequence. A plant's name that rests on one sequence says so at the end of why (ONE)."""
     if not matches:
         return "", "", "unclear", f"no reference {GROUP}% or more alike"
     seen, environmental = [m for m in matches if counts(m)], [m for m in matches if m["source"] == SOURCES["E"]]
     if not seen:
         return ("", "", "unclear", "only environmental records are close") if environmental else ("", "", "fungus", "only MycoMap specimens that are not validated are close")
     best = seen[0]["identity"]
-    closest = [m for m in seen if m["identity"] >= best - 1e-9]
+    closest = [m for m in seen if round(m["identity"], 2) >= round(best, 2)]
     group = most(group_of(m) for m in closest) or "unclear"
     if environmental and environmental[0]["identity"] > best + MUCH and any(group_of(m) != group for m in environmental if m["identity"] >= environmental[0]["identity"] - 1e-9):
         group = "unclear"
-    near = [m for m in seen if m["identity"] >= SPECIES - 1e-9 and m["named"]]
     why = ""
-    if group in ("fungus", "unclear") and (found := fungus(seen)):
-        if found[0]:
+    if group in ("fungus", "unclear"):
+        found = fungus(seen)
+        if found and found[0]:
             return found[0], "species", "fungus", found[1]
-        why = found[1]
+        why = found[1] if found else ""
         # Where validated specimens are this close, they alone say the genus or family.
-        closest = [m for m in without_odd_ones([dict(m, percent=round(m["identity"], 2)) for m in seen]) if m.get("specimens") and m["percent"] >= FIRST] or closest
-        group = most(group_of(m) for m in closest) or group
-    elif near:
-        species = one(m["name"] for m in near)
-        if species and group != "fungus" and (group != "plant" or len({m["bases"] for m in near}) > 1):
-            return species, "species", group, f"every named reference at {SPECIES}% or more agrees"
-        if not species:
-            why = f"{len({same(m['name']) for m in near})} species are this close"
-        else:
-            why = "only one reference sequence is this close, too few for a plant species" if group == "plant" else "the only species this close is known from part of this region"
+        if there := [m for m in without_odd_ones([dict(m, percent=round(m["identity"], 2)) for m in seen]) if m.get("specimens") and m["percent"] >= FIRST]:
+            closest, group = there, most(group_of(m) for m in there) or group
+    if not why and group != "fungus" and (found := other_organism(seen, group)):
+        return found[0], "species", group, found[1] + (ONE if found[2] and group == "plant" else "")
+    elif len(species := {same(m["name"]) for m in seen if m["named"] and round(m["identity"], 2) >= SPECIES}) > 1:
+        why = f"{len(species)} species are this close"
     genus, family = most(m["genus"] for m in closest), most(m["family"] for m in closest)
     if best >= GENUS - 1e-9 and genus:
         return genus, "genus", group, why or f"the closest reference is {best:.1f}% alike"
@@ -315,7 +332,7 @@ def table(called):
         lines = summary(matches)
         shown = [{k: m[k] for k in ("name", "record", "records", "identity", "differences", "compared", "source", "mark")} for m in lines[:LINES]]
         called_ = name(matches)
-        alike = as_close(called_[0], matches) if called_[1] == "species" else []
+        alike = as_close(called_[0], matches, every=RECORDS in called_[3]) if called_[1] == "species" else []
         out.append((region, sequence, *called_, json.dumps(shown), len(lines), json.dumps(alike)))
     return pd.DataFrame(out, columns="region sequence name level group_ why matches close alike".split())
 
