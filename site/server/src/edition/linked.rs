@@ -32,16 +32,16 @@ struct Partner {
 }
 
 impl Partner {
-    /// What the best single source says, because sources are never added up.
+    /// What the best single source says, because sources are never added up. Several records of one specimen are one find.
     fn most(&self) -> usize {
-        self.specimens.len().max(self.genbank.as_ref().map_or(0, |g| g.records))
+        self.specimens.len().max(self.genbank.as_ref().map_or(0, |g| g.of.all))
     }
 
     /// Whether only one specimen or record has the link. A GenBank record of a specimen that MycoMap has is that same specimen.
     fn is_single(&self) -> bool {
         let g = self.genbank.unwrap_or_default();
-        self.specimens.len() < 2 && g.records < 2 && g.environmental < 2
-            && usize::from(!self.specimens.is_empty()) + usize::from(g.records > if self.specimens.is_empty() { 0 } else { g.on_mycomap }) + usize::from(g.environmental > 0) < 2
+        self.specimens.len() < 2 && g.of.all < 2 && g.environmental < 2
+            && usize::from(!self.specimens.is_empty()) + usize::from(g.of.all > 0 && (self.specimens.is_empty() || g.on_mycomap == 0)) + usize::from(g.environmental > 0) < 2
     }
 }
 
@@ -137,7 +137,8 @@ impl Edition {
             let mut all = json!({"mycomap": {"specimens": of_this, "specimens_with_this": held.map_or(0, |h| h.specimens.len()), "left_out": held.map_or(0, |h| h.left_out)}});
             if self.genbank.is_some() {
                 let g = on.unwrap_or_default();
-                all["genbank"] = json!({"records": g.both, "records_with_this": g.records, "environmental": g.environmental_both, "environmental_with_this": g.environmental});
+                all["genbank"] = json!({"records": g.both, "records_with_this": g.records, "environmental": g.environmental_both, "environmental_with_this": g.environmental,
+                    "specimens": g.both_of.named.map(|n| n.0), "types": g.both_of.named.map(|n| n.1)});
             }
             all
         };
@@ -166,7 +167,7 @@ impl Edition {
         let of_this = held.both.iter().map(|b| b.0.as_str()).collect::<HashSet<_>>().len();
         let mut order: Vec<([u8; 32], Partner)> = partners.into_iter().collect();
         order.sort_by(|a, b| {
-            let strength = |p: &Partner| (p.most(), p.specimens.len(), p.genbank.map_or(0, |g| g.environmental));
+            let strength = |p: &Partner| (p.most(), p.specimens.len(), p.genbank.and_then(|g| g.of.named), p.genbank.map_or(0, |g| g.environmental));
             strength(&b.1).cmp(&strength(&a.1)).then(a.0.cmp(&b.0))
         });
         let total = order.len();
@@ -178,7 +179,7 @@ impl Edition {
             let their = self.on_genbank(other, partner)?;
             // One specimen or record among several, on either side, is weak evidence, and never hidden.
             let g = p.genbank.unwrap_or_default();
-            let more = |mycomap: usize, on: &Option<genbank::On>| mycomap > p.specimens.len() || on.is_some_and(|o| o.both > g.records || o.environmental_both > g.environmental);
+            let more = |mycomap: usize, on: &Option<genbank::On>| mycomap > p.specimens.len() || on.is_some_and(|o| o.both_of.all > g.of.all || o.environmental_both > g.environmental);
             let weak = p.is_single() && (more(of_this, &on) || more(of_partner, &their));
             let joined = if weak { self.may_be_joined(region, bases, id, &all, i, &theirs, their)? } else { Value::Null };
             let samples: Option<(i64, i64)> = match self.public_numbers(other, partner)?.first() {
@@ -202,6 +203,7 @@ impl Edition {
             let mut found = json!({"mycomap": {"specimens": p.specimens.len(), "of_this": of_this, "of_partner": of_partner, "record_count": p.records.len(), "records": records}});
             if let (Some(pair), Some(on), Some(their)) = (&p.genbank, &on, &their) {
                 found["genbank"] = json!({"record_count": pair.records, "of_this": on.both, "of_partner": their.both, "environmental": pair.environmental, "on_mycomap": pair.on_mycomap,
+                    "specimens": pair.of.named.map(|n| n.0), "types": pair.of.named.map(|n| n.1), "specimens_of_this": on.both_of.named.map(|n| n.0), "specimens_of_partner": their.both_of.named.map(|n| n.0),
                     "records": self.genbank_records_of(region, on, their, MOST_RECORDS)?});
             }
             list.push(json!({

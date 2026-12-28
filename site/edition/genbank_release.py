@@ -19,6 +19,8 @@ import sys
 import tempfile
 import urllib.parse
 
+import duckdb
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 import from_genbank  # noqa: E402
 import refresh  # noqa: E402
@@ -46,6 +48,10 @@ def vouchers(folder, earlier=None, downloads_url=None):
             daily.download(files[i], f"{work}/{name}")
         voucher_files.main(work, made, earlier)
     daily.linked_observations(made, f"{folder}/vouchers/linked_observations.csv")
+    # This file is published with the copy, and nothing here needs the places of the specimens.
+    away = ", ".join(f"null::{'double' if c in ('latitude', 'longitude') else 'varchar'} as {c}" for c in voucher_files.PLACE)
+    duckdb.sql(f"copy (select * replace ({away}) from '{made}') to '{made}.new' (format parquet, compression zstd)")
+    os.replace(f"{made}.new", made)
     synonymy.update(folder, refresh.fetch, urllib.parse.urljoin(url, "/api/species/synonymy"))
 
 
