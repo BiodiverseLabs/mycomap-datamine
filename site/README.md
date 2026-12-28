@@ -220,7 +220,7 @@ up a whole server in a container and uses it.
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
   time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
   comes from the edition and the changes in front of it, so it can be a minute or two behind; genus totals and downloads are the edition's own.
-- **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d has none, and the page then shows only each study's total.
+- **Studies has a file of its own for counting.** `pages/groups.json` says how many samples of each study share the same place, platform, region and terms, so that the page can count the samples that fit its filters. An edition made before 2026-12-23d or from 2026-12-26 to 28 has none, and the page then shows only each study's total.
 - **A study's own controls are in `pages/controls.json`,** made by `edition/controls.py` from [`../controls`](../controls/README.md). Its counts are from the first 10,000 reads of each run, so never add them to the edition's own counts. It follows runs' own names where a record is mixed, so a study page can list more controls than the Studies filter, which counts whole samples. The weekly update keeps the file as it is.
 - A sequence is titled by its ID. One base apart is another sequence. A sequence nobody else has found is "not yet replicated", never
   "false", and a missing match is not absence.
@@ -263,6 +263,11 @@ so use a password made for DataMine alone, which can be taken back by itself. If
 To let another server read the API: make a key with `openssl rand -hex 32`, give it to them, put its SHA-256
 (`printf %s KEY | sha256sum`) in `DATAMINE_API_KEYS` as `name:hash`, and restart. To take it back, remove the entry and restart.
 
+To let MycoMap.org show the reports of its sequencing runs: make a key with `openssl rand -hex 32`. It goes on MycoMap.org as `DATAMINE_REPORTS_KEY`, and its SHA-256 here under the
+same name. It opens `/api/v1/runs/` and nothing else. The reports are made with `DATAMINE_MYCOBLAST_KEY`. The names of other DNA in the wells, and cleaning all reads of a run,
+need the references of [`../uploads`](../uploads/README.md) in `/srv/datamine/references`.
+Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
+
 ### Afterwards
 
 | To | Run |
@@ -274,6 +279,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Look for newer GenBank files now | `sudo systemctl start datamine-genbank` |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
+| Make the reports of sequencing runs now | `sudo systemctl start datamine-runs`, and `datamine-reads` to clean the reads of the next run |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
 | Copy the saved searches, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |

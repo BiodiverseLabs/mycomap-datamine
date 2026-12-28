@@ -297,8 +297,8 @@ struct Name {
 }
 
 /// The likely groups in an edition: their names, and by region and part a byte for each sequence. A byte is a place in the list of names.
-fn kinds(folder: &Path, samples: &[Shelves<Mmap>; ALL]) -> Result<(Vec<String>, [Vec<Mmap>; ITS]), Failure> {
-    let names = read_json(folder.join("pages/groups.json"))?["names"].as_array().ok_or("pages/groups.json has no names")?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+fn kinds(names: Value, folder: &Path, samples: &[Shelves<Mmap>; ALL]) -> Result<(Vec<String>, [Vec<Mmap>; ITS]), Failure> {
+    let names = names["names"].as_array().ok_or("the likely groups have no names")?.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
     let mut found = [const { Vec::new() }; ITS];
     for (r, parts) in found.iter_mut().enumerate() {
         for (i, segment) in samples[r].0.iter().enumerate() {
@@ -442,9 +442,11 @@ impl Edition {
         let neon = folder.join("neon").exists().then(|| neon::Neon::open(&folder.join("neon"))).and_then(|n| n.inspect_err(|e| eprintln!("neon/ is left out: {e}")).ok());
         let not_searched = folder.join("pages/not-searched.json");
         let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
-        let kinds = if holds("pages/groups.json".into()) { Some(kinds(&folder, &samples)?) } else { None };
         let synonymy = folder.join(genbank::SYNONYMY);
         let synonymy = if synonymy.exists() { genbank::Synonymy::read(&read_json(synonymy)?) } else { Default::default() };
+        // Editions of 2026-12-26 to 28 have the names in groups.json, where the study catalog keeps something else.
+        let named = ["pages/likely-groups.json", "pages/groups.json"].into_iter().filter(|n| holds((*n).into())).map(|n| read_json(folder.join(n))).collect::<Result<Vec<_>, _>>()?.into_iter().find(|n| n["names"].is_array());
+        let kinds = named.map(|n| kinds(n, &folder, &samples)).transpose()?;
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },

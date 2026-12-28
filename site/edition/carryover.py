@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 from collections import defaultdict
+from itertools import combinations
 
 LISTS = ("downloads/mycomap-sequences.tsv.gz", "downloads/mycomap-set-aside.tsv.gz")
 WIDE = 3                                # wells that carryover can't explain, from which on it is no carryover if they are most of them
@@ -37,6 +38,22 @@ def run_of(name):
     """The run by its number, because MycoMap.org has the sequences of some runs under several names, such as Run24_Summary and ONT024-BH5."""
     found = re.search(r"(?i)(rerun|rr|run|ont)[\s_-]*0*(\d+)", name or "")
     return f"{'rerun' if found[1].lower() in ('rerun', 'rr') else 'run'} {found[2]}" if found else name or ""
+
+
+def runs_of(wells):
+    """{name: run}. Some numbers were given twice, or each part of a run counted its plates from 1, so that a plate and well is two specimens. The names of
+    such a number are kept apart. wells: (name, plate, place, specimen)"""
+    held, names = defaultdict(lambda: defaultdict(set)), {}
+    for name, plate, place, specimen in wells:
+        names[name] = run_of(name)
+        if plate and place and specimen:
+            held[names[name], plate, place][name].add(specimen)
+    tally = defaultdict(lambda: [0, 0])  # wells that two names share: with the same specimen, with others
+    for (run, *_), there in held.items():
+        if len(there) > 1:
+            tally[run][any(not a & b for a, b in combinations(there.values(), 2))] += 1
+    apart = {run for run, (same, other) in tally.items() if other >= 2 and other > same}
+    return {name: f"{run}: {name}" if run in apart else run for name, run in names.items()}
 
 
 def carried(sequences):
@@ -83,17 +100,18 @@ def main(con, own, edition):
     own.execute("create table carryover (id text primary key) without rowid")
     if not {"run_name", "record_read"} <= {c for c, in con.execute(f"select column_name from (describe select * from '{vouchers}')").fetchall()}:
         return None  # made before 2026-12-28: the next daily update adds the runs
-    sequences = [(i, o, run_of(run), (plate or "").lstrip("0"), place or "", flags.lower(), main, [(r, bytes(x)) for r, x in zip(regions, ids)]) for i, o, run, plate, place, flags, main, regions, ids in con.execute(f"""
+    sequences = [(i, o, run, (plate or "").lstrip("0"), place or "", flags.lower(), main, [(r, bytes(x)) for r, x in zip(regions, ids)]) for i, o, run, plate, place, flags, main, regions, ids in con.execute(f"""
         select mm_id, observation, run_name, plate, well, flags, record_read = 'main', list(p.region), list(p.id)
           from '{vouchers}' join (select record, region, id from mycomap_pieces where open_ends = 0) p on p.record = mm_id where run_name <> '' group by all""").fetchall()]
     if os.path.exists(f"{edition}/aside.sqlite"):
         db = sqlite3.connect(f"file:{edition}/aside.sqlite?immutable=1", uri=True)
-        sequences += [(i, o or "", run_of(run), (plate or "").lstrip("0"), place or "", "wrong" if relation == "was filed under" else "contaminant" if relation == "found with" else "", False,
+        sequences += [(i, o or "", run, (plate or "").lstrip("0"), place or "", "wrong" if relation == "was filed under" else "contaminant" if relation == "found with" else "", False,
                        [(int(p[0]), bytes.fromhex(p[1:])) for p in pieces.split()]) for i, o, run, plate, place, relation, pieces in db.execute("""
             select r.id, r.facts ->> 'observation', r.facts ->> 'run', r.facts ->> 'plate', r.facts ->> 'well', r.facts ->> 'relation', group_concat(s.region || hex(s.id), ' ')
               from record r join link l on l.record = r.number join sequence s on s.region = l.region and s.number = l.number and s.open_ends = 0 where r.facts ->> 'run' <> '' group by r.number""")]
         db.close()
-    found = carried(sequences)
+    runs = runs_of((s[2], s[3], s[4], s[1]) for s in sequences if "wrong" not in s[5])
+    found = carried([(i, o, runs.get(run, run), *rest) for i, o, run, *rest in sequences])
     own.executemany("insert into carryover values (?)", ((i,) for i in sorted(found)))
     for name in LISTS:
         if os.path.exists(f"{edition}/{name}"):

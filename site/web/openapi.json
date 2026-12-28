@@ -2724,7 +2724,18 @@
      },
      "summary": {
       "type": "object",
-      "description": "Once it is done: reads, counted, dropped, wells, dm_numbers, known, flagged, new and repeated."
+      "description": "Once it is done: reads, counted, dropped, wells, dm_numbers, known, flagged, new, repeated and elsewhere, and named_with."
+     },
+     "report_version": {
+      "type": "integer",
+      "description": "Once it is done: a number that goes up when the report was made again, for example with newer names."
+     },
+     "named_with": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The rule that gave the tentative names. Null for reports made before 2026-12-28."
      },
      "problems": {
       "description": "More about what went wrong, when there is more."

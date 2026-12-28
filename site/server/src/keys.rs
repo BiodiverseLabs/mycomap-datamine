@@ -15,6 +15,8 @@ pub const MOST: usize = 120;
 struct Key {
     name: String,
     hash: String,
+    /// It opens the reports of sequencing runs, and nothing else.
+    reports: bool,
     asked: Mutex<VecDeque<Instant>>,
 }
 
@@ -25,20 +27,29 @@ pub struct Keys(Vec<Key>);
 pub enum Pass {
     /// The key's name.
     Yes(String),
+    /// The key for the reports of sequencing runs.
+    Reports,
     No,
     TooMany,
 }
 
 impl Keys {
-    /// Reads DATAMINE_API_KEYS: "dikarya:<SHA-256 of the key>", several with commas between them.
+    /// Reads DATAMINE_API_KEYS: "dikarya:<SHA-256 of the key>", several with commas between them. And DATAMINE_REPORTS_KEY, the SHA-256 of MycoMap.org's key for the reports.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> (Keys, Vec<String>) {
         let (mut keys, mut alerts) = (Vec::new(), Vec::new());
         for one in get("DATAMINE_API_KEYS").unwrap_or_default().split(',').map(str::trim).filter(|x| !x.is_empty()) {
             match one.split_once(':') {
                 Some((name, hash)) if !name.trim().is_empty() && hash.trim().len() == 64 && hash.trim().bytes().all(|c| c.is_ascii_hexdigit()) => {
-                    keys.push(Key { name: name.trim().to_owned(), hash: hash.trim().to_ascii_lowercase(), asked: Mutex::default() });
+                    keys.push(Key { name: name.trim().to_owned(), hash: hash.trim().to_ascii_lowercase(), reports: false, asked: Mutex::default() });
                 }
                 _ => alerts.push("DATAMINE_API_KEYS has an entry that is not a name, a colon and a SHA-256: that key does not work".to_owned()),
+            }
+        }
+        if let Some(hash) = get("DATAMINE_REPORTS_KEY").map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()) {
+            if hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+                keys.push(Key { name: "reports".into(), hash, reports: true, asked: Mutex::default() });
+            } else {
+                alerts.push("DATAMINE_REPORTS_KEY is not a SHA-256: MycoMap.org can't read the reports of sequencing runs".to_owned());
             }
         }
         (Keys(keys), alerts)
@@ -62,7 +73,7 @@ impl Keys {
             return Pass::TooMany;
         }
         asked.push_back(now);
-        Pass::Yes(key.name.clone())
+        if key.reports { Pass::Reports } else { Pass::Yes(key.name.clone()) }
     }
 }
 
@@ -73,7 +84,7 @@ mod tests {
     #[test]
     fn a_key_works_by_its_hash_up_to_its_limit_and_nothing_else_does() {
         let hash: String = Sha256::digest("secret").iter().map(|b| format!("{b:02x}")).collect();
-        let (keys, alerts) = Keys::from_env(|_| Some(format!("dikarya:{hash}, broken, other:abc")));
+        let (keys, alerts) = Keys::from_env(|name| (name == "DATAMINE_API_KEYS").then(|| format!("dikarya:{hash}, broken, other:abc")));
         assert_eq!(alerts.len(), 2);
         for no in ["", "secret", "Basic secret", "Bearer ", "Bearer Secret", &format!("Bearer {hash}")] {
             assert_eq!(keys.check(no), Pass::No, "{no}");

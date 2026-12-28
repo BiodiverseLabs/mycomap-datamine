@@ -5,6 +5,8 @@
 #
 # The site's server starts the machine (site/server/src/uploads.rs) and reads uploads/ID/status.json, which this writes:
 #   {"run", "at", "state": "running" | "done" | "failed", "step", "message", "summary"}
+# job.json is {"id", "run", "title", "joins", "replaces"}. A pool that joins leaves its counts at uploads/ID/report/counts.parquet, and is compared with those of the
+# other pools that did (pools.py), before it is released. Any other pool stays by itself.
 # worker/ in the same storage holds this file, uploads.tgz (this folder, sequences/ and chimeras/), near (search/src/bin/near.rs, built for the machine), references/
 # (names.py), listed/, edition/ and counted/ (listed.py and neighbours.py), and about.json, which says what data they are (report.py).
 set -uo pipefail
@@ -37,6 +39,8 @@ now_at() { step="$1"; echo "$step" > step.txt; echo "== $(date -u +%T) $step"; s
 must aws s3 cp --quiet "$mine/job.json" job.json
 run=$(must python3 -c 'import json; print(json.load(open("job.json"))["run"])') || exit 1
 title=$(must python3 -c 'import json; print(json.load(open("job.json"))["title"])') || exit 1
+joins=$(must python3 -c 'import json; print("yes" if json.load(open("job.json")).get("joins") is True else "")') || exit 1
+replaces=$(must python3 -c 'import json; print(json.load(open("job.json")).get("replaces") or "")') || exit 1
 now_at "Preparing"
 ( while sleep 300; do step=$(cat step.txt); say running; done ) & ticker=$!
 if [ -z "${POOL_PYTHON:-}" ]; then
@@ -55,19 +59,30 @@ flanks=$(ls program/sequences/flanks-*.tsv | sort | tail -1)
 now_at "Cutting the reads"
 "$python" program/uploads/process.py cut pool sheet.tsv fastq --flanks "$flanks" --check > problem.txt || { [ -s problem.txt ] && exit 65; exit 1; }
 must "$python" program/uploads/process.py cut pool sheet.tsv fastq --flanks "$flanks"
+gather() { # what the other private pools hold of this one
+  must aws s3 sync --quiet "$store/uploads/" others/ --exclude "*" --include "*/report/counts.parquet"
+  mkdir -p others; must "$python" program/uploads/pools.py gather pool "$id" others others.parquet --replaces="$replaces"
+}
+others=()
 now_at "Looking up every sequence in DataMine"
 wait "$fetch"; [ -f have.done ] || { echo "the references did not come"; exit 1; }
 chmod +x have/near
-must "$python" program/uploads/listed.py find pool have/listed known.parquet --to-name to_name.parquet --near to_near.parquet
+if [ -n "$joins" ]; then gather; others=(--others others.parquet); fi
+must "$python" program/uploads/listed.py find pool have/listed known.parquet --to-name to_name.parquet --near to_near.parquet ${others[@]+"${others[@]}"}
 now_at "Counting every read"
-must "$python" program/uploads/process.py count pool --flanks "$flanks" --known known.parquet
+must "$python" program/uploads/process.py count pool --flanks "$flanks" --known known.parquet ${others[@]+"${others[@]}"}
+if [ -n "$joins" ]; then
+  must "$python" program/uploads/pools.py write pool "$id" counts.parquet --replaces="$replaces"
+  must aws s3 cp --quiet counts.parquet "$mine/report/counts.parquet"
+fi
 now_at "Finding the closest references and neighbours"
 "$python" program/uploads/names.py to_name.parquet have/references have/near names.parquet & naming=$!
 must "$python" program/uploads/neighbours.py to_near.parquet have/edition have/near neighbours.parquet --counted have/counted
 must wait "$naming"
 now_at "Writing the report"
+[ -z "$joins" ] || gather                # a pool that was checked meanwhile may have come
 about=(); [ ! -f have/about.json ] || about=(--about have/about.json)
-must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" ${about[@]+"${about[@]}"}
+must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" ${about[@]+"${about[@]}"} ${others[@]+"${others[@]}"}
 for f in report.json:application/json report.html:text/html dm_numbers.tsv:text/tab-separated-values wells.tsv:text/tab-separated-values reads.tsv:text/tab-separated-values dropped.tsv.gz:application/gzip; do
   must aws s3 cp --quiet "pool/report/${f%%:*}" "$mine/report/${f%%:*}" --content-type "${f#*:}"
 done

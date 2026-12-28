@@ -9,6 +9,8 @@ import duckdb
 
 HERE = Path(__file__).parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
+import again  # noqa: E402
+import names  # noqa: E402
 import process  # noqa: E402
 import report  # noqa: E402
 from test_uploads import LISTED, FLAGGED, ONCE, TWICE, pool  # noqa: E402, F401
@@ -39,3 +41,32 @@ def test_the_report_lists_every_read(pool, monkeypatch):  # noqa: F811
     page = (d / "report/report.html").read_text()
     assert "A &lt;pool>" in page or "A &lt;pool&gt;" in page
     assert "<b>Rosa" not in page
+
+
+def test_a_finished_report_gets_new_names_and_groups_and_nothing_else(tmp_path, monkeypatch):
+    fish = dict(name="Fish environmental sample", record="F1", records=1, identity=99.3, compared=170, differences=1, mark="", source="GenBank")
+    base = dict(region="ITS2", length=4, status="new", reads=5, samples=1, wells=1, blank_reads=0, partial=0, in_wells=[["r", 5]], datamine=None, page=False, likely_error_of="",
+        chimera_of="", variant_of="", repeat_of="", neighbours=[], kept=True, outcomes={"kept": 5}, why="", names_close=1, matches=[fish])
+    data = dict(title="A <pool>", format=1, data=dict(edition="2026-01-02", references="2026-01-01"), cut_with="x", reads=5, counted=5, outcomes=[],
+        notes=["Compared with DataMine's data 2026-01-02, and named with the references of 2026-01-01."],
+        wells=[dict(run="r", id="A01", sample="s", role="sample", assumed=False, reads=5, counted=5, outcomes={"kept": 5})],
+        dm_numbers=[dict(base, dm="DM1", sequence="ACGT", name="", level="", group="other animal"), dict(base, dm="DM2", sequence="ACGA", name="Rosa", level="genus", group="plant")])
+    (tmp_path / "old" / "p1").mkdir(parents=True)
+    (tmp_path / "old" / "p1" / "report.json").write_text(json.dumps(data))
+    (tmp_path / "old" / "p0").mkdir()                    # an early report, which doesn't say which data it was made with
+    (tmp_path / "old" / "p0" / "report.json").write_text(json.dumps({k: v for k, v in data.items() if k != "data"} | {"notes": [], "dm_numbers": [{k: v for k, v in d.items() if k != "page"} for d in data["dm_numbers"]]}))
+    fungus = dict(name="Cercophora trotae", named=True, record="T1", identity=97.4, compared=170, differences=4, source="GenBank type", mark="type", genus="Cercophora",
+        family="Podosporaceae", phylum="Ascomycota", kingdom="Fungi", bases="A")
+    rose = dict(fungus, name="Rosa alba", genus="Rosa", family="Rosaceae", phylum="Streptophyta", kingdom="Viridiplantae", source="GenBank", identity=98.5)
+    monkeypatch.setattr(names.References, "__init__", lambda self, *_: None)
+    monkeypatch.setattr(names.References, "matches", lambda self, sequences, region: {k: [fungus] if s == "ACGT" else [rose] for k, s in sequences.items()})
+    monkeypatch.setattr(sys, "argv", ["again.py", str(tmp_path / "old"), "refs", "near", str(tmp_path / "new"), "--references-of", "2026-12-28"])
+    again.main()
+    new = json.loads((tmp_path / "new" / "p1" / "report.json").read_text())
+    assert [(d["name"], d["group"]) for d in new["dm_numbers"]] == [("Podosporaceae", "fungus"), ("Rosa", "plant")]
+    assert new["notes"][0].endswith("references of 2026-12-28.") and new["data"] == dict(edition="2026-01-02", references="2026-12-28")
+    assert (tmp_path / "new" / "p1" / "changed.tsv").read_text().splitlines()[1:] == ["DM1\tITS2\t5\t\t\tother animal\tPodosporaceae\tfamily\tfungus"]
+    early = json.loads((tmp_path / "new" / "p0" / "report.json").read_text())
+    assert (early["data"], early["notes"]) == ({"references": "2026-12-28"}, []) and [d["group"] for d in early["dm_numbers"]] == ["fungus", "plant"]
+    for d, before in zip(new["dm_numbers"], data["dm_numbers"]):
+        assert all(d[k] == before[k] for k in before if k not in ("name", "level", "group", "why", "names_close", "matches"))

@@ -66,13 +66,13 @@ def made(tmp_path):
 
 def test_each_sequence_gets_its_group(made):
     new, numbers, _ = made
-    names = json.loads((new / "pages/groups.json").read_text())["names"]
+    names = json.loads((new / "pages/likely-groups.json").read_text())["names"]
     assert names == ["unclear", "fungus", "nematode", "plant"], "a fungus is always 1"
     of = {r: np.fromfile(new / f"samples.{r}.seg.groups", dtype=np.uint8) for r in numbers}
     assert names[of["ITS1"][numbers["ITS1"][WORM]]] == "nematode"
     assert {s: names[of["ITS2"][n]] for s, n in numbers["ITS2"].items()} == {FUNGUS: "fungus", STRANGE: "unclear", FUNGUS[20:]: "fungus"}, "plant records with a mold on them don't count"
     assert [names[x] for x in np.fromfile(new / "samples.ITS2.1.seg.groups", dtype=np.uint8)] == ["plant"], "one base away from its reference"
-    assert {"samples.ITS1.seg.groups", "samples.ITS2.1.seg.groups", "pages/groups.json"} <= set(json.loads((new / "manifest.json").read_text())["files"])
+    assert {"samples.ITS1.seg.groups", "samples.ITS2.1.seg.groups", "pages/likely-groups.json"} <= set(json.loads((new / "manifest.json").read_text())["files"])
 
 
 
@@ -82,9 +82,9 @@ def test_what_one_sample_py_adds_gets_groups_too(made, tmp_path):
     (new / "one_sample.sqlite").write_bytes(b"")
     write_manifest(str(new), "new", {}, [], old=str(new))
     groups.add(str(new), str(tmp_path / "references"), str(tmp_path / "newer"), GROUP)
-    newer, names = tmp_path / "newer", json.loads((new / "pages/groups.json").read_text())["names"]
+    newer, names = tmp_path / "newer", json.loads((new / "pages/likely-groups.json").read_text())["names"]
     assert sorted(names[x] for x in np.fromfile(newer / "samples.ITS2.2.seg.groups", dtype=np.uint8)) == ["nematode", "unclear"]
-    assert all((newer / f).read_bytes() == (new / f).read_bytes() for f in ("samples.ITS2.seg.groups", "samples.ITS2.1.seg.groups", "pages/groups.json", "pages/pilot.json")), "nothing that was there changes"
+    assert all((newer / f).read_bytes() == (new / f).read_bytes() for f in ("samples.ITS2.seg.groups", "samples.ITS2.1.seg.groups", "pages/likely-groups.json", "pages/pilot.json")), "nothing that was there changes"
     assert "samples.ITS2.2.seg.groups" in json.loads((newer / "manifest.json").read_text())["files"]
 
 

@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for new MycoMap.org sequencing runs every 5 minutes
+
+[Timer]
+# systemd does not start it again while it runs.
+OnCalendar=*:0/5
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

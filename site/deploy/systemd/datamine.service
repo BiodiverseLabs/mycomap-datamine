@@ -12,6 +12,7 @@ ConditionPathExists=/srv/datamine/current
 User=datamine
 Environment=DATAMINE_LIBRARY=/srv/datamine/library/works.json
 Environment=DATAMINE_CHANGES=/srv/datamine/changes
+Environment=DATAMINE_REPORTS=/srv/datamine/reports/reports.sqlite
 Environment=DATAMINE_SEARCHES=/var/lib/datamine-searches/searches.sqlite
 Environment=DATAMINE_RESULTS=/var/lib/datamine-results/results.sqlite
 Environment=DATAMINE_ACCOUNT=/var/lib/datamine-account

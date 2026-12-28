@@ -6,8 +6,8 @@
 # Run from a checkout of this repository on the box. It is safe to run again: settings are kept. It sets up:
 #   - 4 GB of swap, nginx, the Rust compiler and Python with DuckDB;
 #   - four accounts that cannot sign in: datamine runs the site and can only read the data, datamine-data makes the refreshed
-#     editions and cannot read the site's settings, datamine-changes asks MycoMap.org which specimens changed and is given one key
-#     for it, datamine-build compiles the program and can read neither;
+#     editions and cannot read the site's settings, datamine-changes asks MycoMap.org which specimens changed and what is in its sequencing runs, and is
+#     given one key for it, datamine-build compiles the program and can read neither;
 #   - /etc/datamine/datamine.env, with a session secret made here, readable only by root and datamine;
 #   - nginx's site, the systemd units and the scripts they run;
 #   - checks: a failed refresh or request to Library, or a site that stops answering, is in the journal and in the login banner (alert.sh);
@@ -49,6 +49,8 @@ done
 install -d -m 755 /srv/datamine /srv/datamine/releases /usr/local/lib/datamine
 install -d -o datamine-data -g datamine-data -m 755 /srv/datamine/editions /srv/datamine/library
 install -d -o datamine-changes -g datamine-changes -m 755 /srv/datamine/changes
+install -d -o datamine-changes -g datamine-changes -m 755 /srv/datamine/reports
+install -d -m 755 /srv/datamine/references
 install -d -o datamine-build -g datamine-build -m 755 /srv/datamine/source
 install -d -m 755 /var/lib/datamine /var/lib/datamine/health
 install -d -o root -g datamine -m 750 /etc/datamine
@@ -62,6 +64,10 @@ echo "== Python for the refreshes"
 [ -x /srv/datamine/python/bin/python ] || python3 -m venv /srv/datamine/python
 /srv/datamine/python/bin/pip install -q -r "$here/../edition/requirements.txt"
 
+# Cleaning reads needs more than the site does, so it has its own.
+[ -x /srv/datamine/python-reads/bin/python ] || python3 -m venv /srv/datamine/python-reads
+/srv/datamine/python-reads/bin/pip install -q -r "$here/../../uploads/requirements.txt"
+
 echo "== nginx"
 install -m 644 "$here/nginx/cloudflare-real-ip.conf" /etc/nginx/snippets/cloudflare-real-ip.conf
 install -m 644 "$here/nginx/datamine-proxy.conf" /etc/nginx/snippets/datamine-proxy.conf
@@ -74,7 +80,7 @@ echo "== scripts, units and checks"
 for script in lib.sh deploy.sh edition.sh refresh.sh alert.sh uptime.sh backup.py offsite.py; do
   install -m 755 "$here/$script" "/usr/local/lib/datamine/$script"
 done
-for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-genbank.service datamine-genbank.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer \
+for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-genbank.service datamine-genbank.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer \
   datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@.service; do
   install -m 644 "$here/systemd/$unit" "/etc/systemd/system/$unit"
 done
@@ -82,7 +88,7 @@ printf '#!/bin/sh\nexec /usr/local/lib/datamine/alert.sh --summary\n' > /etc/upd
 chmod 755 /etc/update-motd.d/90-datamine-health
 systemctl daemon-reload
 systemctl enable datamine.service >/dev/null
-systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-genbank.timer datamine-changes.timer datamine-library.timer datamine-uptime.timer datamine-backup.timer datamine-offsite.timer >/dev/null
+systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-genbank.timer datamine-changes.timer datamine-runs.timer datamine-reads.timer datamine-library.timer datamine-uptime.timer datamine-backup.timer datamine-offsite.timer >/dev/null
 
 if [ -n "$CLAUDE_KEY" ]; then
   echo "== login for Claude, logs only"

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{title}} · DataMine report</title>
+<style>
+:root{color-scheme:light;--ink:#0c0a09;--dim:#6b6560;--line:#e7e5e4;--pale:#f7faf0;--deep:#5f8a1f}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:#fff;color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1240px;margin:auto;padding:28px max(16px,3vw) 60px}
+h1,h2,h3,p{margin:0}h1{font-size:28px;line-height:1.25}h2{font-size:21px;margin-top:40px;padding-top:22px;border-top:1px solid var(--line)}h3{font-size:18px}
+a{color:#1d4ed8}:focus-visible{outline:2px solid var(--deep);outline-offset:2px}
+.dim,small{color:var(--dim)}small,.small{font-size:13px}.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.lead{max-width:80ch;margin-top:6px}.bar{display:flex;gap:2px;border-radius:6px;overflow:hidden;margin:18px 0 12px}.bar span{min-width:2px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}.two{gap:32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));margin-top:28px}
+.big{display:block;font-size:25px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums}.box{background:var(--pale);border-radius:8px;padding:14px 16px}
+.key{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px}
+.genus{display:grid;grid-template-columns:120px 1fr 90px;gap:10px;align-items:center;margin-top:7px}.genus span:nth-child(2) b{display:block;height:14px;background:var(--deep);border-radius:0 3px 3px 0}
+table{border-collapse:collapse;width:100%;font-size:14px}th{text-align:left;font-weight:500;color:var(--dim);padding:9px 10px;border-bottom:1px solid var(--line)}td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}.scroll{overflow-x:auto;margin-top:10px}
+button,select{font:inherit;color:inherit;background:#fff;border:1px solid #d6d3d1;border-radius:6px;min-height:40px;padding:0 14px}button{cursor:pointer}
+.kind{text-align:left;padding:12px 14px;border-radius:8px}.kind[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:16px}
+.maps{display:flex;flex-wrap:wrap;gap:32px;margin-top:14px}.map{display:grid;grid-template-columns:16px repeat(12,30px);gap:4px;align-items:center;text-align:center;font-size:11px;color:var(--dim)}.well{height:30px;border:1px solid #d6d3d1;border-radius:50%}.ring{box-shadow:0 0 0 2px #fff,0 0 0 4px #d9660f}
+@media(max-width:480px){.map{grid-template-columns:14px repeat(12,1fr);gap:2px;width:100%}.well{height:auto;aspect-ratio:1}}
+@media print{.tools{display:none}}
+</style>
+</head>
+<body>
+<main>
+<p class="dim" id="about"></p>
+<h1 id="headline"></h1>
+<p class="lead" id="lead"></p>
+<div class="bar" id="gain" role="img" style="height:22px"></div>
+<div class="grid" id="gains"></div>
+<div class="grid" id="more" style="margin-top:18px"></div>
+<div class="grid two">
+<section id="genera"><h3>Where the new variants are</h3><p class="dim small">Genera with the most, from validated specimens without a flag</p></section>
+<section id="first"><h3>Now tied to a specimen</h3><p class="dim small">Known only from public samples until this run. The most widespread are shown</p><div class="scroll"><table><thead><tr><th>Specimen</th><th>Variant</th><th class="n">Studies</th><th class="n">Samples</th></tr></thead><tbody id="firsts"></tbody></table></div></section>
+</div>
+<section id="other">
+<h2>Other DNA in the wells</h2>
+<p class="lead">More than 10% from the validated sequence of its specimen. The names are guesses from the closest reference. They are names of the DNA, never of the specimen.</p>
+<div class="bar" id="kindbar" style="height:14px" role="img"></div>
+<div class="grid" id="kinds"></div>
+<div class="tools"><label>Plate <select id="plate"></select></label><span class="dim" id="shown" role="status"></span></div>
+<div class="maps" id="maps"></div>
+<div class="scroll"><table><thead><tr><th>Well</th><th>Specimen</th><th>DNA also found</th><th class="n">Reads</th><th>Kind</th><th>DM numbers</th></tr></thead><tbody id="finds"></tbody></table></div>
+</section>
+</main>
+<script type="application/json" id="data">{{data}}</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent), T = D.totals, $ = id => document.getElementById(id), N = n => n.toLocaleString("en-US");
+// Everything is set as text, never as HTML.
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.flat().filter(k => k != null)); return e; };
+const some = (n, one, many = one + "s") => `${N(n)} ${n === 1 ? one : many}`;
+const GAINS = [["variants_new", "New to DataMine", "#4d7c0f", `${N(T.by_region.ITS1.variants_new)} ITS1 and ${N(T.by_region.ITS2.variants_new)} ITS2. ${N(T.variants_new_in_2_specimens)} in two or more specimens of the run`],
+  ["variants_first_specimen", "First specimen", "#84b32f", "Public samples have them, but no specimen outside this run did"], ["variants_specimens_only", "Seen in other specimens", "#c5dd97", "In no public sample"], ["variants_known", "Already in both", "#d6d3d1", "In public samples and in other specimens"]];
+const KINDS = {found_with: ["Found with the specimen", "#5f8a1f", "No other well of the run has it as its main DNA"], in_many_wells: ["In many wells", "#2563eb", "In at least 3 wells that carryover can't explain"],
+  possible_stray: ["Possible stray", "#eab308", "The main DNA of another well, with no shared plate or place, or not validated there"], likely_carryover: ["Likely carryover", "#d9660f", "The validated sequence of a specimen on the same plate, or at the same place on another. Not listed with a DM number"]};
+const PRIORITY = ["likely_carryover", "possible_stray", "in_many_wells", "found_with"];
+const link = v => { const text = `${v.dm}`; return v.has_page === false ? text : el("a", {href: `https://datamine.mycomap.org/sequences/${v.dm.slice(2).toLowerCase()}`, textContent: text}); };
+const bar = (id, parts, label) => { $(id).ariaLabel = label; $(id).append(...parts.filter(p => p[0]).map(([n, c]) => el("span", {style: `flex:${n} 1 0;background:${c}`}))); };
+
+$("about").textContent = `${D.run.name}, DataMine report made ${D.made.slice(0, 10)} with edition ${D.edition}. ` + (D.covers === "whole_wells" ? "Made from all reads of the run's wells." : "Made from the run's saved sequences, not from all reads of its wells.");
+$("headline").textContent = `${some(T.variants_new, "variant")} new to DataMine`;
+$("lead").textContent = `${D.run.name} added ${N(T.variants)} different ITS1 and ITS2 sequences. Of these, ${N(T.variants_new)} were in no public sample and in no MycoMap specimen outside this run. Exact sequences only, without mixed letters. New doesn't mean confirmed: some can be sequencing errors.`;
+bar("gain", GAINS.map(g => [T[g[0]], g[2]]), GAINS.map(g => `${N(T[g[0]])} ${g[1]}`).join(", "));
+for (const [k, label, color, text] of GAINS) $("gains").append(el("div", {}, el("span", {className: "big", textContent: N(T[k])}), el("b", {}, el("span", {className: "key", style: `background:${color}`}), label), el("div", {className: "dim small", textContent: text})));
+const box = (n, label, text) => $("more").append(el("div", {className: "box"}, el("span", {className: "big", textContent: N(n)}), el("b", {textContent: label}), el("div", {className: "dim small", textContent: text})));
+box(T.links_new, "new ITS1 and ITS2 links", `Of ${N(T.links)} pairs read together, these are in no MycoMap specimen outside this run`);
+if (T.raw_variants != null) box(T.raw_variants, "more variants from the raw reads", `${N(T.raw_variants_new)} of them are new to DataMine. Not counted above${T.raw_variants_unconfirmed ? `. ${N(T.raw_variants_unconfirmed)} more come from noisy reads, and count as new once another specimen or run has them` : ""}`);
+box(T.specimens_with_new, "specimens with a new variant", `Of the run's ${N(T.specimens)} specimens`);
+const most = Math.max(1, ...D.genera_new.map(g => g.variants_new));
+for (const g of D.genera_new) $("genera").append(el("div", {className: "genus"}, el("i", {textContent: g.genus}), el("span", {}, el("b", {style: `width:${100 * g.variants_new / most}%`})), el("span", {className: "n"}, N(g.variants_new), el("span", {className: "dim", textContent: ` of ${N(g.variants)}`}))));
+$("genera").hidden = !D.genera_new.length; $("first").hidden = !D.first_specimen.length;
+for (const f of D.first_specimen) $("firsts").append(el("tr", {}, el("td", {}, el("i", {textContent: f.name})), el("td", {}, f.region + " ", link(f)), el("td", {className: "n", textContent: N(f.studies)}), el("td", {className: "n", textContent: N(f.samples)})));
+
+const count = k => k === "likely_carryover" ? D.likely_carryover : D.other_dna[k];
+let kind = "", plate = "";
+bar("kindbar", Object.keys(KINDS).map(k => [count(k).finds, KINDS[k][1]]), Object.keys(KINDS).map(k => `${N(count(k).finds)} ${KINDS[k][0]}`).join(", "));
+for (const [k, [label, color, text]] of Object.entries(KINDS)) {
+  const b = el("button", {className: "kind", type: "button", ariaPressed: "false"}, el("span", {className: "big", textContent: N(count(k).finds)}), el("b", {}, el("span", {className: "key", style: `background:${color}`}), label), el("div", {className: "dim small", textContent: `In ${some(count(k).specimens, "specimen")}. ${text}`}));
+  b.onclick = () => { kind = kind === k ? "" : k; for (const o of $("kinds").children) o.ariaPressed = String(o === b && kind !== ""); show(); };
+  $("kinds").append(b);
+}
+$("plate").append(el("option", {value: "", textContent: "The whole run"}), ...D.plates.map(p => el("option", {value: p.plate, textContent: `Plate ${p.plate}, ${some(PRIORITY.reduce((n, k) => n + p[k], 0), "find")}`})));
+$("plate").onchange = () => { plate = $("plate").value; show(); };
+
+function map(number, finds, ringed, title) {
+  const at = {}, grid = el("div", {className: "map"}, el("span"), ...Array.from({length: 12}, (_, i) => el("span", {textContent: i + 1})));
+  for (const f of finds) (at[f.well] ??= []).push(f);
+  for (const row of "ABCDEFGH") {
+    grid.append(el("span", {textContent: row}));
+    for (let c = 1; c <= 12; c++) {
+      const name = row + String(c).padStart(2, "0"), here = at[name] || [], top = PRIORITY.find(k => here.some(f => f.group === k));
+      grid.append(el("span", {className: "well" + (ringed.has(name) ? " ring" : ""), style: top ? `background:${KINDS[top][1]};border-color:${KINDS[top][1]}` : "", title: `${name}${top ? ": " + KINDS[top][0] : ringed.has(name) ? ": where some of it came from" : ""}`}));
+    }
+  }
+  return el("div", {}, el("b", {textContent: title}), grid);
+}
+
+function show() {
+  const finds = D.finds.filter(f => (!kind || f.group === kind) && (!plate || f.plate === +plate));
+  $("shown").textContent = `${some(finds.length, "find")} in ${some(new Set(finds.map(f => f.observation)).size, "specimen")}`;
+  $("maps").replaceChildren();
+  if (plate) {
+    const from = {};
+    for (const f of finds) for (const c of f.came_from || []) if (c.plate !== +plate) (from[c.plate] ??= new Set()).add(c.well);
+    const source = Object.keys(from).sort((a, b) => from[b].size - from[a].size)[0];
+    $("maps").append(map(plate, finds, new Set(), `Plate ${plate}`));
+    if (source) $("maps").append(map(source, [], from[source], `Plate ${source}, with the wells that likely carryover came from`));
+  }
+  $("finds").replaceChildren(...finds.map(f => el("tr", {}, el("td", {textContent: f.plate == null ? "Not known" : `Plate ${f.plate} ${f.well}`, style: "white-space:nowrap"}),
+    el("td", {}, el("i", {textContent: f.specimen_name || ""}), el("div", {className: "dim small", textContent: f.observation})),
+    el("td", {}, f.tentative_name ? el("i", {textContent: f.tentative_name}) : "Not named", el("div", {className: "dim small", textContent: [f.mm || "Only in the raw reads", f.in_trash ? "in the Trash" : null].filter(Boolean).join(", ")})),
+    el("td", {className: "n", textContent: f.reads == null ? "" : N(f.reads)}),
+    el("td", {}, el("span", {className: "key", style: `background:${KINDS[f.group][1]}`}), KINDS[f.group][0], ...(f.came_from || []).map(c => el("div", {className: "dim small"}, `From plate ${c.plate} ${c.well}`, c.name ? [", ", el("i", {textContent: c.name})] : null))),
+    el("td", {className: "small"}, f.variants.map(v => el("div", {}, `${v.region} `, link(v), ` ${v.percent_different}% different`))))));
+}
+$("other").hidden = !D.finds.length;
+show();
+</script>
+</body>
+</html>

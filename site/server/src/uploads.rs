@@ -204,7 +204,7 @@ struct Pool {
     reference: Option<(String, String)>,
     replaces: Option<String>,
     replaced_by: Option<String>,
-    /// What the machine said last: step, message, problems and summary.
+    /// What the machine said last: step, message, problems, summary, and when it was done.
     said: Option<String>,
     checks: i64,
     minutes: Option<f64>,
@@ -332,12 +332,13 @@ impl Uploads {
             "replaces": pool.replaces, "replaced_by": pool.replaced_by,
             "cost": {"checks": pool.checks, "minutes": pool.minutes.map(|m| (m * 10.0).round() / 10.0), "dollars": cents(pool.dollars), "all_dollars": cents(pool.all_dollars), "estimated": true}});
         let said: Value = pool.said.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
-        for name in ["step", "message", "problems", "summary"] {
+        for name in ["step", "message", "problems", "summary", "report_version"] {
             if !said[name].is_null() {
                 out[name] = said[name].clone();
             }
         }
         if pool.state == "done" {
+            out["named_with"] = said["summary"]["named_with"].clone();
             out["report"] = format!("/api/v1/uploads/{id}/report").into();
             out["report_files"] = REPORT.iter().map(|(n, _)| format!("/api/v1/uploads/{id}/files/{n}")).collect::<Vec<_>>().into();
         }
@@ -352,7 +353,7 @@ impl Uploads {
         let more = text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|s| s["run"] == pool.run.as_str()).unwrap_or_default();
         let mut state = more["state"].as_str().filter(|s| ["running", "done", "failed"].contains(s)).unwrap_or(&pool.state).to_owned();
         let (last, started) = (more["at"].as_i64().or(pool.started).unwrap_or(now), pool.started.unwrap_or(now));
-        let mut said = json!({"step": more["step"], "message": more["message"], "problems": more["problems"], "summary": more["summary"]});
+        let mut said = json!({"step": more["step"], "message": more["message"], "problems": more["problems"], "summary": more["summary"], "report_version": if state == "done" { more["at"].clone() } else { Value::Null }});
         let mut end = last;
         if ["waiting", "running"].contains(&state.as_str()) && now - last > SILENT {
             state = "failed".into();
@@ -520,7 +521,8 @@ impl Uploads {
             all.execute("insert into run (run, pool, owner, at) values (?, ?, ?, ?)", params![run, id, who, now]).map_err(broken)?;
             all.commit().map_err(broken)?;
         }
-        let job = json!({"id": id, "run": run, "title": pool.title});
+        // MycoMap.org's pools count before they are released (uploads/pools.py). Anyone else's stay by themselves.
+        let job = json!({"id": id, "run": run, "title": pool.title, "joins": self.is_server(&pool.owner), "replaces": pool.replaces});
         if let Err(e) = store.cloud.put(id, "job.json", &job.to_string(), now).and_then(|_| store.cloud.start(id, &run, now)) {
             // As if it had not been asked. An earlier report still counts.
             let db = self.db()?;

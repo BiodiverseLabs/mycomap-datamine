@@ -7,19 +7,90 @@ import names  # noqa: E402
 import references  # noqa: E402
 
 
-def match(name, identity, kingdom="Fungi", phylum="Basidiomycota", family="F", named=True, bases="A", record="r"):
-    return dict(name=name, identity=identity, kingdom=kingdom, phylum=phylum, family=family, genus=name.split()[0], named=named, bases=bases, record=record)
+def match(name, identity, kingdom="Fungi", phylum="Basidiomycota", family="F", named=True, bases="A", record="r", mark="", **more):
+    return dict(more, mark=mark, name=name, identity=identity, kingdom=kingdom, phylum=phylum, family=family, genus=name.split()[0], named=named, bases=bases, record=record, source="UNITE")
 
 
 def plant(name, identity, **more):
     return match(name, identity, kingdom="Viridiplantae", phylum="Streptophyta", **more)
 
 
-def test_a_species_needs_every_close_reference_to_agree():
-    assert names.name([match("Amanita alba", 100), match("Amanita alba", 99.3)])[:3] == ("Amanita alba", "species", "fungus")
-    # The second one is less close, but close enough to be the species too.
-    assert names.name([match("Amanita alba", 100), match("Amanita rosea", 99.3)])[:2] == ("Amanita", "genus")
-    assert names.name([match("Amanita alba", 100), match("Amanita rosea", 99.1)])[:2] == ("Amanita alba", "species")
+def specimens(name, identity, *which, **more):
+    """A sequence that these validated specimens share."""
+    return match(name, identity, mark="specimen", specimens=list(which), records=len(which), **more)
+
+
+def called(*matches):
+    name, level, group, why = names.name(sorted(matches, key=lambda m: -m["identity"]))
+    return name if level == "species" else f"({name})", why
+
+
+def test_validated_specimens_vote_first():
+    alba, rosea = "Amanita alba", "Amanita rosea"
+    assert called(specimens(alba, 100, 1, 2), specimens(rosea, 99.9, 3, 4, 5, 6))[0] == alba, "all exact ones agree"
+    assert called(specimens(alba, 99.6, 1, 2, 3), specimens(rosea, 99.7, 4))[0] == alba, "three of four"
+    assert called(specimens(alba, 99.6, 1, 2), specimens(rosea, 99.7, 4))[0] == "(Amanita)", "two of three"
+    assert called(specimens(alba, 99.6, 1, 2), specimens(alba, 99.7, 1, 2), specimens(rosea, 99.7, 4))[0] == "(Amanita)", "a specimen votes once"
+    assert called(specimens(alba, 99.6, 1, 2), *[match(rosea, 100)] * 9)[0] == alba, "whatever GenBank and UNITE say"
+    # The second vote, unless a specimen or a type of another species is closer.
+    assert called(specimens(alba, 99.3, 1, 2))[0] == alba and called(specimens(alba, 99.1, 1, 2))[0] == "(Amanita)"
+    assert called(specimens(alba, 99.3, 1, 2), match(rosea, 99.4, mark="type"))[0] == "(Amanita)"
+    assert called(specimens(alba, 99.3, 1, 2), match(rosea, 99.4))[0] == alba
+
+
+def test_one_validated_specimen_goes_before_the_databases():
+    alba, rosea = "Amanita alba", "Amanita rosea"
+    assert called(specimens(alba, 99.5, 1), *[match(rosea, 100)] * 9) == (alba, "the only validated MycoMap specimen at 99.5% or more is this species")
+    assert called(specimens(alba, 99.4, 1), *[match(rosea, 100)] * 9)[0] == rosea, "too far"
+    assert called(specimens(alba, 99.5, 1), specimens(rosea, 99.5, 2), *[match(rosea, 100)] * 9)[0] == "(Amanita)", "the databases don't settle it"
+    assert called(match("Amanita", 99.9, named=False, mark=names.UNSURE), match("Russula alba", 99.6))[0] == "Russula alba", "one that isn't validated decides nothing"
+    only = names.name([match("Amanita", 99.9, named=False, mark=names.UNSURE)])
+    assert only[:3] == ("", "", "fungus")
+    # A specimen named to genus keeps the databases to that genus.
+    genus = specimens("Amanita", 99.6, 1, 2, named=False)
+    assert called(genus, match(alba, 99.8))[0] == alba and called(genus, match("Russula alba", 99.8))[0] == "(Amanita)"
+
+
+def test_the_settings_of_the_rule(monkeypatch):
+    lone, other = specimens("Amanita alba", 100, 1), match("Amanita rosea", 100)
+    assert called(lone, other)[0] == "Amanita alba"
+    monkeypatch.setattr(names, "LEAST", {names.FIRST: 2, names.SPECIES: 2})
+    assert called(lone, other)[0] == "(Amanita)" and called(lone, match("Amanita alba", 100))[0] == "Amanita alba"
+    monkeypatch.setattr(names, "MYCOMAP_FIRST", False)
+    assert called(lone, other)[0] == "(Amanita)"
+
+
+def test_species_that_its_cannot_tell_apart_are_listed():
+    alba = specimens("Amanita alba", 99.8, 1)
+    others = [match(f"Amanita {n}", i) for n, i in (("rosea", 99.8), ("flava", 100), ("nigra", 99.7), ("viridis", 100))]
+    assert names.as_close("Amanita alba", [alba, *others]) == ["Amanita flava", "Amanita viridis", "Amanita rosea"]
+    assert names.as_close("Amanita alba", [alba, others[2]]) == []
+    mould = [match("Plectosphaerella cucumerina", 100)]
+    assert names.as_close("Plectosphaerella cucumerina", mould + [specimens("Exidia crenata", 100, 1)]) == [], "one that was passed over"
+    found = [dict(m, records=1, differences=0, compared=200) for m in (others[1], others[3], alba)]
+    row = names.table({("ITS2", "ACGT"): found, ("ITS2", "AC"): []}).to_dict("records")
+    assert row[0]["name"] == "Amanita alba" and row[0]["alike"] == '["Amanita flava", "Amanita viridis"]' and row[1]["alike"] == "[]"
+
+
+def test_a_lone_specimen_that_holds_another_fungus_is_passed_over():
+    exidia, mould, other = specimens("Exidia crenata", 100, 1), match("Plectosphaerella cucumerina", 100), match("Plectosphaerella citrulli", 100)
+    assert called(exidia, mould)[0] == "Plectosphaerella cucumerina" and called(exidia, *[mould] * 12, other)[0] == "Plectosphaerella cucumerina"
+    assert called(exidia, *[mould] * 10, *[other] * 10)[0] == "(Plectosphaerella)"
+    assert called(exidia)[0] == "Exidia crenata" and called(exidia, match("Exidia alba", 99.6), mould)[0] == "Exidia crenata", "nothing speaks against it"
+    assert called(specimens("Exidia crenata", 100, 1, 2), mould)[0] == "Exidia crenata", "two specimens"
+
+
+def test_the_databases_need_nine_in_ten():
+    alba, rosea = "Amanita alba", "Amanita rosea"
+    assert called(*[match(alba, 99.6)] * 9, match(rosea, 100))[0] == alba and called(*[match(alba, 99.6)] * 8, match(rosea, 100))[0] == "(Amanita)"
+    assert called(match(alba, 100), match(rosea, 99.3))[0] == alba, "the closer ones are asked first"
+    assert called(match(alba, 99.3))[0] == alba and called(match(alba, 99.1))[0] == "(Amanita)"
+    assert called(match(alba, 100, whole=False))[0] == "(Amanita)", "part of the region is not enough"
+
+
+def test_ways_to_write_one_code():
+    assert len({names.same(x) for x in ("Russula sp. 'IN 12'", "Russula sp. 'IN12'", "Russula \u201cIN-12\u201d", "Russula sp. 'IN-12'", "Russula IN12")}) == 1
+    assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba")] == [True, True, False, False, False]
 
 
 def test_a_plant_species_needs_two_reference_sequences():
@@ -43,6 +114,29 @@ def test_one_odd_record_in_many_does_not_undo_a_genus():
 def test_groups():
     assert [names.group_of(dict(kingdom=k, phylum=p)) for k, p in (("Fungi", "Ascomycota"), ("Metazoa", "Nematoda"), ("Metazoa", "Chordata"), ("Viridiplantae", "Chlorophyta"),
         ("Viridiplantae", "Streptophyta"), ("", "Rhodophyta"), ("", "Oomycota"))] == ["fungus", "nematode", "other animal", "alga", "plant", "alga", "other"]
+
+
+def soil(name, identity, **more):
+    return dict(plant(name, identity, **more), source="GenBank environmental")
+
+
+def test_an_environmental_record_gives_no_name_and_no_group():
+    # DM63FD3E50D7ED: GenBank called its closest record a killifish from soil. The next one is the type of a fungus.
+    fish = dict(soil("Cyprinodontiformes environmental sample", 99.3, named=False), kingdom="Metazoa", phylum="Chordata")
+    assert names.name([fish, match("Cercophora trotae", 97.4)])[:3] == ("F", "family", "fungus")
+    # DMD6545BF3F877: called a plant of the Lamiales, and 99.6% like a green alga.
+    alga = dict(plant("Chlorococcum vacuolatum", 99.6), phylum="Chlorophyta")
+    assert names.name([soil("Lamiales environmental sample", 100, named=False), alga])[2] == "alga"
+    assert names.name([soil("uncultured Trebouxia", 100, named=False)])[:3] == ("", "", "unclear"), "nothing else is close"
+    # Far closer than anything named: the group stands only if both say the same.
+    assert names.name([soil("Orchidaceae environmental sample", 99, named=False), match("Mucor alba", 82)])[2] == "unclear"
+    assert names.name([soil("Orchidaceae environmental sample", 99, named=False), plant("Rosa alba", 82)])[2] == "plant"
+
+
+def test_records_with_a_doubtful_organism_are_left_out():
+    killifish = "Cyprinodontiformes environmental sample isolate soil 4526 5.8S ribosomal RNA gene, partial sequence"
+    assert not references.usable("MF486547.1", killifish) and references.usable("KP486547.1", killifish) and references.usable("MF486547.1", "Rosa alba voucher 1")
+    assert not references.usable("MK424001.1", "UNVERIFIED_ORG: Huperzia serrata strain HL30-4-2")
 
 
 def test_only_real_species_names_count_as_species():

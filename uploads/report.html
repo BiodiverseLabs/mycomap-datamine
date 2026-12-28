@@ -29,7 +29,7 @@ button{font:inherit;font-size:15px;min-height:40px;padding:0 14px;border:1px sol
 <body>
 <main>
 <h1>{{title}}</h1>
-<p class="private">Private. This pool is not in DataMine's public data or counts.</p>
+<p class="private">Private. {{private}}</p>
 <dl class="facts" id="facts"></dl>
 <div id="notes"></div>
 
@@ -41,7 +41,7 @@ button{font:inherit;font-size:15px;min-height:40px;padding:0 14px;border:1px sol
 <p class="dim">Every name is tentative. It comes from the closest references and can change as they improve. The DM number never does. Choose a DM number to see its matches, neighbors and wells. A read with both ITS1 and ITS2 counts in both, so don't add the two together.</p>
 <div class="tools">
 <label>Find a DM number, name or sample<input id="find" type="search" size="28"></label>
-<label>Status<select id="status"><option value="kept">Kept by cleaning</option><option value="">All</option><option value="known">In DataMine</option><option value="new">New</option><option value="repeated">Repeated here, not in DataMine</option><option value="flagged">Likely error in DataMine</option></select></label>
+<label>Status<select id="status"><option value="kept">Kept by cleaning</option><option value="">All</option><option value="known">In DataMine</option><option value="new">New</option><option value="repeated">Repeated here, not in DataMine</option><option value="elsewhere">Read once, and in another private project</option><option value="flagged">Likely error in DataMine</option></select></label>
 <label>Likely group<select id="group"><option value="">All</option></select></label>
 <label>Region<select id="region"><option value="">ITS1 and ITS2</option><option>ITS1</option><option>ITS2</option></select></label>
 <label>Reads, at least<input id="least" type="number" min="1" value="1" style="width:110px"></label>
@@ -57,7 +57,7 @@ button{font:inherit;font-size:15px;min-height:40px;padding:0 14px;border:1px sol
 <script>
 "use strict";
 const D = JSON.parse(document.getElementById("data").textContent), $ = id => document.getElementById(id), N = n => n.toLocaleString("en-US"), SIZE = 50;
-const STATUS = {known: "Yes", flagged: "Yes, as a likely error", new: "No, new here", repeated: "No, repeated here"};
+const STATUS = {known: "Yes", flagged: "Yes, as a likely error", new: "No, new here", repeated: "No, repeated here", elsewhere: "No, but in another private project"};
 // Everything is set as text, never as HTML: names and samples come from files.
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const td = (text, n) => el("td", n ? {className: "n"} : {}, ...[text].flat());
@@ -78,7 +78,9 @@ const groups = {};
 for (const d of D.dm_numbers) groups[d.group] = (groups[d.group] || 0) + 1;
 for (const [g, n] of Object.entries(groups).sort((a, b) => b[1] - a[1])) $("group").append(el("option", {value: g, textContent: `${g} (${N(n)})`}));
 
-const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative`})] : [el("span", {className: "dim", textContent: "Not named"})];
+const alike = d => { const x = d.cannot_tell_from ?? [], more = x.length - 3;
+  return x.length ? [el("br"), el("small", {textContent: `ITS can't tell it from ${x.slice(0, 3).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, title: x.join(", ")})] : []; };
+const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative`}), ...alike(d)] : [el("span", {className: "dim", textContent: "Not named"})];
 const text = d => (d._t ??= [d.dm, d.name, ...d.in_wells.map(([r]) => well[r].id)].join(" ").toLowerCase());
 let page = 0, found = [];
 
@@ -92,6 +94,7 @@ function details(d) {
     if (d.names_close > d.matches.length) box.append(el("p", {className: "dim", textContent: `The closest ${d.matches.length} of ${N(d.names_close)} lines are shown.`}));
   }
   box.append(el("h3", {textContent: "In DataMine"}), el("p", {textContent: d.datamine ? `${N(d.datamine.reads)} reads, observed in ${N(d.datamine.samples)} samples and ${N(d.datamine.studies)} studies.` : "This exact sequence is not in DataMine."}));
+  if (d.private) box.append(el("p", {textContent: `Also found in ${N(d.private.samples)} ${d.private.samples === 1 ? "sample" : "samples"} of other private eDNA projects.`}));
   if (d.neighbours.length) box.append(table(["Nearest other DM numbers", "Adjusted identity", "Bases that differ", "Samples", "Studies"], d.neighbours.map(x => el("tr", {}, td(x.dm), td(x.identity.toFixed(2) + "%"), td(N(x.bases_apart)),
     td(x.samples == null ? "" : N(x.samples)), td(x.studies == null ? "" : N(x.studies))))),
     el("p", {className: "dim", textContent: "Adjusted identity doesn't count how often one base or a pair repeats, or bases past the end of the shorter sequence, and counts any other gap once. Sequencing often gets those wrong. The bases that differ are all of them."}));

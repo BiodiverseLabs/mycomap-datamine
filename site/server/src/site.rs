@@ -16,6 +16,7 @@ use crate::results::{self, Results};
 use crate::searches::Searches;
 use crate::species::Species;
 use crate::trees::{self, Trees};
+use crate::reports::{self, Reports};
 use crate::uploads::Uploads;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Extension, OriginalUri, Path as InPath, Query as InQuery, Request, State};
@@ -49,6 +50,7 @@ pub struct Site {
     members: Arc<Members>,
     feedback: Feedback,
     uploads: Uploads,
+    reports: Reports,
     /// Requests of each person's keys, and of each address without one.
     by_key: Rate,
     by_address: Rate,
@@ -213,6 +215,7 @@ pub struct Services {
     pub members: Members,
     pub feedback: Feedback,
     pub uploads: Uploads,
+    pub reports: Reports,
 }
 
 /// Where site/edition/follow_changes.py puts the specimens that changed since the edition was made, and how often to look.
@@ -237,7 +240,7 @@ fn follow(site: &Site, folder: &Path, seen: &mut PathBuf) {
 }
 
 pub fn router(edition: Edition, services: Services, access: Access, web: &Path) -> Result<Router, Failure> {
-    let Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads } = services;
+    let Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads, reports } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
     for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
@@ -249,7 +252,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, account, members: Arc::new(members), feedback, uploads, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, account, members: Arc::new(members), feedback, uploads, reports, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -352,6 +355,10 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/uploads/{id}/release", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, body: Bytes| saved(s, move |s| s.uploads.release(&who, &id, &body, now()))))
         .route("/uploads/{id}/report", get(|state: State<Shared>, who: Extension<Caller>, InPath(id): InPath<String>| upload_file(state, who, InPath((id, "report.json".into())))))
         .route("/uploads/{id}/files/{name}", get(upload_file))
+        .route("/runs/reports", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InQuery(q): InQuery<Query>| saved(s, move |s| s.reports.list(&who, q.get("after").map(String::as_str)))))
+        .route("/runs/{id}/report", get(|state: State<Shared>, who: Extension<Caller>, id: InPath<String>| run_report(state, who, id, reports::File::Json)))
+        .route("/runs/{id}/report.html", get(|state: State<Shared>, who: Extension<Caller>, id: InPath<String>| run_report(state, who, id, reports::File::Page)))
+        .route("/runs/{id}/finds.csv", get(|state: State<Shared>, who: Extension<Caller>, id: InPath<String>| run_report(state, who, id, reports::File::Finds)))
         .route("/openapi.json", get(|State(s): State<Shared>| async move { ([(header::CONTENT_TYPE, "application/json")], s.about.clone()) }))
         .nest_service("/files", files.clone())
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
@@ -449,7 +456,8 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let asks = if api { who_asks(&site, request.headers()).await } else { Asks::As(Caller::Nobody) };
     let caller = if let Asks::As(caller) = &asks { Some(caller.clone()) } else { None };
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
-    let may = known || is_public(&path) || browse && for_visitors(request.method(), &path);
+    // The key for the reports opens them alone, and what is open to everyone.
+    let may = known || caller == Some(Caller::Reports) && path.starts_with("/api/v1/runs/") || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
     let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names/"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
@@ -529,6 +537,7 @@ async fn who_asks(site: &Site, headers: &HeaderMap) -> Asks {
         let sent = sent.to_str().unwrap_or("");
         match site.keys.check(sent) {
             Pass::Yes(name) => return Asks::As(Caller::Key(format!("server:{name}"))),
+            Pass::Reports => return Asks::As(Caller::Reports),
             Pass::TooMany => return Asks::TooOften,
             Pass::No => {}
         }
@@ -606,6 +615,15 @@ async fn start_job(State(site): State<Shared>, Extension(who): Extension<Caller>
 async fn upload_file(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath((id, name)): InPath<(String, String)>) -> Response {
     match tokio::task::spawn_blocking(move || site.uploads.file(&who, &id, &name, now())).await {
         Ok(Ok(address)) => (StatusCode::FOUND, [(header::LOCATION, address.as_str()), (header::CACHE_CONTROL, "no-store")]).into_response(),
+        Ok(Err(why)) => refused(why),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    }
+}
+
+/// A report of a sequencing run. It is always saved, never shown as a page of this site.
+async fn run_report(State(site): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, file: reports::File) -> Response {
+    match tokio::task::spawn_blocking(move || site.reports.file(&who, &id, file)).await {
+        Ok(Ok((kind, name, text))) => ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-store"), (header::CONTENT_DISPOSITION, &format!("attachment; filename=\"{name}\""))], text).into_response(),
         Ok(Err(why)) => refused(why),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }

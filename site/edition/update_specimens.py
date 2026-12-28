@@ -188,7 +188,7 @@ def specimens_of(edition, work, sample_sequences=None, old=None):
     return counts
 
 
-def update(old, editions, downloads_url=DOWNLOADS, names_url=None):
+def update(old, editions, downloads_url=DOWNLOADS, wells=None, names_url=None):
     old = os.path.realpath(old)
     names_url = names_url or urllib.parse.urljoin(downloads_url, "/api/species/synonymy")
     with open(f"{old}/manifest.json") as f:
@@ -229,7 +229,9 @@ def update(old, editions, downloads_url=DOWNLOADS, names_url=None):
         synonymy.update(f"{work}/edition", fetch, names_url)
         if has_trash:
             set_aside_of(f"{work}/files", f"{work}/edition", work)
-        if os.path.exists(f"{work}/edition/reads.sqlite"):
+        if runs := specimen_reads.cleaned(wells) if wells else []:
+            specimen_reads.main(f"{work}/edition", runs)
+        elif os.path.exists(f"{work}/edition/reads.sqlite"):
             specimen_reads.write_list(f"{work}/edition")
         counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old)
         write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"), old)
@@ -240,5 +242,5 @@ def update(old, editions, downloads_url=DOWNLOADS, names_url=None):
 if __name__ == "__main__":
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
-    if made := update(*sys.argv[1:]):
+    if made := update(*sys.argv[1:], wells=os.environ.get("DATAMINE_WELLS")):
         print(made)
