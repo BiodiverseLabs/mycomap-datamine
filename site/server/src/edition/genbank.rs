@@ -9,7 +9,7 @@ const MOST_SETS: usize = 50;
 const MOST_NEAR: usize = 200;
 const MOST_BRIEF: usize = 5;
 /// What a list of matches or links says of a record. Its own list on a sequence's page has everything.
-const BRIEF: [&str; 11] = ["id", "name", "url", "kind", "voucher", "isolate", "strain", "country", "flags", "specimen", "current"];
+const BRIEF: [&str; 13] = ["id", "name", "url", "kind", "type", "voucher", "culture", "isolate", "strain", "country", "flags", "specimen", "current"];
 
 pub(super) const RECORDS: [&str; 7] = [linked::ASIDE[0], linked::ASIDE[1], linked::ASIDE[2],
     "select region, number, records, environmental, records_with_both, environmental_with_both from held limit 1", "select one, two, records, environmental, on_mycomap from pair limit 1",
@@ -25,6 +25,16 @@ pub(super) struct On {
     /// Those that hold a whole ITS1 and a whole ITS2.
     pub both: usize,
     pub environmental_both: usize,
+    pub both_of: Finds,
+}
+
+/// The same records by what they are of, because one specimen can have several. Files made before 2026-12-29 don't say, and each record stands for itself.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Finds {
+    /// Different specimens, cultures and records that don't say.
+    pub all: usize,
+    /// The specimens and types that the records name, and the types among them.
+    pub named: Option<(usize, usize)>,
 }
 
 /// A sequence of the other region, and the records that hold both.
@@ -35,6 +45,7 @@ pub(super) struct Pair {
     pub environmental: usize,
     /// Those of specimens that MycoMap has too.
     pub on_mycomap: usize,
+    pub of: Finds,
 }
 
 fn in_brief(r: &Value) -> Value {
@@ -78,6 +89,17 @@ impl Synonymy {
         let now: Vec<String> = if name.contains(' ') { self.current.get(&name).into_iter().flatten().map(|n| key_of(n)).collect() } else { Vec::new() };
         let earlier = self.earlier.iter().filter(|(current, _)| within(current) || now.contains(current)).flat_map(|(_, earlier)| earlier.iter().cloned());
         earlier.chain(now.iter().cloned()).chain([name.clone()]).collect()
+    }
+}
+
+impl Finds {
+    /// Whether these files count what the records are of.
+    pub(super) fn are_in(db: &Connection) -> rusqlite::Result<bool> {
+        db.prepare("select 1 from pragma_table_info('pair') where name = 'finds'")?.exists([])
+    }
+
+    fn read(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Finds> {
+        Ok(Finds { all: r.get(at)?, named: r.get::<_, Option<usize>>(at + 1)?.zip(r.get(at + 2)?) })
     }
 }
 
@@ -146,16 +168,18 @@ impl Edition {
         if self.genbank.is_none() {
             return Ok(None);
         }
-        Ok(self.with(|db| db.prepare_cached("select h.number, h.records, h.environmental, h.records_with_both, h.environmental_with_both
-                from gb.sequence s join gb.held h on h.region = s.region and h.number = s.number where s.id = ? and s.region = ? and s.open_ends = 0")?
-            .query_row(params![&id[..], region + 1], |r| Ok(On { number: r.get(0)?, records: r.get(1)?, environmental: r.get(2)?, both: r.get(3)?, environmental_both: r.get(4)? })).optional())?)
+        let of = if self.genbank_finds { "h.finds_with_both, h.specimens_with_both, h.types_with_both" } else { "h.records_with_both, null, null" };
+        Ok(self.with(|db| db.prepare_cached(&format!("select h.number, h.records, h.environmental, h.records_with_both, h.environmental_with_both, {of}
+                from gb.sequence s join gb.held h on h.region = s.region and h.number = s.number where s.id = ? and s.region = ? and s.open_ends = 0"))?
+            .query_row(params![&id[..], region + 1], |r| Ok(On { number: r.get(0)?, records: r.get(1)?, environmental: r.get(2)?, both: r.get(3)?, environmental_both: r.get(4)?, both_of: Finds::read(r, 5)? })).optional())?)
     }
 
     /// What was read in one record with this sequence, that of the most records first.
     pub(super) fn genbank_pairs(&self, region: usize, number: usize) -> Result<Vec<Pair>, Refusal> {
         let (this, other) = if region == 0 { ("one", "two") } else { ("two", "one") };
-        Ok(self.with(|db| db.prepare_cached(&format!("select {other}, records, environmental, on_mycomap from gb.pair where {this} = ? order by records desc, environmental desc, {other}"))?
-            .query_map([number], |r| Ok(Pair { number: r.get(0)?, records: r.get(1)?, environmental: r.get(2)?, on_mycomap: r.get(3)? }))?.collect())?)
+        let of = if self.genbank_finds { "finds, specimens, types" } else { "records, null, null" };
+        Ok(self.with(|db| db.prepare_cached(&format!("select {other}, records, environmental, on_mycomap, {of} from gb.pair where {this} = ? order by records desc, environmental desc, {other}"))?
+            .query_map([number], |r| Ok(Pair { number: r.get(0)?, records: r.get(1)?, environmental: r.get(2)?, on_mycomap: r.get(3)?, of: Finds::read(r, 4)? }))?.collect())?)
     }
 
     pub(super) fn genbank_id(&self, region: usize, number: usize) -> [u8; 32] {

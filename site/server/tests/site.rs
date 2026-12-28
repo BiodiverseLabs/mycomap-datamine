@@ -3490,16 +3490,19 @@ fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, H
     let script = include_str!("../../edition/from_genbank.py");
     let db = rusqlite::Connection::open(folder.join(format!("{stem}.sqlite"))).unwrap();
     db.execute_batch(script.split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
-    db.execute_batch("create temp table said (record int, environmental bool, joined bool, name text)").unwrap();
+    db.execute_batch("create temp table said (record int, environmental bool, joined bool, name text, find text, named bool, typed bool)").unwrap();
     let written = |id: &str| if id == "AA3" { "Psathyrella oldname" } else { "Psathyrella of someone" };
     for (n, (id, kind, specimen, ..)) in records.iter().enumerate() {
-        let mut facts = json!({"id": id, "name": written(id), "url": format!("https://www.ncbi.nlm.nih.gov/nuccore/{id}"), "kind": kind, "country": "Italy"});
+        let mut facts = json!({"id": id, "name": written(id), "url": format!("https://www.ncbi.nlm.nih.gov/nuccore/{id}"), "kind": kind.split(' ').next(), "country": "Italy"});
         if !specimen.is_empty() {
             facts["specimen"] = (*specimen).into();
             facts["mycomap"] = format!("MM1{}", specimen.trim_start_matches("inat:")).into();
         }
         db.execute("insert into record values (?, ?, ?)", rusqlite::params![n, id, facts.to_string()]).unwrap();
-        db.execute("insert into said values (?, ?, ?, ?)", rusqlite::params![n, *kind == "environmental", !specimen.is_empty(), written(id).to_lowercase()]).unwrap();
+        // A type is written "specimen type", and two records of one voucher as "specimen" with its number after a space.
+        let (kind, of) = kind.split_once(' ').unwrap_or((kind, id));
+        let find = if specimen.is_empty() { of } else { specimen };
+        db.execute("insert into said values (?, ?, ?, ?, ?, ?, ?)", rusqlite::params![n, kind == "environmental", !specimen.is_empty(), written(id).to_lowercase(), find, kind == "specimen", of == "type"]).unwrap();
     }
     for region in [1, 2] {
         let list: Vec<(usize, &str, u8)> = records.iter().enumerate().filter_map(|(n, r)| if region == 1 { r.3 } else { r.4 }.map(|(b, open)| (n, b, open))).collect();
@@ -3510,11 +3513,13 @@ fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, H
             db.execute("insert into link values (?, ?, ?)", rusqlite::params![region, number, record]).unwrap();
         }
     }
-    db.execute_batch("create temp view listing as select s.region, s.number, open_ends, record, environmental, joined from link join sequence s using (region, number) join said using (record);
-        create temp view together as select a.number as one, b.number as two, record, a.environmental, a.joined from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
-        insert into pair select one, two, sum(not environmental), sum(environmental), sum(joined) from together group by 1, 2;
+    db.execute_batch("create temp view listing as select s.region, s.number, open_ends, record, environmental, joined, find, named, typed from link join sequence s using (region, number) join said using (record);
+        create temp view together as select a.number as one, b.number as two, record, a.environmental, a.joined, a.find, a.named, a.typed from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
+        insert into pair select one, two, sum(not environmental), sum(environmental), sum(joined),
+            count(distinct find) filter (where not environmental), count(distinct find) filter (where named), count(distinct find) filter (where typed) from together group by 1, 2;
         insert into held select region, number, sum(not environmental), sum(environmental), sum(not environmental and open_ends = 0 and record in (select record from together)),
-            sum(environmental and open_ends = 0 and record in (select record from together)) from listing group by 1, 2;
+            sum(environmental and open_ends = 0 and record in (select record from together)), count(distinct find) filter (where not environmental and open_ends = 0 and record in (select record from together)),
+            count(distinct find) filter (where named and open_ends = 0 and record in (select record from together)), count(distinct find) filter (where typed and open_ends = 0 and record in (select record from together)) from listing group by 1, 2;
         insert into name select row_number() over (order by name) - 1, name, count(*), sum(environmental) from said group by name;
         insert into named select n.number, record from said join name n using (name);").unwrap();
     drop(db);
@@ -3576,7 +3581,7 @@ async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
 
     // Its links stand beside MycoMap's, never added to them.
     let linked = &now[0]["linked"];
-    assert_eq!((&linked["total"], &linked["sources"]), (&json!(3), &json!({"mycomap": {"specimens": 1, "specimens_with_this": 1, "left_out": 0}, "genbank": {"records": 3, "records_with_this": 3, "environmental": 1, "environmental_with_this": 1}})));
+    assert_eq!((&linked["total"], &linked["sources"]), (&json!(3), &json!({"mycomap": {"specimens": 1, "specimens_with_this": 1, "left_out": 0}, "genbank": {"records": 3, "records_with_this": 3, "environmental": 1, "environmental_with_this": 1, "specimens": 2, "types": 0}})));
     let partners: Vec<_> = linked["partners"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap().to_owned(), p["weak"].clone())).collect();
     let (id1, id2, id3) = (hex(&identify(&b1)), hex(&identify(&a1)), hex(&identify(&c1)));
     assert_eq!(partners, [(id1, json!(false)), (id2, json!(true)), (id3, json!(true))], "the specimen of AA1 is that of MM11, so that link is of one specimen");
@@ -3610,6 +3615,39 @@ async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
     assert_eq!(search(json!({"genbank": "yes"})).await.0, 400);
 }
 
+#[tokio::test]
+async fn genbanks_specimens_and_types_are_counted_once_in_a_link() {
+    let (a, b1, c1, d1) = (bases(61, 150), bases(72, 180), bases(73, 180), bases(74, 180));
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("genbank-specimens");
+    with_genbank(&folder, "genbank", &[
+        ("BB1", "specimen type", "", whole(&a), whole(&c1)), ("BB2", "culture", "", whole(&a), whole(&c1)),
+        ("BB3", "specimen X12", "", whole(&a), whole(&b1)), ("BB4", "specimen X12", "", whole(&a), whole(&b1)), ("BB5", "specimen X12", "", whole(&a), whole(&b1)),
+        ("BB6", "culture", "", whole(&a), whole(&d1)), ("BB7", "culture", "", whole(&a), whole(&d1)),
+    ]);
+    let linked = async |folder: &Path| json_of(&site_at(folder, "open"), &format!("/api/v1/sequences/{}", short(&a))).await.1["linked"].clone();
+    let told = |x: &Value| x["partners"].as_array().unwrap().iter().map(|p| {
+        let g = &p["sources"]["genbank"];
+        (p["id"].as_str().unwrap().to_owned(), p["weak"].as_bool().unwrap(), ["record_count", "specimens", "types", "specimens_of_this", "specimens_of_partner"].map(|k| g[k].as_i64()))
+    }).collect::<Vec<_>>();
+    let id = |b: &str| hex(&identify(b));
+    let now = linked(&folder).await;
+    assert_eq!(told(&now), [(id(&c1), false, [2, 1, 1, 2, 1].map(Some)), (id(&d1), false, [2, 0, 0, 2, 0].map(Some)), (id(&b1), true, [3, 1, 0, 2, 1].map(Some))],
+        "three records of one voucher are one find, so weaker than two cultures, and of equal links the one with a type comes first");
+    assert_eq!((&now["sources"]["genbank"]["records"], &now["sources"]["genbank"]["specimens"], &now["sources"]["genbank"]["types"]), (&json!(7), &json!(2), &json!(1)));
+
+    // The files of 2026-12-28 don't say what the records are of. They stay readable, and each record stands for itself.
+    let db = rusqlite::Connection::open(folder.join("genbank.sqlite")).unwrap();
+    for (table, column) in [("pair", "finds"), ("pair", "specimens"), ("pair", "types"), ("held", "finds_with_both"), ("held", "specimens_with_both"), ("held", "types_with_both")] {
+        db.execute_batch(&format!("alter table {table} drop column {column}")).unwrap();
+    }
+    drop(db);
+    list_again(&folder, &["genbank.sqlite"], &[]);
+    let before = linked(&folder).await;
+    assert_eq!(told(&before)[0], (id(&b1), false, [Some(3), None, None, None, None]));
+    assert_eq!((&before["total"], &before["sources"]["genbank"]["specimens"]), (&json!(3), &Value::Null));
+}
+
 /// Gives GenBank's files, made by `with_genbank`, whole sequences of 28S D1 too: the number of the record, and its bases.
 fn with_window(folder: &Path, stem: &str, held: &[(usize, &str)]) {
     let mut list: Vec<&str> = held.iter().map(|h| h.1).collect();
@@ -3624,7 +3662,7 @@ fn with_window(folder: &Path, stem: &str, held: &[(usize, &str)]) {
         for record in &of {
             db.execute("insert into link values (9, ?, ?)", rusqlite::params![number, record]).unwrap();
         }
-        db.execute("insert into held select 9, ?1, sum(facts not like '%environmental%'), sum(facts like '%environmental%'), 0, 0 from record join link on record = record.number where region = 9 and link.number = ?1", [number]).unwrap();
+        db.execute("insert into held select 9, ?1, sum(facts not like '%environmental%'), sum(facts like '%environmental%'), 0, 0, 0, 0, 0 from record join link on record = record.number where region = 9 and link.number = ?1", [number]).unwrap();
     }
     drop(db);
     list_again(folder, &[&format!("{stem}.sqlite"), &format!("{stem}.28S_D1.seg")], &[]);

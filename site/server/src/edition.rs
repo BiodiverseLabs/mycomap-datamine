@@ -153,6 +153,8 @@ pub struct Base {
     /// The sequences of GenBank's records and of its bulk amplicon sets, by region, if the edition holds them.
     genbank: Option<Apart>,
     genbank_sets: Option<Apart>,
+    /// Whether GenBank's files say how many specimens and types the records of a link are of.
+    genbank_finds: bool,
     /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
     synonymy: genbank::Synonymy,
     /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
@@ -441,6 +443,7 @@ impl Edition {
         let set_aside = apart("aside", &linked::ASIDE)?;
         let reads = apart("reads", &reads::READS)?;
         let (genbank, genbank_sets) = (apart("genbank", &genbank::RECORDS)?, apart("genbank-sets", &linked::ASIDE)?);
+        let genbank_finds = genbank.is_some() && genbank::Finds::are_in(&Connection::open_with_flags(folder.join("genbank.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?)?;
         // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
             l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
@@ -456,7 +459,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, genbank_finds, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());

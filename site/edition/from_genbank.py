@@ -57,8 +57,9 @@ create table sequence (id blob, region int, number int, open_ends int, primary k
 create table record (number integer primary key, id text unique, facts text);
 create table link (region int, number int, record int, primary key (region, number, record)) without rowid;
 create index link_record on link (record);
-create table held (region int, number int, records int, environmental int, records_with_both int, environmental_with_both int, primary key (region, number)) without rowid;
-create table pair (one int, two int, records int, environmental int, on_mycomap int, primary key (one, two)) without rowid;
+create table held (region int, number int, records int, environmental int, records_with_both int, environmental_with_both int,
+    finds_with_both int, specimens_with_both int, types_with_both int, primary key (region, number)) without rowid;
+create table pair (one int, two int, records int, environmental int, on_mycomap int, finds int, specimens int, types int, primary key (one, two)) without rowid;
 create index pair_two on pair (two, one);
 create table name (number integer primary key, name text unique, records int, environmental int);
 create table named (name int, record int, primary key (name, record)) without rowid;
@@ -100,6 +101,25 @@ def kind(organism, lineage, source):
     return "culture" if "strain" in source or "culture_collection" in source else "unsaid"
 
 
+def one_of(r):
+    """What a record is of, so that several records of one specimen or culture count as one find: MycoMap's specimen, or else the number of its voucher, culture
+    or strain, with the genus, because two people can both have a number 12. A record that gives no such number stands for itself."""
+    if r.get("specimen"):
+        return r["specimen"]
+    if r["kind"] != "environmental":
+        for said in (r.get(k) or "" for k in ("voucher", "culture", "strain")):
+            if re.search(r"\d", said):
+                return re.sub(r"[^a-z0-9.]", "", said.lower()).strip(".") + " " + r["name"].split()[0].lower()
+    return r["id"]
+
+
+def names_specimen(r):
+    """Whether it names a voucher or an observation or is of type material, and whether it is of type material. Type cultures are types too."""
+    if r["kind"] == "environmental":
+        return False, False
+    return r["kind"] == "specimen" or any(k in r for k in ("type", "observation", "specimen")), "type" in r
+
+
 def paper(p):
     """The paper as the record gives it. Many never appeared, or appeared later without a word to GenBank."""
     if not p or not p.get("title"):
@@ -119,7 +139,7 @@ def facts(accession, organism, lineage, title, created, updated, source, said):
     source = json.loads(source)
     row = {"id": accession, "name": organism, "url": f"https://www.ncbi.nlm.nih.gov/nuccore/{accession}", "kind": kind(organism, lineage or "", source),
            "voucher": first(source, "specimen_voucher"), "isolate": first(source, "isolate"), "strain": first(source, "strain"), "clone": first(source, "clone"),
-           "culture": first(source, "culture_collection"), "type": first(source, "type_material"), "country": first(source, "geo_loc_name") or first(source, "country"),
+           "culture": first(source, "culture_collection"), "type": next((t for t in source.get("type_material", ()) if not t.startswith("reference")), None), "country": first(source, "geo_loc_name") or first(source, "country"),
            "collected": first(source, "collection_date"), "host": first(source, "host"), "from": first(source, "isolation_source"),
            "paper": paper(json.loads(said or "null")), "created": created, "updated": updated, "flags": "organism unverified" if title.startswith("UNVERIFIED_ORG") else "unverified" if title.startswith("UNVERIFIED") else None}
     return {k: v for k, v in row.items() if v}, observation(source)
@@ -199,7 +219,7 @@ def order_of(organism, lineage, source):
     """Where a record stands among the others with its bases: types first, environmental ones last."""
     source = json.loads(source)
     k = KINDS.index(kind(organism, lineage or "", source))
-    return 0 if "type_material" in source and k < 3 else k + 1
+    return 0 if any(not t.startswith("reference") for t in source.get("type_material", ())) and k < 3 else k + 1
 
 
 def as_row(r, current):
@@ -218,19 +238,24 @@ def lists(con, work, out):
     con.execute(f"""copy (select r.*, p.* exclude (accession) from read_csv('{work}/records.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{{names}}}) r
         left join (select l.record as accession, {pieces} from linked join numbers using (region, number) join listed l on l.number = linked.record group by 1) p using (accession)
         order by accession) to '{out}/{LISTS[0]}' {form}""")
-    con.execute(f"""copy (select {dm('a.id')} as "ITS1", {dm('b.id')} as "ITS2", p.records, p.environmental as environmental_records, p.on_mycomap as records_of_mycomap_specimens,
+    con.execute(f"""copy (select {dm('a.id')} as "ITS1", {dm('b.id')} as "ITS2", p.records, p.environmental as environmental_records, p.on_mycomap as records_of_mycomap_specimens, p.specimens as specimens_and_types, p.types,
             x.records_with_both as "records_with_ITS1", y.records_with_both as "records_with_ITS2", p.accessions from pairs p join numbers a on a.region = 1 and a.number = one join numbers b on b.region = 2 and b.number = two
         join held x on x.region = 1 and x.number = one join held y on y.region = 2 and y.number = two order by p.records desc, p.environmental desc, 1, 2) to '{out}/{LISTS[1]}' {form}""")
 
 
 def links(con):
-    """Makes `pairs` and `held` from `linked` (region, number, record) and `said` (record, environmental, joined): one record is one molecule or one clone."""
-    con.execute("""create or replace table listing as select region, number, open_ends, record, environmental, joined from linked join numbers using (region, number) join said using (record);
-        create or replace table together as select a.number as one, b.number as two, record, a.environmental, a.joined from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
+    """Makes `pairs` and `held` from `linked` (region, number, record) and `said` (record, environmental, joined, find, named, typed): one record is one molecule or one
+    clone. Finds are counted beside the records, because one specimen can have several, and so are those that name a specimen or a type."""
+    con.execute("""create or replace table listing as select region, number, open_ends, record, environmental, joined, find, named, typed from linked join numbers using (region, number) join said using (record);
+        create or replace table together as select a.number as one, b.number as two, record, a.environmental, a.joined, a.find, a.named, a.typed from listing a join listing b using (record) where a.region = 1 and b.region = 2 and a.open_ends = 0 and b.open_ends = 0;
         create or replace table pairs as select one, two, count(*) filter (not environmental) as records, count(*) filter (environmental) as environmental, count(*) filter (joined) as on_mycomap,
+            count(distinct find) filter (not environmental) as finds, count(distinct find) filter (named) as specimens, count(distinct find) filter (typed) as types,
             string_agg(l.record, ' ' order by l.number) as accessions from together join listed l on l.number = together.record group by all;
         create or replace table held as select w.region, w.number, count(*) filter (not environmental) as records, count(*) filter (environmental) as environmental,
-            count(*) filter (not environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as records_with_both, count(*) filter (environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as environmental_with_both
+            count(*) filter (not environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as records_with_both, count(*) filter (environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as environmental_with_both,
+            count(distinct w.find) filter (not environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as finds_with_both,
+            count(distinct w.find) filter (named and open_ends = 0 and w.region <= 2 and b.record is not null) as specimens_with_both,
+            count(distinct w.find) filter (typed and open_ends = 0 and w.region <= 2 and b.record is not null) as types_with_both
             from listing w left join (select distinct record from together) b using (record) group by all""")
 
 
@@ -286,11 +311,12 @@ def records(con, path, vouchers, work, out, listed_in, genes=None):
                     joined[by] += 1
                     of.add(specimen)
             kinds[other][r["kind"]] = kinds[other].get(r["kind"], 0) + 1
-            f.write(f"{number}\t{r['kind'] == 'environmental'}\t{specimen is not None}\t{synonymy.key(r['name'])}\n")
+            named_one, typed = names_specimen(r)
+            f.write(f"{number}\t{r['kind'] == 'environmental'}\t{specimen is not None}\t{synonymy.key(r['name'])}\t{one_of(r)}\t{named_one}\t{typed}\n")
             now = [named[r["mycomap"]]] if r.get("mycomap") in named else current.get(synonymy.key(r["name"]), [])
             g.write(as_row(r, [n for n in now if synonymy.key(n) != synonymy.key(r["name"])]))
             db.execute("insert into record values (?, ?, ?)", (number, r["id"], build.text(r)))
-    con.execute(f"create or replace table said as from read_csv('{work}/said.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{'record': 'bigint', 'environmental': 'bool', 'joined': 'bool', 'name': 'varchar'}})")
+    con.execute(f"create or replace table said as from read_csv('{work}/said.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{'record': 'bigint', 'environmental': 'bool', 'joined': 'bool', 'name': 'varchar', 'find': 'varchar', 'named': 'bool', 'typed': 'bool'}})")
     con.execute("""create or replace table linked as select distinct n.region, n.number, l.number as record from pieces p join listed l using (record)
         join numbers n on n.region = p.region and n.id = sha256(p.bases) and n.open_ends = p.open_ends""")
     build.copy(con, db, "link", "from linked order by all")
@@ -302,9 +328,9 @@ def records(con, path, vouchers, work, out, listed_in, genes=None):
     build.copy(con, db, "named", "select number, record from said join names using (name) order by all")
     lists(con, work, out)
     con.execute(f"create or replace table mixed as select n.region, n.number from wanted w join numbers n on n.id = w.id and n.open_ends = w.open_ends and n.region = w.region where regexp_matches(bases, '{MIXED}')")
-    both, pairs, clean = con.execute("""select (select count(distinct record) from together), count(*),
+    both, pairs, named_pairs, clean = con.execute("""select (select count(distinct record) from together), count(*), count(*) filter (specimens > 0),
         count(*) filter ((1, one) not in (from (select (region, number) from mixed)) and (2, two) not in (from (select (region, number) from mixed))) from pairs""").fetchone()
-    about = {"records": sum(kinds[0].values()), "kinds": kinds[0], "placed": con.execute("select count(distinct record) from pieces where region <= 2").fetchone()[0], "with_both": both, "links": pairs, "links_without_mixed_letters": clean,
+    about = {"records": sum(kinds[0].values()), "kinds": kinds[0], "placed": con.execute("select count(distinct record) from pieces where region <= 2").fetchone()[0], "with_both": both, "links": pairs, "links_of_specimens": named_pairs, "links_without_mixed_letters": clean,
              "also_on_mycomap": {"records": sum(joined.values()), "specimens": len(of), "by": joined}, **counts(con, listed_in)}
     if on := source.execute("select value from said where name = 'full_on'").fetchone():
         about["as_of"] = on[0]

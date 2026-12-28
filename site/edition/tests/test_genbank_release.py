@@ -4,6 +4,7 @@ import os
 import sqlite3
 import sys
 
+import duckdb
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -96,10 +97,14 @@ def test_the_specimens_come_from_mycomaps_newest_files(tmp_path, monkeypatch):
     (tmp_path / "list.json").write_text(json.dumps({"latest": {"files": [{"id": i, "url": "x"} for i in voucher_files.FILES]}}))
     got, asked = [], []
     monkeypatch.setattr(update_specimens, "download", lambda f, path: got.append(f["id"]))
-    monkeypatch.setattr(voucher_files, "main", lambda work, out, earlier: asked.append((out, earlier)))
+    def main(work, out, earlier):
+        asked.append((out, earlier))
+        duckdb.sql(f"copy (select 'MM1' as mm_id, 12.5 as latitude, 8.5 as longitude, {', '.join(f"'x' as {c}" for c in voucher_files.PLACE if c not in ('latitude', 'longitude'))}) to '{out}' (format parquet)")
+    monkeypatch.setattr(voucher_files, "main", main)
     monkeypatch.setattr(update_specimens, "linked_observations", lambda sequences, out: asked.append((sequences, out)))
     monkeypatch.setattr(synonymy, "update", lambda folder, fetch, address: asked.append(address))
     genbank_release.vouchers(str(tmp_path / "now"), "before.parquet", f"file://{tmp_path}/list.json")
     made = f"{tmp_path}/now/vouchers/voucher_sequences.parquet"
     assert got == list(voucher_files.FILES)
     assert asked == [(made, "before.parquet"), (made, f"{tmp_path}/now/vouchers/linked_observations.csv"), "file:///api/species/synonymy"]
+    assert duckdb.sql(f"select mm_id, {', '.join(voucher_files.PLACE)} from '{made}'").fetchall() == [("MM1", *[None] * len(voucher_files.PLACE))], "this file is published, and says no places"
