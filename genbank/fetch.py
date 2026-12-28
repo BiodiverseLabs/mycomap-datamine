@@ -1,7 +1,10 @@
-"""Keep a copy of GenBank's fungal ITS records, with everything their records say about the specimen and the paper.
+"""Keep a copy of GenBank's fungal ribosomal records, with everything their records say about the specimen and the paper.
 
   python fetch.py records.sqlite          # the first time about 2.35 million records, two to five hours. Stop and start it as you like
   python fetch.py records.sqlite          # later: only what is new or changed since, and what was withdrawn is taken out
+  python fetch.py --of genes genes.sqlite # the same for the records of LSU (28S) or SSU (18S) that don't mention ITS, about 650,000
+
+Many ITS records hold a part of LSU or SSU too. Those are in the first copy only, so no record is in both.
 
 Every run asks NCBI for the list of all records that fit, and compares it with the copy: a record that is not in the copy, or has another version, is
 fetched. Changes that keep the version, such as a new name, are found by the date NCBI last changed a record. A record that is no longer in the list
@@ -30,6 +33,16 @@ import genbank  # noqa: E402
 
 SPACER = '("internal transcribed spacer 1" OR "internal transcribed spacer 2" OR "internal transcribed spacer" OR ITS1 OR ITS2 OR "ITS region")'
 WANTED = f"Fungi[orgn] AND {SPACER} AND 50:20000[slen]"
+
+
+def titled(*words):
+    return "(" + " OR ".join(f'"{w}"[titl]' for w in words) + ")"
+
+
+# By the words of the title, because the text of a record names these genes for many other reasons. Mitochondria have an SSU and an LSU of their own.
+GENES = (f"Fungi[orgn] AND {titled('28S', '26S', '25S', 'large subunit ribosomal RNA', 'LSU', 'large subunit rRNA', '18S', 'small subunit ribosomal RNA', 'SSU', 'small subunit rRNA')}"
+         f" AND 50:20000[slen] NOT {titled('mitochondrial', 'mitochondrion')} NOT {SPACER} NOT gbdiv pat[prop] NOT biomol mrna[prop]")
+TERMS = {"its": WANTED, "genes": GENES}
 BATCH, LISTED = 500, 5000
 AT_ONCE = 24                     # NCBI takes over a minute for 500 older records and a few seconds for newer ones. GAP keeps us within its limit
 LOSS = 0.02
@@ -138,20 +151,24 @@ def fetch(versions):
     return rows, left
 
 
-def update(path):
+def update(path, term=WANTED):
     con = sqlite3.connect(path, timeout=300)        # a copy may be made of it meanwhile
     con.executescript("pragma synchronous = normal;" + TABLES)
     said = dict(con.execute("select name, value from said"))
+    if said.get("term", term) != term:
+        sys.exit(f"{path} is a copy of other records: {said['term']}")
+    con.execute("insert or replace into said values ('term', ?)", (term,))
+    con.commit()
     have = dict(con.execute("select version, accession from record"))
     today = date.today().isoformat()
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        now = listed(WANTED, pool)
+        now = listed(term, pool)
         if "full_on" in said and len(now) < (1 - LOSS) * len(have):
             sys.exit(f"NCBI lists {len(now):,} records and the copy has {len(have):,}. Nothing was changed.")
         changed = set()
         if "full_on" in said:                       # two days earlier, because NCBI's index runs behind its dates
             since = (date.fromisoformat(said["full_on"]) - timedelta(days=2)).strftime("%Y/%m/%d")
-            changed = listed(f"{WANTED} AND {since}:3000[mdat]", pool)
+            changed = listed(f"{term} AND {since}:3000[mdat]", pool)
         wanted = sorted((now - have.keys()) | (changed & now))
         print(f"{len(now):,} records listed, {len(have):,} in the copy, {len(wanted):,} to fetch", flush=True)
         batches = [wanted[i:i + BATCH] for i in range(0, len(wanted), BATCH)]
@@ -171,7 +188,7 @@ def update(path):
     if len(missing) > 0.001 * len(now):
         con.commit()
         sys.exit(f"{len(missing):,} records did not come. Run this again.")
-    con.executemany("insert or replace into said values (?, ?)", [("full_on", today), ("term", WANTED)])
+    con.execute("insert or replace into said values ('full_on', ?)", (today,))
     con.commit()
     print(f"{con.execute('select count(*) from record').fetchone()[0]:,} records in the copy, {len(gone):,} withdrawn, {len(missing):,} did not come", *sorted(missing)[:20])
 
@@ -179,4 +196,6 @@ def update(path):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("copy")
-    update(p.parse_args().copy)
+    p.add_argument("--of", choices=TERMS, default="its")
+    a = p.parse_args()
+    update(a.copy, TERMS[a.of])

@@ -1,4 +1,4 @@
-//! GenBank as a source of its own (site/edition/from_genbank.py): its fungal ITS records, and its bulk amplicon sets. A record counts as one record,
+//! GenBank as a source of its own (site/edition/from_genbank.py): its fungal records of ITS, 18S and 28S, and its bulk amplicon sets. A record counts as one record,
 //! never as a sample, a study or reads. Its name is what its submitter wrote: it names no sequence and changes no name.
 
 use super::*;
@@ -189,9 +189,13 @@ impl Edition {
         Ok(found)
     }
 
-    /// The records and sets with exactly these bases, whole or cut short there. Null when the edition doesn't have GenBank, and for 18S and 28S.
+    fn has_genbank(&self, region: usize) -> bool {
+        self.genbank.is_some() && [&self.genbank, &self.genbank_sets].into_iter().flatten().any(|parts| !parts[region].0.is_empty())
+    }
+
+    /// The records and sets with exactly these bases, whole or cut short there. Null when the edition doesn't have GenBank, or not this region of it.
     pub(super) fn genbank_with(&self, region: usize, id: &[u8; 32], most: usize) -> Result<Value, Refusal> {
-        if self.genbank.is_none() || region >= ITS {
+        if !self.has_genbank(region) {
             return Ok(Value::Null);
         }
         let key = params![&id[..], region + 1];
@@ -221,12 +225,18 @@ impl Edition {
         Ok(json!({"total": sets.len(), "listed": facts_in(sets.into_iter().take(most).collect())}))
     }
 
-    /// GenBank's sequences near a pasted one, by adjusted identity, the closest first. Null when the edition doesn't have GenBank.
+    /// GenBank's sequences near a pasted one, by adjusted identity, the closest first. Null when the edition doesn't have GenBank, or not this region of it.
+    /// As among the public samples, all of ITS within reach are lined up, but of 18S and 28S only the closest: most of them are within reach.
     pub(super) fn genbank_near(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Result<Value, Refusal> {
-        let Some(parts) = self.genbank.as_ref().filter(|_| region < ITS) else { return Ok(Value::Null) };
-        let mut found: Vec<(usize, Close)> = search_adjusted_parts(&parts[region], q, ends, limit).into_iter().map(|c| (GENBANK, c)).collect();
-        if let Some(sets) = &self.genbank_sets {
-            found.extend(search_adjusted_parts(&sets[region], q, ends, limit).into_iter().map(|c| (GENBANK_SETS, c)));
+        if !self.has_genbank(region) {
+            return Ok(Value::Null);
+        }
+        let (mut found, mut far): (Vec<(usize, Close)>, Vec<(usize, usize)>) = Default::default();
+        for (from, parts) in [(GENBANK, &self.genbank), (GENBANK_SETS, &self.genbank_sets)] {
+            let Some(parts) = parts.as_ref().map(|p| &p[region]).filter(|p| !p.0.is_empty()) else { continue };
+            let (close, rest) = if region < ITS { (search_adjusted_parts(parts, q, ends, limit), Vec::new()) } else { self.scored(region, from, q, search_parts(parts, q, ends, limit, MOST_NEAR)) };
+            found.extend(close.into_iter().map(|c| (from, c)));
+            far.extend(rest.into_iter().map(|(_, id)| (from, id)));
         }
         found.sort_by_key(|(from, c)| (c.score.edits, c.hit.alignment.edits, *from, c.hit.open != 0, c.hit.id));
         let (mut list, mut told, mut t) = (Vec::new(), HashSet::new(), Vec::new());
@@ -241,6 +251,11 @@ impl Edition {
             let records: Vec<Value> = on["listed"].as_array().expect("a list").iter().map(in_brief).collect();
             list.push(json!({"id": hex(&id), "complete": c.hit.open == 0, "differences": c.score.edits, "compared": c.score.scored, "bases": bases, "in_samples": !self.public_numbers(region, &id)?.is_empty(),
                 "record_count": on["records"].take(), "environmental": on["environmental"].take(), "records": records, "sets": on["sets"]["total"].take()}));
+        }
+        // The rest are only counted. A sequence can be among the records and in a set.
+        for (from, id) in far {
+            self.read(region, from, id, &mut t);
+            told.insert(identify(&dna::to_string(&t)));
         }
         Ok(json!({"total": told.len(), "matches": list}))
     }

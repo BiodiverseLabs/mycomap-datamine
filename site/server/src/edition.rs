@@ -5,7 +5,7 @@ use its_search::align::{align, Alignment, Op, Pattern, LEFT_OPEN, RIGHT_OPEN};
 use its_search::cut::{Edge, Flanks, Piece, Placement};
 use its_search::adjusted::Adjusted;
 use its_search::adjusted::adjust;
-use its_search::search::{in_parts, search_adjusted_parts, search_adjusted_shelves, search_parts, search_shelves, Close, Hit, OVERRUNS};
+use its_search::search::{in_parts, search_adjusted_parts, search_adjusted_shelves, search_parts, search_shelves, Close, Hit, Matches, OVERRUNS};
 use its_search::shelves::{Part, Places, Shelves, Wanted, EVERY, MAIN, MOST_SHELVES};
 use its_search::segment::{self, Parts, MAX_SEQUENCES};
 use its_search::dna;
@@ -70,6 +70,8 @@ pub const REGIONS: [&str; 11] = ["ITS1", "ITS2", "18S_V2", "18S_V4", "18S_V5", "
 const ALL: usize = REGIONS.len();
 /// The two regions of ITS, which can be told apart from the windows of other genes because they come first.
 pub const ITS: usize = 2;
+/// The search files of a source that has its own, by region. A region without one is empty.
+type Apart = [Parts<Mmap>; ALL];
 /// What the table `fungal` says of a sequence of 18S or 28S.
 const FUNGAL: [&str; 3] = ["fungal", "unclear", "not fungal"];
 
@@ -147,14 +149,14 @@ pub struct Base {
     /// Whether it also holds the sequences read twice or more in one sample only.
     has_one_sample: bool,
     /// The sequences that MycoMap's curators set aside, by region, if the edition holds them.
-    set_aside: Option<[Parts<Mmap>; ITS]>,
+    set_aside: Option<Apart>,
     /// The sequences of GenBank's records and of its bulk amplicon sets, by region, if the edition holds them.
-    genbank: Option<[Parts<Mmap>; ITS]>,
-    genbank_sets: Option<[Parts<Mmap>; ITS]>,
+    genbank: Option<Apart>,
+    genbank_sets: Option<Apart>,
     /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
     synonymy: genbank::Synonymy,
     /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
-    reads: Option<[Parts<Mmap>; ITS]>,
+    reads: Option<Apart>,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
     lists: Option<lists::Lists>,
     /// What each NEON sample holds (site/edition/neon.py), for the page /neon.
@@ -424,13 +426,17 @@ impl Edition {
         let mut studies = studies;
         let has_one_sample = holds(ONE_SAMPLE.into());
         let (has_ecology, has_chimeras) = (has_extra(&folder, "ecology.sqlite", &ECOLOGY), has_extra(&folder, "chimeras.sqlite", &CHIMERAS));
-        // A source with files of its own: its search files and what they are of.
-        let apart = |stem: &str, questions: &[&str]| -> Result<Option<[Parts<Mmap>; ITS]>, Failure> {
+        // A source with files of its own: its search files and what they are of. Only GenBank has any of 18S and 28S, and an edition can lack those.
+        let apart = |stem: &str, questions: &[&str]| -> Result<Option<Apart>, Failure> {
             let file = |r: usize| format!("{stem}.{}.seg", REGIONS[r]);
             if !(0..ITS).all(|r| holds(file(r))) || !has_extra(&folder, &format!("{stem}.sqlite"), questions) {
                 return Ok(None);
             }
-            Ok(Some([Parts(vec![open(file(0))?]), Parts(vec![open(file(1))?])]))
+            let mut parts = [const { Parts(Vec::new()) }; ALL];
+            for r in (0..ALL).filter(|r| holds(file(*r))) {
+                parts[r].0.push(open(file(r))?);
+            }
+            Ok(Some(parts))
         };
         let set_aside = apart("aside", &linked::ASIDE)?;
         let reads = apart("reads", &reads::READS)?;
@@ -864,10 +870,14 @@ impl Edition {
         if region < ITS {
             return (search_adjusted_shelves(&self.samples[region], wanted, q, ends, limit), Vec::new());
         }
-        let near = search_shelves(&self.samples[region], wanted, q, ends, limit, most);
+        self.scored(region, SAMPLES, q, search_shelves(&self.samples[region], wanted, q, ends, limit, most))
+    }
+
+    /// The closest matches of a plain search with their adjusted scores, and the rest as differences and number.
+    fn scored(&self, region: usize, collection: usize, q: &[u8], near: Matches) -> (Vec<Close>, Vec<(usize, usize)>) {
         let mut t = Vec::new();
         let close = near.hits.into_iter().map(|mut hit| {
-            self.read(region, SAMPLES, hit.id, &mut t);
+            self.read(region, collection, hit.id, &mut t);
             let score = adjust(q, &t, &mut hit.alignment);
             Close { hit, score }
         }).collect();

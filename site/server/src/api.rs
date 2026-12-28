@@ -252,7 +252,9 @@ pub fn genbank(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
         }
     }
     let total = found["total"].as_u64().unwrap_or(0) as usize;
-    let mut answer = one_page(e, "records", &rows, total, offset, q, &["accession", "name", "current_name_on_mycomap", "kind", "voucher", "isolate", "strain", "country", "collected", "flags", "ITS1", "ITS2", "url"])?;
+    let columns = ["accession", "name", "current_name_on_mycomap", "kind", "voucher", "isolate", "strain", "country", "collected", "flags"];
+    let columns: Vec<&str> = columns.into_iter().chain(crate::edition::REGIONS).chain(["url"]).collect();
+    let mut answer = one_page(e, "records", &rows, total, offset, q, &columns)?;
     if let Answer::Json(out) = &mut answer {
         out["environmental"] = found["environmental"].take();
         out["names"] = found["names"].take();

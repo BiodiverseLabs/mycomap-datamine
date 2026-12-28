@@ -1,17 +1,17 @@
-"""GenBank as a source of its own: every fungal ITS record, beside the public samples and MycoMap's specimens.
+"""GenBank as a source of its own: every fungal record of ITS, 18S and 28S, beside the public samples and MycoMap's specimens.
 
-    python from_genbank.py records RECORDS VOUCHERS OUT [--listed LISTED]
+    python from_genbank.py records RECORDS VOUCHERS OUT [--genes GENES] [--listed LISTED]
     python from_genbank.py sets SETS OUT [--listed LISTED]
     python from_genbank.py add OUT EDITION TARGET
 
-RECORDS is records.sqlite from ../../genbank/fetch.py, SETS the folder of ../../genbank/fetch_sets.py and VOUCHERS an edition's folder vouchers/. LISTED is
-the folder with every sequence of the public samples, those read once included, from ../../uploads/listed.py: with it, the counts say how many sequences
-no public sample has. OUT gets, for the records, and for the sets under genbank-sets:
+RECORDS is records.sqlite from ../../genbank/fetch.py, and GENES its copy of the records of 18S and 28S that don't mention ITS (--of genes). SETS is the
+folder of ../../genbank/fetch_sets.py and VOUCHERS an edition's folder vouchers/. LISTED is the folder with every sequence of the public samples, those
+read once included, from ../../uploads/listed.py: with it, the counts say how many sequences of ITS no public sample has. OUT gets, for the records, and for the sets under genbank-sets:
 
     genbank.sqlite     sequence, record and link, as in specimens.sqlite, and `about`: the counts that the pages show, as JSON. `held` counts the
                        records of each sequence, and `pair` those that hold a whole ITS1 and a whole ITS2 together.
                        `name` has each submitted name as synonymy.key writes it, and `named` its records
-    genbank.ITS1.seg   the search file of each region
+    genbank.ITS1.seg   the search file of each region. 18S and 28S are cut into the windows that the reads are cut into (../../sequences/windows.py)
     genbank-records.tsv.gz, genbank-its1-its2.tsv.gz    the same to download
 
 `add` makes the edition TARGET out of EDITION, with these files in it in place of any it had.
@@ -23,6 +23,9 @@ Observer number, `specimen` is that specimen's key, so that both count once. MO 
 Observer number counts only if the genus is the same too. `mycomap` is then a MycoMap number of that specimen, by which the site finds its name of today.
 Records are numbered in the order they are listed in: types, specimens, cultures, unsaid, environmental. Environmental ones are counted apart everywhere.
 A record that is cut inside ITS1 or ITS2 has a partial one there (open_ends), which makes no link.
+
+Counts of 18S and 28S stand apart, under `genes`: a window is never added to another or to ITS. A record of ITS can hold windows too, and one of 18S or 28S
+an ITS that it doesn't mention. Both are found, because every record is cut by both lists.
 
 A set (Targeted Locus Study) is a list of the different sequences that one study reports, without samples or reads. It has one record here for all of them.
 """
@@ -45,6 +48,7 @@ import catalog  # noqa: E402
 import synonymy  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import fetch, link  # noqa: E402
+from regions import ITS, NUMBERS, number_of  # noqa: E402
 from specimens import specimens  # noqa: E402
 
 prepare_vouchers = build.prepare_vouchers
@@ -61,12 +65,19 @@ create table named (name int, record int, primary key (name, record)) without ro
 create table about (facts text);
 """
 KINDS = ("specimen", "culture", "unsaid", "environmental")
-FILES = tuple(f"{stem}.{end}" for stem in ("genbank", "genbank-sets") for end in ("sqlite", "ITS1.seg", "ITS2.seg"))
+STEMS = ("genbank", "genbank-sets")
+FILES = tuple(f"{stem}.{end}" for stem in STEMS for end in ("sqlite", *(f"{region}.seg" for region in ITS)))
+# An edition can lack these: a window of 18S or 28S has a file when a record or a set holds one.
+WINDOW_FILES = tuple(f"{stem}.{region}.seg" for stem in STEMS for region in NUMBERS if region not in ITS)
 LISTS = ("genbank-records.tsv.gz", "genbank-its1-its2.tsv.gz")
 COLUMNS = ("accession", "url", "name_on_record", "kind", "voucher", "isolate", "strain", "clone", "culture", "type", "country", "collected", "host", "from", "paper", "journal", "year",
            "pubmed", "doi", "created", "updated", "flags", "observation", "mycomap_specimen", "current_name_on_mycomap")
 MIXED = "[^ACGT]"
 SHORTEST = 40  # a partial ITS1 or ITS2 of fewer bases says nothing
+SHORTEST_WINDOW = 50  # as in loci.py. Many ITS records begin with the last 40 to 45 bases of 18S_V9, which most fungi share
+# The most bases of a window that a record cuts short, a little more than nearly all whole ones have. A longer piece runs on past an end that wasn't recognised.
+LONGEST = {"18S_V2": 280, "18S_V4": 170, "18S_V5": 240, "18S_V5S": 95, "18S_V7V8": 320, "18S_V9": 115, "28S_D1": 215, "28S_D2": 400, "28S_AGF": 330}
+WINDOWS = os.path.join(build.REPO, "sequences", "windows-2026-12-23b.tsv")
 INAT = re.compile(r"\binat(?:uralist)?(?:\.org/observations/|[\s:#_-]*(?:observation|obs\.?|no\.?)?[\s:#_-]*)(\d{4,10})\b", re.I)
 MO = re.compile(r"\b(?:MO|Mushroom ?Observer)(?:\.org/(?:obs/|observations/)?|[\s:#_-]*(?:observation|obs\.?|no\.?)?[\s:#_-]*)([1-9]\d{3,6})\b")
 SAYS = ("specimen_voucher", "isolate", "strain", "clone", "culture_collection", "note")
@@ -114,15 +125,20 @@ def facts(accession, organism, lineage, title, created, updated, source, said):
     return {k: v for k, v in row.items() if v}, observation(source)
 
 
-def cut(con, work, flanks):
-    """Makes `pieces` (record, region, open_ends, bases) of WORK/raw.tsv, by the list that also cuts the reads. Bases it can't place have no piece."""
+def cut(con, work):
+    """Makes `pieces` (record, region, open_ends, bases) of WORK/raw.tsv, by the two lists that also cut the reads: ITS, and the windows of 18S and 28S.
+    One record can hold both. Bases that neither can place have no piece."""
+    con.execute("create or replace table pieces (record varchar, region int, open_ends int, bases varchar)")
     names = "{'record': 'varchar', 'status': 'varchar', 'region': 'varchar', 'left_edge': 'varchar', 'right_edge': 'varchar', 'bases': 'varchar'}"
-    done = prepare_vouchers.cut(f"{work}/raw.tsv", flanks, f"{work}/cut.tsv")
-    con.execute(f"""create or replace table pieces as select record, region, {prepare_vouchers.OPEN} as open_ends, bases
-        from read_csv({done}, auto_detect=false, delim='\t', header=false, quote='', columns={names})
-       where region in ('ITS1', 'ITS2') and 'missed' not in (left_edge, right_edge) and ('open' not in (left_edge, right_edge) or length(bases) >= {SHORTEST})""")
-    for part in done + [f"{work}/raw.tsv.{i:02}" for i in range(len(done))]:
-        os.remove(part)
+    whole = "'open' not in (left_edge, right_edge)"
+    windows = " ".join(f"when '{w}' then length(bases) between {SHORTEST_WINDOW} and {n}" for w, n in LONGEST.items())
+    for flanks, long_enough in (build.FLANKS, f"length(bases) >= {SHORTEST}"), (WINDOWS, f"case region {windows} end"):
+        done = prepare_vouchers.cut(f"{work}/raw.tsv", flanks, f"{work}/cut.tsv")
+        con.execute(f"""insert into pieces select record, {number_of('region')}, {prepare_vouchers.OPEN}, bases
+            from read_csv({done}, auto_detect=false, delim='\t', header=false, quote='', columns={names})
+           where region is not null and 'missed' not in (left_edge, right_edge) and ({whole} or {long_enough})""")
+        for part in done + [f"{work}/raw.tsv.{i:02}" for i in range(len(done))]:
+            os.remove(part)
 
 
 def numbered(con, db, work, out, name):
@@ -130,8 +146,11 @@ def numbered(con, db, work, out, name):
     one number where they are whole and another where a record stops inside the region, so that only whole ones make links."""
     con.execute("""create or replace table wanted as select region, bases, sha256(bases) as id, open_ends from pieces group by all;
         create or replace table numbers (region int, number bigint, open_ends int, id varchar)""")
-    for region, r in build.REGIONS.items():
-        con.execute(f"copy (select id, open_ends, bases from wanted where region = '{region}' order by id, open_ends) to '{work}/{region}.tsv' (header false, delimiter '\t', quote '')")
+    held = {r for r, in con.execute("select distinct region from wanted").fetchall()}
+    for region, r in NUMBERS.items():
+        if region not in ITS and r not in held:
+            continue
+        con.execute(f"copy (select id, open_ends, bases from wanted where region = {r} order by id, open_ends) to '{work}/{region}.tsv' (header false, delimiter '\t', quote '')")
         build.segments(f"{work}/{region}.tsv", f"{out}/{name}.{region}.seg", f"{work}/{region}.numbers")
         if os.path.exists(f"{out}/{name}.{region}.1.seg"):
             sys.exit(f"{name}.{region} needs more than one search file, and the site reads one")
@@ -140,18 +159,25 @@ def numbered(con, db, work, out, name):
     build.copy(con, db, "sequence", "select unhex(id), region, number, open_ends from numbers order by all")
 
 
-def counts(con, listed):
-    """Counts of the numbered sequences, which are never added to another source's."""
-    whole = "open_ends = 0"
-    said = {"sequences": dict(con.execute(f"select 'ITS' || region, count(*) from numbers where {whole} group by all order by 1").fetchall()),
-            "partial": dict(con.execute(f"""select 'ITS' || region, count(distinct id) from numbers n where not {whole}
-                and not exists (from numbers w where w.region = n.region and w.id = n.id and w.{whole}) group by all order by 1""").fetchall())}
+def counts(con, listed=None, regions=ITS):
+    """Counts of the numbered sequences, which are never added to another source's, nor those of one region to another's."""
+    whole, these = "open_ends = 0", {NUMBERS[r]: r for r in regions}
+    by_region = lambda sql: {these[r]: n for r, n in con.execute(f"select region, count(distinct id) from {sql} group by 1 order by 1").fetchall() if r in these}
+    said = {"sequences": by_region(f"numbers where {whole}"),
+            "partial": by_region(f"numbers n where not {whole} and not exists (from numbers w where w.region = n.region and w.id = n.id and w.{whole})")}
     if listed:
         con.execute(f"""create or replace table known as select region, id, samples from (select distinct region, id, substr(id, 1, 32)::uuid as key from numbers where {whole}) n
-            join (select right(region, 1)::int as region, key, samples from read_parquet('{listed}/*.parquet') where region in ('ITS1', 'ITS2')) l using (region, key)""")
-        said["in_samples"] = dict(con.execute("select 'ITS' || region, count(*) from known group by all order by 1").fetchall())
+            join (select {number_of('region')} as region, key, samples from read_parquet('{listed}/*.parquet') where region in {tuple(regions)}) l using (region, key)""")
+        said["in_samples"] = by_region("known")
         said["not_in_samples"] = {region: n - said["in_samples"].get(region, 0) for region, n in said["sequences"].items()}
     return said
+
+
+def windows_held(con):
+    """What the records or sets hold of 18S and 28S, whichever search found them."""
+    windows = [r for r in NUMBERS if r not in ITS]
+    placed = {gene: con.execute(f"select count(distinct record) from pieces where region in ({', '.join(str(NUMBERS[w]) for w in windows if w.startswith(gene))})").fetchone()[0] for gene in ("18S", "28S")}
+    return {"placed": placed, **counts(con, regions=windows)}
 
 
 def database(path):
@@ -186,10 +212,11 @@ def lists(con, work, out):
     """The two tables to download. DM numbers of one record are in the same order as what says whether they are whole."""
     form = "(format csv, delimiter '\t', header true, quote '', escape '', compression gzip)"
     dm = lambda column: f"'DM' || substr({column}, 1, 12)"
-    piece = lambda n: f"""string_agg({dm('id')}, ' ' order by id) filter (region = {n}) as "ITS{n}", string_agg(case open_ends when 0 then 'yes' else 'no' end, ' ' order by id) filter (region = {n}) as "ITS{n}_whole\""""
+    piece = lambda name, n: f"""string_agg({dm('id')}, ' ' order by id) filter (region = {n}) as "{name}", string_agg(case open_ends when 0 then 'yes' else 'no' end, ' ' order by id) filter (region = {n}) as "{name}_whole\""""
+    pieces = ", ".join(piece(*x) for x in NUMBERS.items())
     names = ", ".join(f"'{c}': 'varchar'" for c in COLUMNS)
     con.execute(f"""copy (select r.*, p.* exclude (accession) from read_csv('{work}/records.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{{names}}}) r
-        left join (select l.record as accession, {piece(1)}, {piece(2)} from linked join numbers using (region, number) join listed l on l.number = linked.record group by 1) p using (accession)
+        left join (select l.record as accession, {pieces} from linked join numbers using (region, number) join listed l on l.number = linked.record group by 1) p using (accession)
         order by accession) to '{out}/{LISTS[0]}' {form}""")
     con.execute(f"""copy (select {dm('a.id')} as "ITS1", {dm('b.id')} as "ITS2", p.records, p.environmental as environmental_records, p.on_mycomap as records_of_mycomap_specimens,
             x.records_with_both as "records_with_ITS1", y.records_with_both as "records_with_ITS2", p.accessions from pairs p join numbers a on a.region = 1 and a.number = one join numbers b on b.region = 2 and b.number = two
@@ -203,61 +230,69 @@ def links(con):
         create or replace table pairs as select one, two, count(*) filter (not environmental) as records, count(*) filter (environmental) as environmental, count(*) filter (joined) as on_mycomap,
             string_agg(l.record, ' ' order by l.number) as accessions from together join listed l on l.number = together.record group by all;
         create or replace table held as select w.region, w.number, count(*) filter (not environmental) as records, count(*) filter (environmental) as environmental,
-            count(*) filter (not environmental and open_ends = 0 and b.record is not null) as records_with_both, count(*) filter (environmental and open_ends = 0 and b.record is not null) as environmental_with_both
+            count(*) filter (not environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as records_with_both, count(*) filter (environmental and open_ends = 0 and w.region <= 2 and b.record is not null) as environmental_with_both
             from listing w left join (select distinct record from together) b using (record) group by all""")
 
 
-def records(con, path, vouchers, work, out, listed_in):
+def records(con, path, vouchers, work, out, listed_in, genes=None):
+    """`genes` is the copy of the records of 18S and 28S that don't mention ITS (fetch.py --of genes). One that has come to mention it is in both for a
+    while, and counts once, as a record of ITS."""
     source = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    columns = "accession, organism, lineage, title, created, updated, source, paper, sequence"
+    every = f"select {columns}, 0 as other from record"
+    if genes:
+        source.execute("attach ? as genes", [f"file:{genes}?mode=ro"])
+        every += f" union all select {columns}, 1 from genes.record g where not exists (select 1 from main.record r where r.accession = g.accession)"
     with open(f"{work}/raw.tsv", "w") as f, open(f"{work}/listed.tsv", "w") as g:
-        for accession, bases, *said in source.execute("select accession, sequence, organism, lineage, source from record order by accession"):
+        for accession, bases, *said in source.execute(f"select accession, sequence, organism, lineage, source from ({every}) order by accession"):
             f.write(f"{accession}\t{bases}\n")
             g.write(f"{accession}\t{order_of(*said)}\n")
     con.execute(f"""create or replace table listed as select record, row_number() over (order by place, record) - 1 as number
         from read_csv('{work}/listed.tsv', auto_detect=false, delim='\t', header=false, columns={{'record': 'varchar', 'place': 'int'}})""")
-    cut(con, work, build.FLANKS)
+    cut(con, work)
     db = database(f"{out}/genbank.sqlite")
     numbered(con, db, work, out, "genbank")
     specimens(con, vouchers, types=False)  # GitHub makes these files every week without the types, and every type is a record here anyway
     ours = {a: s for a, *s in con.execute(f"""select split_part(trim(genbank_accession), '.', 1), min_by(specimen, mm_id), min(mm_id) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id
         where genbank_accession <> '' group by 1""").fetchall()}
-    genera, number_of = {}, {}
+    genera, first_mm = {}, {}
     for s, genus, mm in con.execute(f"select specimen, genus, min(mm_id) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id group by all order by all").fetchall():
         genera.setdefault(s, set()).add(genus)
-        number_of.setdefault(s, mm)
+        first_mm.setdefault(s, mm)
     twins = {f"mo:{mo}": f"inat:{inat}" for inat, mo in con.execute(f"select min(inat), mo from read_csv('{vouchers}/linked_observations.csv') group by mo").fetchall()}
     named = dict(con.execute(f"select mm_id, name from '{vouchers}/voucher_sequences.parquet' where pilot_core").fetchall())
     current = {}
     if os.path.exists(f"{vouchers}/../{synonymy.PAGE}"):
         with open(f"{vouchers}/../{synonymy.PAGE}") as f:
             current = json.load(f)["names"]
-    kinds, joined, of = {}, {"accession": 0, "observation": 0}, set()
+    kinds, joined, of = ({}, {}), {"accession": 0, "observation": 0}, set()
     numbers = con.cursor().execute("select record, number from listed order by record")
-    asked = source.execute("select accession, organism, lineage, title, created, updated, source, paper from record order by accession")
+    asked = source.execute(f"select accession, organism, lineage, title, created, updated, source, paper, other from ({every}) order by accession")
     with open(f"{work}/said.tsv", "w") as f, open(f"{work}/records.tsv", "w") as g:
-        for row in asked:
+        for *row, other in asked:
             accession, number = numbers.fetchone()
             assert accession == row[0], "both are in the order of their accessions"
             r, seen = facts(*row)
             specimen, mm = ours.get(r["id"], (None, None))
-            joined["accession"] += specimen is not None
+            by = "accession" if specimen else "observation"
             if not specimen and seen:
                 sure = seen.startswith("inat:")
                 specimen = next((s for s in (twins.get(seen), seen) if s in genera and (sure or r["name"].split()[0] in genera[s])), None)
-                joined["observation"] += specimen is not None
                 if sure or specimen:
                     r["observation"] = seen
             if specimen:
-                r["specimen"], r["mycomap"] = specimen, mm or number_of[specimen]
-                of.add(specimen)
-            kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+                r["specimen"], r["mycomap"] = specimen, mm or first_mm[specimen]
+                if not other:
+                    joined[by] += 1
+                    of.add(specimen)
+            kinds[other][r["kind"]] = kinds[other].get(r["kind"], 0) + 1
             f.write(f"{number}\t{r['kind'] == 'environmental'}\t{specimen is not None}\t{synonymy.key(r['name'])}\n")
             now = [named[r["mycomap"]]] if r.get("mycomap") in named else current.get(synonymy.key(r["name"]), [])
             g.write(as_row(r, [n for n in now if synonymy.key(n) != synonymy.key(r["name"])]))
             db.execute("insert into record values (?, ?, ?)", (number, r["id"], build.text(r)))
     con.execute(f"create or replace table said as from read_csv('{work}/said.tsv', auto_detect=false, delim='\t', header=false, quote='', columns={{'record': 'bigint', 'environmental': 'bool', 'joined': 'bool', 'name': 'varchar'}})")
     con.execute("""create or replace table linked as select distinct n.region, n.number, l.number as record from pieces p join listed l using (record)
-        join numbers n on n.region = right(p.region, 1)::int and n.id = sha256(p.bases) and n.open_ends = p.open_ends""")
+        join numbers n on n.region = p.region and n.id = sha256(p.bases) and n.open_ends = p.open_ends""")
     build.copy(con, db, "link", "from linked order by all")
     links(con)
     build.copy(con, db, "held", "from held order by region, number")
@@ -266,13 +301,15 @@ def records(con, path, vouchers, work, out, listed_in):
     build.copy(con, db, "name", "from names order by number")
     build.copy(con, db, "named", "select number, record from said join names using (name) order by all")
     lists(con, work, out)
-    con.execute(f"create or replace table mixed as select n.region, n.number from wanted w join numbers n on n.id = w.id and n.open_ends = w.open_ends and 'ITS' || n.region = w.region where regexp_matches(bases, '{MIXED}')")
-    n, both, pairs, clean = con.execute("""select (select count(*) from listed), (select count(distinct record) from together), count(*),
+    con.execute(f"create or replace table mixed as select n.region, n.number from wanted w join numbers n on n.id = w.id and n.open_ends = w.open_ends and n.region = w.region where regexp_matches(bases, '{MIXED}')")
+    both, pairs, clean = con.execute("""select (select count(distinct record) from together), count(*),
         count(*) filter ((1, one) not in (from (select (region, number) from mixed)) and (2, two) not in (from (select (region, number) from mixed))) from pairs""").fetchone()
-    about = {"records": n, "kinds": kinds, "placed": con.execute("select count(distinct record) from pieces").fetchone()[0], "with_both": both, "links": pairs, "links_without_mixed_letters": clean,
+    about = {"records": sum(kinds[0].values()), "kinds": kinds[0], "placed": con.execute("select count(distinct record) from pieces where region <= 2").fetchone()[0], "with_both": both, "links": pairs, "links_without_mixed_letters": clean,
              "also_on_mycomap": {"records": sum(joined.values()), "specimens": len(of), "by": joined}, **counts(con, listed_in)}
     if on := source.execute("select value from said where name = 'full_on'").fetchone():
         about["as_of"] = on[0]
+    if genes:
+        about["genes"] = {"records": sum(kinds[1].values()), "kinds": kinds[1], **windows_held(con)}
     finish(db, about)
     return about
 
@@ -284,7 +321,7 @@ def sets(con, folder, work, out, listed_in):
         for s in listed:
             with gzip.open(f"{folder}/{s['accession']}.tsv.gz", "rt") as g:
                 f.writelines(line for line in g if line.partition("\t")[2].strip())
-    cut(con, work, build.FLANKS)
+    cut(con, work)
     db = database(f"{out}/genbank-sets.sqlite")
     numbered(con, db, work, out, "genbank-sets")
     for number, s in enumerate(listed):
@@ -293,9 +330,12 @@ def sets(con, folder, work, out, listed_in):
     con.execute("create or replace table listed (record varchar, number int)")
     con.executemany("insert into listed values (?, ?)", [(s["accession"], i) for i, s in enumerate(listed)])
     build.copy(con, db, "link", """select distinct n.region, n.number, l.number from pieces p join listed l on regexp_extract(l.record, '^[A-Z]+') = regexp_extract(p.record, '^[A-Z]+')
-        join numbers n on n.region = right(p.region, 1)::int and n.id = sha256(p.bases) and n.open_ends = p.open_ends order by all""")
-    about = {"sets": len(listed), "projects": len({s["project"] for s in listed}), "listed": sum(s["sequences"] for s in listed),
-             "placed": con.execute("select count(distinct record) from pieces").fetchone()[0], **counts(con, listed_in)}
+        join numbers n on n.region = p.region and n.id = sha256(p.bases) and n.open_ends = p.open_ends order by all""")
+    of = lambda what: [s for s in listed if s.get("of", "its") == what]
+    held = lambda some: {"sets": len(some), "projects": len({s["project"] for s in some}), "listed": sum(s["sequences"] for s in some)}
+    about = {**held(of("its")), "placed": con.execute("select count(distinct record) from pieces where region <= 2").fetchone()[0], **counts(con, listed_in)}
+    if of("genes"):
+        about["genes"] = {**held(of("genes")), **windows_held(con)}
     finish(db, about)
     return about
 
@@ -319,7 +359,7 @@ def add(made, edition, target, names=None):
         if os.path.exists(f"{made}/genbank-sets.sqlite"):
             page["sets"] = counts_in(f"{made}/genbank-sets.sqlite")
         os.makedirs(f"{work}/downloads", exist_ok=True)
-        for name, place in [(n, n) for n in FILES] + [(n, f"downloads/{n}") for n in LISTS]:
+        for name, place in [(n, n) for n in FILES + WINDOW_FILES] + [(n, f"downloads/{n}") for n in LISTS]:
             if os.path.exists(f"{work}/{place}"):
                 os.remove(f"{work}/{place}")  # a hard link to the old edition's
             if os.path.exists(f"{made}/{name}"):
@@ -343,6 +383,8 @@ def main():
         for x in folders:
             a.add_argument(x)
         a.add_argument("--listed")
+        if action == "records":
+            a.add_argument("--genes")
         a.add_argument("--memory", default="6GB")
     a = sub.add_parser("add")
     for x in ("made", "edition", "target"):
@@ -354,7 +396,7 @@ def main():
     os.makedirs(work, exist_ok=True)
     con = duckdb.connect(f"{work}/genbank.duckdb")
     con.execute(f"set memory_limit = '{a.memory}'; set preserve_insertion_order = false")
-    about = records(con, a.records, a.vouchers, work, a.out, a.listed) if a.action == "records" else sets(con, a.sets, work, a.out, a.listed)
+    about = records(con, a.records, a.vouchers, work, a.out, a.listed, a.genes) if a.action == "records" else sets(con, a.sets, work, a.out, a.listed)
     con.close()
     shutil.rmtree(work)
     print(json.dumps(about, indent=1))

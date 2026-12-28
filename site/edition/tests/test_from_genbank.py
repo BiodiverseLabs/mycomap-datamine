@@ -13,16 +13,18 @@ sys.path.insert(0, os.path.join(HERE, "../../../genbank"))
 import fetch  # noqa: E402
 import from_genbank as genbank  # noqa: E402
 
-# In place of its-search. `cut` takes "ITS1/ITS2" as a sequence, where ~ at an end of a piece means that the record stops inside it.
+# In place of its-search. `cut` takes "ITS1/ITS2+28S_D1/28S_D2" as a sequence, where ~ at an end of a piece means that the record stops inside it.
 TOOL = """#!{python}
 import sys
 rows = [line.rstrip("\\n").split("\\t") for line in sys.stdin]
 if sys.argv[1] == "cut":
+    windows = "windows" in sys.argv[2]
     for record, bases in rows:
+        bases = (bases + "+").split("+")[windows]
         if "/" not in bases:
             print(record, "unplaced", "", "", "", "", sep="\\t")
             continue
-        for region, piece in zip(("ITS1", "ITS2"), bases.split("/")):
+        for region, piece in zip(("28S_D1", "28S_D2") if windows else ("ITS1", "ITS2"), bases.split("/")):
             if piece:
                 left, right = ("open" if piece[i] == "~" else "closed" for i in (0, -1))
                 print(record, "placed", region, left, right, piece.strip("~"), sep="\\t")
@@ -61,7 +63,7 @@ def made(tmp_path, monkeypatch):
     tool.write_text(TOOL.format(python=sys.executable))
     tool.chmod(0o755)
     monkeypatch.setattr(genbank.prepare_vouchers, "TOOL", str(tool))
-    a, b, c, d = "ACGT" * 15, "GGCC" * 15, "TTAA" * 15, "CCAA" * 15
+    a, b, c, d, e = "ACGT" * 15, "GGCC" * 15, "TTAA" * 15, "CCAA" * 15, "GTTC" * 45
     db = sqlite3.connect(tmp_path / "records.sqlite")
     db.executescript(fetch.TABLES)
     db.executemany(f"insert into record values ({', '.join('?' * len(fetch.COLUMNS))})", [
@@ -70,7 +72,16 @@ def made(tmp_path, monkeypatch):
         record("AA3", "Quercus alba", f"~{a}/{c}", specimen_voucher="MO 123456"),           # of the herbarium in Missouri
         record("AA4", "Amanita four", f"{d}R/{b}", specimen_voucher="MO 123456"),
         record("AA5", "uncultured fungus", f"~ACG/{b}~", title="UNVERIFIED: uncultured fungus"),
-        record("AA6", "Russula six", "ACGT")])
+        record("AA6", "Russula six", f"ACGT+{e}/")])
+    others = sqlite3.connect(tmp_path / "genes.sqlite")
+    others.executescript(fetch.TABLES)
+    others.executemany(f"insert into record values ({', '.join('?' * len(fetch.COLUMNS))})", [
+        record("AA6", "Russula six", f"+{e}/"),                                             # it mentions ITS now, and the other copy has it too
+        record("BB1", "Russula six", f"+{e}/~{'GA' * 25}", specimen_voucher="iNat 22222222"),
+        record("BB2", "uncultured fungus", f"+~{e}/{'GA' * 201}~"),                        # runs on past an end that wasn't recognised
+        record("BB3", "uncultured fungus", f"+{'CT' * 24}~/"),                              # too short to say anything
+        record("BB4", "Boletus", f"{a}/{b}+")])                                             # ITS that its title doesn't mention
+    others.commit()
     db.execute("insert into said values ('full_on', '2026-12-27')")
     db.commit()
     vouchers = tmp_path / "vouchers"
@@ -110,8 +121,53 @@ def test_records_are_counted_once_and_joined_with_mycomap(made):
     assert about["sequences"] == {"ITS1": 2, "ITS2": 2} and about["partial"] == {} and about["not_in_samples"] == {"ITS1": 1, "ITS2": 2}
     whole = "select distinct record, region, id from link join sequence using (region, number) where open_ends = 0"
     assert len(db.execute(f"select distinct a.id, b.id from ({whole}) a join ({whole}) b using (record) where a.region = 1 and b.region = 2").fetchall()) == 3
-    linked = db.execute("select region, number, count(*) from link group by 1, 2 order by 3 desc").fetchall()
+    linked = db.execute("select region, number, count(*) from link where region <= 2 group by 1, 2 order by 3 desc").fetchall()
     assert sum(n for *_, n in linked) == 9, "a piece of three bases says nothing"
+    assert "genes" not in about, "without the other copy nothing is said of 18S and 28S"
+
+
+@pytest.fixture
+def with_genes(made, tmp_path, monkeypatch):
+    """The same with the records of 18S and 28S that don't mention ITS, and a set of 28S."""
+    sets, out = tmp_path / "sets", tmp_path / "both"
+    listed = json.loads((sets / "sets.json").read_text())
+    listed["KBBB00000000"] = listed["KAAA00000000"] | {"accession": "KBBB00000000", "of": "genes", "project": "PRJ2", "sequences": 1}
+    (sets / "sets.json").write_text(json.dumps(listed))
+    with gzip.open(sets / "KBBB00000000.tsv.gz", "wt") as f:
+        f.write(f"KBBB01000001\t+{'GTTC' * 45}/\n")
+    for asked in (["records", tmp_path / "records.sqlite", tmp_path / "vouchers"], ["sets", sets]):
+        more = ["--genes", tmp_path / "genes.sqlite"] if asked[0] == "records" else []
+        monkeypatch.setattr(sys, "argv", [str(x) for x in ("from_genbank.py", *asked, out, *more, "--memory", "1GB")])
+        genbank.main()
+    return out
+
+
+def test_18s_and_28s_are_counted_apart_from_its(made, with_genes):
+    db = sqlite3.connect(with_genes / "genbank.sqlite")
+    about, before = (genbank.counts_in(f"{x}/genbank.sqlite") for x in (with_genes, made))
+    assert (about["records"], about["kinds"], about["links"]) == (before["records"], before["kinds"], before["links"]), "the counts of ITS records stay"
+    assert about["genes"]["records"] == 4 and about["genes"]["kinds"] == {"specimen": 1, "environmental": 2, "unsaid": 1}
+    assert about["genes"]["placed"] == {"18S": 0, "28S": 3} and about["genes"]["sequences"] == {"28S_D1": 1} and about["genes"]["partial"] == {"28S_D2": 1}
+    assert about["also_on_mycomap"] == before["also_on_mycomap"]
+    # AA6 is in both copies and counts once. BB2 stops inside D1 with the same bases, and what runs on past the end of D2 is left out, as is what is too short.
+    held = {(sid[:6], o): (n, e) for sid, o, n, e in db.execute("select lower(hex(id)), open_ends, records, environmental from held join sequence using (region, number) where region = 9")}
+    assert sorted(held.values()) == [(0, 1), (2, 0)]
+    assert [i for i, in db.execute("select id from record join link on record = record.number where region = 10")] == ["BB1"]
+    assert json.loads(db.execute("select facts from record where id = 'BB1'").fetchone()[0])["specimen"] == "inat:22222222"
+    listed = {r["accession"]: r for r in rows(with_genes / "genbank-records.tsv.gz")}
+    assert len(listed) == 10 and listed["BB1"]["28S_D2_whole"] == "no" and listed["AA6"]["28S_D1"] == listed["BB1"]["28S_D1"] != "" == listed["BB3"]["28S_D1"]
+
+
+def test_its_in_a_record_that_does_not_mention_it_is_found(with_genes):
+    listed = {r["accession"]: r for r in rows(with_genes / "genbank-records.tsv.gz")}
+    assert (listed["BB4"]["ITS1"], listed["BB4"]["ITS2"]) == (listed["AA1"]["ITS1"], listed["AA1"]["ITS2"]) and listed["BB4"]["ITS1"]
+
+
+def test_sets_of_28s_are_counted_apart(made, with_genes):
+    about, before = (genbank.counts_in(f"{x}/genbank-sets.sqlite") for x in (with_genes, made))
+    assert about.pop("genes") == {"sets": 1, "projects": 1, "listed": 1, "placed": {"18S": 0, "28S": 1}, "sequences": {"28S_D1": 1}, "partial": {}}
+    assert about == {k: v for k, v in before.items() if "in_samples" not in k}
+    assert (with_genes / "genbank-sets.28S_D1.seg").exists() and not (with_genes / "genbank-sets.28S_D2.seg").exists()
 
 
 def test_a_set_is_one_record(made):

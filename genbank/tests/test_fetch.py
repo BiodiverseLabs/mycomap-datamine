@@ -95,6 +95,15 @@ def test_a_list_that_lost_much_is_not_believed(archive, tmp_path):
     assert len(rows(path)) == 100
 
 
+def test_a_copy_is_never_mixed_with_other_records(archive, tmp_path):
+    archive.holds = {"AB1.1": "one"}
+    fetch.update(path := str(tmp_path / "r.sqlite"))
+    before = rows(path)
+    with pytest.raises(SystemExit, match="other records"):
+        fetch.update(path, fetch.GENES)
+    assert rows(path) == before
+
+
 def test_a_stop_in_the_middle_goes_on(archive, tmp_path):
     archive.holds = {f"AB{i}.1": "old" for i in range(10)}
     con = sqlite3.connect(path := str(tmp_path / "r.sqlite"))

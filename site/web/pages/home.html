@@ -52,9 +52,10 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <table class="stack"><thead><tr><th></th><th class="r">ITS1</th><th class="r">ITS2</th></tr></thead><tbody id="mm"></tbody></table>
 <p class="small" id="mn"></p><p class="after"><a class="btn" href="/downloads#mycomap">Download the lists</a></p></div></section>
 
-<section class="cream" id="genbank" hidden><div class="in"><h2>GenBank</h2><p class="sub">The fungal ITS records that researchers sent to GenBank. They are a source of their own too, never added to the public samples or to MycoMap’s specimens. Each record keeps its accession number, and its name is only what the submitter wrote.</p>
+<section class="cream" id="genbank" hidden><div class="in"><h2>GenBank</h2><p class="sub"><span id="gs">The fungal ITS records that researchers sent to GenBank.</span> They are a source of their own too, never added to the public samples or to MycoMap’s specimens. Each record keeps its accession number, and its name is only what the submitter wrote.</p>
 <table class="stack"><thead><tr><th></th><th class="r">ITS1</th><th class="r">ITS2</th></tr></thead><tbody id="gt"></tbody></table>
 <p class="small" id="gn"></p>
+<div id="gw" hidden><h3>18S and 28S</h3><table class="stack"><thead><tr><th>Different whole sequences</th><th class="r">In records</th><th class="r">In bulk sets</th></tr></thead><tbody id="gwt"></tbody></table><p class="small" id="gwn"></p></div>
 <form id="gf" class="gf"><label for="gq">Find GenBank records by name</label><div><input id="gq" name="name" placeholder="A genus or a species" autocomplete="off" spellcheck="false" required minlength="3"><button class="btn">Find</button></div><p class="small">An old name also finds the records under its current name on MycoMap, and the other way round.</p></form>
 <div id="gr" aria-live="polite"></div><p class="after"><a class="btn" href="/downloads#genbank">Download the lists</a></p></div></section>
 
