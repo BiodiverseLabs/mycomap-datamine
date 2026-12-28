@@ -53,7 +53,7 @@ def night(folder, date, specimens, lose=()):
     texts = {
         "mycomap-blast-fasta": "".join(f">lcl|MM{n} {name}\n{bases[:100]}\n{bases[100:]}\n" for n, bases, name, *_ in specimens),
         "mycomap-sequences": table(NAMES, named, "\t"),
-        "specimen-links": table(["sequence_id", "mm_id", "record_number"], [{"sequence_id": n, "mm_id": f"MM{n}", "record_number": f"X{n}"} for n, *_ in specimens] + [{"sequence_id": 999}], "\t"),
+        "specimen-links": table(["sequence_id", "mm_id", "record_number", "run_name", "plate", "well"], [{"sequence_id": n, "mm_id": f"MM{n}", "record_number": f"X{n}"} for n, *_ in specimens] + [{"sequence_id": 999}], "\t"),
         "validated-records": table(RECORDS, [{"source": "iNaturalist", "source_id": seen.removeprefix("inat:"), "place": 'a "quoted", place', "country": "US", "state": "Indiana", "latitude": 39.3, "longitude": -86.4, "coordinates_obscured": "yes",
                                               "sequence_ids": f"MM{n} MM{n + 5000}"} for n, *_, seen, good in specimens if good], ","),
         "type-specimens": table(["accession", "type_material", "annotated_as_type", "mycoportal_number"], [{"accession": "AB1.1", "type_material": "two\nlines", "annotated_as_type": "Yes", "mycoportal_number": "mp 77"}], ","),

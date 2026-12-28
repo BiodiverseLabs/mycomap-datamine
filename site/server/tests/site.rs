@@ -3282,7 +3282,7 @@ fn with_reads(folder: &Path, wells: &[(i64, &[&str])], finds: &[(usize, &str, i6
         }
     }
     for (region, b, well, reads, belongs, standing, stray) in finds {
-        db.execute("insert into find values (?, ?, ?, ?, ?, ?, 0.5, 0, ?)", rusqlite::params![region, numbered[b], well, reads, belongs, standing, stray]).unwrap();
+        db.execute("insert into find values (?, ?, ?, ?, ?, ?, 0.5, 0, ?, 3, 1)", rusqlite::params![region, numbered[b], well, reads, belongs, standing, stray]).unwrap();
     }
     for (a, b, well, reads) in pairs {
         db.execute("insert into pair values (?, ?, ?, ?)", rusqlite::params![numbered[a], numbered[b], well, reads]).unwrap();
@@ -3322,6 +3322,7 @@ async fn what_raw_reads_hold_is_shown_apart_and_follows_the_specimens() {
     assert_eq!((status, &page["only_specimen_reads"], &page["bases"], &page["counts"]["samples"], &page["vouchers"]), (200, &json!(true), &json!(mold), &json!(0), &json!([])));
     let with = &page["specimen_reads"]["found_with"];
     assert_eq!((&with["specimens"], &with["possible_strays"], &with["runs"], &with["runs_without_strays"]), (&json!(2), &json!(1), &json!(2), &json!(1)), "a stray is no second find, and a well without a specimen says nothing");
+    assert_eq!((&with["finds"][0]["other_wells_of_run"], &with["finds"][0]["control_wells_of_run"]), (&json!(3), &json!(1)), "how a contaminant shows");
     assert_eq!((&with["hosts"], &with["finds"][0]["id"], &with["finds"][0]["run"]), (&json!([["Psathyrella candolleana", 2]]), &json!("MM11"), &json!("Run1")), "the validated sequence says what the specimen is, not the non-target one");
     assert_eq!(page["specimen_reads"]["tentative"]["name"], "Cladosporium");
     assert_eq!(page["specimen_reads"]["read_together"]["partners"], json!([{"id": hex(&identify(&mold1)), "specimens_own": 0, "specimens_found_with": 1, "specimens_unclear": 0, "reads": 18}]));
@@ -3331,4 +3332,29 @@ async fn what_raw_reads_hold_is_shown_apart_and_follows_the_specimens() {
     assert_eq!((status, well["wells"].as_array().unwrap().len(), well["wells"][0]["finds"].as_array().unwrap().len()), (200, 1, 3));
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM99/reads").await.0, 404);
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM14/reads").await.0, 404);
+}
+
+#[tokio::test]
+async fn what_most_likely_came_from_another_well_is_not_listed_with_the_specimen() {
+    let (a, b) = (bases(71, 150), bases(72, 180));
+    let folder = edition("carryover");
+    with_halves(&folder, &[("MM21", "inat:1", GOOD, "", None, Some((&a, 0))), ("MM22", "inat:2", 0, "contaminant", None, Some((&a, 0))), ("MM23", "inat:3", 0, "contaminant", None, Some((&a, 0))), ("MM24", "inat:4", GOOD, "", None, Some((&a, 0)))]);
+    let found = json!({"relation": "found with", "reasons": ["non-target"], "observation": "inat:5"});
+    with_set_aside(&folder, &[("MM31", &a, found.clone()), ("MM32", &a, found.clone()), ("MM33", &b, found)]);
+    let said = |page: &Value| (page["set_aside"]["total"].clone(), page["vouchers"].as_array().unwrap().iter().filter(|v| v["likely_carryover"] == true).map(|v| v["id"].clone()).collect::<Vec<_>>());
+    let page = format!("/api/v1/sequences/{}", short(&a));
+    assert_eq!(said(&json_of(&site_at(&folder, "open"), &page).await.1), (json!(2), vec![]), "an edition that can't say marks nothing");
+
+    // The daily update keeps the specimens in a file of their own, with the list. MM24 lost its flag since.
+    let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
+    db.execute_batch(&format!("attach '{}' as old; create table sequence as select * from old.sequence where collection = 0; create table record as select * from old.record;
+        create table link as select * from old.link; create table marks as select * from old.marks; create table carryover (id text primary key) without rowid;
+        insert into carryover values ('MM22'), ('MM24'), ('MM31'), ('MM33');", folder.join("datamine.sqlite").display())).unwrap();
+    drop(db);
+    list_again(&folder, &["specimens.sqlite"], &[]);
+    let app = site_at(&folder, "open");
+    let of = json_of(&app, &page).await.1;
+    assert_eq!(said(&of), (json!(1), vec![json!("MM22")]), "a sequence that is not non-target any more is the specimen's own");
+    assert_eq!(of["set_aside"]["records"][0]["id"], "MM32");
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&b))).await.0, 404, "nothing else has it");
 }

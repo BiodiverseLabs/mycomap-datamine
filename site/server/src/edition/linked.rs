@@ -215,6 +215,7 @@ impl Edition {
     }
 
     /// The records set aside with exactly these bases. One that MycoMap took back since the edition was made is a specimen's again, and not here.
+    /// One that most likely came from another well says nothing about its specimen, so it is only in the list to download (Stephen, 2026-12-28).
     fn aside_records(&self, region: usize, id: &[u8; 32]) -> Result<Vec<Value>, Refusal> {
         Ok(self.with(|db| {
             let mut back = db.prepare_cached("select 1 from record where id = ?")?;
@@ -222,7 +223,7 @@ impl Edition {
                 where s.id = ? and s.region = ? order by r.number")?.query_map(params![&id[..], region + 1], |r| r.get(0))?.collect::<Result<_, _>>()?;
             let mut kept = Vec::new();
             for r in facts.iter().map(|f| serde_json::from_str::<Value>(f).expect("facts are JSON")) {
-                if !back.exists([r["id"].as_str()])? {
+                if !back.exists([r["id"].as_str()])? && !is_carryover(db, &r)? {
                     kept.push(r);
                 }
             }

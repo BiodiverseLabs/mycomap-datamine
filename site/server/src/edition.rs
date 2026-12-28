@@ -601,6 +601,9 @@ impl Edition {
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
                 }
+                // What most likely came from another well of its run (site/edition/carryover.py). An edition from before 2026-12-28 can't say.
+                let told = own.exists() && db.prepare("select 1 from own.sqlite_master where name = 'carryover'")?.exists([])?;
+                db.execute_batch(if told { "create temp view carryover as select id from own.carryover;" } else { "create temp view carryover as select null as id where false;" })?;
                 let mut public = SAMPLE_SEQUENCES.to_owned();
                 if self.has_one_sample {
                     db.execute("attach ? as one", [format!("file:{}?immutable=1", self.folder.join(ONE_SAMPLE).display())])?;
@@ -1191,7 +1194,11 @@ impl Edition {
             },
             "ecology": if open == 0 && in_samples.is_some() { self.ecology(region, &id) } else { Value::Null },
             "samples": first, "studies": studies,
-            "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
+            "vouchers": self.with(|db| vouchers.iter().map(|r| {
+                let mut told = plain(r);
+                told["likely_carryover"] = (linked::something_else(r) && is_carryover(db, r)?).into();
+                Ok(told)
+            }).collect::<rusqlite::Result<Vec<_>>>())?,
             "linked": linked, "set_aside": set_aside, "only_set_aside": collection == SET_ASIDE,
             "specimen_reads": self.reads_with(region, &id)?, "only_specimen_reads": collection == FROM_READS,
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
@@ -1827,6 +1834,11 @@ fn records_of(db: &Connection, region: usize, number: usize) -> rusqlite::Result
         .query_map(params![region + 1, number], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let mut one = db.prepare_cached("select facts from record where number = ?")?;
     numbers.into_iter().map(|n| Ok(serde_json::from_str(one.query_row([n], |r| r.get_ref(0)?.as_str().map(str::to_owned).map_err(Into::into))?.as_str()).expect("facts are JSON"))).collect()
+}
+
+/// Whether a record that MycoMap flags as non-target most likely came from another well of its run.
+fn is_carryover(db: &Connection, record: &Value) -> rusqlite::Result<bool> {
+    db.prepare_cached("select 1 from carryover where id = ?")?.exists([record["id"].as_str()])
 }
 
 fn marks(record: &Value) -> i64 {
