@@ -4204,6 +4204,9 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     assert_eq!(page["specimens_dna"]["secondary_variants"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "specimens": 1, "samples": 3, "studies": 2}]));
     let (_, _, other) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &json!({"name": "Psathyrella corrugis", "sequences": ["MM41", "MM42", "MM44"]})).await;
     assert_eq!((&page["specimens_dna"]["specimens"], &other["specimens_dna"]["specimens"]), (&json!(2), &json!(1)), "the record's name counts, not that of the sequence");
+    // So do the maps, and the other species that share a sequence. MM41 and MM42 have the same.
+    assert_eq!((&page["records"], &page["specimens"]), (&json!({"asked": 4, "counted": 2, "left_out": {"flagged": 1, "other_name": 1}, "other_names": [["Psathyrella corrugis", 1]]}), &json!(1)), "MM41, as MM44 has very different DNA");
+    assert_eq!((&other["specimens"], &other["sequences"]["list"][0]["other_species"]), (&json!(1), &json!([{"name": "Psathyrella candolleana", "specimens": 1}])));
 }
 
 #[tokio::test(flavor = "multi_thread")]
