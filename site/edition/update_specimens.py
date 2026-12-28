@@ -33,6 +33,7 @@ import mycomap_source  # noqa: E402
 import set_aside  # noqa: E402
 import specimen_reads  # noqa: E402
 import synonymy  # noqa: E402
+import verified  # noqa: E402
 import voucher_files  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import fetch, link  # noqa: E402
@@ -163,6 +164,8 @@ def specimens_of(edition, work, sample_sequences=None, old=None):
     source = mycomap_source.main(con, edition, work, samples, db, old)
     if (found := carryover.main(con, db, edition)) is not None:
         source["likely_carryover"] = found
+        if (repeated := verified.main(con, db, edition, work)) is not None:
+            source["verified"] = repeated
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in TABLES}
