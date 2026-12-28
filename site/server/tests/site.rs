@@ -1758,6 +1758,34 @@ async fn distances_count_every_match_by_how_far_it_is_and_only_records_the_moder
 }
 
 #[tokio::test]
+async fn merging_takes_in_every_match_that_close_though_a_search_lists_1000() {
+    let app = site("crowded-merged", "open");
+    let s = sequences();
+    let merged = |identity: f64| { let (app, bases) = (app.clone(), s.shared.clone()); async move { ask_json(&app, "/api/v1/merged", &json!({"sequence": bases, "region": "ITS2", "identity": identity})).await } };
+    let (_, _, chart) = ask_json(&app, "/api/v1/distances", &json!({"sequence": s.shared, "region": "ITS2"})).await;
+    let bars: Vec<u64> = chart["counts"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    assert_eq!((&chart["closest"][0], &chart["closest"][4], &chart["closest"][20]), (&json!(100.0), &json!(98.0), &Value::Null));
+
+    let (status, _, all) = merged(97.0).await;
+    assert_eq!((status, all["matches"].as_u64().unwrap()), (200, bars.iter().sum::<u64>()), "as many as the chart counts, past 1,000: {}", all["counts"]);
+    assert_eq!((all["counts"].as_array().unwrap().len(), &all["identity"]), (5, &json!([98.0, 100.0])));
+    let (_, _, exact) = merged(100.0).await;
+    assert_eq!((&exact["matches"], &exact["counts"]), (&json!(bars[0]), &json!([bars[0]])));
+    // The samples are those that the listed way gives, each once.
+    let (_, _, listed) = ask_json(&app, "/api/v1/sequences/finds", &json!({"ITS2": [hex(&identify(&s.shared))], "records": exact["records"].as_array().unwrap().iter().map(|r| &r["id"]).collect::<Vec<_>>()})).await;
+    assert_eq!(exact["finds"], listed);
+    assert!(exact["records"].as_array().unwrap().iter().any(|r| r["id"] == "MM1"), "{}", exact["records"]);
+
+    let (_, _, held) = ask_json(&app, "/api/v1/merged", &json!({"sequence": s.shared, "region": "ITS2", "identity": 97, "specimens": "only"})).await;
+    assert!(held["matches"].as_u64() < all["matches"].as_u64() && held["matches"] != 0, "{}", held["counts"]);
+    for body in [json!({"sequence": s.shared, "region": "ITS2"}), json!({"sequence": s.shared, "region": "ITS2", "identity": 40}), json!({"sequence": s.shared, "region": "ITS2", "identity": 99, "specimens": "all"}), json!({"sequence": s.shared, "region": "ITS2", "identity": 99, "limit": 3})] {
+        assert_eq!(ask_json(&app, "/api/v1/merged", &body).await.0, 400, "{body}");
+    }
+    let (_, _, none) = ask_json(&app, "/api/v1/merged", &json!({"sequence": bases(9, 200), "region": "ITS2", "identity": 99})).await;
+    assert_eq!((&none["matches"], &none["identity"], &none["counts"]), (&json!(0), &Value::Null, &json!([])));
+}
+
+#[tokio::test]
 async fn distances_refuse_what_they_cannot_count() {
     let app = site("distances-refused", "open");
     let shared = sequences().shared;

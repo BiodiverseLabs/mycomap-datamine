@@ -75,7 +75,7 @@ function answerFrom(result, search = true) {
   loci = result ? result.loci : lociNow;
   limitBox.disabled = !search;
   limitBox.title = search ? '' : 'This saved result was searched with this setting.';
-  for (const known of [sums, listedSamples, asked, finds, chart]) (known.forget || known.clear).call(known);
+  for (const known of [sums, wholes, listedSamples, asked, finds, chart]) (known.forget || known.clear).call(known);
 }
 async function askServer(path, body, format = JSON.stringify) {
   const response = await fetch(`/api/v1/${path}`, body === undefined ? {} : { method: 'POST', body: format(body) }).catch(() => { throw new Error('The server could not be reached. Try again in a moment.'); });
@@ -113,16 +113,19 @@ async function bringUpToDate(one) {
   redraw();
 }
 
+/** A record of a specimen as the page has it. */
+const recordOf = v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
+  marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' });
 /** A search result as the page draws it: every match with its voucher records and the samples it was found in. */
 function prepare(result, pasted) {
   if (result.error) return result;
   const pieces = result.pieces.map(p => ({
     region: p.region, checked: p.checked, within: p.within, start: p.start, end: p.start + p.bases.length, left: p.left, right: p.right, bases: p.bases, total: p.total,
+    beyond: p.total > p.matches.length ? Math.max(0, ...p.matches.map(m => m.differences)) : null, // the fewest differences of a match that isn't listed
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
       likelyError: m.likely_error, oneSample: m.one_sample, fungal: m.fungal, group: m.group, samples: m.samples, studies: m.studies, aside: m.set_aside, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
-      records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
-        marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
+      records: m.vouchers.map(recordOf),
     })),
   }));
   const placed = pieces.length > 0 && !['unplaced', 'conflict', 'joined'].includes(result.status);
@@ -759,6 +762,29 @@ function addedUp(group, p, checked = false) {
   return sums.get(what);
 }
 
+const wholes = new Map(); // what was asked → every match that is merged, added up by the server, or why it could not
+/**
+ * What is merged where a search lists only the closest matches and more of them are alike enough: all of them, added up by the server. Null where
+ * the list holds them all, and undefined while the server adds them up. A saved result has only its list, and the classic view shows what is listed.
+ */
+function wholeOf(one, r, p) {
+  if (!merge.on || saved || view === 'classic' || cut !== null || !goesPast(p.beyond, p.bases.length, merge.at)) return null;
+  const question = JSON.stringify({ sequence: one.bases, region: p.region, difference: searched, identity: merge.at, likely_errors: hideErrors || r.errorsLeftOut ? 'hide' : 'show', non_fungi: hideOthers || r.othersLeftOut ? 'hide' : 'show', ...(onlySpecimens && { specimens: 'only' }) });
+  if (!wholes.has(question)) {
+    if (wholes.size > 20) wholes.delete(wholes.keys().next().value);
+    wholes.set(question, undefined);
+    ask('merged', question, x => x).then(async sum => {
+      const records = sum.records.map(recordOf);
+      await live(records);
+      for (const x of records) x.square = squareOf(...placeParts(x.place));
+      return { ...sum, question, records: records.filter(x => !x.gone && !hiddenFor(x)) };
+    }).catch(e => ({ error: e.message })).then(sum => { wholes.set(question, sum); redraw(); });
+  }
+  return wholes.get(question);
+}
+/** The merged matches as the map and the totals need them: the sequences, the specimens' records and what to call them. */
+const allMerged = (group, p, whole) => whole ? { ids: whole, records: whole.records, name: countMerged(whole.matches, p) } : { ids: sampledIds(group, p), records: group.flatMap(h => h.records), name: mergedName(group, p) };
+
 const rowOf = (h, ...rest) => (h.parts ? joinedRow : datamineRow)(h, ...rest);
 
 /** The land under the maps. A saved result has its own, because the spots of its finds only fit that. */
@@ -783,18 +809,22 @@ function mergedNote(group, p, sum) {
   return `<div class="wrap sec"><h3>${merge.at}% or closer to your ${named(p)}, merged</h3> <span class="soft">${sum?.error ? `The samples could not be counted. ${E(sum.error)} <button type="button" class="lk" data-recount>Try again</button>`
     : `${far ? `Up to ${many(far, 'difference')}. ` : ''}Each sample, study and specimen counts once.${sum?.samples ? ` The samples are from ${many(sum.studies, 'study', 'studies')}.` : ''}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}`}</span></div>`;
 }
-const mergedName = (group, p) => `${F(group.length)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`;
+const countMerged = (n, p) => `${F(n)} ${p.region === 'both' ? 'matches' : 'sequences'} merged`;
+const mergedName = (group, p) => countMerged(group.length, p);
 /** The samples of what is merged: '…' while the server counts them. */
 const mergedSamples = sum => !sum ? '…' : sum.error ? '?' : sum.samples ? F(sum.samples) : '–';
 /** From the least to the most, or the one value they all have. */
 const range = (values, write = F) => { const [a, b] = [Math.min(...values), Math.max(...values)].map(write); return a === b ? a : `${a}–${b.replace(/\.0+$/, '')}`; };
 const moreMerged = (group, p) => moreOf(group.length, p.region === 'both' ? 'merged line' : 'merged sequence');
 
-/** The merged result of the modern view: what it adds up to, and its matches when they are asked for. */
-function mergedPart(group, p, length, regions, checked) {
-  const key = `${p.region}:merged`, isOpen = open.has(key), records = group.flatMap(h => h.records), labels = bySpecimen(records.filter(r => r.name), 'name');
-  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${mergedName(group, p)}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(group.map(alike), pct)}% identical to your ${named(p)}, ${(far => far ? `with ${many(far, 'difference')} at most` : 'with no difference counted')(Math.max(...group.map(h => h.edits)))}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
-<button type="button" class="b" data-row="${key}" aria-expanded="${isOpen}">${isOpen ? 'Hide' : 'Show'} the merged matches</button></div>${finds.summary(key, sampledIds(group, p), records, checked?.samples)}</div></div>${isOpen ? `${listHead(length, regions, HEADS)}${group.slice(0, page).map(h => rowOf(h, p, length, true)).join('')}${moreMerged(group, p)}` : ''}`;
+/** The merged result of the modern view: what it adds up to, and its matches when they are asked for. `whole` is what the server added up, where the list doesn't hold all of it. */
+function mergedPart(group, p, length, regions, checked, whole) {
+  if (whole === undefined) return `<div class="wrap"><div class="sum"><p class="adding" role="status">Adding up every match ${merge.at}% or closer…</p></div></div>`;
+  if (whole?.error) return `<div class="wrap"><div class="sum"><p class="adding">The merged matches could not be added up. ${E(whole.error)} <button type="button" class="lk" data-recount>Try again</button></p></div></div>`;
+  const { ids, records, name } = allMerged(group, p, whole), far = whole ? whole.counts.length - 1 : Math.max(...group.map(h => h.edits));
+  const key = `${p.region}:merged`, isOpen = open.has(key), labels = bySpecimen(records.filter(r => r.name), 'name');
+  return `<div class="wrap"><div class="sum"><div class="top"><div><h3>${name}${records.some(r => r.marks & TYPE) ? '<span class="tag">Type</span>' : ''}</h3><p>${range(whole ? whole.identity : group.map(alike), pct)}% identical to your ${named(p)}, ${far ? `with ${many(far, 'difference')} at most` : 'with no difference counted'}. ${labels.length ? `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 3, 'name')}.` : records.length ? 'The specimens have no name.' : 'No specimen is this close.'}${whole ? ` The closest ${F(group.length)} are listed.` : group.length === p.hits.length && p.total > p.hits.length ? ' More sequences may be this close than are listed.' : ''}</p></div>
+<button type="button" class="b" data-row="${key}" aria-expanded="${isOpen}">${isOpen ? 'Hide' : 'Show'} the merged matches</button></div>${finds.summary(key, ids, records, checked?.samples)}</div></div>${isOpen ? `${listHead(length, regions, HEADS)}${group.slice(0, page).map(h => rowOf(h, p, length, true)).join('')}${moreMerged(group, p)}` : ''}`;
 }
 const HEADS = ['Sequence', 'Identity, %', 'Differences', 'Samples', 'Specimens'];
 
@@ -809,12 +839,13 @@ function mergeTools(inside) {
  * A region's matches as the chosen view shows them. The modern view leaves out MycoMap records that are not validated, are
  * non-targets or come from the wrong specimen, and with them a sequence that nothing else vouches for. GenBank types are not MycoMap's to validate, so they stay.
  */
+const hiddenFor = x => /^MM\d+$/.test(x.record) ? whyNot(x.flags, x.marks & VALIDATED) : '';
 function seen(p) {
   if (view === 'classic') return p;
   if (p.modern) return p.modern;
   const unseen = new Map();
   const hits = p.hits.map(h => ({ ...h, records: h.records.filter(x => {
-    const why = /^MM\d+$/.test(x.record) ? whyNot(x.flags, x.marks & VALIDATED) : '';
+    const why = hiddenFor(x);
     if (why) unseen.set(x.record, [x, why]);
     return !why;
   }) })).filter(h => h.samples || h.records.length || h.aside);
@@ -859,7 +890,8 @@ function join(pieces) {
   const hits = [...lines.values()].map(x => ({ ...x, edits: sum(x.parts, y => y.h.edits), span: sum(x.parts, y => y.h.span), same: x.parts.length === pieces.length && x.parts.every(y => y.h.same), likelyError: x.parts.some(y => y.h.likelyError), fungal: x.parts.some(y => isOther(y.h)) ? 'not fungal' : null }))
     .sort((a, b) => a.edits - b.edits || b.same - a.same || b.span - a.span || b.records.length - a.records.length);
   const left = pieces[0].unseen && specimensLeftOut(new Map(pieces.flatMap(p => [...p.unseen])), hits);
-  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0), hiddenOthers: sum(pieces, p => p.hiddenOthers || 0), withoutSpecimens: sum(pieces, p => p.withoutSpecimens || 0) };
+  const beyond = pieces.map(p => p.beyond).filter(x => x !== null);
+  return { region: 'both', bases: pieces.map(p => p.bases).join(''), hits, beyond: beyond.length ? Math.min(...beyond) : null, total: hits.length + sum(pieces, p => p.total - p.hits.length), ...left, hiddenErrors: sum(pieces, p => p.hiddenErrors || 0), hiddenOthers: sum(pieces, p => p.hiddenOthers || 0), withoutSpecimens: sum(pieces, p => p.withoutSpecimens || 0) };
 }
 
 let loci = false; // whether the edition that answers also has 18S and 28S
@@ -1016,8 +1048,11 @@ function datamine(one, r) {
   group.forEach(h => taking[h.edits]++);
   const section = (title, note, list) => list.length ? `<div class="wrap sec"><h3>${title}</h3> <span class="soft">${note}</span></div>${list.map(h => rowOf(h, p, length)).join('')}` : '';
   const exact = listed.filter(h => h.same), fits = listed.filter(h => !h.edits && !h.same), apart = rest.filter(h => h.edits).length;
-  const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
-  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors: hideErrors || r.errorsLeftOut, hideOthers: r.othersLeftOut, bins, best, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, reach: reachOf(p.hits.map(h => h.edits), p.total, widest), cutShort: p.total > p.hits.length && [p.hits.length, p.total], leftOut: !!p.lost?.length }) : '';
+  // Past the list, the server says what is merged.
+  const whole = group.length ? wholeOf(one, r, p) : null;
+  if (whole?.counts) taking.forEach((_, i) => { taking[i] = whole.counts[i] || 0; });
+  const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = whole?.counts ? whole.counts.length - 1 : whole === undefined ? -2 : Math.max(-1, ...taken.map(h => h.edits));
+  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors: hideErrors || r.errorsLeftOut, hideOthers: r.othersLeftOut, bins, best, merged: group.length && whole !== undefined && !whole?.error ? taking : null, upTo, length: p.bases.length, line, at: merge.at, isSaved: !!saved, reach: reachOf(p.hits.map(h => h.edits), p.total, widest, !!saved), cutShort: p.total > p.hits.length && [p.hits.length, p.total], leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
 <div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}${`Every sequence read twice or more in them is searched${r.errorsLeftOut || withoutOthers ? `, except ${[r.errorsLeftOut && 'likely one-base machine errors', withoutOthers && 'what is likely a plant, an animal or other life that isn’t a fungus'].filter(Boolean).join(' and ')}. Any that a specimen has are listed anyway` : ''}.`}${isITS(p) ? ' So is what MycoMap’s curators set aside, unless it was read only once. It counts as no specimen.' : ''} None is left out as a possible chimera or contaminant. “One sample” means that all its reads are from the same sample. A sequence’s own page shows its checks. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
@@ -1033,8 +1068,8 @@ ${withoutOthers && p.hits.some(h => h.same && isOther(h)) ? `<div class="wrap le
 ${p.withoutSpecimens ? `<div class="wrap left"><span>${many(p.withoutSpecimens, 'sequence')} that no MycoMap specimen has ${p.withoutSpecimens === 1 ? 'is' : 'are'} hidden from this list.${bars ? ' The chart still counts them.' : ''}</span></div>` : ''}
 ${p.hiddenOthers ? `<div class="wrap left"><span>${many(p.hiddenOthers, 'sequence')} of plants, animals or other life hidden from this list, by the named references they are closest to. That is a prediction.${bars ? ' The chart still counts them.' : ''}</span></div>` : ''}
 ${p.hiddenErrors ? `<div class="wrap left"><span>${many(p.hiddenErrors, 'likely one-base machine error')} hidden from this list. The counts of samples and studies above ${p.region === 'both' ? 'leave them out too' : 'still include them'}.</span></div>` : ''}
-${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked)}
-<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'difference')}` : `None listed below ${merge.at}%`}</span></div>
+${classic && p.total ? `${group.length ? mergedNote(group, p, addedUp(group, p)) : ''}${datamineTable(group, listed, p)}${moreOf(rest.length)}<div class="wrap fine"><span>${group.length ? 'Open the merged line to see each of its matches. ' : ''}Every match, with records that are not validated or are flagged.${group.length ? ' However the list is sorted, the merged line stays on top.' : ''} ${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence. ' : ''}A mushroom shows how many specimen records have exactly what the line lists${group.length ? ', or any of it on the merged line' : ''}. It is filled in, and the line is green, if at least one is validated or a GenBank type.${liveNote(one)}</span></div>` : p.total ? group.length ? `${mergedPart(group, p, length, r.regions, checked, whole)}
+<div class="wrap sec other"><h3>Other close matches</h3> <span class="soft">${apart ? `${p.region === 'both' ? many(apart, 'match', 'matches') : many(apart, 'sequence')} below ${merge.at}%, up to ${many(upTo, 'difference')}` : `None listed below ${merge.at}%${whole ? `, because the list holds only the closest ${F(p.hits.length)}` : ''}`}</span></div>
 ${bars}${listed.length ? `${listHead(length, r.regions, HEADS)}${listed.map(h => rowOf(h, p, length)).join('')}` : ''}${foot}` : `${bars}
 ${listHead(length, r.regions, HEADS)}
 ${section(`Identical to your ${r.placed ? named(p) : 'sequence'}`, '', exact)}
@@ -1405,10 +1440,10 @@ $('out').addEventListener('click', e => {
   tree.act(results[shown], b);
   if (b.dataset.file) save(b.dataset.file);
   if ('more' in b.dataset) { page += PAGE; draw(); }
-  if ('recount' in b.dataset) { for (const [what, sum] of sums) if (sum?.error) sums.delete(what); finds.retry(); chart.retry(); redraw(); }
+  if ('recount' in b.dataset) { for (const known of [sums, wholes]) for (const [what, sum] of known) if (sum?.error) known.delete(what); finds.retry(); chart.retry(); redraw(); }
   if ('finds' in b.dataset) {
-    const { p, inside } = piecesOf(results[shown].result), { group } = merged(inside);
-    finds.openMap(`Where the ${mergedName(group, p).replace(' merged', '')} ${merge.at}% or closer to your ${named(p)} were found`, sampledIds(group, p), group.flatMap(h => h.records));
+    const one = results[shown], { p, inside } = piecesOf(one.result), { group } = merged(inside), { ids, records, name } = allMerged(group, p, wholeOf(one, one.result, p));
+    finds.openMap(`Where the ${name.replace(' merged', '')} ${merge.at}% or closer to your ${named(p)} were found`, ids, records);
   }
   if (b.id === 'copy') { const all = table(); copy(b, [Object.keys(all[0]), ...all.map(Object.values)].map(x => x.join('\t')).join('\n'), `Copied ${many(all.length, 'row')}`); }
   if (b.id === 'bases-out') copy(b, results[shown].bases, 'Copied');

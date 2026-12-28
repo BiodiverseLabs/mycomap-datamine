@@ -372,6 +372,101 @@
     }
    }
   },
+  "/merged": {
+   "post": {
+    "operationId": "merged",
+    "summary": "Every match at least as alike as you choose, added up: how many, their specimens and their samples.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "sequence",
+         "region",
+         "identity"
+        ],
+        "properties": {
+         "sequence": {
+          "type": "string"
+         },
+         "region": {
+          "type": "string",
+          "enum": [
+           "ITS1",
+           "ITS2",
+           "both",
+           "18S_V2",
+           "18S_V4",
+           "18S_V5",
+           "18S_V5S",
+           "18S_V7V8",
+           "18S_V9",
+           "28S_D1",
+           "28S_D2",
+           "28S_AGF"
+          ],
+          "description": "An 18S_ or 28S_ region is a window of that gene. 18S_V5S lies inside 18S_V5 and 28S_AGF inside 28S_D2, so never add those up."
+         },
+         "difference": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.05,
+          "default": 0.03,
+          "description": "The share of the bases that may differ, by adjusted identity."
+         },
+         "identity": {
+          "type": "number",
+          "minimum": 50,
+          "maximum": 100,
+          "description": "How alike a match has to be, in percent by adjusted identity rounded to two digits. Matches farther away than `difference` are not found, whatever this says."
+         },
+         "specimens": {
+          "type": "string",
+          "enum": [
+           "only"
+          ],
+          "description": "only counts just the matches that a MycoMap specimen has."
+         },
+         "likely_errors": {
+          "type": "string",
+          "enum": [
+           "show",
+           "hide"
+          ],
+          "description": "hide leaves out sequences that are probably one-base machine errors, and show includes them, which takes longer. Without it, the server's setting decides, and that is hide at present. The sequence that was sent and those of specimens are always included."
+         },
+         "non_fungi": {
+          "type": "string",
+          "enum": [
+           "show",
+           "hide"
+          ],
+          "description": "hide leaves out what is likely a plant, an animal or other life that isn't a fungus, by the named references each sequence is most like, and show includes it, which takes longer. Without it, the server's setting decides, and that is hide at present. What is unclear is always searched, and the sequence that was sent and those of specimens are always included. What is both counts as a likely error."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Every match at least as alike as you choose, added up: how many, their specimens and their samples.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/place": {
    "post": {
     "operationId": "place",

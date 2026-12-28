@@ -3,6 +3,7 @@
 use crate::edition::lists::{tenths, words, Order, Wanted, SOURCES, SPECIES};
 use crate::edition::neon::{Asked, Show, Sort, COMPARED, FACETS, OTHERS, SEASONS};
 use crate::edition::narrow::Narrow;
+use crate::edition::distances::Merging;
 use crate::edition::{parse_id, region_of, Edition, Omit, Refusal, LONGEST, MOST_LISTED, MOST_SEQUENCES, REGIONS, WIDEST};
 use crate::edition::tree::{Kind, Wish, MOST_TIPS, TIPS};
 use crate::library::Library;
@@ -859,20 +860,40 @@ fn asked(ask: &Value) -> Result<Omit, Refusal> {
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.
 pub fn distances(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = Value::Object(object(body)?);
-    if let Some(k) = fields.as_object().expect("an object").keys().find(|k| !["sequence", "region", "difference", "likely_errors", "non_fungi"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequence, region, difference, likely_errors, non_fungi"));
+    let (bases, region, hide) = compared(&fields, "distances are counted", &[])?;
+    Ok(Answer::Json(e.distances(&bases, region, share(&fields["difference"], 0.03)?, hide, &Default::default())?))
+}
+
+/// One sequence, the region of it to compare, or none for both of ITS, and what to leave out. `own` are the options besides those.
+fn compared(fields: &Value, what: &str, own: &[&str]) -> Result<(String, Option<usize>, Omit), Refusal> {
+    let options = [&["sequence", "region", "difference", "likely_errors", "non_fungi"], own].concat();
+    if let Some(k) = fields.as_object().expect("an object").keys().find(|k| !options.contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: {}", options.join(", ")));
     }
     let region = match fields["region"].as_str() {
         Some("both") => None,
         Some(name) if region_of(name).is_some() => region_of(name),
         _ => return bad(REGION),
     };
-    let hide = asked(&fields)?;
+    let hide = asked(fields)?;
     let mut sequences = read(&fields["sequence"])?;
     if sequences.len() > 1 {
-        return bad("distances are counted for one sequence at a time");
+        return bad(format!("{what} for one sequence at a time"));
     }
-    Ok(Answer::Json(e.distances(&sequences.remove(0).1, region, share(&fields["difference"], 0.03)?, hide, &Default::default())?))
+    Ok((sequences.remove(0).1, region, hide))
+}
+
+/// Every match at least as alike as `identity`, added up, however many more they are than a search lists.
+pub fn merged(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let fields = Value::Object(object(body)?);
+    let (bases, region, hide) = compared(&fields, "matches are merged", &["identity", "specimens"])?;
+    let Some(identity) = fields["identity"].as_f64().filter(|x| (50.0..=100.0).contains(x)) else { return bad("identity is a percentage from 50 to 100, such as 99.2") };
+    let only_specimens = match &fields["specimens"] {
+        Value::Null => false,
+        x if x == "only" => true,
+        _ => return bad("specimens is only, or left out"),
+    };
+    Ok(Answer::Json(e.merged(&bases, region, share(&fields["difference"], 0.03)?, &Merging { identity, only_specimens }, hide)?))
 }
 
 /// Lists of up to `MOST_LISTED` sequence IDs by region, from a request that may have nothing else: the regions, and each sequence with its own.

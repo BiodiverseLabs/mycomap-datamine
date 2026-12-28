@@ -1,7 +1,7 @@
 //! How many sequences lie at each distance from a pasted one, out to where the next cluster shows.
 //!
 //! A search lists what is within a few percent. This only counts, so it can look farther, and it counts every match where a search
-//! lists the closest ones.
+//! lists the closest ones. `merged` adds up those that are at least as alike as someone chose, in the same way.
 
 use super::*;
 use std::collections::VecDeque;
@@ -50,14 +50,64 @@ fn shown(r: &Value) -> bool {
     r["source"] != "mycomap" || marks(r) & VALIDATED != 0 && !flagged(r["flags"].as_str().unwrap_or(""))
 }
 
+/// A public sequence near the pasted one: its differences, the places they were counted over, and its number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub edits: u32,
+    pub scored: u32,
+    pub number: u32,
+}
+
+impl Seen {
+    pub fn new(edits: usize, scored: usize, number: usize) -> Seen {
+        let small = |n: usize| u32::try_from(n).expect("a region holds fewer than 4 billion sequences");
+        Seen { edits: small(edits), scored: small(scored), number: small(number) }
+    }
+}
+
 /// One sequence near the pasted one.
 struct Near {
     edits: usize,
+    /// How many places were compared.
+    scored: usize,
     /// Near enough for the list of a search.
     listed: bool,
     in_samples: bool,
+    /// Its numbers among the public sequences.
+    held: Vec<usize>,
     /// Numbers of the records that have it.
     records: Vec<i64>,
+}
+
+impl Near {
+    /// The same bases can be compared twice, whole and cut short. The closer comparison counts.
+    fn closer(&mut self, seen: Seen) {
+        if (seen.edits as usize) < self.edits {
+            (self.edits, self.scored) = (seen.edits as usize, seen.scored as usize);
+        }
+    }
+}
+
+/// One match: a sequence, or for both regions together the two that the same specimens have.
+struct Match {
+    edits: usize,
+    scored: usize,
+    records: Vec<Value>,
+    /// The public sequences it stands for, each with its region.
+    held: Vec<(usize, usize)>,
+}
+
+impl Match {
+    /// How alike it and the pasted sequence are, in percent, to the two digits that the search page shows and merges by.
+    fn identity(&self) -> f64 {
+        format!("{:.2}", 100.0 * (1.0 - self.edits as f64 / self.scored.max(1) as f64)).parse().expect("it is a number")
+    }
+}
+
+/// What to merge: matches at least this alike, in percent, and whether only those that a MycoMap specimen has.
+pub struct Merging {
+    pub identity: f64,
+    pub only_specimens: bool,
 }
 
 /// How far to look among specimens and among public samples, and how far a search lists, each a share of the bases.
@@ -74,26 +124,25 @@ type Compared = (usize, Wanted, Vec<u8>, u8, u64, u64);
 /// for the next cluster repeats some of them.
 #[derive(Default)]
 pub struct Looked {
-    /// How many differences each specimen sequence has, its number, and whether a search lists it.
-    vouchers: Mutex<HashMap<Compared, Arc<Vec<(usize, usize, bool)>>>>,
-    /// The same for public sequences, without the last.
-    samples: Mutex<HashMap<Compared, Arc<Vec<(usize, usize)>>>>,
+    /// The specimens' sequences, and whether a search lists each.
+    vouchers: Mutex<HashMap<Compared, Arc<Vec<(Seen, bool)>>>>,
+    samples: Mutex<HashMap<Compared, Arc<Vec<Seen>>>>,
 }
 
-/// The differences and numbers of the public sequences that the latest searches of ITS found, so that the chart that follows a search needn't
+/// The public sequences that the latest searches of ITS found, so that the chart and the merged result that follow a search needn't
 /// compare everything again. A common species has hundreds of thousands, so they are limited by how many there are in all.
 #[derive(Default)]
-pub struct Recent(Mutex<VecDeque<(Search, Arc<Vec<(usize, usize)>>)>>);
+pub struct Recent(Mutex<VecDeque<(Search, Arc<Vec<Seen>>)>>);
 
 /// A region, the shelves looked at, the bases of it, its open ends and how far a search looked.
 type Search = (usize, Wanted, Vec<u8>, u8, u64);
 
-/// Most searches kept, and most matches of them all: 64 MB.
+/// Most searches kept, and most matches of them all: 48 MB.
 const MOST_RECENT: usize = 200;
 const MOST_RECENT_MATCHES: usize = 4_000_000;
 
 impl Recent {
-    pub fn keep(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, found: impl FnOnce() -> Vec<(usize, usize)>) {
+    pub fn keep(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, found: impl FnOnce() -> Vec<Seen>) {
         let search = (region, wanted, q.to_vec(), ends, limit.to_bits());
         if self.find(&search).is_some() {
             return;
@@ -107,7 +156,7 @@ impl Recent {
         }
     }
 
-    fn find(&self, search: &Search) -> Option<Arc<Vec<(usize, usize)>>> {
+    fn find(&self, search: &Search) -> Option<Arc<Vec<Seen>>> {
         self.0.lock().expect("no thread stops while holding it").iter().rev().find(|k| k.0 == *search).map(|k| k.1.clone())
     }
 }
@@ -129,23 +178,24 @@ impl Edition {
         let wanted = self.wanted(leave);
         let compared = |limit: f64| (region, wanted, q.to_vec(), ends, limit.to_bits(), limits.listed.to_bits());
         let (vouchers, samples) = std::thread::scope(|scope| {
-            // Only the number of differences is needed here, so for 18S and 28S none is lined up (see `samples_close`).
+            // For 18S and 28S none is lined up (see `samples_close`), and their differences are taken as over the whole region.
             let samples = scope.spawn(|| self.recent.find(&(region, wanted, q.to_vec(), ends, limits.samples.to_bits())).unwrap_or_else(|| once(&looked.samples, compared(limits.samples), || {
                 let (close, rest) = self.samples_close(region, wanted, q, ends, limits.samples, 0);
-                close.iter().map(|c| (c.score.edits, c.hit.id)).chain(rest).collect::<Vec<_>>()
+                close.iter().map(|c| Seen::new(c.score.edits, c.score.scored, c.hit.id)).chain(rest.into_iter().map(|(edits, number)| Seen::new(edits, q.len(), number))).collect::<Vec<_>>()
             })));
             let vouchers = once(&looked.vouchers, compared(limits.vouchers), || {
-                self.specimens_close(region, q, ends, limits.vouchers).iter().map(|c| (c.score.edits, c.hit.id, c.score.within(limits.listed))).collect::<Vec<_>>()
+                self.specimens_close(region, q, ends, limits.vouchers).iter().map(|c| (Seen::new(c.score.edits, c.score.scored, c.hit.id), c.score.within(limits.listed))).collect::<Vec<_>>()
             });
             (vouchers, samples.join().expect("a search does not fail"))
         });
-        for &(edits, number, near) in vouchers.iter() {
+        for &(seen, near) in vouchers.iter() {
+            let number = seen.number as usize;
             self.read(region, VOUCHERS, number, &mut t);
             let i = *at.entry(identify(&dna::to_string(&t))).or_insert_with(|| {
-                list.push(Near { edits, listed: false, in_samples: false, records: Vec::new() });
+                list.push(Near { edits: seen.edits as usize, scored: seen.scored as usize, listed: false, in_samples: false, held: Vec::new(), records: Vec::new() });
                 list.len() - 1
             });
-            list[i].edits = list[i].edits.min(edits);
+            list[i].closer(seen);
             list[i].listed |= near;
             let records: Vec<i64> = self.with(|db| db.prepare_cached("select record from link where region = ? and number = ?")?
                 .query_map(params![region + 1, number], |r| r.get(0))?.collect())?;
@@ -156,32 +206,39 @@ impl Edition {
         for (id, i) in at.iter().filter(|(_, i)| limits.samples > limits.listed || list[**i].listed) {
             let numbers = self.public_numbers(region, id)?;
             // One on a shelf that wasn't looked at is found by its specimen.
-            unseen.extend(numbers.iter().filter(|n| wanted >> self.samples[region].shelf_of(**n) & 1 == 0).map(|_| *i));
+            unseen.extend(numbers.iter().filter(|n| wanted >> self.samples[region].shelf_of(**n) & 1 == 0).map(|n| (*i, *n)));
             known.extend(numbers.into_iter().map(|n| (n, *i)));
         }
-        unseen.into_iter().for_each(|i| list[i].in_samples = true);
+        for (i, number) in unseen {
+            list[i].in_samples = true;
+            list[i].held.push(number);
+        }
         // What was pasted is a match too, if a sample has it and no shelf or specimen gave it.
-        if !at.contains_key(&own) && !self.unseen(region, wanted, &own)?.is_empty() {
-            list.push(Near { edits: 0, listed: true, in_samples: true, records: Vec::new() });
+        let own_unseen = if at.contains_key(&own) { Vec::new() } else { self.unseen(region, wanted, &own)? };
+        if !own_unseen.is_empty() {
+            list.push(Near { edits: 0, scored: q.len(), listed: true, in_samples: true, held: own_unseen, records: Vec::new() });
         }
         // The pasted sequence itself stays too, but not another one that only differs in repeats, which don't count.
         let pasted = if leave.errors { self.public_numbers(region, &own)? } else { Vec::new() };
         // A common species has hundreds of thousands to look up.
         let is_error = in_parts(&samples, 2_000, |part| {
-            part.iter().map(|&(_, number)| {
+            part.iter().map(|seen| {
+                let number = seen.number as usize;
                 // Those of specimens stay, as they do in the list of matches.
                 Ok(leave.errors && !pasted.contains(&number) && !known.contains_key(&number) && self.flagged(region, Some(number))? == true)
             }).collect::<Result<Vec<bool>, Refusal>>()
         }).into_iter().collect::<Result<Vec<_>, _>>()?.concat();
-        for (&(edits, number), is_error) in samples.iter().zip(is_error) {
+        for (&seen, is_error) in samples.iter().zip(is_error) {
+            let number = seen.number as usize;
             if is_error {
                 continue;
             }
             if let Some(&i) = known.get(&number) {
                 list[i].in_samples = true;
-                list[i].edits = list[i].edits.min(edits);
+                list[i].held.push(number);
+                list[i].closer(seen);
             } else {
-                list.push(Near { edits, listed: true, in_samples: true, records: Vec::new() });
+                list.push(Near { edits: seen.edits as usize, scored: seen.scored as usize, listed: true, in_samples: true, held: vec![number], records: Vec::new() });
             }
         }
         Ok(list)
@@ -193,10 +250,8 @@ impl Edition {
         Ok(Some(serde_json::from_str(&facts).expect("facts are JSON")).filter(shown))
     }
 
-    /// `region` is ITS1, ITS2 or none for both. For both, what a specimen has is one sequence. A public read holds one of them, which says
-    /// how far it is at least, so reads count only as far as a search within `listed` shows them.
-    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, asked: Omit, looked: &Looked) -> Result<Value, Refusal> {
-        let leave = self.leaves(asked);
+    /// The parts of a pasted sequence that are compared: each region asked for, its bases and its open ends. `region` is as in `distances`.
+    fn compared(&self, bases: &str, region: Option<usize>, listed: f64, leave: Leave) -> Result<Vec<(usize, Vec<u8>, u8)>, Refusal> {
         let s = Self::parse(bases)?;
         let placed = self.placed(&s);
         let turned = dna::reverse_complement(&s);
@@ -220,6 +275,15 @@ impl Edition {
         if pieces.len() != if region.is_some() { 1 } else { 2 } {
             return Err(Refusal::Bad("the sequence does not hold the region asked for".into()));
         }
+        Ok(pieces.into_iter().map(|(region, q, ends)| (region, q.to_vec(), ends)).collect())
+    }
+
+    /// `region` is ITS1, ITS2 or none for both. For both, what a specimen has is one sequence. A public read holds one of them, which says
+    /// how far it is at least, so reads count only as far as a search within `listed` shows them.
+    pub fn distances(&self, bases: &str, region: Option<usize>, listed: f64, asked: Omit, looked: &Looked) -> Result<Value, Refusal> {
+        let leave = self.leaves(asked);
+        let pieces = self.compared(bases, region, listed, leave)?;
+        let pieces: Vec<(usize, &[u8], u8)> = pieces.iter().map(|(region, q, ends)| (*region, &q[..], *ends)).collect();
         let length: usize = pieces.iter().map(|p| p.1.len()).sum();
         let farthest = (length as f64 * FARTHEST + 1e-9) as usize;
         // Comparing is many times slower past QUICK differences, which both regions together can reach. So look that far first, and
@@ -229,9 +293,15 @@ impl Edition {
         let steps = if pieces.len() > 1 && near < farthest { vec![near, farthest] } else { vec![farthest] };
         let mut answer = Value::Null;
         for farthest in steps {
-            let found = self.matches_within(&pieces, farthest, listed, leave, looked)?;
+            let found = self.matches_within(&pieces, farthest, FARTHEST, listed, leave, looked)?;
             let counted = Self::bars(&found, farthest);
-            answer = json!({"edition": self.name(), "region": region.map_or("both", |r| REGIONS[r]), "length": length, "counts": counted.0, "next_cluster": counted.1});
+            // How alike the closest match of each bar is: what merging has to be set to, to take in any of it.
+            let mut closest: Vec<Option<f64>> = vec![None; farthest + 1];
+            for x in found.iter().filter(|x| x.edits <= farthest) {
+                let was = &mut closest[x.edits];
+                *was = Some(was.map_or(x.identity(), |was| was.max(x.identity())));
+            }
+            answer = json!({"edition": self.name(), "region": region.map_or("both", |r| REGIONS[r]), "length": length, "counts": counted.0, "closest": closest, "next_cluster": counted.1});
             if !answer["next_cluster"].is_null() {
                 break;
             }
@@ -239,14 +309,40 @@ impl Edition {
         Ok(answer)
     }
 
-    /// Each match up to `farthest` bases away: how far, and the records that have it.
-    fn matches_within(&self, pieces: &[(usize, &[u8], u8)], farthest: usize, listed: f64, leave: Leave, looked: &Looked) -> Result<Vec<(usize, Vec<Value>)>, Refusal> {
-        let mut found: Vec<(usize, Vec<Value>)> = Vec::new();
+    /// All matches at least as alike as `merging` says, among those that a search within `listed` finds, added up: how many have each number of
+    /// differences, their records, and each of their samples once, as `finds` gives them. A search lists only the closest, so its page can't.
+    pub fn merged(&self, bases: &str, region: Option<usize>, listed: f64, merging: &Merging, asked: Omit) -> Result<Value, Refusal> {
+        let leave = self.leaves(asked);
+        let pieces = self.compared(bases, region, listed, leave)?;
+        let pieces: Vec<(usize, &[u8], u8)> = pieces.iter().map(|(region, q, ends)| (*region, &q[..], *ends)).collect();
+        let length: usize = pieces.iter().map(|p| p.1.len()).sum();
+        let mut found = self.matches_within(&pieces, (length as f64 * listed + 1e-9) as usize, listed, listed, leave, &Looked::default())?;
+        found.retain(|x| x.identity() >= merging.identity && (!merging.only_specimens || x.records.iter().any(|r| r["source"] == "mycomap")));
+        found.sort_by_key(|x| x.edits);
+        let mut counts = vec![0; found.last().map_or(0, |x| x.edits + 1)];
+        let (mut least, mut most) = (100.0f64, 0.0f64);
+        for x in &found {
+            counts[x.edits] += 1;
+            (least, most) = (least.min(x.identity()), most.max(x.identity()));
+        }
+        // A record or a sequence can be in several matches of both regions together. In the order of the numbers, the samples' table is read once through.
+        let held: Vec<(usize, usize)> = found.iter().flat_map(|x| &x.held).copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let mut told = HashSet::new();
+        let records: Vec<Value> = found.iter().flat_map(|x| &x.records).filter(|r| told.insert(r["id"].as_str().unwrap_or(""))).map(brief).collect();
+        let ids: Vec<&str> = records.iter().filter_map(|r| r["id"].as_str()).collect();
+        let finds = self.told(&self.holding_numbers(&held)?, &ids)?;
+        Ok(json!({"edition": self.name(), "region": region.map_or("both", |r| REGIONS[r]), "matches": found.len(), "counts": counts, "identity": if found.is_empty() { Value::Null } else { json!([least, most]) },
+            "records": records, "finds": finds}))
+    }
+
+    /// Each match up to `farthest` bases away. A single region is compared up to `limit`.
+    fn matches_within(&self, pieces: &[(usize, &[u8], u8)], farthest: usize, limit: f64, listed: f64, leave: Leave, looked: &Looked) -> Result<Vec<Match>, Refusal> {
+        let mut found: Vec<Match> = Vec::new();
         if let [(region, q, ends)] = *pieces {
-            for x in self.around(region, q, ends, &Limits { vouchers: FARTHEST, samples: FARTHEST, listed }, leave, looked)? {
+            for x in self.around(region, q, ends, &Limits { vouchers: limit, samples: limit, listed }, leave, looked)? {
                 let records: Vec<Value> = x.records.iter().filter_map(|n| self.shown_record(*n).transpose()).collect::<Result<_, _>>()?;
                 if x.in_samples || !records.is_empty() {
-                    found.push((x.edits, records));
+                    found.push(Match { edits: x.edits, scored: x.scored, records, held: x.held.iter().map(|n| (region, *n)).collect() });
                 }
             }
         } else {
@@ -291,20 +387,24 @@ impl Edition {
                     alone.insert((side, i), Vec::new());
                 }
             }
-            found.extend(pairs.into_iter().map(|((a, b), records)| (near[0][a].edits + near[1][b].edits, records)));
-            found.extend(alone.into_iter().map(|((side, i), records)| (near[side][i].edits, records)));
+            let of = |parts: &[(usize, usize)], records: Vec<Value>| {
+                let sum = |of: fn(&Near) -> usize| parts.iter().map(|&(side, i)| of(&near[side][i])).sum();
+                Match { edits: sum(|x| x.edits), scored: sum(|x| x.scored), records, held: parts.iter().flat_map(|&(side, i)| near[side][i].held.iter().map(move |n| (pieces[side].0, *n))).collect() }
+            };
+            found.extend(pairs.into_iter().map(|((a, b), records)| of(&[(0, a), (1, b)], records)));
+            found.extend(alone.into_iter().map(|(one, records)| of(&[one], records)));
         }
         Ok(found)
     }
 
     /// How many matches lie at each distance, and the next cluster with the names on its specimens.
-    fn bars(found: &[(usize, Vec<Value>)], farthest: usize) -> (Vec<usize>, Option<Value>) {
+    fn bars(found: &[Match], farthest: usize) -> (Vec<usize>, Option<Value>) {
         let mut counts = vec![0; farthest + 1];
-        found.iter().for_each(|(edits, _)| if let Some(n) = counts.get_mut(*edits) { *n += 1 });
+        found.iter().for_each(|x| if let Some(n) = counts.get_mut(x.edits) { *n += 1 });
         let next = next_cluster(&counts).map(|(from, to)| {
             // A specimen with several records counts once.
             let mut names: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
-            for r in found.iter().filter(|x| (from..=to).contains(&x.0)).flat_map(|x| &x.1) {
+            for r in found.iter().filter(|x| (from..=to).contains(&x.edits)).flat_map(|x| &x.records) {
                 if let Some(name) = r["name"].as_str().filter(|n| !n.is_empty()) {
                     names.entry(name).or_default().insert(specimen_of(r));
                 }
@@ -319,7 +419,7 @@ impl Edition {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_cluster, Recent, MOST_RECENT, MOST_RECENT_MATCHES};
+    use super::{next_cluster, Match, Recent, Seen, MOST_RECENT, MOST_RECENT_MATCHES};
 
     #[test]
     fn the_next_cluster_is_a_rise_after_a_gap() {
@@ -338,15 +438,21 @@ mod tests {
     }
 
     #[test]
+    fn a_match_is_as_alike_as_the_page_writes_it() {
+        let alike = |edits, scored| Match { edits, scored, records: Vec::new(), held: Vec::new() }.identity();
+        assert_eq!((alike(0, 198), alike(1, 198), alike(2, 198), alike(3, 375)), (100.0, 99.49, 98.99, 99.2));
+    }
+
+    #[test]
     fn what_a_search_found_is_kept_for_the_same_question_and_the_oldest_goes_first() {
         let recent = Recent::default();
-        recent.keep(0, 1, b"ACGT", 0, 0.1, || vec![(1, 7)]);
+        recent.keep(0, 1, b"ACGT", 0, 0.1, || vec![Seen::new(1, 4, 7)]);
         recent.keep(0, 1, b"ACGT", 0, 0.1, || panic!("it is known"));
         let ask = |q: &[u8], region, ends, limit: f64| recent.find(&(region, 1, q.to_vec(), ends, limit.to_bits()));
-        assert_eq!(*ask(b"ACGT", 0, 0, 0.1).unwrap(), [(1, 7)]);
+        assert_eq!(*ask(b"ACGT", 0, 0, 0.1).unwrap(), [Seen::new(1, 4, 7)]);
         assert!(ask(b"ACGA", 0, 0, 0.1).is_none() && ask(b"ACGT", 1, 0, 0.1).is_none() && ask(b"ACGT", 0, 1, 0.1).is_none() && ask(b"ACGT", 0, 0, 0.05).is_none());
         assert!(recent.find(&(0, 3, b"ACGT".to_vec(), 0, 0.1f64.to_bits())).is_none(), "another shelf was looked at too");
-        recent.keep(1, 1, b"A", 0, 0.1, || vec![(0, 0); MOST_RECENT_MATCHES]);
+        recent.keep(1, 1, b"A", 0, 0.1, || vec![Seen::new(0, 1, 0); MOST_RECENT_MATCHES]);
         assert!(ask(b"ACGT", 0, 0, 0.1).is_none() && ask(b"A", 1, 0, 0.1).is_some());
         for n in 0..=MOST_RECENT {
             recent.keep(2, 1, &n.to_le_bytes(), 0, 0.1, Vec::new);
