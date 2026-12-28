@@ -21,6 +21,15 @@ function mergeFor(edits, length, best = 100) {
 }
 
 /**
+ * The bar that the dashed line follows: the last one that merging at `at` percent is meant to take in, because at least half of it is merged or
+ * because choosing it would set that much or more. A few matches of the next bar can be alike enough too. That bar keeps its gray line.
+ * `bars` are the matches by number of differences, `merged` how many of each are, or null while that isn't known, and `percents` what each bar sets.
+ */
+function lineOf(bars, merged, percents, at) {
+  return bars.findLastIndex((n, i) => n > 0 && (percents[i] >= at || (merged?.[i] || 0) >= n / 2));
+}
+
+/**
  * The last bar that can be merged: how far the search looks, `widest`. It lists only so many of the closest matches, but the server adds up the
  * others too. A saved result has only its list: `edits` are the differences of the matches in it, of `total`.
  */
@@ -49,8 +58,8 @@ function distanceChart({ E, F, many, some, styled, ask, redraw }) {
 
   /**
    * `bins` are the matches of the search by number of differences, `upTo` the last one listed, and `length` the bases compared. `line` is the farthest
-   * match that merging at `at` percent takes in, or -1, `best` how alike the closest match of each bar is, and `merged` how many of each bar it takes in, or null if there is no merged result.
-   * While the server adds up what is merged, `merged` is null, and `line` the farthest bar that `at` can take in: pass -2 for that.
+   * match that merging at `at` percent takes in, or -1 if there is none, `best` how alike the closest match of each bar is, and `merged` how many of each bar it takes in, or null if there is no merged result.
+   * While the server adds up what is merged, `merged` is null, and `line` is -2.
    * `reach` is the last bar that can be merged, and `cutShort` how many are listed of how many, if that isn't all.
    * `leftOut` is whether the modern view leaves out any specimen, here too.
    */
@@ -62,11 +71,12 @@ function distanceChart({ E, F, many, some, styled, ask, redraw }) {
     const bars = Array.from({ length: last + 1 }, (_, i) => Math.max(cutShort && more?.counts ? merged?.[i] || 0 : bins[i] || 0, more?.counts?.[i] || 0)), tallest = Math.max(1, ...bars);
     // The server knows the closest match of every bar, also past the list.
     const closest = Array.from({ length: last + 1 }, (_, i) => Math.max(best[i] || 0, more?.closest?.[i] || 0) || undefined);
-    if (line === -2) line = Math.max(0, ...bars.map((n, i) => n && i <= reach && (closest[i] ?? 100 * (1 - i / length)) >= at ? i : 0));
     const both = region === 'both', unit = n => both ? many(n, 'match', 'matches') : many(n, 'sequence');
+    const sets = bars.map((_, i) => mergeFor(i, length, closest[i]));
+    if (line !== -1) { const last = lineOf(bars.slice(0, reach + 1), merged, sets, at); line = last < 0 ? Math.max(0, line) : last; }
     // The next two bars that merging could take in.
     const steps = line < 0 ? [] : bars.map((n, i) => n && i).filter(i => i > line && i <= reach).slice(0, 2);
-    const percent = i => mergeFor(i, length, closest[i]).toFixed(1);
+    const percent = i => sets[i].toFixed(1);
     const lines = linesOf(steps, last);
     const right = i => i > last / 2 ? ' class="back"' : '';
     const one = (n, i) => {
@@ -83,7 +93,7 @@ function distanceChart({ E, F, many, some, styled, ask, redraw }) {
       : next ? next.from > widest && isSaved && !cutShort ? `The list stops at ${many(widest, 'difference')}. The next cluster shows from ${many(next.from, 'difference')}.` : `The next cluster shows from ${many(next.from, 'difference')}.`
       : `The chart looks out to ${many(last, 'difference')} (${Math.round(100 * last / length)}%), and no clear gap with another cluster after it shows.`;
     return `<div class="wrap chart">${merged ? `<p class="halves"><span><i></i>Merged</span><span><i class="not"></i>Not merged</span></p>` : ''}${cluster}<div class="bins${merged ? ' split' : ''}${last > 20 ? ' dense' : last > 9 ? ' tight' : ''}${line < 0 ? '' : ' marked'}" style="max-width:${wide}px" role="group" aria-label="Matches by number of differences">${bars.map(one).join('')}</div>
-<span class="sub">${both ? 'Matches' : 'Sequences'} by number of differences from yours. Choose a bar or its number to merge up to there. ${cutShort ? `<b>The list stops at the closest ${F(cutShort[0])} of ${F(cutShort[1])} matches${isSaved && isWhole ? '.</b> The merged result counts all of them. At another percentage, it counts only those listed' : isSaved ? `,</b> so ${reach < last ? 'the bars past it can’t be merged' : 'not all of them can be merged'}` : '.</b> The merged result counts all of them'}. ` : ''}${!isSaved && reach < last ? `This search looks up to ${many(reach, 'difference')}, so the bars past that can’t be merged. ` : ''}${looked}${both && more?.counts && last > reach ? ' Past the list, it counts what specimens with both regions have, because a read of one region can’t say how far off the other is.' : ''}${steps.length ? ` To take in the next bar${steps.length > 1 ? 's' : ''}, at the gray line${steps.length > 1 ? 's' : ''}, merge at ${steps.map(i => `${percent(i)}%`).join(' or ')}.` : ''} Bar heights are square roots, so that small groups show.${merged?.some((n, i) => i <= line && n < bars[i]) ? ` The lighter part of a bar left of the dashed line is not merged: less of those matches could be compared${both ? ', such as reads of one region' : ''}, so the same number of differences puts them below ${at}%.` : ''}${leftOut ? ' The records left out above are not counted here either.' : ''}</span></div>`;
+<span class="sub">${both ? 'Matches' : 'Sequences'} by number of differences from yours. Choose a bar or its number to merge up to there. ${cutShort ? `<b>The list stops at the closest ${F(cutShort[0])} of ${F(cutShort[1])} matches${isSaved && isWhole ? '.</b> The merged result counts all of them. At another percentage, it counts only those listed' : isSaved ? `,</b> so ${reach < last ? 'the bars past it can’t be merged' : 'not all of them can be merged'}` : '.</b> The merged result counts all of them'}. ` : ''}${!isSaved && reach < last ? `This search looks up to ${many(reach, 'difference')}, so the bars past that can’t be merged. ` : ''}${looked}${both && more?.counts && last > reach ? ' Past the list, it counts what specimens with both regions have, because a read of one region can’t say how far off the other is.' : ''}${steps.length ? ` To take in the next bar${steps.length > 1 ? 's' : ''}, at the gray line${steps.length > 1 ? 's' : ''}, merge at ${steps.map(i => `${percent(i)}%`).join(' or ')}.` : ''} Bar heights are square roots, so that small groups show.${merged?.some((n, i) => i <= line && n < bars[i]) ? ` The lighter part of a bar left of the dashed line is not merged: less of those matches could be compared${both ? ', such as reads of one region' : ''}, so the same number of differences puts them below ${at}%.` : ''}${merged?.some((n, i) => i > line && n) ? ' The darker part of a bar right of it is merged already.' : ''}${leftOut ? ' The records left out above are not counted here either.' : ''}</span></div>`;
   }
 
   return { draw, forget: () => counted.clear(), retry: () => { for (const [what, x] of counted) if (x?.error) counted.delete(what); } };
