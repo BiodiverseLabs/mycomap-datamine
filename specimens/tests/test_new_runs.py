@@ -67,7 +67,7 @@ def test_a_ready_run_is_cleaned_once_and_again_only_when_its_reads_changed(place
     listed(place, entry())
     assert clean(place, monkeypatch, entry()) == 12
     done = place / "reports/wells/12"
-    assert sorted(p.name for p in done.iterdir()) == sorted([*new_runs.KEPT, "reads.json"]) and [p.name for p in done.parent.iterdir()] == ["12"], "the reads themselves are not kept"
+    assert sorted(p.name for p in done.iterdir()) == sorted([*new_runs.KEPT, "reads.json"]) and [p.name for p in done.parent.iterdir() if p.name != ".tries.json"] == ["12"], "the reads themselves are not kept"
     text = (done / "reads.json").read_text()
     assert "storage.example" not in text and MAIN not in text and json.loads(text)["version"] == 1
     found = {(o, s): rest for o, s, *rest in duckdb.execute(f"select observation, sequence, reads, belongs, standing, carryover, in_consensus from '{done}/finds.parquet' where region = 'ITS2'").fetchall()}
@@ -88,6 +88,7 @@ def test_only_the_runs_that_may_be_read_are(place):
     db = sqlite3.connect(f"{reports}/reports.sqlite")
     name = json.loads(db.execute("select entry from run where id = ?", (run,)).fetchone()[0])["name"]
     assert new_runs.next_run(reports, f"Run999, {name}") == run
+    assert new_runs.next_run(reports, f"999,{run}") == run and new_runs.next_run(reports, "1,2") is None, "by its number too"
 
 
 def test_a_run_that_was_taken_back_or_is_not_ready_any_more_is_left(place, monkeypatch):
@@ -103,4 +104,26 @@ def test_a_run_that_fails_leaves_nothing_behind(place, monkeypatch):
     monkeypatch.setattr(wells, "sort", lambda *_: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         clean(place, monkeypatch, entry())
-    assert list((place / "reports/wells").iterdir()) == []
+    assert [p.name for p in (place / "reports/wells").iterdir()] == [".tries.json"]
+
+
+def test_a_run_that_fails_does_not_keep_the_others_waiting(place, monkeypatch):
+    other = {**entry(md5="z"), "id": 13, "name": "Run171"}
+    listed(place, entry())
+    listed(place, other)
+    works = wells.sort
+    monkeypatch.setattr(wells, "sort", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        clean(place, monkeypatch, entry())
+    monkeypatch.setattr(wells, "sort", works)
+    assert clean(place, monkeypatch, other) == 13
+    monkeypatch.setattr(wells, "sort", lambda *_: 1 / 0)
+    for _ in range(new_runs.TRIES - 1):
+        with pytest.raises(ZeroDivisionError):
+            clean(place, monkeypatch, entry())
+    with pytest.raises(SystemExit, match="3 tries: 12"):
+        clean(place, monkeypatch, entry())
+    monkeypatch.setattr(wells, "sort", works)
+    listed(place, entry(md5="new"))
+    assert clean(place, monkeypatch, entry(md5="new")) == 12, "other reads get their own tries"
+    assert new_runs.tries_of(place / "reports") == {}

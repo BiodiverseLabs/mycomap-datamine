@@ -5,7 +5,8 @@
 REPORTS_DIR/reports.sqlite holds the list, which ../site/edition/run_reports.py keeps up. This takes the oldest run whose reads are ready and were not cleaned,
 or changed since, and leaves REPORTS_DIR/wells/ID with what the report and the site need of it: finds, links, wells and names as wells.py writes them, and
 reads.json without addresses or bases. Until then the report covers the run's saved sequences. Prints nothing if there is nothing to do.
---only names the runs it may take, with commas between them, or is `all`.
+--only names the runs it may take, by their numbers on MycoMap.org or their names, with commas between them, or is `all`.
+A run that fails goes behind the others, and after 3 tries it is left until its reads change. REPORTS_DIR/wells/.tries.json counts them.
 
 A well comes with reads only if a sequence made from it is public or in the Trash, and none is hidden. Those of eDNA and empty wells never come.
 """
@@ -27,6 +28,7 @@ sys.path[:0] = [str(Path(__file__).parent)]
 import wells  # noqa: E402
 
 SITE = "https://mycomap.org"
+TRIES = 3
 KEPT = ("finds.parquet", "links.parquet", "wells.parquet", "names.parquet", "wells.json")
 
 
@@ -35,19 +37,42 @@ def files_of(entry):
     return sorted(r["md5"] for w in entry["wells"] for r in w.get("reads") or ())
 
 
+def tries_of(reports):
+    """{run: [the checksums of its reads, how often it was begun]}, for those that were not finished."""
+    path = Path(f"{reports}/wells/.tries.json")
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def note_tries(reports, run, files=None):
+    """Counts one more try of a run before it begins, so that one that is killed counts too. Without files the run is done."""
+    tries = tries_of(reports)
+    was, n = tries.pop(str(run), (None, 0))
+    if files is not None:
+        tries[str(run)] = [files, n + 1 if was == files else 1]
+    path = Path(f"{reports}/wells/.tries.json")
+    path.with_suffix(".new").write_text(json.dumps(tries))
+    path.with_suffix(".new").replace(path)
+
+
 def next_run(reports, only="all"):
+    """The run to read now: the one that was tried least, and of these the oldest. Fails if all that is left was tried too often."""
+    waiting, tries = [], tries_of(reports)
     allowed = {x.strip() for x in only.split(",")}
     db = sqlite3.connect(f"file:{reports}/reports.sqlite?mode=ro", uri=True)
     try:
         for run, entry in db.execute("select id, entry from run order by id"):
             entry = json.loads(entry)
-            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not {"all", entry["name"]} & allowed:
+            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not {"all", str(run), entry["name"]} & allowed:
                 continue
             done = f"{reports}/wells/{run}/reads.json"
             if not os.path.exists(done) or json.loads(Path(done).read_text())["files"] != files_of(entry):
-                return run
+                was, n = tries.get(str(run), (None, 0))
+                waiting.append((n if was == files_of(entry) else 0, run))
     finally:
         db.close()
+    if waiting and min(waiting)[0] >= TRIES:
+        sys.exit(f"the reads of these runs could not be cleaned in {TRIES} tries: {', '.join(str(run) for _, run in sorted(waiting))}")
+    return min(waiting)[1] if waiting else None
 
 
 def ask(site, run, key):
@@ -86,6 +111,7 @@ def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"
         return None
     os.makedirs(f"{reports}/wells", exist_ok=True)
     with tempfile.TemporaryDirectory(dir=f"{reports}/wells", prefix=".cleaning-") as work:
+        note_tries(reports, run, files_of(entry))
         info = to_read(entry, f"{edition}/vouchers/voucher_sequences.parquet")
         Path(f"{work}/reads.json").write_text(json.dumps(info))
         wells.fetch(work, 4)
@@ -102,6 +128,7 @@ def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"
         if os.path.exists(target):
             shutil.rmtree(target)
         os.rename(f"{work}/done", target)
+        note_tries(reports, run)
     print(f"the reads of run {run} are cleaned")
     return run
 
