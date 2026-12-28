@@ -29,7 +29,7 @@ const place = r => r.state ? r.state + (r.country === 'USA' || !r.country ? '' :
 const groupOf = r => capital(r.material_group) || NONE, habitatOf = r => capital(r.habitat) || NONE, year = r => (r.collected_from || r.collected_to || '').slice(0, 4);
 const grown = r => /^greenhouse/.test(r.setting || '');
 
-let s, land, checked, total, study, exact, named, listed, names, others, flagged;
+let s, land, checked, total, study, exact, typed, types, named, listed, names, unnamed, others, flagged, nearest;
 let chosen = null; // the sample last chosen on the map, when it is far down the list
 let filter = {}, words = '', kind = '', samplesShown = 12, studiesShown = 6, vouchersShown = 6;
 
@@ -274,13 +274,19 @@ const groupsOf = v => E([v?.family, v?.order].filter(Boolean).join(', '));
 const apart = v => v.exact ? 'Exactly the same' : v.differences ? `${many(v.differences, 'base')} different` : 'No base different';
 const identity = v => v.exact || !v.differences ? '100%' : `${Math.min(v.identity, 99.9).toFixed(1)}%`;
 /** One name on one line. The bar is this sequence from end to end, marked where the other one differs. */
-const line = v => `<li><span class="nm">${link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="d"><b>${identity(v)}</b> ${apart(v)}</span><span class="w">${v.about}</span>
+const line = v => `<li><span class="nm">${v.unnamed ? 'No confirmed name' : link(v.url, styled(v.name))}${v.kind ? '<span class="tag">Type</span>' : ''}</span><span class="d"><b>${identity(v)}</b> ${apart(v)}</span><span class="w">${v.about}</span>
 <span class="strip" role="img" aria-label="${v.positions.length ? `Differs at ${many(v.positions.length, 'place')}` : 'No difference'}">${v.positions.map(p => `<i style="left:${100 * p / s.length}%"></i>`).join('')}</span>${v.note ? `<small>${v.note}</small>` : ''}</li>`;
 const shorter = v => v.compared < .9 * s.length ? `Compared over the ${F(v.compared)} bases they share.` : '';
 function drawVouchers() {
   $('vouchers').innerHTML = listed.slice(0, vouchersShown).map(v => `<li class="v"><b>${link(v.url, recordName(v))}</b><span>${styled(v.name)}${v.type ? '<span class="tag">Type</span>' : ''}</span><span>${E(v.state || v.country || 'Place not stated')}, ${month(v.collected) || 'no date'}</span><span>${v.genbank ? `<a href="${ncbi('nuccore', v.genbank)}">${E(v.genbank)}</a>` : ''}</span></li>`).join('');
   $('more-vouchers').hidden = listed.length <= vouchersShown;
 }
+/** Where the records without a confirmed name were collected, as the end of a phrase. */
+function unnamedPlaces() {
+  const places = tally(unnamed.map(v => v.state || v.country).filter(Boolean)).map(p => p[0]);
+  return places.length ? `, ${placeList(places.slice(0, 2), places.length - 2)}` : '';
+}
+const orderOf = name => named.find(v => v.name === name).order;
 /** Where the specimens of a name with exactly these bases were collected, most first. */
 const placesOf = name => tally(named.filter(v => v.name === name).map(v => v.state || v.country).filter(Boolean));
 const stranger = (name, order) => `${E(name.split(' ')[0])} is in a different order, ${E(order)}. This is probably DNA from another fungus on the same specimen${/^Hypomyces\b/.test(name) ? ', such as the mushroom it grew on' : ''}.`;
@@ -324,29 +330,49 @@ function typeLine(v) {
   return { ...v, kind: true, exact: same, about: `${E(about)}. ${v.genbank ? `GenBank ${E(v.genbank)}` : recordName(v)}`,
     note: same ? '' : shorter(v) || (v.differences ? '' : 'One or more of the bases could not be read clearly. The rest are the same.') };
 }
+/** How many specimens with exactly these bases go by a name, its types aside. */
+const withName = name => named.filter(v => v.name === name && !v.type).length;
+/** What kind of type the records of a name are, their numbers, and MycoMap's specimens of that name. */
+function typeWords(name) {
+  const all = typed.filter(v => v.name === name), kinds = unique(all.map(v => (v.type_category || 'type').toLowerCase()));
+  const ids = all.map(v => v.source !== 'genbank' && v.genbank ? `GenBank ${E(v.genbank)}` : recordName(v)).sort((a, b) => b.startsWith('GenBank') - a.startsWith('GenBank')).map((id, i) => i ? id.replace(/^GenBank /, '') : id), places = unique(all.map(v => v.state || (v.country || '').split(',')[0].replace(/^USA: /, '')));
+  return `${E(capital(and(kinds)))}${places.length ? `, ${placeList(places.slice(0, 2), places.length - 2)}` : ''}. ${ids.slice(0, 2).join(', ')}${ids.length > 2 ? ` and ${F(ids.length - 2)} more` : ''}${withName(name) ? `. Also ${many(withName(name), 'MycoMap specimen')}` : ''}`;
+}
+const MOST_TIED = 4; // names of types shown in large letters when several have exactly these bases
+/** The closest first (Stephen, 2026-12-28): types with exactly these bases, then MycoMap's specimens with them, named and then unnamed, then the nearest names. */
 function specimenBand() {
-  const region = s.region, near = s.nearest_vouchers, first = near[0], main = names[0], part = s.complete ? region : `partial ${region}`;
-  // Type records have a line of their own in the list.
-  const unnamed = names.length ? exact.filter(v => !v.name_counted && !v.type).length : 0;
-  const lead = main ? { name: main[0], url: main[1] === 1 ? named.find(v => v.name === main[0]).url : '', how: `<b>${many(main[1], 'specimen')}</b> ${main[1] === 1 ? 'has' : 'have'} exactly this ${part}`, of: named.find(v => v.name === main[0]), places: placesOf(main[0]).slice(0, 4).map(p => p[0] + (main[1] > 1 ? ` (${F(p[1])})` : '')), more: placesOf(main[0]).length - 4 }
-    : first && { name: first.name, url: first.specimens === 1 ? first.url : '', how: first.differences ? `<b>${identity(first)} identical</b>, ${apart(first)}, the closest of any specimen` : '<b>100% identical</b> where the bases could be read clearly, but the match is not exact', soft: true, of: first, places: first.places, more: first.place_count - first.places.length };
+  const region = s.region, part = s.complete ? region : `partial ${region}`, near = s.nearest_vouchers.filter(v => !types.some(x => x[0] === v.name)), main = names[0];
+  const kept = unnamed.length, soft = !types.length && !main && !kept, first = nearest, unclear = typed[0]?.unclear;
+  const lead = types.length ? { name: types[0][0], url: '', how: unclear ? `<b>100% identical</b> where the bases of this type could be read clearly` : `<b>100% identical</b>, ${types[0][1] === 1 ? 'a type record' : many(types[0][1], 'type record')} with exactly this ${part}`, about: `${typeWords(types[0][0])}. ` }
+    : main ? { name: main[0], how: `<b>${many(main[1], 'specimen')}</b> ${main[1] === 1 ? 'has' : 'have'} exactly this ${part}`, of: named.find(v => v.name === main[0]), places: placesOf(main[0]).slice(0, 4).map(p => p[0] + (main[1] > 1 ? ` (${F(p[1])})` : '')), more: placesOf(main[0]).length - 4 }
+    : first && { name: first.name, how: first.differences ? `<b>${identity(first)} identical</b>, ${apart(first)}, the closest of any type or specimen` : '<b>100% identical</b> where the bases could be read clearly, but the match is not exact', of: first, places: first.places, more: first.places && first.place_count - first.places.length, about: first.type ? `${typeLine(first).about}. ` : '' };
+  const more100 = names.filter(([name], i) => types.length ? !types.some(x => x[0] === name) : i);
+  const tied = types.length > 1 ? types.slice(0, MOST_TIED) : [], exactly = { exact: true, differences: 0, positions: [] };
   const lines = [
-    ...names.slice(1, 13).map(([name, n]) => {
+    ...types.slice(tied.length || 1).map(([name]) => ({ ...exactly, name, kind: true, about: typeWords(name) })),
+    // The specimens of a type's name are told with the type.
+    ...more100.slice(0, 12).map(([name, n]) => {
       const v = named.find(x => x.name === name), places = placesOf(name);
-      return { name, exact: true, differences: 0, positions: [], url: n === 1 ? v.url : '', about: many(n, 'specimen') + (places.length ? `, ${placeList(places.slice(0, 2).map(p => p[0]), places.length - 2)}` : ''),
+      return { ...exactly, name, url: n === 1 ? v.url : '', about: many(n, 'specimen') + (places.length ? `, ${placeList(places.slice(0, 2).map(p => p[0]), places.length - 2)}` : ''),
         note: others.has(name) ? stranger(name, v.order) : '' };
     }),
-    ...near.slice(main ? 0 : 1).slice(0, 5).map(v => ({ ...v, url: v.specimens === 1 ? v.url : '', about: many(v.specimens, 'specimen') + (v.places.length ? `, ${placeList(v.places.slice(0, 2), v.place_count - 2)}` : ''),
-      note: main && v.identity >= 97 && v.order && lead.of.order && v.order !== lead.of.order ? stranger(v.name, v.order) : shorter(v) })),
-    ...(s.nearest_type ? [typeLine(s.nearest_type)] : []),
-  ].sort((a, b) => !!b.exact - !!a.exact || (a.differences / (a.compared || 1)) - (b.differences / (b.compared || 1)) || !!b.kind - !!a.kind);
+    ...(kept && (types.length || main) ? [{ ...exactly, unnamed: true, about: `${many(kept, 'MycoMap record')}${unnamedPlaces()}` }] : []),
+    ...[...near.filter(v => !soft || v !== first).slice(0, 5).map(v => ({ ...v, url: v.specimens === 1 ? v.url : '', about: many(v.specimens, 'specimen') + (v.places.length ? `, ${placeList(v.places.slice(0, 2), v.place_count - 2)}` : ''),
+      note: main && v.identity >= 97 && v.order && named[0].order && v.order !== orderOf(main[0]) ? stranger(v.name, v.order) : shorter(v) })),
+    ...(s.nearest_type && !(soft && first === s.nearest_type) && !types.some(x => x[0] === s.nearest_type.name) ? [typeLine(s.nearest_type)] : [])]
+      .sort((a, b) => (a.differences / (a.compared || 1)) - (b.differences / (b.compared || 1)) || !!b.kind - !!a.kind),
+  ];
+  const top = tied.length ? `<div class="lead tied"><div><ul>${tied.map(([name]) => `<li><p class="nm"><a href="${speciesPage(name)}">${styled(name)}</a><span class="tag">Type</span></p><p class="m">${typeWords(name)}</p></li>`).join('')}</ul><p class="how"><b>100% identical</b>. Types of ${many(types.length, 'name')} have exactly this ${part}, so it can’t tell ${types.length === 2 ? 'the two' : 'them'} apart.</p></div></div>`
+    : !types.length && !main && kept ? `<div class="lead tied"><div><p class="nm">No confirmed name yet</p><p class="how"><b>100% identical</b>, ${many(kept, 'MycoMap record')} with exactly this ${part}</p><p class="m">${unnamedPlaces() ? `Collected in ${unnamedPlaces().slice(2)}. ` : ''}No name here is confirmed on MycoMap, or it stops above genus.</p></div></div>`
+    : lead ? `<div class="lead"><div><p class="nm"><a href="${speciesPage(lead.name)}">${styled(lead.name)}</a>${types.length || soft && first.type ? '<span class="tag">Type</span>' : ''}<small id="author"></small></p><p class="how${soft ? ' soft' : ''}">${lead.how}</p><p class="m">${lead.about || ''}${groupsOf(lead.of) ? `${groupsOf(lead.of)}. ` : ''}${lead.places?.length ? `Collected in ${placeList(lead.places, lead.more)}. ` : ''}${soft ? `${shorter(first)} A neighbor, not a name for this sequence.` : ''}</p></div><aside id="species" data-name="${E(lead.name)}"><h3>${lead.name.includes(' ') ? 'This species' : 'This name'} on MycoMap</h3><div></div><a class="btn" href="${speciesPage(lead.name)}">Open its page on MycoMap.org</a></aside></div>`
+    : `<p class="how">No named specimen is within 20% of this ${region}.</p>`;
+  const told = more100.length - 12;
   return `<section id="specimens"><div class="in"><h2 style="margin-bottom:22px;font-size:22px">Closest specimens</h2>
-${lead ? `<div class="lead"><div><p class="nm"><a href="${speciesPage(lead.name)}">${styled(lead.name)}</a><small id="author"></small></p><p class="how${lead.soft ? ' soft' : ''}">${lead.how}</p><p class="m">${groupsOf(lead.of) ? `${groupsOf(lead.of)}. ` : ''}${lead.places.length ? `Collected in ${placeList(lead.places, lead.more)}. ` : ''}${lead.soft ? `${shorter(first)} A neighbor, not a name for this sequence.` : ''}</p></div><aside id="species" data-name="${E(lead.name)}"><h3>${lead.name.includes(' ') ? 'This species' : 'This name'} on MycoMap</h3><div></div><a class="btn" href="${speciesPage(lead.name)}">Open its page on MycoMap.org</a></aside></div>` : `<p class="how">No named specimen is within 20% of this ${region}.</p>`}
-${!names.length && exact.length ? `<p class="warn" style="margin-bottom:22px">${many(exact.length, 'record')} ${exact.length === 1 ? 'has' : 'have'} exactly this ${region}, but none has a confirmed name.</p>` : ''}
-${lines.length ? `<h3 style="margin-bottom:10px">${main ? 'Other names, closest first' : 'Next closest names'}</h3><ul class="nx">${lines.map(line).join('')}</ul>${names.length > 13 ? `<p class="note">${many(names.length - 13, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Each name is compared by its nearest specimen. The percentage is the share of compared bases that are the same. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
+${top}
+${lines.length ? `<h3 style="margin-bottom:10px">Next closest</h3><ul class="nx">${lines.map(line).join('')}</ul>${told > 0 ? `<p class="note">${many(told, 'more name')} with exactly this ${part}, listed with the specimens below.</p>` : ''}<p class="note">Identical types come first, then identical MycoMap specimens, then the nearest names, each compared by its nearest specimen. The percentage is the share of compared bases that are the same. Marks on a line show where the bases differ from this sequence. Close species can share an ${region}, and a record can be wrong.</p>` : ''}
 ${flagged.length ? `<p class="note">${many(flagged.length, 'other record')} with these bases ${flagged.length === 1 ? 'is' : 'are'} flagged as a contaminant or as the wrong sequence, and left out here.</p>` : ''}
-${unnamed ? `<p class="note">${many(unnamed, 'more record')} with these bases ${unnamed === 1 ? 'is' : 'are'} not counted, because the name is not confirmed or stops above genus.</p>` : ''}
-${listed.length ? `<h3 style="margin:38px 0 8px">The ${listed.length === 1 ? '' : `${F(listed.length)} `}${names.length ? 'specimen' : 'record'}${listed.length === 1 ? '' : 's'} with exactly this ${part}</h3><ul id="vouchers" class="vt"></ul><button type="button" class="btn more" id="more-vouchers">Show 25 more</button>` : ''}${everyRecord()}</div></section>`;
+${names.length && kept ? `<p class="note">MycoMap records with no confirmed name are not on the map or in the counts. Their names are not validated, or stop above genus.</p>` : ''}
+${listed.length ? `<h3 style="margin:38px 0 8px">The ${listed.length === 1 ? '' : `${F(listed.length)} `}${listed.every(v => v.name_counted) ? 'specimen' : 'record'}${listed.length === 1 ? '' : 's'} with exactly this ${part}</h3><ul id="vouchers" class="vt"></ul><button type="button" class="btn more" id="more-vouchers">Show 25 more</button>` : ''}${everyRecord()}</div></section>`;
 }
 
 /** Every MycoMap sequence with exactly these bases, with its number there and its specimen's record, those that count for nothing too. */
@@ -497,21 +523,24 @@ function kindBand() {
 /** Which institutions sent the studies in, as the end of a phrase. Empty for one study, or when the archive names none. */
 const sentBy = c => c.studies === 1 || !c.institutions ? '' : c.institutions > 1 ? `from ${many(c.institutions, 'institution')}` : c.studies_without_institution ? 'from one known institution' : 'all from one institution';
 function hero() {
-  const c = s.counts, region = LOCI.region(s.region), near = s.nearest_vouchers[0], one = c.studies === 1, part = s.complete ? region : `partial ${region}`;
+  const c = s.counts, region = LOCI.region(s.region), near = nearest, one = c.studies === 1, part = s.complete ? region : `partial ${region}`;
   const places = unique(s.samples.map(r => r.state)).length, lost = s.samples.filter(r => !r.map).length, mapped = listed.filter(v => v.map).length;
   const alike = names.filter(x => !others.has(x[0])), strange = named.length - alike.reduce((n, x) => n + x[1], 0), hidden = [lost && many(lost, 'sample'), listed.length > mapped && many(listed.length - mapped, 'specimen')].filter(Boolean);
   const say = !isITS() ? `${FUNGAL[s.fungal]?.[0] || (s.only_genbank ? ONLY_GENBANK(s) : 'Not yet checked for being a fungus')}${s.fungal ? ', by its closest named references' : ''}. ${LOCI.of(s.region)} often can’t tell close species apart.${s.also_in?.length ? ` The same bases are also a whole ${and(s.also_in.map(x => `<a href="/sequences/${s.id}?region=${x}">${LOCI.region(x)}</a>`))}, counted apart.` : ''}`
     : strange && alike.length === 1 ? `The specimens with exactly this ${part} are ${styled(names[0][0])}, apart from ${many(strange, 'record')} of another kind of fungus.` : names.length > 1 ? `Specimens with exactly this ${part} go by ${names.length === 2 ? 'two names' : many(names.length, 'name')}, mostly ${styled(names[0][0])}.`
     : names.length ? `${named.length === 1 ? 'The one specimen' : 'Every named specimen'} with exactly this ${part} is ${styled(names[0][0])}.`
-      : `No named specimen has exactly this ${part}.${near ? ` The nearest is ${styled(near.name)}, a neighbor and not a name for this sequence.` : ''}`;
+      : unnamed.length && !types.length ? `${many(unnamed.length, 'MycoMap record')} ${unnamed.length === 1 ? 'has' : 'have'} exactly this ${part}, with no confirmed name yet.${near ? ` The nearest name is ${styled(near.name)}, a neighbor and not a name for this sequence.` : ''}`
+      : types.length ? `No MycoMap specimen with a confirmed name has ${typed[0].unclear ? 'exactly these bases' : 'it'}.` : `No named specimen has exactly this ${part}.${near ? ` The nearest is ${styled(near.name)}, a neighbor and not a name for this sequence.` : ''}`;
+  const typeNames = some => types.length > some ? `${types.slice(0, some).map(x => styled(x[0])).join(', ')} and ${many(types.length - some, 'more name')}` : and(types.map(x => styled(x[0])));
+  const ofTypes = isITS() && types.length ? `The type${types.length === 1 ? '' : 's'} of ${typeNames(3)} ${typed[0].unclear ? `matches this ${part} wherever its bases could be read clearly` : `${types.length === 1 ? 'has' : 'have'} exactly this ${part}`}. ` : '';
   // The band about its ecology says the same in larger letters, where there is one.
   const other = isITS() && !names.length && !s.ecology?.may_not_be_a_fungus && LOCI.other(s.group);
   const facts = [
     ...(c.samples ? [['where', F(c.samples), false, c.samples === 1 ? 'sample has it' : 'samples have it', `of ${F(c.samples_checked)} checked${places ? `, in ${many(places, 'state or province', 'states and provinces')}` : ''}`]] : []),
     ...(c.samples ? [['evidence', F(c.studies), one, one ? 'study, not yet replicated' : 'separate studies found it', `${sentBy(c) && `${sentBy(c)}, `}${many(c.reads, 'read')} in all`]] : []),
-    ...(!isITS() && s.only_genbank ? [] : [!isITS() ? ['specimens', { fungal: 'Yes', unclear: 'Unclear', 'not fungal': 'No' }[s.fungal] || '–', s.fungal !== 'fungal', 'likely a fungus', 'by its closest named references'] : ['specimens', names.length ? 'Exact' : near ? `${near.identity}%` : 'None', !names.length, names.length ? `match to ${many(alike.length === 1 ? names[0][1] : named.length, 'specimen')}` : near ? 'similar to the closest specimen' : 'close among the specimens', names.length ? styled(names[0][0]) : near ? styled(near.name) : 'within 20%']]),
+    ...(!isITS() && s.only_genbank ? [] : [!isITS() ? ['specimens', { fungal: 'Yes', unclear: 'Unclear', 'not fungal': 'No' }[s.fungal] || '–', s.fungal !== 'fungal', 'likely a fungus', 'by its closest named references'] : types.length ? ['specimens', typed[0].unclear ? '100%' : 'Exact', false, `match to ${many(typed.length, 'type record')}`, typeNames(2)] : !names.length && unnamed.length ? ['specimens', 'Exact', true, `match to ${many(unnamed.length, 'MycoMap record')}`, 'no confirmed name yet'] : ['specimens', names.length ? 'Exact' : near ? `${near.identity}%` : 'None', !names.length, names.length ? `match to ${many(alike.length === 1 ? names[0][1] : named.length, 'specimen')}` : near ? `similar to the closest ${near.type ? 'type' : 'specimen'}` : 'close among the specimens', names.length ? styled(names[0][0]) : near ? styled(near.name) : 'within 20%']]),
   ];
-  return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${other ? `<b>${other}</b>, by the named references it is closest to. That is a prediction. DataMine keeps DNA of every kind that these studies read. ` : ''}${say}</p>${s.only_set_aside ? '<p class="say">MycoMap’s curators set aside every sequence with these bases, and no public sample searched so far has them. <a href="#aside">Why</a></p>' : ''}${s.only_specimen_reads ? '<p class="say">So far it is known only from the <a href="#reads">raw reads of MycoMap specimens</a>. No public sample searched has it, and no specimen’s own sequence is exactly this.</p>' : ''}${s.only_genbank ? `<p class="say">So far only <a href="#genbank">GenBank</a> ${s.specimen_reads?.total ? 'and the <a href="#reads">raw reads of MycoMap specimens</a> have exactly these bases. No specimen’s own sequence has them, and they' : `has exactly these bases. ${isITS() ? 'No specimen on MycoMap has them, and they' : 'They'}`} are not among the sequences read at least twice in the public samples searched so far.</p>` : ''}${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
+  return `<div class="hero"><div class="in"><div><p class="kind"><a href="/search">Sequences</a> › ${region}, ${many(s.length, 'base')}${s.complete ? '' : ', partial'}</p><h1>${short(s.id)}</h1><p class="say">${other ? `<b>${other}</b>, by the named references it is closest to. That is a prediction. DataMine keeps DNA of every kind that these studies read. ` : ''}${ofTypes}${say}</p>${s.only_set_aside ? '<p class="say">MycoMap’s curators set aside every sequence with these bases, and no public sample searched so far has them. <a href="#aside">Why</a></p>' : ''}${s.only_specimen_reads ? '<p class="say">So far it is known only from the <a href="#reads">raw reads of MycoMap specimens</a>. No public sample searched has it, and no specimen’s own sequence is exactly this.</p>' : ''}${s.only_genbank ? `<p class="say">So far only <a href="#genbank">GenBank</a> ${s.specimen_reads?.total ? 'and the <a href="#reads">raw reads of MycoMap specimens</a> have exactly these bases. No specimen’s own sequence has them, and they' : `has exactly these bases. ${isITS() ? 'No specimen on MycoMap has them, and they' : 'They'}`} are not among the sequences read at least twice in the public samples searched so far.</p>` : ''}${s.complete ? '' : '<p class="say">The sequence stops before the end of the region, so it can fit more than one full sequence.</p>'}
 ${['suspected', 'disputed'].includes(s.checks.chimera?.result) && s.checks.chimera.explained * 2 >= s.checks.chimera.studies ? `<p class="say">It is flagged as a <a href="#evidence">${s.checks.chimera.result} chimera</a>: two sequences that may have been joined by accident in the lab.</p>` : ''}
 <div class="facts">${facts.map(([to, value, soft, strong, note]) => `<a href="#${to}"><b${soft ? ' class="soft"' : ''}>${value}</b><span><strong>${strong}</strong>${note}</span></a>`).join('')}${c.samples ? '' : `<a class="less" href="/methods"><b>Not found yet</b><span>in public samples. Only ${F(c.samples_checked)}${total ? ` of ${F(total)}` : ''} have been checked so far.</span></a>`}</div>
 <div class="tip"><div class="cap">${[c.samples && ['noed', '', s.samples.length - lost, `eDNA ${s.samples.length - lost === 1 ? 'sample' : 'samples'}`], mapped && ['nosp', ' class="s"', mapped, mapped === 1 ? 'specimen' : 'specimens']].filter(Boolean).map(([hide, look, n, word]) => `<label><input type="checkbox" data-hide="${hide}" checked><span><i${look}></i><b>${F(n)}</b> ${word}</span></label>`).join('')}<label><input type="checkbox" data-hide="hide" checked><span><i class="o"></i>Checked, not found yet</span></label></div>
@@ -582,7 +611,7 @@ function lastBand() {
   const list = s.similar?.most_widespread, n = s.similar?.by_differences, api = `/api/v1/sequences/${s.id}?region=${s.region}`, file = `DM${s.id.slice(0, 12)}`;
   return `<section class="cream"><div class="in end"><div id="similar"><h2>Similar sequences</h2>${!list ? `<p class="sub"><a href="/signin?to=${encodeURIComponent(location.pathname + location.search)}">Sign in with MycoMap</a> to see its closest relatives and to search.</p>` : list.length ? `<ul class="sim">${list.map(x => `<li><b><a href="/sequences/${x.id}?region=${s.region}">${short(x.id)}</a></b><span>${many(x.differences, 'base')} different</span><span>${many(x.studies, 'study', 'studies')}</span></li>`).join('')}</ul><p class="note">The most widespread within three bases. ${many(n[1], 'repeated sequence')} ${n[1] === 1 ? 'is' : 'are'} one base away, ${F(n[2])} two and ${F(n[3])} three. They are never merged with this one.${leftOutOf(s.similar)}</p>` : '<p class="sub">No repeated sequence is within three bases.</p>'}</div>
 <div id="use"><h2>Use this data</h2><div class="acts">${s.counts.samples ? `<a class="btn" href="${api}&amp;format=tsv" download="${file}-samples.tsv">Download the samples</a>` : ''}<a class="btn" href="${api}&amp;format=fasta" download="${file}.fasta">Download FASTA</a><button type="button" class="btn" id="fasta">Copy as FASTA</button><a class="btn" href="${api}">Open as JSON</a><button type="button" class="btn" id="near">Search for close matches</button></div><p class="note">CC BY 4.0. More on <a href="/downloads">Downloads and API</a>. Full ID: <span style="overflow-wrap:anywhere">${s.id}</span></p><code>${E(s.bases)}</code></div></div></section>
-<div class="in source"><p class="note" style="margin:0">Counts come from the samples searched so far, not all of the public data: ${F(s.counts.samples_checked)} samples with ${LOCI.region(s.region)} reads. Matching is exact over the whole ${LOCI.region(s.region)}. A place with no dot has no sample here, which says nothing about the fungus. Names count only on validated records named at least to genus. Places from papers are summarized in our own words.</p></div>`;
+<div class="in source"><p class="note" style="margin:0">Counts come from the samples searched so far, not all of the public data: ${F(s.counts.samples_checked)} samples with ${LOCI.region(s.region)} reads. Matching is exact over the whole ${LOCI.region(s.region)}. A place with no dot has no sample here, which says nothing about the fungus. Names count only on type records and on validated records named at least to genus. Places from papers are summarized in our own words.</p></div>`;
 }
 
 // ---------------------------------------------------------------- putting it together
@@ -604,12 +633,22 @@ function draw() {
   named = exact.filter(v => v.name_counted);
   names = tally(named.map(v => v.name));
   // Names from another order than the main one, which has more specimens: most likely DNA from another fungus on the same specimen.
-  const orderOf = name => named.find(v => v.name === name).order, main = names.length && orderOf(names[0][0]);
+  const main = names.length && orderOf(names[0][0]);
   others = new Set(names.filter(([name, n]) => main && orderOf(name) && orderOf(name) !== main && n < names[0][1]).map(x => x[0]));
   const order = Object.fromEntries(names.map((x, i) => [x[0], i]));
-  exact.sort((a, b) => !!b.name_counted - !!a.name_counted || !!b.type - !!a.type || (order[a.name] ?? 1e6) - (order[b.name] ?? 1e6) || !!b.genbank - !!a.genbank);
-  // What the map and the list show: the specimens that are counted, or every record when none has a confirmed name.
-  listed = names.length ? named = exact.filter(v => v.name_counted) : exact;
+  // Type records with these bases, by name. Of several names, those that MycoMap's specimens go by come first.
+  typed = exact.filter(v => v.type && v.name);
+  // A type that is the same wherever its bases could be read clearly counts as identical too, and the page says so.
+  const type = s.nearest_type?.name && s.nearest_type.compared >= .9 * s.length ? s.nearest_type : null, off = v => v.differences / v.compared;
+  if (!typed.length && type && !type.differences && !flagged.some(v => v.id === type.id)) typed = [{ ...type, unclear: true }];
+  // The nearest name of all, where none is identical. A type's name is a confirmed one (Stephen, 2026-12-28).
+  nearest = [type, s.nearest_vouchers[0]].filter(Boolean).sort((a, b) => off(a) - off(b))[0];
+  types = tally(typed.map(v => v.name)).sort((a, b) => (order[a[0]] ?? 1e6) - (order[b[0]] ?? 1e6));
+  unnamed = exact.filter(v => !v.name_counted && !v.type);
+  exact.sort((a, b) => !!b.type - !!a.type || !!b.name_counted - !!a.name_counted || (order[a.name] ?? 1e6) - (order[b.name] ?? 1e6) || !!b.genbank - !!a.genbank);
+  named = exact.filter(v => v.name_counted);
+  // What the map and the list show: the types and the specimens that are counted, or every record when no specimen has a confirmed name.
+  listed = names.length ? exact.filter(v => v.type || v.name_counted) : exact;
   document.title = `${short(s.id)} | MycoMap DataMine`;
   const some = s.counts.samples > 0;
   $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + (isITS() ? specimenBand() + linkedBand() + readsBand() + genbankBand() : kindBand() + genbankBand()) + (some ? studiesBand() + samplesBand() : '') + lastBand() + asideBand();

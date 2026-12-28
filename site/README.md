@@ -134,6 +134,9 @@ up a whole server in a container and uses it.
 - The page about NEON (`/neon`) reads the folder `neon/` of an edition, which holds what each NEON sample has in it. `edition/neon.py make` writes it from the counted samples and the closest names in
   about two minutes, and `edition/neon.py add` makes a new edition with it, after checking that both hold the same samples. An edition without it has no link to the page on its home page, and the page says
   that the numbers are missing. Make it again whenever NEON samples or names change. `server/src/edition/neon.rs` says how two groups of samples are compared and what counts as a clear difference.
+- **Closest specimens, in order** (Stephen, 2026-12-28; `specimenBand` in `web/assets/sequence.js`): types with exactly these bases, then MycoMap specimens with them, named before unnamed, then the nearest names. A type's
+  name is a confirmed one, also where MycoMap has no specimen of it. When types of several names tie, all are at the top, because the sequence can't tell them apart. A type that is the same wherever its bases could be read
+  clearly counts as identical too, and the page says so.
 - **A study page says why some samples can't be searched.** `edition/not_searched.py` counts the reasons (deposited twice, controls, unclear labels, empty files, other genes) from the catalog and the lists of counted runs and
   confirmed copies. What no reason covers has not been collected yet; the program works that out from the catalog as it is now, so a weekly catalog needs no new count. If the reasons no longer add up, the page says nothing.
 - **Closed unless told otherwise.** Without a setting, or with a misspelled one, visitors must sign in. Sign-in uses MycoMap.org's bridge;

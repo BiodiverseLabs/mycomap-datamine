@@ -10,6 +10,7 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `genbank.py` | Fetches the GenBank records of plants, animals and other non-fungi, used to learn cuts (`../sequences/learn_records.py`) and to name matches |
 | `references.py` | Makes the reference files of plants, animals and other non-fungi from those records |
 | `voucher_references.py` | Makes the reference files of MycoMap's validated specimens, whose votes name fungi |
+| `ordinary.py` | Makes the reference files of ordinary GenBank records of fungi, and leaves out those with a doubtful name. Its first lines say which |
 | `names.py` | Gives each sequence a tentative name and a likely group, with the matches they rest on. Its first lines have the limits, and how often names were right |
 | `listed.py` | `make` lists every ITS sequence of DataMine once for each edition. `find` looks a pool's sequences up in it |
 | `pools.py` | `write` leaves a pool's counts in private storage. `gather` adds up what the other pools hold of its sequences |
@@ -51,9 +52,10 @@ these counts. So far only the reports use them, not the public pages.
   group. Records that GenBank marks as filed under a doubtful organism are left out, and so is one large submission from soil (`references.py`).
 - Sequences get a DM number whether or not they are fungal. The number depends only on the bases, so names and groups can change and it can't.
 
-- MycoMap's validated specimens name a fungus first: at 99.5%, then at 99.2%. GenBank and UNITE are asked only where no validated specimen is that close, and
-  70% of their records have to agree. Plants, animals and algae get their species from GenBank in the same way. A plant's name that rests on one sequence is marked, with
-  `one_sequence` in report.json, because plants often share their ITS. How many
+- MycoMap's validated specimens name a fungus first: at 99.5%, then at 99.2%. GenBank, its ordinary records too, and UNITE are asked only where no validated specimen is that close, and
+  70% of their records have to agree. Plants, animals and algae get their species from GenBank in the same way. A species that one record of GenBank or UNITE
+  alone gave is marked with `one_sequence` in report.json, whatever its group. So is a plant's when all its records have one sequence, because plants often share their ITS.
+  `one_record` says besides that this one record is an ordinary one of GenBank, neither a type nor in UNITE: some of those have a wrong name. How many
   specimens have to agree, and whether MycoMap goes first, are settings at the top of `names.py`.
 - Older names, of MycoMap's specimens too, are replaced with those MycoMap.org uses before anything is counted. They are looked up as written, apart from capitals. The site's server asks for its list when a pool
   starts, and leaves it beside the pool; `taxonomy_of` in report.json is its date.

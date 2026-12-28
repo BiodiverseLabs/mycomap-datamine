@@ -43,11 +43,13 @@ async function showExample(i, asked) {
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
   // A specimen with several reads counts once, as on the sequence's own page.
   const specimens = [...new Map(s.vouchers.filter(v => v.name_counted && !v.flags).map(v => [v.specimen || v.observation || v.id, v])).values()], [first] = tally(specimens.map(v => v.name));
+  const types = s.vouchers.filter(v => v.type && v.name && !v.flags), kinds = [...new Set(types.map(v => v.name))]; // the name of a type is a confirmed one
   $('res').innerHTML = [
     [many(c.samples, 'sample'), places ? `in ${many(places, 'state or province', 'states and provinces')}` : 'state or province not stated'],
     [E(group), c.samples > 1 ? `${F(held)} of its ${F(c.samples)} samples` : 'its only sample'],
     [many(c.studies, 'study', 'studies'), one ? 'not yet replicated' : `${c.institutions > 1 ? `from ${many(c.institutions, 'institution')} ` : ''}have this sequence`, one],
     first ? [many(specimens.length, 'specimen'), `match${specimens.length === 1 ? 'es' : ''} exactly, ${F(first[1])} named ${styled(first[0])}`]
+      : types.length ? [many(types.length, 'type record'), `match${types.length === 1 ? 'es' : ''} exactly, ${kinds.length === 1 ? `named ${styled(kinds[0])}` : `under ${F(kinds.length)} names`}`]
       : ['No specimen', near ? `matches. The nearest is ${near.identity}% similar` : 'is close', true],
   ].map(([b, note, soft]) => `<div><b${soft ? ' class="soft"' : ''}>${b}</b><span>${note}</span></div>`).join('');
   $('cap').textContent = `Found by exact match. Bigger dots are a larger share of a sample's reads, not more fungus. ${many(s.samples.filter(r => !r.map).length, 'sample')} with it ${s.samples.filter(r => !r.map).length === 1 ? 'has' : 'have'} no usable coordinates. Its own page shows the checks for chimeras, errors and controls. Hawaii is moved closer.`;
