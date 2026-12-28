@@ -18,7 +18,8 @@ that lost more than 5% of the records or of the sets' sequences is not used.
 ## Rules
 
 - **Names are the submitter's.** They are shown as such. They name no DM number and change no name. Beside one stands what MycoMap calls it today, if that differs, and a search by either name finds the record.
-- **One specimen counts once.** A record goes with a specimen of MycoMap if it has the same accession, or names the same iNaturalist or Mushroom Observer observation.
+- **One specimen counts once.** A record goes with a specimen of MycoMap if it has the same accession, or names the same iNaturalist or Mushroom Observer observation. In links between ITS1 and ITS2,
+  records with the same number of a voucher, culture or strain and the same genus are one find too, and specimens and types are counted beside all others. A number that two people both use for one genus joins their records.
 - **Uncultured and environmental records are marked,** and kept apart from specimens and cultures.
 - **18S and 28S are counted apart from ITS,** and each window apart from the others. A record in both copies counts once.
 - **Only whole pieces make links** between ITS1 and ITS2. Many records stop inside one of them.
