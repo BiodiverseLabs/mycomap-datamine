@@ -2,7 +2,12 @@
 
   dominant               the variant that most reads of a specimen have, for ITS1 and ITS2 each. A second one with at least NEARLY of its reads is dominant
                          too: of 28 such specimens that were sequenced twice, the order turned around in half, and of 32 others in none
-  verified secondary     another variant of the specimen itself, exactly the same in another specimen, or in another run of this one
+  verified secondary     another variant of the specimen itself, exactly the same in another specimen, or in another run of this one. Up to OWN from the validated
+                         sequence it is the specimen's own. Up to OTHER it may be, so there it doesn't count where a well nearby or another species has it as its dominant one
+  distinct               said of a verified secondary variant that is a type of its own, not a small change of the dominant one: at least DISTINCT percent, by adjusted
+                         identity, from each dominant variant and from each verified one that is closer than that to a dominant one (Stephen, 2026-12-28). There is no
+                         gap at that distance: over half of the secondary variants differ only in the length of a run of one base, and the farther, the fewer. Not said
+                         where a well nearby or another species has it as its dominant one, so the second parent of a hybrid can be missed
   verified non-target    DNA of something else, exactly the same in two or more specimens of one species. It says nothing about why it is there: a mold that is
                          in hundreds of species gets it too, so `other_species` and `general` go with it
   second copy or relative  the same, but it may be the species' own: it is less than FAR from the validated sequence and no other species' validated DNA, or most of it
@@ -20,7 +25,7 @@ Writes to specimens.sqlite:
 
   tag         for a saved sequence, by its MM number: its tag, and for its ITS1 and its ITS2 the tag, the DM number and in how many validated specimens it is: as
               their own variant, or for a non-target in those of `species`
-  variant     each dominant or verified secondary variant of each specimen, by its DM number
+  variant     each dominant or verified secondary variant of each specimen, by its DM number. from_dominant: percent from the closest dominant one, by adjusted identity
   other_dna   each DNA of something else that any specimen has, and in how many specimens and species it is
   other_find  the specimens that have it, with their runs and wells: [[run, [[plate, place], ...]], ...]. differs: from the validated sequence.
               joined: a saved sequence of it also has the specimen's own ITS1 or ITS2. from_reads: the cleaned reads show it too
@@ -39,8 +44,10 @@ import math
 import os
 import re
 import sqlite3
+import subprocess
 from collections import Counter, defaultdict
-from itertools import combinations, groupby
+from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations, groupby, product
 
 import edlib
 
@@ -51,14 +58,15 @@ NEARLY = 0.8
 ENOUGH = 10                             # reads of the commonest variant from which on the cleaned reads say which is dominant; below it the saved sequences do
 OWN, OTHER = 0.03, 0.10                 # as in ../../specimens/wells.py
 FAR = 0.35
+DISTINCT = 1.5
 CHANCE = 0.001                          # a non-target at least this likely to be in as many specimens of the species by chance is `general`
 COPIES = "('inaturalist', 'mushroom_observer')"  # taken from an observation there, not read by a run
 MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
 SECOND = "second copy or relative"
 MADE = ("downloads/mycomap-verified.tsv.gz", "downloads/mycomap-non-targets.tsv.gz")
 SCHEMA = """
-create table tag (id text primary key, specimen text, species text, tag text, its1 text, id1 blob, specimens1 int, its2 text, id2 blob, specimens2 int) without rowid;
-create table variant (region int, id blob, specimen text, tag text, reads int, share real, from_reads int, other_specimens int, other_runs int, primary key (region, id, specimen)) without rowid;
+create table tag (id text primary key, specimen text, species text, tag text, its1 text, id1 blob, specimens1 int, from_dominant1 real, distinct1 int, its2 text, id2 blob, specimens2 int, from_dominant2 real, distinct2 int) without rowid;
+create table variant (region int, id blob, specimen text, tag text, reads int, share real, from_reads int, other_specimens int, other_runs int, from_dominant real, is_distinct int, primary key (region, id, specimen)) without rowid;
 create index variant_specimen on variant (specimen);
 create table other_dna (region int, id blob, specimens int, species int, name text, name_from text, primary key (region, id)) without rowid;
 create table other_find (region int, id blob, specimen text, runs text, mm_ids text, differs real, joined int, from_reads int, primary key (region, id, specimen)) without rowid;
@@ -130,20 +138,64 @@ def variants_of(held):
     return out
 
 
-def secondary(own, places):
-    """own: {(specimen, region): [(id, reads, run, cleaned, mixed)]}. The variants that are dominant or repeat: [(region, id, specimen, tag, reads, share, cleaned, other specimens, other runs)]"""
-    holders = defaultdict(set)
-    for (specimen, region), held in own.items():
+def secondary(own, places, wider={}, names={}):
+    """own: {(specimen, region): [(id, reads, run, cleaned, mixed)]}, wider: the same of what is OWN to OTHER from the validated sequence, names: {specimen: species}.
+    The variants that are dominant or repeat: [(region, id, specimen, tag, reads, share, cleaned, other specimens, other runs, may a well nearby or another species explain it?)]"""
+    holders, dominant_in, said = defaultdict(set), defaultdict(set), {key: variants_of(held) for key, held in own.items()}
+    for (specimen, region), held in [*own.items(), *wider.items()]:
         for i, _, run, _, mixed in held:
             if not mixed:
                 holders[region, i].add((specimen, run))
+    for (specimen, region), of in said.items():
+        for i, (tag, _, _, _, runs, _) in of.items():
+            if tag:
+                dominant_in[region, i] |= {(specimen, run) for run in runs}
+
+    def explained(specimen, region, i, runs):
+        there = {h for h in dominant_in[region, i] if h[0] != specimen}
+        return any(names[o] != names.get(specimen) for o, _ in there if names.get(o)) or any(not apart((specimen, run), h, places) for run in runs for h in there)
     out = []
-    for (specimen, region), held in own.items():
-        for i, (tag, reads, share, cleaned, runs, mixed) in variants_of(held).items():
+    for (specimen, region), of in said.items():
+        for i, (tag, reads, share, cleaned, runs, mixed) in of.items():
             others, again = (0, 0) if mixed else repeats(specimen, runs, holders[region, i], places)
             if tag or others or again:
-                out.append((region, i, specimen, tag or "verified secondary", reads, share, cleaned, others, again))
+                out.append((region, i, specimen, tag or "verified secondary", reads, share, cleaned, others, again, not tag and explained(specimen, region, i, runs)))
+    for (specimen, region), held in wider.items():
+        for i in sorted({h[0] for h in held} - set(said.get((specimen, region), ()))):
+            mine = [h for h in held if h[0] == i]
+            runs = {h[2] for h in mine}
+            others, again = repeats(specimen, runs, holders[region, i], places)
+            if (others or again) and not explained(specimen, region, i, runs):
+                out.append((region, i, specimen, "verified secondary", max(h[1] or 0 for h in mine), None, any(h[3] for h in mine), others, again, False))
     return out
+
+
+def percent_apart(pairs, bases):
+    """{(region, id, id): how many percent differ by adjusted identity}"""
+    pairs, jobs = sorted(pairs), min(4, os.cpu_count() or 1)
+
+    def measure(some):
+        rows = "".join(f"{n}\t{bases[r, a]}\t{bases[r, b]}\n" for n, (r, a, b) in enumerate(some))
+        lines = subprocess.run([build.prepare_vouchers.TOOL, "adjusted"], input=rows, capture_output=True, text=True, check=True).stdout.splitlines()
+        return {some[int(n)]: 100 * int(edits) / max(1, int(scored)) for n, edits, scored, *_ in (line.split("\t") for line in lines)}
+    with ThreadPoolExecutor(jobs) as pool:
+        return {pair: x for part in pool.map(measure, [pairs[n::jobs] for n in range(jobs)]) for pair, x in part.items()}
+
+
+def with_distances(variants, measure):
+    """Puts from_dominant and is_distinct in place of the last value of what secondary() gives. measure: {(region, id, id)} -> {(region, id, id): percent}"""
+    of = defaultdict(lambda: ([], []))
+    for v in variants:
+        of[v[2], v[0]][v[3] != "dominant"].append(v[1])
+    first = measure({(region, i, d) for (_, region), (top, rest) in of.items() for i in rest for d in top})
+    away = {(s, region, i): min(first[region, i, d] for d in top) for (s, region), (top, rest) in of.items() if top for i in rest}
+    parts = {}
+    for (s, region), (_, rest) in of.items():
+        far = [i for i in rest if away.get((s, region, i), 0) >= DISTINCT]
+        parts[s, region] = far, [i for i in rest if i not in far]
+    second = measure({(region, i, j) for (_, region), (far, close) in parts.items() for i, j in product(far, close)})
+    distinct = {(s, region, i) for (s, region), (far, close) in parts.items() for i in far if all(second[region, i, j] >= DISTINCT for j in close)}
+    return [(*v[:9], away.get((v[2], v[0], v[1])), int((v[2], v[0], v[1]) in distinct and not v[9])) for v in variants]
 
 
 def same_genus(species, name, source):
@@ -157,9 +209,9 @@ def maybe_own(told, elsewhere, same_genus=False):
     return differs is not None and differs < FAR and not elsewhere or same_genus or 2 * sum(bool(j) for _, j in told) > len(told)
 
 
-def non_targets(finds, told, names, places, sequenced, dna_of, called):
+def non_targets(finds, told, names, places, sequenced, dna_of, called, also=None):
     """finds: {(region, id): {(specimen, run)}} of DNA that isn't the specimens' own, told: {(region, id, specimen): (differs, joined)}, names: {specimen: species}, sequenced: {species: specimens}, dna_of: {(region, id): the species
-    whose own variant it is}, called: {(region, id): (name, where the name is from)}. Returns [(species, region, id, its specimens, runs, general, may it be its own?)]. DNA that the species itself has is no other organism: one of the records has a mistake."""
+    whose own variant it is}, also: the same with those that are only OWN to OTHER from the validated sequence, called: {(region, id): (name, where the name is from)}. Returns [(species, region, id, its specimens, runs, general, may it be its own?)]. DNA that the species itself has is no other organism: one of the records has a mistake."""
     out, looked_at = [], sum(sequenced.values())
     for (region, i), where in sorted(finds.items()):
         species = defaultdict(set)
@@ -168,7 +220,7 @@ def non_targets(finds, told, names, places, sequenced, dna_of, called):
                 species[names[w[0]]].add(w)
         everywhere = len({o for o, _ in where})
         for name, here in sorted(species.items()):
-            if name not in dna_of.get((region, i), ()) and any(apart(a, b, places) for a, b in combinations(sorted(here), 2)):
+            if name not in (dna_of if also is None else also).get((region, i), ()) and any(apart(a, b, places) for a, b in combinations(sorted(here), 2)):
                 n = len({o for o, _ in here})
                 general = by_chance(n, sequenced[name], everywhere / looked_at) >= CHANCE
                 out.append((name, region, i, sorted({o for o, _ in here}), len({r for _, r in here if r}), general, maybe_own([told[region, i, o] for o in {o for o, _ in here}], bool(dna_of.get((region, i))), same_genus(name, *called[region, i]))))
@@ -201,6 +253,7 @@ def main(con, own, edition, work):
     saved(con, edition, work)
     run = runs_of(con.execute("select distinct run, plate, place, specimen from saved").fetchall())
     carried = {i for i, in own.execute("select id from carryover")}
+    wider, bases_of = defaultdict(list), {}
     held, finds, told, names, exact, places, read = defaultdict(list), defaultdict(set), {}, {}, {}, defaultdict(set), set()
 
     def found_in(region, i, specimen, where, differs, joined=False):
@@ -231,12 +284,17 @@ def main(con, own, edition, work):
                 continue
             if differs is not None and differs <= OWN and not flagged:
                 held[specimen, region].append((i, reads, where, False, mixed))
+                bases_of[region, i] = bases
                 pieces[mm][region] = "own", i
             elif not mixed and (flagged and (differs is None or differs > OWN) or differs is not None and differs > OTHER):
                 found_in(region, i, specimen, where, differs)
                 pieces[mm][region] = "other", i
                 if flagged and is_species(its_name) and species_of(its_name) != names.get(specimen):
                     lab[region, i][its_name] += 1
+            elif not mixed and not flagged and differs is not None:
+                wider[specimen, region].append((i, reads, where, False, False))
+                bases_of[region, i] = bases
+                pieces[mm][region] = "wider", i
             else:
                 pieces[mm][region] = "", i
         for mm in {r[0] for r in group}:
@@ -249,20 +307,25 @@ def main(con, own, edition, work):
             pairs[parts[1][1], parts[2][1]].add(specimen_of[mm][0])
     tentative = {}
     if os.path.exists(f"{edition}/reads.sqlite"):
-        db, about = sqlite3.connect(f"file:{edition}/reads.sqlite?immutable=1", uri=True), {}
+        db, about, unread = sqlite3.connect(f"file:{edition}/reads.sqlite?immutable=1", uri=True), {}, defaultdict(dict)
         for number, plate, position, sequences in db.execute("select number, plate, position, sequences from well"):
             if mine := next((specimen_of[m] for m in json.loads(sequences) if m in specimen_of), None):
                 about[number] = mine
                 places[mine[1], mine[0]].add((plate.lstrip("0"), position.lstrip("0")))
-        for region, i, well, reads, belongs, differs, stray in db.execute("""select f.region, s.id, f.well, f.reads, f.belongs, f.differs, f.stray_of from find f join sequence s on s.region = f.region and s.number = f.number
-                where f.standing = 'kept' and f.belongs in ('own', 'other') order by f.well, f.region, s.id"""):
+        for region, i, number, well, reads, belongs, differs, stray in db.execute("""select f.region, s.id, f.number, f.well, f.reads, f.belongs, f.differs, f.stray_of from find f join sequence s on s.region = f.region and s.number = f.number
+                where f.standing = 'kept' and f.belongs in ('own', 'unclear', 'other') order by f.well, f.region, s.id"""):
             specimen, where = about.get(well, ("", ""))
             if specimen not in right:
                 continue
             if belongs == "own":
                 held[specimen, region].append((i, reads, where, True, False))
+                unread[region][number] = i
             # The commonest DNA of a neighbor, whatever it is, may have come from there
             elif not near(specimen, places[where, specimen], {o: places.get((where, o), ()) for o in stray.split(",") if o}):
+                if belongs == "unclear":
+                    wider[specimen, region].append((i, reads, where, True, False))
+                    unread[region][number] = i
+                    continue
                 found_in(region, i, specimen, where, differs)
                 read.add((region, i, specimen))
         for well, a, b in db.execute("select p.well, a.id, b.id from pair p join sequence a on a.region = 1 and a.number = p.its1 join sequence b on b.region = 2 and b.number = p.its2"):
@@ -271,19 +334,31 @@ def main(con, own, edition, work):
                 pairs[a, b].add(specimen)
         tentative = {(r, i): n for r, i, n in db.execute("select n.region, s.id, n.name from name n join sequence s on s.region = n.region and s.number = n.number where n.name <> ''")}
         db.close()
-    variants = secondary(held, places)
-    dna_of, named = defaultdict(set), defaultdict(Counter)
+        for name, region in build.REGIONS.items():
+            if any((region, i) not in bases_of for i in unread[region].values()):
+                with subprocess.Popen([build.prepare_vouchers.TOOL, "list", f"{edition}/reads.{name}.seg"], stdout=subprocess.PIPE, text=True) as listed:
+                    for line in listed.stdout:
+                        number, _, bases = line.rstrip("\n").split("\t")
+                        if (i := unread[region].get(int(number))) is not None:
+                            bases_of[region, i] = bases
+    variants = with_distances(secondary(held, places, wider, names), lambda pairs: percent_apart(pairs, bases_of))
+    dna_of, named, own_ones = defaultdict(set), defaultdict(Counter), {(*key, h[0]) for key, of in held.items() for h in of}
     for region, i, specimen, *_ in variants:
-        if specimen in names:
+        # What is only OWN to OTHER from a specimen's validated sequence gives no other DNA a name
+        if specimen in names and (specimen, region, i) in own_ones:
             dna_of[region, i].add(names[specimen])
             named[region, i][exact[specimen]] += 1
     called = {}
     for key in finds:
         called[key] = next(((min(c.items(), key=lambda x: (-x[1], x[0]))[0], by) for c, by in ((named.get(key), "validated specimen"), (lab.get(key), "MycoMap")) if c), None) or \
             ((tentative[key], "tentative") if key in tentative else ("", ""))
-    found = non_targets(finds, told, names, places, sequenced, dna_of, called)
+    also = defaultdict(set)
+    for region, i, specimen, *_ in variants:
+        if specimen in names:
+            also[region, i].add(names[specimen])
+    found = non_targets(finds, told, names, places, sequenced, dna_of, called, also)
     carriers = defaultdict(set)
-    for (specimen, region), of in held.items():
+    for (specimen, region), of in [*held.items(), *wider.items()]:
         for i, *_ in of:
             carriers[region, i].add(specimen)
     return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact)
@@ -293,10 +368,11 @@ def write(own, edition, variants, finds, told, found, places, names, sequenced, 
     own.executescript(SCHEMA)
     own.executemany("insert into specimen_name values (?, ?)", exact.items())
     own.executemany("insert into other_pair values (?, ?, ?)", ((a, b, len(of)) for (a, b), of in pairs.items()))
-    own.executemany("insert into variant values (?, ?, ?, ?, ?, ?, ?, ?, ?)", variants)
+    own.executemany("insert into variant values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", variants)
     looked_at = sum(sequenced.values())
     own.execute("insert into looked_at values (?)", (looked_at,))
     said = {(region, i, specimen): tag for region, i, specimen, tag, *_ in variants}
+    away = {(v[0], v[1], v[2]): (None if v[9] is None else round(v[9], 2), v[10]) for v in variants}
     mm_of = defaultdict(list)  # the saved sequences that have DNA of something else
     for mm, parts in pieces.items():
         for region, (kind, i) in parts.items():
@@ -322,12 +398,12 @@ def write(own, edition, variants, finds, told, found, places, names, sequenced, 
         specimen = specimen_of[mm][0]
         each = {region: said.get((region, i, specimen)) if kind else None for region, (kind, i) in parts.items()}
         if any(each.values()):
-            of = {region: (each[region], i, within.get((region, i, specimen)) or len(carriers.get((region, i), ())) if each[region] else None) for region, (_, i) in parts.items()}
+            of = {region: (each[region], i, within.get((region, i, specimen)) or len(carriers.get((region, i), ())) if each[region] else None, *away.get((region, i, specimen), (None, 0))) for region, (_, i) in parts.items()}
             other = any(within.get((region, i, specimen)) for region, (_, i) in parts.items())
-            tags.append((mm, specimen, names.get(specimen) if other else None, tag_of(list(each.values())), *of.get(1, (None,) * 3), *of.get(2, (None,) * 3)))
-    own.executemany("insert into tag values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tags)
+            tags.append((mm, specimen, names.get(specimen) if other else None, tag_of(list(each.values())), *of.get(1, (None,) * 5), *of.get(2, (None,) * 5)))
+    own.executemany("insert into tag values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tags)
     shown = [[f"DM{x.hex()[:12]}" if isinstance(x, bytes) else x for x in t] for t in tags]
-    lists = {MADE[0]: (("mm_id", "specimen", "non_target_of", "tag", "ITS1", "ITS1_DM", "ITS1_specimens", "ITS2", "ITS2_DM", "ITS2_specimens"), shown),
+    lists = {MADE[0]: (("mm_id", "specimen", "non_target_of", "tag", "ITS1", "ITS1_DM", "ITS1_specimens", "ITS1_percent_from_dominant", "ITS1_distinct", "ITS2", "ITS2_DM", "ITS2_specimens", "ITS2_percent_from_dominant", "ITS2_distinct"), shown),
              MADE[1]: (("species", "DM", "region", "name", "name_from", "specimens", "of_specimens", "runs", "other_species", "specimens_of_all_species", "of_all_specimens", "general", "may_be_its_own", "found_in"), lines)}
     os.makedirs(f"{edition}/downloads", exist_ok=True)
     for path, (columns, rows) in lists.items():
@@ -338,5 +414,5 @@ def write(own, edition, variants, finds, told, found, places, names, sequenced, 
             out.writerow(columns)
             out.writerows([re.sub(r"[\t\r\n]+", " ", str("" if x is None else x)) for x in row] for row in rows)
     count = Counter(v[3] for v in variants)
-    return {"dominant": count["dominant"], "verified_secondary": count["verified secondary"], "verified_non_targets": len({x[1:3] for x in found if not x[6]}),
+    return {"dominant": count["dominant"], "verified_secondary": count["verified secondary"], "distinct": sum(v[10] for v in variants), "specimens_with_distinct": len({v[2] for v in variants if v[10]}), "verified_non_targets": len({x[1:3] for x in found if not x[6]}),
             "species_with_non_targets": len({x[0] for x in found if not x[6]}), "second_copies_or_relatives": len({x[1:3] for x in found if x[6]}), "tagged_sequences": Counter(t[3] for t in tags if t[3])}

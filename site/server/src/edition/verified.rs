@@ -61,12 +61,16 @@ impl Edition {
         type Row = (String, String, Value, String);
         let rows: Vec<Row> = self.with(|db| {
             let region = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<Value> {
-                Ok(r.get::<_, Option<Vec<u8>>>(at + 1)?.map(|id| Ok::<_, rusqlite::Error>(json!({"tag": r.get::<_, Option<String>>(at)?, "id": hex(&id), "specimens": r.get::<_, Option<i64>>(at + 2)?}))).transpose()?.into())
+                Ok(r.get::<_, Option<Vec<u8>>>(at + 1)?.map(|id| Ok::<_, rusqlite::Error>(json!({"tag": r.get::<_, Option<String>>(at)?, "id": hex(&id), "specimens": r.get::<_, Option<i64>>(at + 2)?,
+                    "from_dominant": r.get::<_, Option<f64>>(at + 3)?, "distinct": r.get::<_, Option<bool>>(at + 4)?.unwrap_or(false)}))).transpose()?.into())
             };
-            db.prepare_cached("select t.id, t.specimen, t.species, t.tag, t.its1, t.id1, t.specimens1, t.its2, t.id2, t.specimens2, r.facts from json_each(?) j join own.tag t on t.id = j.value join record r on r.id = t.id")?
-                .query_map([json!(ids).to_string()], |r| Ok((r.get(0)?, r.get(1)?, json!({"tag": r.get::<_, Option<String>>(3)?, "non_target_of": r.get::<_, Option<String>>(2)?, "ITS1": region(r, 4)?, "ITS2": region(r, 7)?}), r.get(10)?)))?.collect()
+            db.prepare_cached("select t.id, t.specimen, t.species, t.tag, t.its1, t.id1, t.specimens1, t.from_dominant1, t.distinct1, t.its2, t.id2, t.specimens2, t.from_dominant2, t.distinct2, r.facts from json_each(?) j join own.tag t on t.id = j.value join record r on r.id = t.id")?
+                .query_map([json!(ids).to_string()], |r| Ok((r.get(0)?, r.get(1)?, json!({"tag": r.get::<_, Option<String>>(3)?, "non_target_of": r.get::<_, Option<String>>(2)?, "ITS1": region(r, 4)?, "ITS2": region(r, 9)?}), r.get(14)?)))?.collect()
         })?;
-        let tags: Map<String, Value> = rows.into_iter().filter(|(_, specimen, _, facts)| stays(facts, specimen)).map(|(id, _, tag, _)| (id, tag)).collect();
+        let tags: Map<String, Value> = rows.into_iter().filter(|(_, specimen, _, facts)| stays(facts, specimen)).map(|(id, _, mut tag, _)| {
+            tag["distinct"] = json!(["ITS1", "ITS2"].iter().any(|r| tag[r]["distinct"] == true));
+            (id, tag)
+        }).collect();
         Ok(json!({"edition": self.name(), "tags": tags}))
     }
 
@@ -95,18 +99,31 @@ impl Edition {
             }
         }
         let list = json!(specimens).to_string();
-        let own: Vec<(usize, Vec<u8>, String, String)> = self.with(|db| db.prepare_cached("select v.region, v.id, v.specimen, v.tag from json_each(?) j join own.variant v on v.specimen = j.value")?
-            .query_map([&list], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;
+        let own: Vec<(usize, Vec<u8>, String, String, Option<f64>, bool)> = self.with(|db| db.prepare_cached("select v.region, v.id, v.specimen, v.tag, v.from_dominant, v.is_distinct from json_each(?) j join own.variant v on v.specimen = j.value")?
+            .query_map([&list], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect())?;
         let itself: HashSet<(usize, &[u8])> = own.iter().map(|v| (v.0, &v.1[..])).collect();
         let validated = own.iter().map(|v| &v.2).collect::<HashSet<_>>().len();
         let mut variants: BTreeMap<(usize, &[u8]), [usize; 2]> = BTreeMap::new();
-        for (region, id, _, tag) in &own {
+        let mut distances: HashMap<(usize, &[u8]), (Vec<f64>, usize)> = HashMap::new();
+        for (region, id, _, tag, from_dominant, distinct) in &own {
             variants.entry((*region, id)).or_default()[usize::from(tag != "dominant")] += 1;
+            if tag != "dominant" {
+                let of = distances.entry((*region, id)).or_default();
+                of.0.extend(from_dominant);
+                of.1 += usize::from(*distinct);
+            }
         }
         let list_of = |which: usize| {
             let mut of: Vec<_> = variants.iter().filter(|(_, n)| n[which] > 0).collect();
             of.sort_by_key(|(_, n)| std::cmp::Reverse(n[which]));
-            of.iter().map(|((region, id), n)| json!({"id": hex(id), "region": REGIONS[region - 1], "specimens": n[which]})).collect::<Vec<_>>()
+            of.iter().map(|((region, id), n)| {
+                let mut row = json!({"id": hex(id), "region": REGIONS[region - 1], "specimens": n[which]});
+                if let Some((from, distinct)) = distances.get(&(*region, *id)).filter(|_| which == 1) {
+                    let of = |best: fn(f64, f64) -> f64| from.iter().copied().reduce(best).map(|x| (x * 100.0).round() / 100.0);
+                    (row["distinct_in"], row["from_dominant"]) = (json!(distinct), json!([of(f64::min), of(f64::max)]));
+                }
+                row
+            }).collect::<Vec<_>>()
         };
 
         let looked_at: usize = self.with(|db| db.query_row("select specimens from own.looked_at", [], |r| r.get(0)))?;

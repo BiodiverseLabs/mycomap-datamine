@@ -1033,7 +1033,7 @@
   "/vouchers/tags": {
    "post": {
     "operationId": "voucherTags",
-    "summary": "What repeats: for each MycoMap sequence, whether it is its specimen's dominant variant, a verified secondary variant or a verified non-target. ITS1 and ITS2 each have their tag, their whole ID and the number of validated specimens with them: as their own variant, or for a non-target those of the species in non_target_of. One without a tag is left out. Needs a sign-in or a key.",
+    "summary": "What repeats: for each MycoMap sequence, whether it is its specimen's dominant variant, a verified secondary variant or a verified non-target. ITS1 and ITS2 each have their tag, their whole ID and the number of validated specimens with them: as their own variant, or for a non-target those of the species in non_target_of. from_dominant is how many percent a secondary variant differs from the specimen's dominant one, by adjusted identity, and distinct is true where that, and the difference from the verified variants close to the dominant one, is at least 1.5. One without a tag is left out. Needs a sign-in or a key.",
     "requestBody": {
      "required": true,
      "content": {

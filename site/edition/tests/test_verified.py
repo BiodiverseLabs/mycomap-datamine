@@ -49,12 +49,35 @@ def test_a_secondary_variant_must_repeat_where_no_well_explains_it(other, run, s
         own.setdefault((other, 1), []).append(("second", 200 if other != "a" else 9, run, False, False))
     found = {(i, o): v for _, i, o, *v in verified.secondary(own, WELLS)}
     assert found["top", "a"][0] == "dominant"
-    assert (found["second", "a"][0], tuple(found["second", "a"][-2:])) == ("verified secondary", said) if said else ("second", "a") not in found
+    assert (found["second", "a"][0], tuple(found["second", "a"][4:6])) == ("verified secondary", said) if said else ("second", "a") not in found
 
 
 def test_mixed_letters_are_no_exact_copy():
     own = {("a", 1): [("top", 100, "run 1", False, False), ("mixed", 9, "run 1", False, True)], ("b", 1): [("mixed", 50, "run 2", False, True)]}
     assert ("mixed", "a") not in {(i, o) for _, i, o, *_ in verified.secondary(own, WELLS)}
+
+
+@pytest.mark.parametrize("other, name, run, said", [("b", "One two", "run 2", True), ("near", "One two", "run 1", False), ("b", "Three four", "run 2", False), (None, None, None, False)])
+def test_what_is_farther_off_counts_only_where_nothing_else_explains_it(other, name, run, said):
+    own = {("a", 1): [("top", 100, "run 1", False, False)]}
+    if other:
+        own[other, 1] = [("other", 50, run, False, False)]
+    wider = {("a", 1): [("other", 9, "run 1", False, False)]}
+    found = {(i, o): tag for _, i, o, tag, *_ in verified.secondary(own, WELLS, wider, {"a": "One two", other: name})}
+    assert found.get(("other", "a")) == ("verified secondary" if said else None) and found["top", "a"] == "dominant"
+
+
+def test_distinct_is_far_from_the_dominant_one_and_from_what_is_close_to_it():
+    apart = {("top", "close"): 0.4, ("top", "far"): 3, ("top", "edge"): 1.5, ("top", "beside"): 1.8, ("top", "stray"): 4, ("close", "far"): 2.8, ("close", "edge"): 1.5, ("close", "beside"): 1.4, ("close", "stray"): 4}
+    asked = []
+
+    def measure(pairs):
+        asked.append(pairs)
+        return {p: apart[tuple(sorted(p[1:], key=("top", "close", "far", "edge", "beside", "stray").index))] for p in pairs}
+    row = lambda i, tag="verified secondary", explained=False: (1, i, "a", tag, 9, None, False, 1, 0, explained)
+    found = verified.with_distances([row("top", "dominant"), row("close"), row("far"), row("edge"), row("beside"), row("stray", explained=True), (1, "alone", "b", "verified secondary", 0, None, False, 1, 0, False)], measure)
+    assert {r[1]: r[9:] for r in found} == {"top": (None, 0), "close": (0.4, 0), "far": (3, 1), "edge": (1.5, 1), "beside": (1.8, 0), "stray": (4, 0), "alone": (None, 0)}
+    assert len(asked) == 2
 
 
 def others(where, names=None, told=None, dna_of=None, called=("", "")):
@@ -90,10 +113,12 @@ def test_a_whole_sequence_is_as_good_as_its_parts(parts, tag):
 
 def test_the_daily_update_tags_the_sequences_and_lists_the_non_targets(live, tmp_path):  # noqa: F811
     top, second, yeast, once = (some(n, 300) for n in (8001, 8002, 8003, 8004))
-    second = top[:100] + ("A" if top[100] != "A" else "C") + top[101:]
+    changed = lambda *at: "".join(("A" if b != "A" else "C") if i in at else b for i, b in enumerate(top))
+    second, far = changed(100), changed(*range(20, 140, 10))  # 0.33% and 4%
     # number, bases, observation, reads, flags, record_read, plate, well, run
     rows = [(701, top, "inat:701", 100, "", "main", "1", "A01", "Run1"), (702, second, "inat:701", 20, "", "other", "1", "A01", "Run1"), (703, yeast, "inat:701", 9, "contaminant", "other", "1", "A01", "Run1"),
-            (704, top, "inat:704", 100, "", "main", "2", "B02", "Run1"), (705, second, "inat:704", 30, "", "other", "2", "B02", "Run1"), (706, yeast, "inat:704", 9, "contaminant", "other", "2", "B02", "Run1"), (707, once, "inat:704", 9, "contaminant", "other", "2", "B02", "Run1")]
+            (704, top, "inat:704", 100, "", "main", "2", "B02", "Run1"), (705, second, "inat:704", 30, "", "other", "2", "B02", "Run1"), (706, yeast, "inat:704", 9, "contaminant", "other", "2", "B02", "Run1"), (707, once, "inat:704", 9, "contaminant", "other", "2", "B02", "Run1"),
+            (708, far, "inat:701", 9, "", "other", "1", "A01", "Run1"), (709, far, "inat:704", 9, "", "other", "2", "B02", "Run1")]
     folder = tmp_path / "next"
     url = night(folder, "2026-12-23", NEXT + [(n, b, "Saitozyma podzolica" if "contaminant" in f else "Amanita muscaria", o, read == "main") for n, b, o, _, f, read, *_ in rows])
     page, about = json.loads((folder / "list.json").read_text()), {f"MM{r[0]}": r for r in rows}
@@ -112,7 +137,8 @@ def test_the_daily_update_tags_the_sequences_and_lists_the_non_targets(live, tmp
     made = update_specimens.update(str(live), str(live.parent), url)
     db = sqlite3.connect(f"{made}/specimens.sqlite")
     tags = dict(db.execute("select id, tag from tag"))
-    assert {i: tags.get(i) for i in about} == {"MM701": "dominant", "MM704": "dominant", "MM702": "verified secondary", "MM705": "verified secondary", "MM703": "verified non-target", "MM706": "verified non-target", "MM707": None}
+    assert {i: tags.get(i) for i in about} == {"MM701": "dominant", "MM704": "dominant", "MM702": "verified secondary", "MM705": "verified secondary", "MM703": "verified non-target", "MM706": "verified non-target", "MM707": None, "MM708": "verified secondary", "MM709": "verified secondary"}
+    assert db.execute("select id, from_dominant2, distinct2 from tag where id in ('MM701', 'MM702', 'MM708') order by id").fetchall() == [("MM701", None, 0), ("MM702", 0.33, 0), ("MM708", 4.0, 1)]
     dm = lambda x: hashlib.sha256(x.encode()).digest()
     assert db.execute("select specimen, species, its1, id1, specimens1, its2, id2, specimens2 from tag where id = 'MM703'").fetchall() == [("inat:701", "Amanita muscaria", None, None, None, "verified non-target", dm(yeast), 2)]
     assert db.execute("select species, its2, id2, specimens2 from tag where id = 'MM701'").fetchall() == [(None, "dominant", dm(top), 2)]
