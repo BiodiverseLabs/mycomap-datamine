@@ -36,7 +36,13 @@ A name never goes to the DM number or to the specimen.
     joined      it looks like two sequences of the well, joined during PCR
     few         read once or twice, or in a well too noisy to clean
 
-`stray_of` names the specimens of the same run whose validated sequence is exactly this one. It may have come from their wells.
+Reads of one well turn up in others, mostly on the same plate or at the same place on another plate. A find says:
+    stray_of      the other specimens of the run that have exactly this as their validated sequence, or as the commonest one of their well, whatever it is
+    carryover     it is the validated sequence of one that shares a plate, or a place on another plate, with this well, so it most likely came from there. The run's files and report keep
+                  such a find, but it is not listed as found with the specimen. A specimen's own variant is never called carryover, nor is DNA in many wells
+                  that this can't explain, such as a mold that is everywhere: see ../site/edition/carryover.py
+    in_wells      how many other wells of the run have it 3 times or more without its being their own
+    in_controls   how many empty wells and controls of the run have it
 """
 import argparse
 import gzip
@@ -65,6 +71,9 @@ import nanopore  # noqa: E402
 import process  # noqa: E402
 from common import reverse_complement, write_table  # noqa: E402
 
+sys.path.append(str(Path(__file__).parent.parent / "site/edition"))     # last, because it has a names.py too
+from carryover import near, wide  # noqa: E402
+
 OWN, OTHER = 0.03, 0.10
 REPEATED = 3
 NEAR, COMMONER = 2, 5
@@ -72,7 +81,7 @@ MARKER = "CLUSTER_BOUNDARY"             # a record in many files of 2026 that is
 SOMETHING_ELSE = {"wrong", "contaminant"}
 # The bases that a mixed letter of a consensus may stand for
 MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
-FINDS = "well observation region sequence reads used belongs standing differs error_of in_consensus stray_of".split()
+FINDS = "well observation region sequence reads used belongs standing differs error_of in_consensus stray_of carryover in_wells in_controls".split()
 LINKS = "well observation its1 its2 reads".split()
 WELLS = "well observation plate position kind files reads its1_whole its2_whole its1_status its2_status its1_error its2_error".split()
 
@@ -196,9 +205,9 @@ def commoner(sequence, reads, counts):
 
 
 def sort_well(task):
-    """(finds, links, reads with few errors by region) of a well. own: {region: validated sequences}, held: {region: all its public consensus sequences},
-    mains: {(region, sequence): specimens of the run it is the validated sequence of}."""
-    run, well, observation, own, held, mains, flanks_path = task
+    """(finds, links, reads with few errors by region) of a well. own: {region: validated sequences}, held: {region: all its public consensus sequences}.
+    The finds have the columns up to in_consensus: the others need the whole run."""
+    run, well, observation, own, held, flanks_path = task
     flanks = derive.flank_list(flanks_path, os.stat(flanks_path).st_mtime_ns)[1]
     reads, pieces, kept = process.pieces_of_well(run, well, flanks)
     counts, by_read = {r: Counter() for r in process.REGIONS}, defaultdict(dict)
@@ -219,9 +228,8 @@ def sort_well(task):
             error_of = commoner(sequence, n, counts[region])
             standing = "joined" if sequence in fused else "doubtful" if sequence in members and error_of else "kept" if sequence in members else \
                 "error" if n >= REPEATED and members else "few"
-            strays = mains.get((region, sequence), set()) - {observation}
             finds.append((well, observation, region, sequence, n, members.get(sequence, 0), belongs, standing, differs, error_of if standing in ("doubtful", "error") else "",
-                          sequence in held.get(region, ()), ",".join(sorted(strays))))
+                          sequence in held.get(region, ())))
     links = Counter()
     for no, has in by_read.items():
         if len(has) == 2:
@@ -244,6 +252,46 @@ def cut_consensus(sequences, flanks):
     return out
 
 
+def places_of(info):
+    """{specimen: {(plate, place on it)}} of all its wells in the run."""
+    out = defaultdict(set)
+    for w in info["wells"] if info["reads_from"] == "whole wells" else info["sequences"]:
+        if w.get("observation") and w.get("plate") and w.get("well"):
+            out[w["observation"]].add((str(w["plate"]), w["well"]))
+    return out
+
+
+def with_strays(finds, wells, mains, places):
+    """The finds with the columns that say where else in the run a sequence is. mains: {(region, sequence): the specimens it is the validated sequence of}."""
+    wells = {w["well"]: w for w in wells}
+    tops, sources, seen = defaultdict(int), defaultdict(set), defaultdict(set)
+    for well, _, region, _, reads, _, _, standing, *_ in finds:
+        if standing == "kept":
+            tops[well, region] = max(tops[well, region], reads)
+    for key, specimens in mains.items():
+        sources[key] |= specimens
+    for well, observation, region, sequence, reads, _, belongs, standing, *_ in finds:
+        if observation and standing == "kept" and reads == tops[well, region]:
+            sources[region, sequence].add(observation)
+        if reads >= REPEATED and belongs != "own":
+            seen[region, sequence].add(well)
+
+    def at(well):
+        w = wells[well]
+        return w["observation"], places.get(w["observation"]) or {(w["plate"], w["position"])}
+    there = {key: {o: places.get(o, set()) for o in found} for key, found in mains.items()}
+    everywhere = {key for key, among in seen.items() if wide([at(w) for w in among], there.get(key, {}))}
+    out = []
+    for find in finds:
+        well, observation, region, sequence, reads, _, belongs, standing = find[:8]
+        strays, others = sources[region, sequence] - {observation}, seen[region, sequence] - {well}
+        # Without a validated sequence, a well's commonest DNA may well be the specimen itself.
+        itself = belongs == "own" or belongs == "unsorted" and standing == "kept" and reads == tops[well, region]
+        carryover = not itself and (region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {}))
+        out.append((*find, ",".join(sorted(strays)), carryover, len(others), sum(wells[w]["kind"] not in ("specimen", "edna") for w in others)))
+    return out
+
+
 def sort(run, flanks, jobs):
     run = Path(run)
     info, made = json.loads((run / "reads.json").read_text()), json.loads((run / "wells.json").read_text())
@@ -261,7 +309,7 @@ def sort(run, flanks, jobs):
                     if s["record_read"] == "main":
                         mains[region, bases].add(s["observation"])
     wells = [w for w in made["wells"] if os.path.exists(f"{run}/runs/{w['well']}.consensus_run.parquet")]
-    tasks = [(str(run), w["well"], w["observation"], dict(own[w["observation"]]), dict(held[w["observation"]]), dict(mains), str(flanks)) for w in wells]
+    tasks = [(str(run), w["well"], w["observation"], dict(own[w["observation"]]), dict(held[w["observation"]]), str(flanks)) for w in wells]
     finds, links, rows = [], [], []
     with ProcessPoolExecutor(jobs, mp_context=get_context("spawn")) as ex:
         for w, (f, l, whole) in zip(wells, ex.map(sort_well, tasks, chunksize=4)):
@@ -270,6 +318,7 @@ def sort(run, flanks, jobs):
             status = dict((r, (s, e)) for r, s, e in duckdb.execute(f"select region::varchar, status::varchar, read_error from '{run}/runs/{w['well']}.consensus_run.parquet'").fetchall())
             one, two = (status.get(r, ("", None)) for r in process.REGIONS)
             rows.append((w["well"], w["observation"], w["plate"], w["position"], w["kind"], w["files"], w["reads"], whole["ITS1"], whole["ITS2"], one[0], two[0], one[1], two[1]))
+    finds = with_strays(finds, wells, mains, places_of(info))
     con = duckdb.connect()
     for name, table, columns in (("finds", finds, FINDS), ("links", links, LINKS), ("wells", rows, WELLS)):
         con.register(name, pd.DataFrame(table, columns=columns))

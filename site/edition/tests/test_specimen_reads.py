@@ -17,7 +17,7 @@ import specimen_reads  # noqa: E402
 import update_specimens  # noqa: E402
 from test_specimens_update import FIRST, NEXT, content, live, night, some  # noqa: E402, F401
 
-OWN, OTHER, ERROR, ONCE, FIRST_HALF = some(9001, 160), some(9002, 160), some(9003, 160), some(9004, 160), some(9005, 150)
+OWN, OTHER, ERROR, ONCE, FIRST_HALF, CARRIED = some(9001, 160), some(9002, 160), some(9003, 160), some(9004, 160), some(9005, 150), some(9006, 160)
 
 
 @pytest.fixture
@@ -35,13 +35,14 @@ def run(tmp_path):
         con.execute(f"create or replace table t ({columns})")
         con.executemany(f"insert into t values ({', '.join('?' * len(rows[0]))})", rows)
         con.execute(f"copy t to '{d}/{name}.parquet'")
-    save("finds", "well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar", [
-        ("W0001", "ITS1", FIRST_HALF, 30, "own", "kept", 0.0, True, ""),
-        ("W0001", "ITS2", OWN, 25, "own", "kept", 0.0125, False, ""),
-        ("W0001", "ITS2", OTHER, 9, "other", "kept", 0.4, False, "inat:9,inat:10"),
-        ("W0001", "ITS2", ERROR, 4, "own", "error", 0.006, False, ""),
-        ("W0001", "ITS2", ONCE, 1, "other", "few", 0.4, False, ""),
-        ("W0002", "ITS2", OTHER, 50, "own", "kept", 0.0, True, "")])
+    save("finds", "well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar, carryover bool, in_wells bigint, in_controls bigint", [
+        ("W0001", "ITS1", FIRST_HALF, 30, "own", "kept", 0.0, True, "", False, 0, 0),
+        ("W0001", "ITS2", OWN, 25, "own", "kept", 0.0125, False, "", False, 0, 0),
+        ("W0001", "ITS2", OTHER, 9, "other", "kept", 0.4, False, "inat:9,inat:10", False, 4, 1),
+        ("W0001", "ITS2", ERROR, 4, "own", "error", 0.006, False, "", False, 0, 0),
+        ("W0001", "ITS2", CARRIED, 12, "other", "kept", 0.4, False, "inat:9", True, 0, 0),
+        ("W0001", "ITS2", ONCE, 1, "other", "few", 0.4, False, "", False, 0, 0),
+        ("W0002", "ITS2", OTHER, 50, "own", "kept", 0.0, True, "", False, 0, 0)])
     save("links", "well varchar, its1 varchar, its2 varchar, reads bigint", [("W0001", FIRST_HALF, OWN, 20), ("W0001", FIRST_HALF, ONCE, 1)])
     save("names", "region varchar, sequence varchar, name varchar, level varchar, group_ varchar, why varchar", [("ITS2", OTHER, "Cladosporium", "genus", "fungi", "x")])
     return d
@@ -67,7 +68,7 @@ def with_reads(old, run):
     return new, specimen_reads.into(str(old), new, [str(run)])
 
 
-def test_finds_keep_their_well_and_kind_and_what_was_read_once_stays_out(old, run):
+def test_finds_keep_their_well_and_kind_and_single_reads_and_carryover_stay_out(old, run):
     before = content(Path(old))
     made, counts = with_reads(old, run)
     assert content(Path(old)) == before, "the edition it is made from is left alone"
@@ -77,6 +78,7 @@ def test_finds_keep_their_well_and_kind_and_what_was_read_once_stays_out(old, ru
     other = rows["A1", dm(OTHER)]
     assert (other["belongs"], other["evidence"], other["reads"], other["percent_different"]) == ("other", "kept", "9", "40.0")
     assert (other["specimen"], other["mm_ids"], other["same_as_main_sequence_of"], other["tentative_name"]) == ("inat:5", "MM5 MM6", "inat:9 inat:10", "Cladosporium")
+    assert (other["other_wells_of_run"], other["control_wells_of_run"]) == ("4", "1")
     assert rows["A1", dm(ERROR)]["evidence"] == "error", "a likely error is kept and says so"
 
 

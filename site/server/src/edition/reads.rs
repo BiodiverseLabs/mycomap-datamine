@@ -6,7 +6,7 @@ use super::*;
 use super::linked::something_else;
 
 pub(super) const READS: [&str; 6] = ["select id, region, number from sequence limit 1", "select region, number, name, level, kind, why from name limit 1", "select number, name, reads_from from run limit 1",
-    "select number, run, observation, plate, position, kind, sequences from well limit 1", "select region, number, well, reads, belongs, standing, differs, in_consensus, stray_of from find limit 1",
+    "select number, run, observation, plate, position, kind, sequences from well limit 1", "select region, number, well, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls from find limit 1",
     "select its1, its2, well, reads from pair limit 1"];
 const MOST_WELLS: usize = 200;
 const MOST_HOSTS: usize = 20;
@@ -58,13 +58,13 @@ impl Edition {
     }
 
     fn finds_of(&self, region: usize, number: usize) -> Result<Vec<Find>, Refusal> {
-        type Row = (i64, String, String, Option<f64>, bool, String, i64, String, String, String, String, String);
+        type Row = (i64, String, String, Option<f64>, bool, (String, i64, i64), i64, String, String, String, String, String);
         Ok(self.with(|db| {
-            let rows: Vec<Row> = db.prepare_cached("select f.reads, f.belongs, f.standing, f.differs, f.in_consensus, f.stray_of, w.run, w.plate, w.position, w.sequences, r.name, r.reads_from
+            let rows: Vec<Row> = db.prepare_cached("select f.reads, f.belongs, f.standing, f.differs, f.in_consensus, f.stray_of, w.run, w.plate, w.position, w.sequences, r.name, r.reads_from, f.in_wells, f.in_controls
                     from reads.find f join reads.well w on w.number = f.well join reads.run r on r.number = w.run where f.region = ? and f.number = ? order by f.standing <> 'kept', f.reads desc, f.well")?
-                .query_map(params![region + 1, number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)))?.collect::<Result<_, _>>()?;
+                .query_map(params![region + 1, number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, (r.get(5)?, r.get(12)?, r.get(13)?), r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)))?.collect::<Result<_, _>>()?;
             let mut out = Vec::new();
-            for (reads, belongs, standing, differs, seen, stray, run, plate, position, sequences, name, from) in rows {
+            for (reads, belongs, standing, differs, seen, (stray, others, controls), run, plate, position, sequences, name, from) in rows {
                 let Some(record) = Self::record_of_well(db, &sequences)? else { continue };
                 let mut told = brief(&record);
                 told["url"] = record["url"].clone();
@@ -72,8 +72,9 @@ impl Edition {
                 if something_else(&record) {
                     told["name"] = Value::Null; // the name of the other DNA, not of the specimen
                 }
-                for (k, v) in [("run", json!(name)), ("reads_from", json!(from)), ("plate", json!(plate)), ("well", json!(position)), ("reads", json!(reads)), ("evidence", json!(standing)),
-                    ("percent_different", differs.map(|d| (1000.0 * d).round() / 10.0).into()), ("in_consensus", json!(seen)), ("possible_stray", json!(!stray.is_empty()))] {
+                for (k, v) in [("run", json!(name)), ("belongs", json!(belongs)), ("reads_from", json!(from)), ("plate", json!(plate)), ("well", json!(position)), ("reads", json!(reads)), ("evidence", json!(standing)),
+                    ("percent_different", differs.map(|d| (1000.0 * d).round() / 10.0).into()), ("in_consensus", json!(seen)), ("possible_stray", json!(!stray.is_empty())),
+                    ("other_wells_of_run", json!(others)), ("control_wells_of_run", json!(controls))] {
                     told[k] = v;
                 }
                 out.push(Find {
@@ -157,11 +158,12 @@ impl Edition {
                 let Some(record) = Self::record_of_well(db, &sequences)? else { return Ok(None) };
                 let mut specimen = brief(&record);
                 specimen["url"] = record["url"].clone();
-                let finds: Vec<Value> = db.prepare_cached("select s.id, f.region, f.reads, f.belongs, f.standing, f.differs, f.in_consensus, f.stray_of <> '', n.name, n.level, n.kind from reads.find f
+                let finds: Vec<Value> = db.prepare_cached("select s.id, f.region, f.reads, f.belongs, f.standing, f.differs, f.in_consensus, f.stray_of <> '', n.name, n.level, n.kind, f.in_wells, f.in_controls from reads.find f
                         join reads.sequence s on s.region = f.region and s.number = f.number left join reads.name n on n.region = f.region and n.number = f.number where f.well = ? order by f.region, f.standing <> 'kept', f.reads desc, s.id")?
                     .query_map([well], |r| Ok(json!({"id": hex(&r.get::<_, Vec<u8>>(0)?), "region": REGIONS[r.get::<_, usize>(1)? - 1], "reads": r.get::<_, i64>(2)?, "belongs": r.get::<_, String>(3)?, "evidence": r.get::<_, String>(4)?,
                         "percent_different": r.get::<_, Option<f64>>(5)?.map(|d| (1000.0 * d).round() / 10.0), "in_consensus": r.get::<_, bool>(6)?, "possible_stray": r.get::<_, bool>(7)?,
-                        "tentative_name": r.get::<_, Option<String>>(8)?, "name_level": r.get::<_, Option<String>>(9)?, "group": r.get::<_, Option<String>>(10)?})))?.collect::<Result<_, _>>()?;
+                        "tentative_name": r.get::<_, Option<String>>(8)?, "name_level": r.get::<_, Option<String>>(9)?, "group": r.get::<_, Option<String>>(10)?,
+                        "other_wells_of_run": r.get::<_, i64>(11)?, "control_wells_of_run": r.get::<_, i64>(12)?})))?.collect::<Result<_, _>>()?;
                 Ok(Some(json!({"run": run, "plate": plate, "well": position, "specimen": specimen, "finds": finds})))
             })?;
             out.extend(row);

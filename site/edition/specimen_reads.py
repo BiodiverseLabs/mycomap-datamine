@@ -9,7 +9,7 @@ reads.sqlite              sequence, name, run, well, find and link. A well has n
 reads.ITS1.seg, .ITS2.seg the bases, as a search file
 downloads/mycomap-reads.tsv.gz
 
-Sequences read only once or twice stay in the run's own files, and are not in the edition. Nothing here is in any other count of the site.
+Sequences read only once or twice, and those that most likely came from another well, stay in the run's own files and are not in the edition. Nothing here is in any other count of the site.
 """
 import csv
 import gzip
@@ -35,12 +35,12 @@ create unique index sequence_number on sequence (region, number);
 create table name (region int, number int, name text, level text, kind text, why text, primary key (region, number)) without rowid;
 create table run (number integer primary key, name text, reads_from text, wells int);
 create table well (number integer primary key, run int, observation text, plate text, position text, kind text, sequences text);
-create table find (region int, number int, well int, reads int, belongs text, standing text, differs real, in_consensus int, stray_of text, primary key (region, number, well)) without rowid;
+create table find (region int, number int, well int, reads int, belongs text, standing text, differs real, in_consensus int, stray_of text, in_wells int, in_controls int, primary key (region, number, well)) without rowid;
 create index find_well on find (well);
 create table pair (its1 int, its2 int, well int, reads int, primary key (its1, its2, well)) without rowid;
 create index pair_its2 on pair (its2);
 """
-COLUMNS = ("DM", "region", "run", "plate", "well", "specimen", "mm_ids", "belongs", "evidence", "reads", "percent_different", "in_consensus", "same_as_main_sequence_of", "tentative_name", "name_level", "likely_group")
+COLUMNS = ("DM", "region", "run", "plate", "well", "specimen", "mm_ids", "belongs", "evidence", "reads", "percent_different", "in_consensus", "same_as_main_sequence_of", "other_wells_of_run", "control_wells_of_run", "tentative_name", "name_level", "likely_group")
 
 
 def number_them(edition, region, sequences):
@@ -61,7 +61,7 @@ def main(edition, runs):
             os.remove(f"{edition}/{name}")  # it may be a hard link to another edition's
     os.makedirs(f"{edition}/downloads", exist_ok=True)
     con = duckdb.connect()
-    con.execute("create table finds (run int, well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar)")
+    con.execute("create table finds (run int, well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar, in_wells bigint, in_controls bigint)")
     con.execute("create table links (run int, well varchar, its1 varchar, its2 varchar, reads bigint)")
     con.execute("create table names (region varchar, sequence varchar, name varchar, level varchar, kind varchar, why varchar)")
     db = sqlite3.connect(f"{edition}/reads.sqlite")
@@ -75,7 +75,7 @@ def main(edition, runs):
         for w in made:
             n = wells[r, w["well"]] = len(wells) + 1
             db.execute("insert into well values (?, ?, ?, ?, ?, ?, ?)", (n, r, w["observation"], w["plate"], w["position"], w["kind"], json.dumps([f"MM{i}" for i in w["sequences"]])))
-        con.execute(f"insert into finds select {r}, well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of from '{folder}/finds.parquet' where standing <> 'few'")
+        con.execute(f"insert into finds select {r}, well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls from '{folder}/finds.parquet' where standing <> 'few' and not carryover")
         con.execute(f"insert into links select {r}, well, its1, its2, reads from '{folder}/links.parquet'")
         con.execute(f"insert into names select region, sequence, name, level, group_, why from '{folder}/names.parquet'")
     numbers, names = {}, {(r, s): rest for r, s, *rest in con.execute("select region, sequence, any_value(name), any_value(level), any_value(kind), any_value(why) from names group by all").fetchall()}
@@ -85,8 +85,8 @@ def main(edition, runs):
         db.executemany("insert into sequence values (?, ?, ?)", ((hashlib.sha256(s.encode()).digest(), r, n) for s, n in numbers[region].items()))
         db.executemany("insert into name values (?, ?, ?, ?, ?, ?)", ((r, n, *names[region, s]) for s, n in numbers[region].items() if (region, s) in names))
     rows = con.execute("select * from finds order by run, well, region, reads desc, sequence").fetchall()
-    db.executemany("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?)", ((build.REGIONS[region], numbers[region][s], wells[run, well], reads, belongs, standing, differs, seen, stray)
-                                                                          for run, well, region, s, reads, belongs, standing, differs, seen, stray in rows))
+    db.executemany("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ((build.REGIONS[region], numbers[region][s], wells[run, well], reads, belongs, standing, differs, seen, *stray)
+                                                                          for run, well, region, s, reads, belongs, standing, differs, seen, *stray in rows))
     # An ITS1 and ITS2 of one read, where both are good enough to be here.
     pairs = con.execute("""select l.run, l.well, l.its1, l.its2, l.reads from links l join finds a on a.run = l.run and a.well = l.well and a.region = 'ITS1' and a.sequence = l.its1
         join finds b on b.run = l.run and b.well = l.well and b.region = 'ITS2' and b.sequence = l.its2""").fetchall()
@@ -110,14 +110,14 @@ def write_list(edition):
     with gzip.open(path, "wt", newline="") as f:
         out = csv.writer(f, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, quotechar=None)
         out.writerow(COLUMNS)
-        for sid, region, run, plate, position, observation, ids, belongs, standing, reads, differs, seen, stray, *name in db.execute("""
-                select s.id, f.region, r.name, w.plate, w.position, w.observation, w.sequences, f.belongs, f.standing, f.reads, f.differs, f.in_consensus, f.stray_of, n.name, n.level, n.kind
+        for sid, region, run, plate, position, observation, ids, belongs, standing, reads, differs, seen, stray, others, controls, *name in db.execute("""
+                select s.id, f.region, r.name, w.plate, w.position, w.observation, w.sequences, f.belongs, f.standing, f.reads, f.differs, f.in_consensus, f.stray_of, f.in_wells, f.in_controls, n.name, n.level, n.kind
                 from find f join well w on w.number = f.well join run r on r.number = w.run join sequence s on s.region = f.region and s.number = f.number
                 left join name n on n.region = f.region and n.number = f.number order by w.number, f.region, f.reads desc, s.id"""):
             if ids := [i for i in json.loads(ids) if i in live]:
                 stray = " ".join(o for o in stray.split(",") if o in public)
                 out.writerow([f"DM{sid.hex()[:12]}", regions[region], run, plate, position, live[ids[0]] or observation, " ".join(ids), belongs, standing, reads,
-                              "" if differs is None else f"{100 * differs:.1f}", "yes" if seen else "no", stray, *(x or "" for x in name)])
+                              "" if differs is None else f"{100 * differs:.1f}", "yes" if seen else "no", stray, others, controls, *(x or "" for x in name)])
     db.close()
 
 

@@ -26,6 +26,7 @@ import duckdb
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
 import build  # noqa: E402
+import carryover  # noqa: E402
 import catalog  # noqa: E402
 import mycomap_source  # noqa: E402
 import set_aside  # noqa: E402
@@ -158,6 +159,8 @@ def specimens_of(edition, work, sample_sequences=None, old=None):
     db = specimen_tables(con, f"{edition}/specimens.sqlite", vouchers)
     samples = samples_of(edition)
     source = mycomap_source.main(con, edition, work, samples, db, old)
+    if (found := carryover.main(con, db, edition)) is not None:
+        source["likely_carryover"] = found
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in TABLES}

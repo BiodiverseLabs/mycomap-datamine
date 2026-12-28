@@ -2125,7 +2125,7 @@
        "show",
        "hide"
       ],
-      "description": "show adds to each ITS1 and ITS2 a list, set_aside, of close sequences that MycoMap's curators took out of its collection, with the reasons. They are never among the matches, nor in a table or FASTA. The usual is hide."
+      "description": "What MycoMap's curators took out of its collection and was read more than once is among the matches of ITS1 and ITS2 anyway, unless the search asks for places, studies or samples. Each match says in set_aside, or null, which such sequences have exactly its bases, with the reasons and where they were filed. They count as no sample and no specimen. show adds to each region a list, set_aside, of the other close ones, such as those read only once. That list is in no table or FASTA. The usual is hide."
      },
      "format": {
       "type": "string",

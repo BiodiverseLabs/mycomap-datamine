@@ -7,6 +7,7 @@ use super::*;
 const MOST_PARTNERS: usize = 200;
 const MOST_RECORDS: usize = 25;
 const MOST_ASIDE: usize = 200;
+const MOST_BRIEF: usize = 3;
 /// A partner this unlike every other one, on both sides, may be of two fungi joined inside 5.8S during PCR.
 const JOINED: f64 = 0.10;
 
@@ -45,6 +46,12 @@ fn differ(a: &[u8], b: &[u8]) -> Option<(usize, usize, usize)> {
     let mut found = align(a, 0, b, 0, 0, k).filter(|f| f.edits <= k)?;
     let score = adjust(a, b, &mut found);
     Some((score.edits, score.scored, found.edits))
+}
+
+/// Whether what was set aside with the same bases is more than a single read: made from two or more, or found in two MycoMap sequences. A record that
+/// doesn't say how many reads it was made from, such as a Sanger sequence, is not known to be a single one.
+fn read_again(records: &[Value]) -> bool {
+    records.len() > 1 || records.iter().any(|r| r["reads"].as_i64().is_none_or(|n| n > 1))
 }
 
 impl Edition {
@@ -208,6 +215,7 @@ impl Edition {
     }
 
     /// The records set aside with exactly these bases. One that MycoMap took back since the edition was made is a specimen's again, and not here.
+    /// One that most likely came from another well says nothing about its specimen, so it is only in the list to download (Stephen, 2026-12-28).
     fn aside_records(&self, region: usize, id: &[u8; 32]) -> Result<Vec<Value>, Refusal> {
         Ok(self.with(|db| {
             let mut back = db.prepare_cached("select 1 from record where id = ?")?;
@@ -215,7 +223,7 @@ impl Edition {
                 where s.id = ? and s.region = ? order by r.number")?.query_map(params![&id[..], region + 1], |r| r.get(0))?.collect::<Result<_, _>>()?;
             let mut kept = Vec::new();
             for r in facts.iter().map(|f| serde_json::from_str::<Value>(f).expect("facts are JSON")) {
-                if !back.exists([r["id"].as_str()])? {
+                if !back.exists([r["id"].as_str()])? && !is_carryover(db, &r)? {
                     kept.push(r);
                 }
             }
@@ -242,8 +250,36 @@ impl Edition {
         Ok(json!({"total": total, "records": list}))
     }
 
-    /// The sequences set aside near a pasted one, by adjusted identity, the closest first. Null when the edition holds none.
-    pub(super) fn aside_near(&self, region: usize, q: &[u8], ends: u8, limit: f64) -> Result<Value, Refusal> {
+    /// The records set aside with exactly the bases of a match, in short, with the way to each one's specimen. Null when there are none.
+    pub(super) fn aside_brief(&self, region: usize, id: &[u8; 32]) -> Result<Value, Refusal> {
+        if self.set_aside.is_none() || region >= ITS {
+            return Ok(Value::Null);
+        }
+        let records = self.aside_records(region, id)?;
+        if records.is_empty() {
+            return Ok(Value::Null);
+        }
+        let brief = |r: &Value| ["id", "url", "relation", "reasons", "observation", "observation_url", "reads"].into_iter().filter(|k| !r[*k].is_null()).map(|k| (k.to_owned(), r[k].clone())).collect::<Map<_, _>>();
+        Ok(json!({"total": records.len(), "records": records.iter().take(MOST_BRIEF).map(brief).collect::<Vec<_>>()}))
+    }
+
+    /// What was set aside near a pasted sequence and read more than once, for the matches of a search (Stephen, 2026-12-28). It has no place, sample
+    /// or study to go by, so a search among some of those leaves it out. So does one without the shelf that public samples have it on.
+    pub(super) fn aside_repeated(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Vec<Close>, Refusal> {
+        let Some(parts) = self.set_aside.as_ref().filter(|_| region < ITS && only.is_none_or(|o| o.any_sample())) else { return Ok(Vec::new()) };
+        let (mut kept, mut t) = (Vec::new(), Vec::new());
+        for c in search_adjusted_parts(&parts[region], q, ends, limit) {
+            self.read(region, SET_ASIDE, c.hit.id, &mut t);
+            let id = identify(&dna::to_string(&t));
+            if read_again(&self.aside_records(region, &id)?) && self.unseen(region, wanted, &id)?.is_empty() {
+                kept.push(c);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// The sequences set aside near a pasted one that aren't among its matches, by adjusted identity, the closest first. Null when the edition holds none.
+    pub(super) fn aside_near(&self, region: usize, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Value, Refusal> {
         let Some(parts) = self.set_aside.as_ref().filter(|_| region < ITS) else { return Ok(Value::Null) };
         let mut found = search_adjusted_parts(&parts[region], q, ends, limit);
         found.sort_by_key(|c| (c.score.edits, c.hit.alignment.edits, c.hit.id));
@@ -256,7 +292,7 @@ impl Edition {
                 continue;
             }
             let records = self.aside_records(region, &id)?;
-            if records.is_empty() {
+            if records.is_empty() || only.is_none_or(|o| o.any_sample()) && read_again(&records) {
                 continue;
             }
             total += 1;
