@@ -103,7 +103,7 @@ async function bringUpToDate(one) {
   if (!results.includes(one)) return; // another search has taken its place
   for (const h of hits) h.records = h.records.filter(x => !x.gone);
   for (const x of records) x.square = squareOf(...placeParts(x.place));
-  for (const p of pieces) { const n = p.hits.length; p.hits = p.hits.filter(h => h.samples || h.records.length); p.total -= n - p.hits.length; p.modern = p.kin = p.short = null; }
+  for (const p of pieces) { const n = p.hits.length; p.hits = p.hits.filter(h => h.samples || h.records.length || h.aside); p.total -= n - p.hits.length; p.modern = p.kin = p.short = null; }
   one.result.both = null;
   redraw();
 }
@@ -115,7 +115,7 @@ function prepare(result, pasted) {
     region: p.region, checked: p.checked, within: p.within, start: p.start, end: p.start + p.bases.length, left: p.left, right: p.right, bases: p.bases, total: p.total,
     hits: p.matches.map(m => ({
       id: m.id, bases: m.bases, edits: m.differences, unsure: m.ambiguous, span: m.compared, ops: m.alignment, q: m.query_start, t: m.match_start, same: m.bases === p.bases,
-      likelyError: m.likely_error, oneSample: m.one_sample, fungal: m.fungal, group: m.group, samples: m.samples, studies: m.studies, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
+      likelyError: m.likely_error, oneSample: m.one_sample, fungal: m.fungal, group: m.group, samples: m.samples, studies: m.studies, aside: m.set_aside, materials: m.materials, places: m.places.map(([state, country, n]) => ({ place: placeOf(state, country), square: squareOf(state, country), n })),
       records: m.vouchers.map(v => ({ record: v.id, name: v.name || '', place: v.place || '', square: squareOf(...placeParts(v.place)), observation: v.observation || '', specimen: v.specimen || '',
         marks: (v.validated ? VALIDATED : 0) | (v.type ? TYPE : 0) | (v.in_fungarium ? FUNGARIUM : 0), flags: v.flags || '' })),
     })),
@@ -299,7 +299,7 @@ async function withMore(one, what) {
 async function searchAside(one) {
   if (one.aside === 'waiting') return;
   const mine = job, difference = searched;
-  one.aside = 'waiting'; redraw('[data-aside]'); say('Searching what MycoMap set aside.');
+  one.aside = 'waiting'; redraw('[data-aside]'); say('Searching single reads that MycoMap set aside.');
   try {
     const { results: [answer] } = await ask('search', { sequences: `>1\n${one.bases}`, difference, set_aside: 'show' });
     if (answer.error) throw new Error(answer.error);
@@ -310,10 +310,10 @@ async function searchAside(one) {
 }
 function asidePart(one, p) {
   if (saved || shownBy || !isITS(p)) return '';
-  if (!Array.isArray(one.aside)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-aside ${one.aside ? 'disabled' : ''}>${one.aside ? 'Searching what MycoMap set aside…' : 'Search what MycoMap set aside'}</button></div>`;
+  if (!Array.isArray(one.aside)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-aside ${one.aside ? 'disabled' : ''}>${one.aside ? 'Searching single reads that MycoMap set aside…' : 'Search single reads that MycoMap set aside too'}</button></div>`;
   const lists = one.aside.filter(x => p.region === 'both' || x.region === p.region), total = lists.reduce((n, x) => n + x.total, 0);
   const row = (x, m) => `<li><a href="/sequences/${m.id}?region=${x.region}#aside">${short(m.id)}</a> ${x.region}, ${m.differences ? many(m.differences, 'difference') : 'no difference counted'}. ${many(m.record_count, 'sequence')} set aside: ${E([...new Set(m.records.flatMap(r => r.reasons))].join(', ') || 'no reason given')}</li>`;
-  return `<div class="wrap aside" data-aside tabindex="-1"><h3>Set aside on MycoMap</h3> <span class="soft">${total ? `${many(total, 'sequence')} within ${searched * 100}% that MycoMap’s curators took out of its collection. They are in no list, count or name above.` : `Nothing within ${searched * 100}%, or this edition doesn’t have the list.`}</span>${lists.map(x => x.matches.length ? `<ul>${x.matches.slice(0, 50).map(m => row(x, m)).join('')}</ul>${x.total > 50 ? `<span class="soft">The closest 50 of ${F(x.total)} ${x.region} are listed.</span>` : ''}` : '').join('')}</div>`;
+  return `<div class="wrap aside" data-aside tabindex="-1"><h3>Single reads set aside on MycoMap</h3> <span class="soft">${total ? `${many(total, 'sequence')} within ${searched * 100}% that MycoMap’s curators took out of its collection, and that were read only once. They are in no list, count or name above.` : `Nothing within ${searched * 100}%, or this edition doesn’t have the list.`}</span>${lists.map(x => x.matches.length ? `<ul>${x.matches.slice(0, 50).map(m => row(x, m)).join('')}</ul>${x.total > 50 ? `<span class="soft">The closest 50 of ${F(x.total)} ${x.region} are listed.</span>` : ''}` : '').join('')}</div>`;
 }
 let keepResults = false; // whether the other site wants each search saved, for a version of its own
 /** Has the server save what was found, by a search of its own, so that nothing in it comes from this browser. */
@@ -627,7 +627,7 @@ function dataminePanel(h, p, detail, key) {
       `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
-  return `<div class="panel"><div class="wrap"><h3><a href="${pageOf(h, p)}">${short(h.id)}</a>${regionTag(p)}${kindTag(h)}</h3><p class="ref">Full ID ${h.id}</p><p class="links"><a class="b" href="${pageOf(h, p)}">Open its page</a></p>
+  return `<div class="panel"><div class="wrap"><h3><a href="${pageOf(h, p)}">${short(h.id)}</a>${regionTag(p)}${kindTag(h)}</h3><p class="ref">Full ID ${h.id}</p>${asideOf(h)}<p class="links"><a class="b" href="${pageOf(h, p)}">Open its page</a></p>
 ${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
@@ -642,7 +642,7 @@ function datamineRow(h, p, length, kid = false, row = null) {
   const spots = [...h.places, ...h.records.map(x => ({ ...x, n: 1 }))], where = addUp(spots.filter(x => x.place).map(x => [x.place, x.n]));
   return line(row ? row.key : `${p.region}:${h.id}`, {
     kind: kid ? 'kid' : h.same ? 'lead' : '', name: short(h.id), href: pageOf(h, p), tag: (row ? regionTag(p) : '') + kindTag(h) + (type ? '<span class="tag">Type</span>' : '') + errorTag(h),
-    note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : 'No specimen',
+    note: labels.length ? `Specimen name: ${some(labels.map(x => styled(x[0])), 1, 'name')}` : n ? 'Specimen without a name' : h.records.length ? 'Only flagged records' : onlyAside(h) ? `On MycoMap: ${E(h.aside.records[0].reasons.join(', ') || 'no reason given')}` : 'No specimen',
     bar: bar([{ from: h.from, to: h.to, marks: h.marks, close: !h.edits, height: 16 }], length),
     identity: [pct(100 * (1 - h.edits / h.span)), h.edits], squares: spots.map(x => [x.square, x.n]),
     where: [...placesOf(where, h.same && !kid ? 3 : 1), h.materials.join(', ')].filter(Boolean),
@@ -760,11 +760,15 @@ function seen(p) {
     const why = /^MM\d+$/.test(x.record) ? whyNot(x.flags, x.marks & VALIDATED) : '';
     if (why) unseen.set(x.record, [x, why]);
     return !why;
-  }) })).filter(h => h.samples || h.records.length);
+  }) })).filter(h => h.samples || h.records.length || h.aside);
   return p.modern = { ...p, short: null, hits, total: p.total - p.hits.length + hits.length, ...specimensLeftOut(unseen, hits) };
 }
 
-const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or more, but in one sample only">One sample</span>' : '') + (h.likelyError ? '<span class="tag">Likely error</span>' : '');
+const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or more, but in one sample only">One sample</span>' : '') + (h.likelyError ? '<span class="tag">Likely error</span>' : '') + (onlyAside(h) ? ' <span class="soft" title="MycoMap’s curators took it out of the collection. No public sample and no specimen listed here has it">Set aside</span>' : '');
+/** Whether only what MycoMap's curators set aside has a sequence. */
+const onlyAside = h => !!h.aside && !h.samples && !h.records.length;
+/** What MycoMap set aside with exactly a match's bases, each with its specimen. */
+const asideOf = h => (!h.aside ? '' : `<p class="ref">Set aside on MycoMap: ${h.aside.records.map(r => `<a href="${E(r.url)}">${E(r.id)}</a>, ${E(r.reasons.join(', ') || 'no reason given')}${r.observation_url ? `, ${E(r.relation)} <a href="${E(r.observation_url)}">${E(r.observation)}</a>` : ''}`).join('; ')}${h.aside.total > h.aside.records.length ? `; <a href="/sequences/${h.id}#aside">and ${F(h.aside.total - h.aside.records.length)} more</a>` : ''}</p>`);
 /** Whether a match is likely a plant, an animal or other life that isn't a fungus. */
 const isOther = h => h.fungal === 'not fungal';
 /** The matches without likely one-base machine errors, and without what is likely not a fungus, if that was asked for. The sequence that was pasted always stays, and so do those of specimens. */
@@ -958,7 +962,7 @@ function datamine(one, r) {
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = Math.max(-1, ...taken.map(h => h.edits));
   const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors: hideErrors || r.errorsLeftOut, hideOthers: r.othersLeftOut, bins, best, merged: group.length ? taking : null, upTo, length: p.bases.length, line, at: merge.at, reach: reachOf(p.hits.map(h => h.edits), p.total, widest), cutShort: p.total > p.hits.length && [p.hits.length, p.total], leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
-<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}${`Every sequence read twice or more in them is searched${r.errorsLeftOut || withoutOthers ? `, except ${[r.errorsLeftOut && 'likely one-base machine errors', withoutOthers && 'what is likely a plant, an animal or other life that isn’t a fungus'].filter(Boolean).join(' and ')}. Any that a specimen has are listed anyway` : ''}.`} None is left out as a possible chimera or contaminant. “One sample” means that all its reads are from the same sample. A sequence’s own page shows its checks. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
+<div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}${`Every sequence read twice or more in them is searched${r.errorsLeftOut || withoutOthers ? `, except ${[r.errorsLeftOut && 'likely one-base machine errors', withoutOthers && 'what is likely a plant, an animal or other life that isn’t a fungus'].filter(Boolean).join(' and ')}. Any that a specimen has are listed anyway` : ''}.`}${isITS(p) ? ' So is what MycoMap’s curators set aside, unless it was read only once. It counts as no specimen.' : ''} None is left out as a possible chimera or contaminant. “One sample” means that all its reads are from the same sample. A sequence’s own page shows its checks. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;
   return `<div class="wrap tools">${VIEWS()}${r.placed || r.pieces.length > 1 ? `<div class="sw" role="group" aria-label="Region">${pieces.map(x => `<button type="button" data-region="${x.region}" aria-pressed="${x === p}">${x.region === 'both' ? 'ITS1 + ITS2' : LOCI.region(x.region)} <span class="soft">${F(x.total)}</span></button>`).join('')}</div>` : ''}
 ${r.errorsLeftOut ? saved ? '' : `<button type="button" class="b" data-errors ${one.adding ? 'disabled' : ''}>${one.adding === 'errors' ? 'Searching likely errors…' : 'Search likely errors too'}</button>` : p.hiddenErrors || p.hits.some(h => h.likelyError) ? `<button type="button" class="b" data-errors aria-pressed="${hideErrors}">${hideErrors ? 'Show' : 'Hide'} likely errors</button>` : ''}
@@ -1001,7 +1005,7 @@ function summary(one, r) {
       ...(found?.materials.length ? [['Sampled from', some(found.materials.map(([k, c]) => `${E(k)} (${F(c)})`), 4, 'kind')]] : []),
       n ? [`${many(n, 'specimen')}`, `Specimen names: ${some(labels.map(([x, c]) => `${styled(x)} (${F(c)})`), 2, 'name') || 'none given'}`] : isITS(p) ? ['No specimen this close', 'Most fungi have no specimen here yet'] : ['No specimens to compare', `MycoMap’s specimens are sequenced for ITS, not ${LOCI.of(p.region)}`],
     ],
-    box: [inside.length ? !found ? sum ? 'Not counted' : 'Counting samples…' : found.samples ? `In ${many(found.samples, 'public sample')}` : `${many(n, 'specimen')}` : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
+    box: [inside.length ? !found ? sum ? 'Not counted' : 'Counting samples…' : found.samples ? `In ${many(found.samples, 'public sample')}` : n || !inside.some(onlyAside) ? `${many(n, 'specimen')}` : 'Set aside on MycoMap' : 'No close match', same ? 'Identical match' : inside.length ? `Nearest is ${pct(100 * (1 - inside[0].edits / inside[0].span))}%` : ''],
     count: inside.length,
   };
 }
@@ -1261,7 +1265,7 @@ function save(kind) {
     table: x => !x.result.pieces?.length ? [{ Note: x.result.error || (loci ? 'No region found' : 'No ITS region found') }] : shorts(x).map(p => ({ Region: p.region, Matches: p.total, 'Closest sequence ID': p.closest?.id, 'Closest, %': p.closest && likeness(p.closest), Differences: p.closest?.edits,
       Samples: p.samples, Studies: p.studies, 'Closest specimen name': p.name, 'That specimen, %': p.named && likeness(p.named), Note: p.closest ? '' : nothing(p) })),
     matches: x => (x.result.pieces || []).map(seen).flatMap(p => p.hits.map(h => ({ Region: p.region, 'Sequence ID': h.id, 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError), ...(h.group ? { 'Likely group': h.group } : isITS(p) ? {} : { 'Likely fungal': h.fungal || '' }),
-      Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), Bases: h.bases }))),
+      Specimens: specimens(h.records), 'Specimen names': bySpecimen(h.records.filter(r => r.name), 'name').map(([n, c]) => `${n} (${c})`).join('; '), Records: h.records.map(r => r.record).join(' '), 'Set aside on MycoMap': asideIds(h), Bases: h.bases }))),
   }[kind];
   const lines = results.flatMap(x => of(x).map(row => ({ 'Your sequence': x.name, 'Your bases': x.bases.length, ...row }))), columns = [...new Set(lines.flatMap(Object.keys))];
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([[columns, ...lines.map(l => columns.map(c => l[c]))].map(l => l.map(cell).join()).join('\n')], { type: 'text/csv' })), download: `datamine-search-${kind}-${view}.csv` });
@@ -1269,6 +1273,7 @@ function save(kind) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+const asideIds = h => (h.aside?.records || []).map(r => r.id).join(' ');
 const yesNo = v => v === true ? 'yes' : v === false ? 'no' : '';
 const table = () => {
   const r = results[shown]?.result;
@@ -1277,9 +1282,9 @@ const table = () => {
   const about = h => ({ 'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' ') });
   const each = (h, name, of) => Object.fromEntries(['ITS1', 'ITS2'].map(x => [`${x} ${name}`, h.parts.find(y => y.p.region === x)]).map(([k, x]) => [k, x ? of(x.h) : '']));
   if (region === 'both') return inside.map(h => ({ ...each(h, 'sequence ID', x => x.id), ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span,
-    ...each(h, 'samples', x => x.samples), ...each(h, 'studies', x => x.studies), ...each(h, 'likely machine error', x => yesNo(x.likelyError)), ...(h.parts.some(y => y.h.group) ? each(h, 'likely group', x => x.group) : {}), ...about(h), ...each(h, 'bases', x => x.bases) }));
+    ...each(h, 'samples', x => x.samples), ...each(h, 'studies', x => x.studies), ...each(h, 'likely machine error', x => yesNo(x.likelyError)), ...(h.parts.some(y => y.h.group) ? each(h, 'likely group', x => x.group) : {}), ...about(h), ...each(h, 'set aside on MycoMap', asideIds), ...each(h, 'bases', x => x.bases) }));
   return inside.map(h => ({ 'Sequence ID': h.id, ...(group.length ? { Merged: yesNo(group.includes(h)) } : {}), 'Identity, %': likeness(h), Differences: h.edits, 'Bases compared': h.span, Region: region, Samples: h.samples, Studies: h.studies, 'Likely machine error': yesNo(h.likelyError), ...(h.group ? { 'Likely group': h.group } : {}),
-    'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), Bases: h.bases }));
+    'Specimen names': bySpecimen(h.records, 'name').map(([n, c]) => `${n || 'no name'} (${c})`).join('; '), Records: h.records.map(x => x.record).join(' '), 'Set aside on MycoMap': asideIds(h), Bases: h.bases }));
 };
 async function copy(button, text, done) {
   try { await navigator.clipboard.writeText(text); button.textContent = done; } catch { button.textContent = 'Copying was blocked by the browser'; }

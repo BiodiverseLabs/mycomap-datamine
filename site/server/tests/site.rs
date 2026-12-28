@@ -3197,7 +3197,7 @@ async fn an_its1_lists_the_its2_read_with_it_and_how_strong_that_is_both_ways() 
 }
 
 #[tokio::test]
-async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
+async fn what_mycomap_set_aside_counts_for_nothing_and_is_searched_unless_it_was_read_once() {
     let (s, x, z, own) = (sequences(), bases(51, 180), bases(52, 180), bases(53, 180));
     let folder = edition("set-aside");
     with_halves(&folder, &[("MM13", "inat:2", GOOD, "", None, Some((&own, 0)))]);
@@ -3207,8 +3207,12 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
     assert_eq!((&before["set_aside"], json_of(&without, &of(&x)).await.0), (&Value::Null, 404));
 
     let filed = |relation: &str, reasons: Value| json!({"relation": relation, "reasons": reasons, "observation": "inat:5", "observation_url": "https://www.inaturalist.org/observations/5", "run": "Run162", "reads": 7});
+    let (once, twice, uncounted) = (bases(54, 180), bases(55, 180), bases(56, 180));
+    let (mut single, mut unsaid) = (filed("filed under", json!(["few reads"])), filed("filed under", json!([])));
+    single["reads"] = 1.into();
+    unsaid["reads"].take();
     with_set_aside(&folder, &[("MM901", &own, filed("was filed under", json!(["wrong specimen"]))), ("MM902", &x, filed("found with", json!(["non-target"]))), ("MM13", &z, filed("filed under", json!([]))),
-        ("MM903", &s.shared, filed("filed under", json!(["few reads"])))]);
+        ("MM903", &s.shared, filed("filed under", json!(["few reads"]))), ("MM904", &once, single.clone()), ("MM905", &twice, single.clone()), ("MM906", &twice, single), ("MM907", &uncounted, unsaid)]);
     Edition::open(&folder).unwrap().check(None).unwrap();
     let app = site_at(&folder, "open");
 
@@ -3231,15 +3235,26 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
         ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         ask_json(&app, "/api/v1/search", &ask).await
     };
-    let pieces = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().clone();
+    let pieces = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").unwrap().clone();
     let (_, _, usual) = search(json!({})).await;
-    assert!(pieces(&usual).iter().all(|p| p["total"] == 0 && p["set_aside"].is_null()) && !usual.to_string().contains("MM902"), "a search says nothing of it unless asked");
-    for more in [json!({"set_aside": "show"}), json!({"set_aside": "show", "state": "Ohio"})] {
-        let (_, _, found) = search(more).await;
-        let near: Vec<Value> = pieces(&found).iter().filter(|p| p["region"] == "ITS2").map(|p| p["set_aside"].clone()).collect();
-        assert_eq!((&near[0]["total"], &near[0]["matches"][0]["records"][0]["id"]), (&json!(1), &json!("MM902")));
-        assert!(pieces(&found).iter().all(|p| p["total"] == 0), "and then in a list of its own");
+    let (piece, hit) = (pieces(&usual), pieces(&usual)["matches"][0].clone());
+    assert_eq!((&piece["total"], &hit["id"], &hit["samples"], &hit["vouchers"]), (&json!(1), &json!(hex(&identify(&x))), &json!(0), &json!([])), "a search finds what was read more than once, as no sample's and no specimen's");
+    assert_eq!((&hit["set_aside"]["total"], &hit["set_aside"]["records"][0]["id"], &hit["set_aside"]["records"][0]["observation_url"]), (&json!(1), &json!("MM902"), &json!("https://www.inaturalist.org/observations/5")), "with the way to its specimen");
+    assert!(piece["set_aside"].is_null() && piece["within"][0]["samples"] == 0);
+    let (_, _, there) = search(json!({"state": "Ohio", "set_aside": "show"})).await;
+    assert_eq!((&pieces(&there)["total"], &pieces(&there)["set_aside"]["matches"][0]["records"][0]["id"]), (&json!(0), &json!("MM902")), "it has no place, so a search in one place lists it only when asked");
+    // The same bases on a specimen are one match, and one that was read once or came back is none.
+    for (bases, id, total) in [(&own, "MM901", 1), (&s.shared, "MM903", 1), (&once, "MM904", 0), (&z, "MM13", 0)] {
+        let (_, _, found) = search(json!({"sequences": bases, "set_aside": "show"})).await;
+        let same: Vec<Value> = pieces(&found)["matches"].as_array().unwrap().iter().filter(|m| m["differences"] == 0).cloned().collect();
+        assert_eq!(same.len(), total, "{id}");
+        assert!(same.iter().all(|m| m["set_aside"]["records"][0]["id"] == id), "{id}");
+        assert_eq!(pieces(&found)["set_aside"].to_string().contains(id), id == "MM904", "{id}: single reads are in the list apart, and what is among the matches isn't there twice");
     }
+    let (_, _, found) = search(json!({"sequences": twice})).await;
+    assert_eq!(pieces(&found)["matches"][0]["set_aside"]["total"], 2, "two single reads with the same bases are not a single one");
+    let (_, _, found) = search(json!({"sequences": uncounted})).await;
+    assert_eq!(pieces(&found)["total"], 1, "nor is one that doesn't say how often it was read");
     assert_eq!(search(json!({"set_aside": "yes"})).await.0, 400);
 }
 

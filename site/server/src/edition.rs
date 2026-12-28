@@ -352,7 +352,7 @@ pub struct Leave {
 pub struct Omit {
     pub errors: Option<bool>,
     pub others: Option<bool>,
-    /// Whether to look among what MycoMap's curators set aside too. Its answer is a list of its own.
+    /// Whether to list what MycoMap's curators set aside and isn't among the matches too, such as what was read only once.
     pub set_aside: bool,
 }
 
@@ -895,6 +895,13 @@ impl Edition {
         Ok(Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest })
     }
 
+    /// The same, with what MycoMap set aside and was read more than once.
+    fn find_all(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Near, Refusal> {
+        let mut near = self.find_in(region, wanted, q, ends, limit, only)?;
+        near.found.extend(self.aside_repeated(region, wanted, q, ends, limit, only)?.into_iter().map(|c| Found { collection: SET_ASIDE, hit: c.hit, score: c.score }));
+        Ok(near)
+    }
+
     /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit` of each, by adjusted identity.
     pub fn find(&self, bases: &str, limit: f64, asked: Omit) -> Result<Value, Refusal> {
         self.find_fitting(bases, limit, self.wanted(self.leaves(asked)), None, asked.set_aside)
@@ -911,11 +918,11 @@ impl Edition {
             // No boundary found: try the whole sequence, both ways round, against both regions.
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
             for region in (0..ALL).filter(|r| self.has(*r) && looked_at(*r)) {
-                let (one, two) = (self.find_in(region, wanted, &s, ends, limit, only)?, self.find_in(region, wanted, &turned, ends, limit, only)?);
+                let (one, two) = (self.find_all(region, wanted, &s, ends, limit, only)?, self.find_all(region, wanted, &turned, ends, limit, only)?);
                 let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
                 let mut piece = self.piece(region, q, 0, ["open", "open"], found, only)?;
                 if set_aside {
-                    piece["set_aside"] = self.aside_near(region, q, ends, limit)?;
+                    piece["set_aside"] = self.aside_near(region, q, ends, limit, only)?;
                 }
                 pieces.push(piece);
             }
@@ -926,10 +933,10 @@ impl Edition {
                 if !looked_at(region) {
                     continue;
                 }
-                let found = self.find_in(region, wanted, q, open_ends(p.left, p.right), limit, only)?;
+                let found = self.find_all(region, wanted, q, open_ends(p.left, p.right), limit, only)?;
                 let mut piece = self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found, only)?;
                 if set_aside {
-                    piece["set_aside"] = self.aside_near(region, q, open_ends(p.left, p.right), limit)?;
+                    piece["set_aside"] = self.aside_near(region, q, open_ends(p.left, p.right), limit, only)?;
                 }
                 pieces.push(piece);
             }
@@ -950,10 +957,15 @@ impl Edition {
             self.read(region, f.collection, f.hit.id, &mut t);
             let bases = dna::to_string(&t);
             let id = identify(&bases);
+            // What was set aside is no find of a sample or a specimen. It comes last, so it only adds a sequence that neither has.
+            let aside = f.collection == SET_ASIDE;
             match merged.get_mut(&id) {
+                Some(_) if aside => {}
                 None => {
                     let mut at = [Vec::new(), Vec::new()];
-                    at[f.collection].push(f.hit.id);
+                    if !aside {
+                        at[f.collection].push(f.hit.id);
+                    }
                     order.push(id);
                     merged.insert(id, (at, f, bases));
                 }
@@ -1022,6 +1034,7 @@ impl Edition {
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
                 "samples": here.samples, "studies": here.studies(), "one_sample": one_sample, "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "group": self.group(region, sample), "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
+                "set_aside": self.aside_brief(region, id)?,
             }));
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,

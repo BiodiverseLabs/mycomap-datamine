@@ -83,8 +83,8 @@ up a whole server in a container and uses it.
 - **A link between an ITS1 and an ITS2 needs one molecule or one consensus.** `server/src/edition/linked.rs` works them out when a page asks, from the records that hold a whole one
   of each. Only validated records count, without those flagged as non-target or as on the wrong specimen. Links are never chained, each source keeps its own counts, and a rare link is
   shown as weak, not hidden.
-- **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map, link or
-  search, unless a search asks for it (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
+- **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map or link.
+  A search finds what was read more than once (`read_again` in `server/src/edition/linked.rs`), marked as set aside, and single reads only when asked (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
 - **What raw reads hold is shown apart.** `edition/specimen_reads.py` puts the runs that `../specimens/wells.py` finished into an edition (`reads.*`): each specimen's own variants, the
   other organisms found with it, and likely errors, flagged. What was read only once or twice stays in the run's files. A DM page shows them in a section of their own, and
   `/api/v1/vouchers/{id}/reads` lists all of a well. They are in no other count, name, map, link or search. A well has no name or place of its own: it lists its MycoMap sequences, and shows

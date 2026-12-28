@@ -537,8 +537,8 @@ pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     })
 }
 
-pub const MATCH_COLUMNS: [&str; 17] = ["query", "region", "id", "differences", "compared", "all_differences", "complete", "samples", "studies", "samples_checked", "studies_checked",
-    "likely_error", "specimen_names", "specimens", "matches", "note", "bases"];
+pub const MATCH_COLUMNS: [&str; 18] = ["query", "region", "id", "differences", "compared", "all_differences", "complete", "samples", "studies", "samples_checked", "studies_checked",
+    "likely_error", "specimen_names", "specimens", "matches", "note", "bases", "set_aside"];
 
 /// A row for each match of one searched sequence. A region without any has one row that says so, with the samples that could have shown it.
 /// A sequence without boundaries is tried as both regions, and when it matches one of them, nothing is said of the other.
@@ -565,6 +565,7 @@ pub fn matches(result: &Value) -> Vec<Value> {
             let names: std::collections::BTreeSet<&str> = records.iter().filter_map(|r| r["name"].as_str()).collect();
             row["specimen_names"] = names.into_iter().collect::<Vec<_>>().into();
             row["specimens"] = records.iter().map(|r| r["id"].clone()).collect::<Vec<_>>().into();
+            row["set_aside"] = m["set_aside"]["records"].as_array().into_iter().flatten().map(|r| r["id"].clone()).collect::<Vec<_>>().into();
             rows.push(row);
         }
     }

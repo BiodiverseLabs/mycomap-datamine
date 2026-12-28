@@ -37,6 +37,11 @@ impl Fits<'_> {
         self.only.holds(s)
     }
 
+    /// Whether nothing is asked of samples and places.
+    pub(super) fn any_sample(&self) -> bool {
+        self.wish.only.is_empty() && self.wish.min_samples == 0 && self.wish.min_studies == 0
+    }
+
     pub(super) fn record(&self, r: &Value) -> bool {
         self.wish.only.iter().all(|(field, wanted)| match field.as_str() {
             "country" => r["country"].as_str().is_some_and(|v| fold(&country(v)) == fold(&country(wanted))),
