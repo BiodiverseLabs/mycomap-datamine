@@ -93,16 +93,13 @@ def main(edition, runs):
         db.executemany("insert into sequence values (?, ?, ?)", ((hashlib.sha256(s.encode()).digest(), r, n) for s, n in numbers[region].items()))
         db.executemany("insert into name values (?, ?, ?, ?, ?, ?)", ((r, n, *names[region, s]) for s, n in numbers[region].items() if (region, s) in names))
     for r, folder in enumerate(runs, 1):
-        good = set()                    # (well, region, number)
-        for well, region, s, *rest in con.execute(f"select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls {kept(folder)} order by well, region, reads desc, sequence").fetchall():
-            key = build.REGIONS[region], numbers[region][s], wells[r, well]
-            good.add(key)
-            db.execute("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (*key, *rest))
+        finds = [((build.REGIONS[region], numbers[region][s], wells[r, well]), rest) for well, region, s, *rest in con.execute(f"""
+            select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls {kept(folder)} order by region, sequence, well""").fetchall()]
+        db.executemany("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ((*key, *rest) for key, rest in finds))
         # An ITS1 and ITS2 of one read, where both are good enough to be here.
-        for well, one, two, reads in con.execute(f"select well, its1, its2, reads from '{folder}/links.parquet'").fetchall():
-            at, a, b = wells[r, well], numbers["ITS1"].get(one), numbers["ITS2"].get(two)
-            if (build.REGIONS["ITS1"], a, at) in good and (build.REGIONS["ITS2"], b, at) in good:
-                db.execute("insert into pair values (?, ?, ?, ?)", (a, b, at, reads))
+        good, one, two = {key for key, _ in finds}, build.REGIONS["ITS1"], build.REGIONS["ITS2"]
+        pairs = ((numbers["ITS1"].get(a), numbers["ITS2"].get(b), wells[r, well], n) for well, a, b, n in con.execute(f"select well, its1, its2, reads from '{folder}/links.parquet'").fetchall())
+        db.executemany("insert into pair values (?, ?, ?, ?)", (p for p in pairs if (one, p[0], p[2]) in good and (two, p[1], p[2]) in good))
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("run", "well", "sequence", "find", "pair")}
