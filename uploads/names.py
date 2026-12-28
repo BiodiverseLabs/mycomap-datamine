@@ -64,7 +64,7 @@ DATABASES = SOURCES["T"], SOURCES["U"]          # of fungi. GenBank's plants and
 GROUPS = {"Fungi": "fungus", "Viridiplantae": "plant", "Nematoda": "nematode", "Metazoa": "other animal", "Rhodophyta": "alga", "Chlorophyta": "alga"}
 
 
-PROVISIONAL = re.compile(r"\b(sp|cf|aff|nr|indet|gr|grp|complex|clade|nov|unidentified|uncultured)\b", re.I)
+PROVISIONAL = re.compile(r"\b(sp|cf|aff|nr|indet|gr|grp|complex|clade|nov|unidentified|uncultured|(sub)?(sect|section|ser|series|gen|genus)|subg|stirps)\b", re.I)
 QUOTES = "'\"\u201c\u201d\u2018\u2019"
 
 
@@ -144,7 +144,7 @@ class References:
                 key, number, edits, scored, bases = line.split("\t")
                 for name, named, genus, family, phylum, kingdom, record, mark, records, specimens in names.get(int(number), ()):
                     found[key].append(dict(identity=100 * (1 - int(edits) / int(scored)), differences=int(edits), compared=int(scored), source=SOURCES[source], mark=mark,
-                        record=record, name=name, named=bool(named), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
+                        record=record, name=name, named=bool(named) and (source != "M" or is_species(name)), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
                         records=records, specimens=specimens, whole=whole))
 
 
@@ -243,8 +243,9 @@ def fungus(matches):
 
 def as_close(name, matches):
     """The other species that ITS can't tell this one from: those with a reference as close as its own closest, or closer. The closest first."""
-    of_fungi = [m for m in matches if m["named"] and (m.get("specimens") or m["source"] in DATABASES) and m.get("whole", True)]
+    of_fungi = [m for m in matches if (m.get("specimens") or m["named"] and m["source"] in DATABASES) and m.get("whole", True)]
     near = without_odd_ones([dict(m, percent=p) for m in of_fungi if (p := round(m["identity"], 2)) >= SPECIES])
+    near = [m for m in near if m["named"]]          # specimens named to genus only do count above, where a lone one is passed over
     own = max((m["percent"] for m in near if same(m["name"]) == same(name)), default=None)
     if own is None:
         return []
