@@ -23,6 +23,9 @@ RELEASES = "https://api.github.com/repos/BiodiverseLabs/mycomap-datamine/release
 TABLES = ("runs.parquet", "studies.parquet", "sample_units.parquet", "sample_terms.parquet")
 # A catalog that lost this much is more likely a failed update than withdrawn studies.
 SMALLEST_SHARE = 0.9
+# So is one that lacks studies that the site lists, however many it adds: a few are withdrawn in a week. This one is smaller, because a catalog of fewer
+# regions or sources can be large.
+MOST_LOST = 0.01
 
 
 def fetch(url):
@@ -55,6 +58,11 @@ def download(asset, path):
 def ready(pages):
     with open(f"{pages}/facts.json") as f:
         return next(s[1] for s in json.load(f)["status"] if s[0] == "ready")
+
+
+def ready_studies(pages):
+    with open(f"{pages}/studies.json") as f:
+        return {s["id"] for s in json.load(f) if s["status"] == "ready"}
 
 
 def link(old, new):
@@ -103,6 +111,10 @@ def refresh(old, editions, releases_url=RELEASES):
         before, after = ready(f"{old}/pages"), ready(f"{work}/made")
         if after < SMALLEST_SHARE * before:
             sys.exit(f"the catalog of {date} has {after:,} ready studies, down from {before:,}: look at it before using it")
+        listed = ready_studies(f"{old}/pages")
+        lost = sorted(listed - ready_studies(f"{work}/made"))
+        if len(lost) > max(1, MOST_LOST * len(listed)):
+            sys.exit(f"the catalog of {date} lacks {len(lost):,} of the {len(listed):,} ready studies that the site lists, such as {', '.join(lost[:5])}: look at it before using it")
         link(old, f"{work}/edition")
         place_catalog(f"{work}/made", f"{work}/edition")
         write_manifest(f"{work}/edition", date, manifest["counts"], manifest["checks"], date, manifest.get("specimens"), manifest.get("changes_after"), old)

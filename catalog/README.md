@@ -155,7 +155,8 @@ A release holds the tables above and:
 | `sample_terms`, `run_roles`, `vocabulary.csv` | cleaned habitat, host and location, described in [`terms/`](../terms/README.md) |
 | `papers`, `study_papers`, `recovered_values`, `study_status` | the tables described in [`papers/`](../papers/README.md) |
 
-North America is released as `catalog-DATE`, and everywhere else as `world-DATE`, without paper tables or sample terms so far. No run is in both.
+North America (the USA, Canada and Mexico) is released as `north-america-DATE`, and everywhere else as `world-DATE`, without paper tables or sample terms so far. No run is in both.
+The live site takes its studies only from a release called `catalog-DATE`, which needs every study that the site lists. The workflow doesn't make one yet.
 The releases `catalog-ena-copy` and `world-ena-copy` are the workflow's own copies of ENA's records.
 
 The other fungal loci ([`loci/`](../loci/README.md)) have their own update, `update_loci.py`, as a third job in the same workflow. **It is
