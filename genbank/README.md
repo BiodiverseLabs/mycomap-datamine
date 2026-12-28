@@ -4,7 +4,7 @@ DataMine's copy of what GenBank holds of fungal ITS. It is a source of its own b
 
 | File | What it does |
 | --- | --- |
-| `fetch.py` | Keeps `records.sqlite`, one row for each record with everything it says about its specimen and paper. The first run takes hours, because NCBI is slow with old records; later ones fetch what is new or changed and take out what was withdrawn |
+| `fetch.py` | Keeps `records.sqlite`, one row for each record with everything it says about its specimen and paper. The first run takes hours, because NCBI is slow with old records; later ones fetch what is new or changed and take out what was withdrawn. With `--of genes` it keeps another copy, of the LSU and SSU records that don't mention ITS |
 | `fetch_sets.py` | Fetches the bulk amplicon sets (Targeted Locus Studies), which a search of GenBank does not find. With `--again` it looks for new, changed and withdrawn sets |
 
 `../site/edition/from_genbank.py` cuts both into ITS1 and ITS2, gives the pieces their DM numbers and makes the files that the site reads.
