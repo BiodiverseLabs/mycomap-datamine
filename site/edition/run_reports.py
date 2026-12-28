@@ -199,17 +199,34 @@ class Kinds:
         return {(o, self.sources[o, region, bases], *place) for o in self.validated[region, bases] - {specimen} for place in self.places[o] if near(specimen, at, {o: {place}})}
 
 
-def raw_finds(folder):
+def places_in(folder, place_of, owner):
+    """{well of the reads: its (plate, well) on MycoMap.org}. An old run that was read before it was listed there has only the numbers of its places, which some plates
+    count the other way, so its wells are known by their sequences, or else by their specimen if that has one well."""
+    with open(f"{folder}/wells.json") as f:
+        wells = json.load(f)["wells"]
+    of = collections.defaultdict(set)
+    for place, specimen in owner.items():
+        of[specimen].add(place)
+    out = {}
+    for w in wells:
+        there = {(int(w["plate"]), w["position"])} if re.fullmatch(r"[A-H]\d\d", w["position"]) else {place_of[f"MM{i}"] for i in w["sequences"] if f"MM{i}" in place_of} or of.get(w["observation"], set())
+        if len(there) == 1:
+            out[w["well"]] = there.pop()
+    return out
+
+
+def raw_finds(folder, place_of, owner):
     """What all reads of the wells gave: the finds that cleaning kept, as (plate, well, region, bases, reads, whose, in the consensus), and {(plate, well): the links of its reads}.
     The run may have changed since. `make` leaves out the wells that are not open any more."""
     if not folder or not os.path.exists(f"{folder}/finds.parquet"):
         return None, {}
-    finds = duckdb.execute(f"""select w.plate, w.position, region, sequence, f.reads, belongs, in_consensus from '{folder}/finds.parquet' f join '{folder}/wells.parquet' w using (well)
-        where standing = 'kept' order by f.reads desc, sequence""").fetchall()
+    at = places_in(folder, place_of, owner)
+    finds = duckdb.execute(f"select well, region, sequence, reads, belongs, in_consensus from '{folder}/finds.parquet' where standing = 'kept' order by reads desc, sequence").fetchall()
     links = collections.defaultdict(list)
-    for plate, well, *pair in duckdb.execute(f"select w.plate, w.position, its1, its2 from '{folder}/links.parquet' l join '{folder}/wells.parquet' w using (well) order by l.reads desc, its1, its2").fetchall():
-        links[int(plate), well].append(tuple(pair))
-    return [(int(p), *rest) for p, *rest in finds], links
+    for well, *pair in duckdb.execute(f"select well, its1, its2 from '{folder}/links.parquet' order by reads desc, its1, its2").fetchall():
+        if well in at:
+            links[at[well]].append(tuple(pair))
+    return [(*at[well], *rest) for well, *rest in finds if well in at], links
 
 
 def make(entry, edition, named, folder=None):
@@ -291,7 +308,7 @@ def make(entry, edition, named, folder=None):
                 kinds.held[region, p.bases].add(specimen)
         if far:
             found.append((specimen, place_of[i], i, edition.about[i]["reads"] if i in run else said[i].get("reads"), far))
-    raw, links_of = raw_finds(folder)
+    raw, links_of = raw_finds(folder, place_of, owner)
     if raw is not None:
         found = with_raw(found, raw, links_of, owner, kinds)
         more = {(region, hashlib.sha256(s.encode()).hexdigest()) for plate, well, region, s, _, belongs, seen in raw if belongs == "own" and not seen and (plate, well) in owner} - counted.keys()

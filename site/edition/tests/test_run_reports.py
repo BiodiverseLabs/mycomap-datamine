@@ -106,14 +106,16 @@ def test_what_became_private_since_the_edition_is_left_out(edition):
     assert report["totals"]["specimens"] == 4 and "MM902" not in json.dumps(report) and "inat:5" not in json.dumps(report)
 
 
+WELLS = [("W1", "1", "A01", "inat:2", [2, 1011]), ("W2", "3", "H12", "inat:5", [5]), ("W3", "4", "A01", "", [])]
+
+
 @pytest.fixture
 def cleaned(tmp_path):
     """What specimens/wells.py leaves of the wells: MM2's has a variant of its own, a fungus with both regions on a read, and one without. Well H12 has MM700's DNA."""
     d = tmp_path / "wells" / "9"
     d.mkdir(parents=True)
     con = duckdb.connect()
-    con.execute("create table wells (well varchar, plate varchar, position varchar)")
-    con.executemany("insert into wells values (?, ?, ?)", [("W1", "1", "A01"), ("W2", "3", "H12"), ("W3", "4", "A01")])
+    (d / "wells.json").write_text(json.dumps({"wells": [dict(well=w, plate=p, position=at, observation=o, sequences=ids) for w, p, at, o, ids in WELLS]}))
     con.execute("create table finds (well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, in_consensus bool)")
     own = part(its(2), "ITS2")
     variant = own[:50] + ("A" if own[50] != "A" else "C") + own[51:]
@@ -124,7 +126,7 @@ def cleaned(tmp_path):
         ("W2", "ITS2", part(its(5), "ITS2"), 80, "own", "kept", True), ("W2", "ITS2", part(TRASH["MM902"], "ITS2"), 12, "other", "kept", False), ("W3", "ITS2", some(7004, 160), 50, "other", "kept", False)])
     con.execute("create table links (well varchar, its1 varchar, its2 varchar, reads bigint)")
     con.executemany("insert into links values (?, ?, ?, ?)", [("W1", some(7001, 150), some(7002, 160), 17), ("W1", some(7001, 150), some(7003, 160), 1)])
-    for name in ("wells", "finds", "links"):
+    for name in ("finds", "links"):
         con.execute(f"copy {name} to '{d}/{name}.parquet'")
     return str(d)
 
@@ -136,6 +138,13 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     finds = [(f["mm"], f["well"], f["reads"], f["group"], len(f["variants"])) for f in report["finds"]]
     assert finds == [("MM1011", "A01", 41, "found_with", 2), (None, "A01", 20, "found_with", 2), (None, "A01", 9, "found_with", 1), ("MM902", "H12", 12, "likely_carryover", 2)], "an open well only, and each find once"
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
+
+
+def test_an_old_run_that_was_read_before_it_had_an_id_is_matched_by_its_sequences_and_specimens(edition, cleaned):
+    listed = make(edition, entry(), cleaned)
+    with open(f"{cleaned}/wells.json", "w") as f:  # its places are numbers, and plate 3 was counted from H12
+        json.dump({"wells": [dict(well=w, plate=p, position=at, observation=o, sequences=ids) for w, p, at, o, ids in [("W1", "1", "1", "", [2, 1011]), ("W2", "3", "1", "inat:5", []), ("W3", "4", "1", "inat:77", [])]]}, f)
+    assert make(edition, entry(), cleaned) == listed
 
 
 def test_the_daily_update_takes_in_the_cleaned_runs_once_each(tmp_path):
