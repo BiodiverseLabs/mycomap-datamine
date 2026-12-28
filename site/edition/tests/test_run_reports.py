@@ -6,7 +6,9 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 
 import duckdb
@@ -268,11 +270,41 @@ def test_the_files_hold_the_report_as_text(edition):
     report = {**make(edition, entry()), "made": "2026-12-28T00:00:00Z"}
     report["finds"][0]["specimen_name"], report["run"]["name"] = "=1+1</script>", "Run<b>162"
     rows = list(csv.DictReader(io.StringIO(run_reports.table(report))))
-    assert [(r["mm"], r["region"], r["kind"], r["came_from"]) for r in rows[1:3]] == [("MM1011", "ITS2", "found with", ""), ("MM902", "ITS1", "likely carryover", "plate 3 D05 Mycena septem")]
+    assert [(r["mm"], r["region"], r["kind"], r["came_from"]) for r in rows[1:3]] == [("MM1011", "ITS2", "found with", ""), ("MM902", "ITS1", "likely from another well of the same plate", "plate 3 D05 Mycena septem")]
     assert rows[0]["validated_name"] == "'=1+1</script>", "a spreadsheet does not run it"
     page = run_reports.page(report)
     assert page.count("</script>") == 2 and "<b>162" not in page
     assert json.loads(re.search(r'id="data">(.*?)</script>', page)[1]) == report
+
+
+@pytest.mark.parametrize("plate, sources, said", [
+    (3, [3], " of the same plate"), (3, [3, 3], " of the same plate"), (3, [4, 5], " of a different plate"),
+    (3, [4, 3], " of the same plate or of a different plate"), (None, [3], ""), (3, [None], ""), (3, [], "")])
+def test_what_likely_came_from_another_well_says_which_plate(plate, sources, said):
+    find = {"group": "likely_carryover", "plate": plate, "came_from": [{"plate": p} for p in sources]}
+    assert run_reports.kind_of(find) == "likely from another well" + said
+    assert run_reports.kind_of({**find, "group": "possible_stray"}) == "possible stray"
+    # The page says the same, in the browser.
+    script = re.search(r"const KINDS = .*?\n};\n(?=const link)", open(f"{run_reports.HERE}/run_report.html").read(), re.S)[0]
+    if node := shutil.which("node"):
+        told = subprocess.run([node, "-e", f"{script}; console.log(kindOf({json.dumps(find)}))"], capture_output=True, text=True, check=True).stdout.strip()
+        assert told == "Likely from another well" + said
+
+
+def test_new_words_in_the_page_or_the_table_make_all_reports_again(edition, tmp_path, monkeypatch):
+    lists(monkeypatch, ([entry()], "1"))
+    run_reports.main(edition, str(tmp_path))
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path))
+    before = written(tmp_path)[0]
+    assert before[0] == 1, "nothing is new"
+    db = sqlite3.connect(tmp_path / "reports.sqlite")
+    # As an older program left them.
+    db.execute("update report set finds = replace(finds, 'likely from another well of the same plate', 'likely carryover')")
+    db.execute("update run set made_from = 'edition 1 '")
+    db.commit()
+    run_reports.main(edition, str(tmp_path))
+    assert written(tmp_path)[0][0] == 2 and "likely from another well of the same plate" in db.execute("select finds from report").fetchone()[0]
 
 
 def lists(monkeypatch, *pages):

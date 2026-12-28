@@ -3,7 +3,7 @@
     DATAMINE_KEY=... python run_reports.py EDITION REPORTS_DIR [--references FOLDER] [--site SITE]
 
 Reads MycoMap.org's list of runs (docs/run-changes.md of its code) on from where it stopped, and makes the report of each run that is new, that came again,
-or whose edition is a newer one. A report is only written when something in it changed. A run waits until the edition has its sequences, which is the
+or whose edition is a newer one, and of all runs when this program or run_report.html changed. A report is only written when something in it or its files changed. A run waits until the edition has its sequences, which is the
 next daily update at the latest.
 
 REPORTS_DIR gets reports.sqlite, which the site reads (site/server/src/reports.rs):
@@ -424,6 +424,14 @@ def described(found, edition, kinds, own, called):
 
 # ------------------------------------------------------------------------------------------------ files
 
+def kind_of(find):
+    """The kind of a find in words, as Stephen chose them for likely_carryover on 2026-12-28. run_report.html says the same."""
+    if find["group"] != "likely_carryover":
+        return find["group"].replace("_", " ")
+    plates = {c["plate"] == find["plate"] for c in find.get("came_from", ()) if None not in (c["plate"], find["plate"])}
+    return "likely from another well" + {(): "", (True,): " of the same plate", (False,): " of a different plate"}.get(tuple(plates), " of the same plate or of a different plate")
+
+
 def table(report):
     """The finds as a table for spreadsheets: a line for each ITS1 and ITS2. A cell never starts a formula."""
     out = io.StringIO()
@@ -433,7 +441,7 @@ def table(report):
     for f in report["finds"]:
         came = "; ".join(f"plate {c['plate']} {c['well']} {c['name'] or ''}".strip() for c in f.get("came_from", ()))
         for v in f["variants"]:
-            lines.writerow(map(safe, (f["plate"], f["well"], f["observation"], f["specimen_name"], f["mm"], "yes" if f["in_trash"] else "no", f["reads"], f["group"].replace("_", " "),
+            lines.writerow(map(safe, (f["plate"], f["well"], f["observation"], f["specimen_name"], f["mm"], "yes" if f["in_trash"] else "no", f["reads"], kind_of(f),
                                       f["tentative_name"], v["region"], v["dm"], v["percent_different"], came)))
     return out.getvalue()
 
@@ -491,10 +499,10 @@ def ready(entry, edition):
 
 
 def write(db, run, version, report):
-    """Keeps a report if it says something new. Returns whether it did."""
+    """Keeps a report if it, its page or its table says something new. Returns whether it did."""
     same = lambda r: {k: v for k, v in r.items() if k not in ("made", "edition")}
-    was = db.execute("select report from report where run = ?", (run,)).fetchone()
-    if was and same(json.loads(was[0])) == same(report):
+    was = db.execute("select report, page, finds from report where run = ?", (run,)).fetchone()
+    if was and same(old := json.loads(was[0])) == same(report) and (report.get("removed") or (page(old), table(old)) == was[1:]):
         return False
     now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     report = {**dict(list(report.items())[:2]), "made": now, **report}
@@ -516,10 +524,11 @@ def main(folder, reports, references=None, site=SITE):
     edition_id = os.path.basename(os.path.realpath(folder))
     # A run that was read before MycoMap.org listed it has its name there (specimen_reads.cleaned).
     whole = lambda run, entry: next((f for f in (f"{reports}/wells/{run}", f"{reports}/wells/{os.path.basename(entry.get('name') or str(run))}") if os.path.exists(f"{f}/finds.parquet")), "")
+    program = hashlib.sha256(b"".join(open(f"{HERE}/{name}", "rb").read() for name in ("run_reports.py", "run_report.html"))).hexdigest()[:12]
     waiting = []
     for run, entry, made_from in db.execute("select id, entry, made_from from run order by id").fetchall():
         entry = json.loads(entry)
-        done = f"{edition_id} {entry['version']} {whole(run, entry) and os.path.getmtime(whole(run, entry) + '/finds.parquet')}"
+        done = f"{edition_id} {program} {entry['version']} {whole(run, entry) and os.path.getmtime(whole(run, entry) + '/finds.parquet')}"
         if made_from != done:
             waiting.append((run, entry, done))
     if waiting:
