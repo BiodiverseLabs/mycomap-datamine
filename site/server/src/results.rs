@@ -80,7 +80,7 @@ pub fn matches_shown(search: &Value, names: &Value) -> usize {
     }
     // Which matches are left in each region, and how many more there are than the closest ones that were listed.
     let left: Vec<Vec<usize>> = pieces.iter().zip(&records).map(|(p, records)| {
-        list(&p["matches"]).iter().enumerate().filter(|(i, m)| m["samples"].as_u64() > Some(0) || !records[*i].is_empty()).map(|x| x.0).collect()
+        list(&p["matches"]).iter().enumerate().filter(|(i, m)| m["samples"].as_u64() > Some(0) || !records[*i].is_empty() || m["set_aside"].is_object()).map(|x| x.0).collect()
     }).collect();
     let more = |p: usize| (pieces[p]["total"].as_u64().unwrap_or(0) as usize).saturating_sub(list(&pieces[p]["matches"]).len());
     let its: Vec<usize> = (0..pieces.len()).filter(|p| ["ITS1", "ITS2"].contains(&text(&pieces[*p], "region"))).collect();
@@ -200,6 +200,14 @@ mod tests {
         assert_eq!(count(json!({"status": "unplaced", "pieces": [one, two]})), 13, "the regions stay apart, and the page opens with the one that has more");
         assert_eq!(count(json!({"status": "placed", "pieces": [one]})), 2);
         assert_eq!(count(json!({"status": "placed", "pieces": []})), 0);
+    }
+
+    #[test]
+    fn a_match_that_only_what_was_set_aside_has_counts_as_the_page_shows_it() {
+        let mut p = piece("ITS2", 2, &[(0, &[]), (0, &[])]);
+        p["matches"][0]["set_aside"] = json!({"total": 1, "records": [{"id": "MM9"}]});
+        p["matches"][1]["set_aside"] = Value::Null;
+        assert_eq!(matches_shown(&json!({"status": "its", "pieces": [p]}), &json!({"found": {}})), 1);
     }
 
     #[test]

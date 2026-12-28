@@ -100,6 +100,50 @@ def test_what_is_another_wells_main_sequence_may_be_a_stray(run):
     assert find(run, "inat:2", OTHER)["stray_of"] == "", "a specimen is no stray in its own well"
 
 
+def strays(finds, wells_, mains=None, places=None):
+    """What with_strays says of each find: (well, sequence) to (stray_of, carryover, in_wells, in_controls)."""
+    rows = [(w, wells_[w][0], "ITS2", s, n, n, belongs, standing, None, "", False) for w, s, n, belongs, standing in finds]
+    made = [dict(well=w, observation=o, plate=plate, position=place, kind=kind) for w, (o, plate, place, kind) in wells_.items()]
+    where = {o: {(plate, place)} for o, plate, place, _ in wells_.values() if o} | (places or {})
+    return {(r[0], r[3]): r[-4:] for r in wells.with_strays(rows, made, {("ITS2", s): o for s, o in (mains or {}).items()}, where)}
+
+
+PLATES = {"W1": ("a", "1", "A01", "specimen"), "W2": ("b", "1", "H12", "specimen"), "W3": ("c", "2", "A01", "specimen"), "W4": ("d", "2", "C05", "specimen"), "W5": ("", "3", "D01", "empty")}
+
+
+def test_carryover_comes_from_the_same_plate_or_the_same_place_on_another():
+    own = [("W1", "X", 50, "own", "kept"), *((w, w, 60, "own", "kept") for w in ("W2", "W3", "W4"))]
+    said = strays([*own, *((w, "X", 5, "other", "kept") for w in ("W2", "W3", "W4"))], PLATES, {"X": {"a"}})
+    assert [said[w, "X"][:2] for w in ("W1", "W2", "W3", "W4")] == [("", False), ("a", True), ("a", True), ("a", False)], "what shares neither is still a possible stray"
+    unknown = {w: (o, "", "", kind) for w, (o, _, _, kind) in PLATES.items()}
+    assert strays([*own, ("W2", "X", 5, "other", "kept")], unknown, {"X": {"a"}})["W2", "X"][:2] == ("a", False), "a place that nobody noted is not a shared one"
+
+
+def test_a_specimens_own_variant_and_what_may_be_the_specimen_are_no_carryover():
+    said = strays([("W1", "X", 50, "own", "kept"), ("W2", "X", 50, "own", "kept"), ("W3", "X", 50, "unsorted", "kept")], PLATES, {"X": {"a"}})
+    assert not any(s[1] for s in said.values())
+
+
+def test_dna_in_many_wells_is_no_carryover_where_that_explains_too_few_of_them():
+    places = {f"w{i}": (f"s{i}", str(i), f"B{i:02}", "specimen") for i in range(1, 9)} | {"near": ("s9", "1", "H01", "specimen")}
+    own = [(w, w, 50, "own", "kept") for w in places if w != "w1"]
+    for others, carried in ((("w2", "w3", "w4"), False), (("w2", "w3"), True)):
+        said = strays([*own, ("w1", "MOLD", 90, "own", "kept"), *((w, "MOLD", 5, "other", "kept") for w in ("near", *others))], places, {"MOLD": {"s1"}})
+        assert said["near", "MOLD"][1] is carried, others
+
+
+def test_dna_that_fills_another_well_without_being_its_specimen_is_a_possible_stray_and_no_carryover():
+    said = strays([("W1", "MOLD", 90, "other", "kept"), ("W1", "X", 10, "own", "kept"), ("W2", "Y", 50, "own", "kept"), ("W2", "MOLD", 8, "other", "kept"), ("W4", "Z", 9, "own", "kept"), ("W4", "X", 3, "other", "kept")], PLATES)
+    assert said["W2", "MOLD"][:2] == ("a", False) and said["W1", "MOLD"][:2] == ("", False)
+    assert said["W4", "X"][:2] == ("", False), "X is neither validated nor the commonest there"
+
+
+def test_the_other_wells_and_controls_with_a_sequence_are_counted():
+    said = strays([*((w, "MOLD", 5, "other", "kept") for w in ("W1", "W2", "W5")), ("W3", "MOLD", 40, "own", "kept"), ("W4", "MOLD", 2, "other", "few")], PLATES)
+    assert said["W1", "MOLD"][2:] == (2, 1), "not where it is the specimen's own, nor where it was read once or twice"
+    assert said["W4", "MOLD"][2:] == (3, 1) and said["W5", "MOLD"][2:] == (2, 0)
+
+
 def test_without_a_validated_sequence_nothing_is_called_own_or_other(run):
     assert find(run, "inat:3", MAIN)["belongs"] == "unsorted"
 
@@ -128,3 +172,14 @@ def test_a_file_that_does_not_match_its_checksum_is_refused(tmp_path, monkeypatc
     with pytest.raises(OSError, match="checksum"):
         wells.fetch_one(tmp_path, {"name": "s.fastq", "url": source.as_uri(), "md5": "0" * 32})
     assert Path(wells.fetch_one(tmp_path, {"name": "s.fastq", "url": source.as_uri(), "size": source.stat().st_size})).read_text() == source.read_text()
+
+
+def test_a_damaged_file_is_read_around_the_damage(tmp_path):
+    good = [record(f"r{i}", "ACGT" * 5) for i in range(4)]
+    torn = record("torn", "ACGT" * 5)
+    path = tmp_path / "a.fastq"
+    path.write_text(good[0] + good[1] + torn[:12] + "\n" + "@@@III\n" + good[2] + good[3] + torn[:30])
+    assert wells.together([str(path)], tmp_path / "out") == (4, 2)
+    path.write_text("<html>\n")
+    with pytest.raises(ValueError, match="not a FASTQ"):
+        wells.together([str(path)], tmp_path / "out")

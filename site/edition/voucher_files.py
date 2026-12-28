@@ -70,7 +70,7 @@ def main(downloads, out, earlier=None, con=None):
     read = lambda name, form: f"read_csv('{downloads}/{FILES[name]}', header = true, all_varchar = true, null_padding = false, {form})"
     tabs, commas = "delim = '\t', quote = '', escape = ''", "delim = ',', quote = '\"', escape = '\"', parallel = false"
     con.execute(f"create table types as select split_part(trim(accession), '.', 1) as accession, regexp_extract(mycoportal_number, '\\d+') as occid from {read('type-specimens', commas)} where annotated_as_type = 'Yes'")
-    con.execute(f"create table numbers as select mm_id, any_value(record_number) as record_number from {read('specimen-links', tabs)} where mm_id <> '' group by mm_id")
+    con.execute(f"create table numbers as select mm_id, any_value(record_number) as record_number, any_value(run_name) as run_name, any_value(plate) as plate, any_value(well) as well from {read('specimen-links', tabs)} where mm_id <> '' group by mm_id")
     con.execute(f"create table validated as select row_number() over () as place, * exclude (place) from {read('validated-records', commas)}")
     lists = [c for c in ("sequence_ids", "other_sequence_ids") if con.execute("select count(*) from duckdb_columns() where table_name = 'validated' and column_name = ?", (c,)).fetchone()[0]]
     ids = " union all ".join(f"select unnest(string_split_regex(trim({c}), '\\s+')) as mm_id, {n} as other, * from validated where {c} <> ''" for n, c in enumerate(lists))
@@ -86,7 +86,7 @@ def main(downloads, out, earlier=None, con=None):
         select l.mm_id, length(f.bases) as length, l.* exclude (mm_id), case orientation when '-' then {turned} else bases end as sequence,
                s.* exclude (mm_id, length, sequence_id) replace (coalesce(s.genbank_accession, '') as genbank_accession, coalesce(s.flags, '') as flags, coalesce(s.observation, '') as observation,
                    coalesce(s.observation_url, '') as observation_url, coalesce(s.genus, '') as genus, coalesce(s.family, '') as family, coalesce(s."order", '') as "order"),
-               coalesce(n.record_number, '') as record_number,
+               coalesce(n.record_number, '') as record_number, coalesce(n.run_name, '') as run_name, coalesce(n.plate, '') as plate, coalesce(n.well, '') as well,
                r.record_name, {', '.join(f"({x}){'::double' if c in ('latitude', 'longitude') else ''} as {c}" for c, x in own.items())},
                split_part(trim(coalesce(s.genbank_accession, '')), '.', 1) in (select accession from types) as type_by_accession,
                coalesce(s.observation like 'mp:%' and substr(s.observation, 4) in (select occid from types where occid <> ''), false) as type_by_mycoportal,

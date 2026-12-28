@@ -8,8 +8,14 @@ whole ITS1 and ITS2 whose it is and how good the evidence is. Its first lines ha
 - Nothing is dropped. Likely errors, and sequences read only once or twice, are kept with their mark and stay out of the counts.
 - The reads and the consensus of one specimen are one specimen, never two finds. `in_consensus` says which sequences the consensus already had.
 - Saved files hold only the reads grouped into one sequence, often 100 at most, so read counts from them are not shares of the specimen.
-- A read of another well can end up in this one. `stray_of` marks what is exactly another specimen's validated sequence. It is marked, not removed.
+- A read of another well can end up in this one. `stray_of` marks what is exactly the main sequence of another specimen's well. If it is validated there, and
+  that well shares the plate or the place on another plate, it is `carryover`: kept in the run's files, and not listed as found with the specimen. In Run167, 81% of such
+  matches shared one or the other, against 12% by chance. `in_wells` and `in_controls` count the other wells and the empty or control wells that have a
+  sequence, which is how a contaminant looks. DNA in many wells that carryover can't explain stays listed.
 - An ITS1 and an ITS2 are linked only when one read holds both. Two strands can still join during PCR, so a link with few reads is weak.
 - A run whose reads have more than 4% expected errors is not cleaned (`its1_status` and `its2_status` in `wells.parquet`).
+
+Two more programs are for the old runs, whose wells were sorted into one FASTQ file each. `sorted_wells.py` makes the run's list of wells from those files, with the
+specimens as MycoMap.org has them today. `counts.py` counts what a run adds, and how much of it comes back when a specimen was sequenced again.
 
 Run the tests with `python3 -m pytest specimens/tests`. The packages are those of [`../chimeras/requirements.txt`](../chimeras/requirements.txt).

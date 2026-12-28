@@ -2957,6 +2957,7 @@ fn uploads(name: &str, address: &str, people: &str) -> Services {
         "DATAMINE_UPLOADS_STORAGE" | "DATAMINE_UPLOADS_MACHINES" => address.to_owned(),
         "DATAMINE_UPLOADS_ADMINS" => "3".into(),
         "DATAMINE_UPLOADS_FOR" => people.to_owned(),
+        "DATAMINE_UPLOADS_SERVER" => "mycomap".into(),
         "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
         _ => return None,
     }));
@@ -2965,8 +2966,9 @@ fn uploads(name: &str, address: &str, people: &str) -> Services {
 }
 
 /// Status, address it sends on to, and the answer.
-async fn upload(app: &Router, cookie: &str, method: &str, path: &str, body: Value) -> (u16, String, Value) {
-    let request = Request::builder().method(method).uri(format!("/api/v1/uploads{path}")).header("cookie", cookie).header("content-type", "application/json");
+/// `who` is a cookie, or the header of a key.
+async fn upload(app: &Router, who: &str, method: &str, path: &str, body: Value) -> (u16, String, Value) {
+    let request = Request::builder().method(method).uri(format!("/api/v1/uploads{path}")).header(if who.starts_with("Bearer ") { "authorization" } else { "cookie" }, who).header("content-type", "application/json");
     let response = app.clone().oneshot(request.body(if body.is_null() { Body::empty() } else { Body::from(body.to_string()) }).unwrap()).await.unwrap();
     let to = response.headers().get("location").map_or(String::new(), |l| l.to_str().unwrap().to_owned());
     let status = response.status().as_u16();
@@ -3092,6 +3094,161 @@ async fn uploads_say_what_is_wrong_before_anything_is_sent() {
     assert_eq!(response.status(), 403);
 }
 
+/// The site with the keys of MycoMap.org and of another server, and their headers.
+fn with_servers(name: &str, address: &str) -> (Router, [String; 3], [String; 2]) {
+    let keys = ["m", "f"].map(|k| k.repeat(40));
+    let known = format!("mycomap:{},fungai:{}", hex(&Sha256::digest(&keys[0])), hex(&Sha256::digest(&keys[1])));
+    let (app, people) = signed_in_to(&format!("upload-{name}"), Services { keys: Keys::from_env(|_| Some(known.clone())).0, ..uploads(name, address, "") });
+    (app, people, keys.map(|k| format!("Bearer {k}")))
+}
+
+fn a_run(run: &str, version: &str) -> Value {
+    let mut ask = a_pool();
+    ask["reference"] = json!({"run": run, "version": version});
+    ask["title"] = json!(format!("Run {run}"));
+    ask
+}
+
+/// Makes a pool with its files there.
+async fn sent(app: &Router, a: &Mutex<Amazon>, who: &str, ask: Value) -> String {
+    let (status, _, made) = upload(app, who, "POST", "", ask).await;
+    assert_eq!(status, 200, "{made}");
+    let id = made["id"].as_str().unwrap().to_owned();
+    for (name, body) in [("P1.01-A01-Oak 3.fastq", "@r\nA\n"), ("P1.02-B01-Empty.fastq.gz", "gz!")] {
+        a.lock().unwrap().files.insert(format!("uploads/{id}/fastq/{name}"), body.into());
+    }
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mycomap_sends_runs_with_its_own_key() {
+    let (address, a) = amazon().await;
+    let (app, [_, bob, admin], [mycomap, other]) = with_servers("server", &address);
+    assert_eq!(upload(&app, &other, "POST", "", a_run("7", "1")).await.0, 403);
+    assert_eq!(upload(&app, &other, "GET", "", Value::Null).await.0, 403);
+    assert_eq!(upload(&app, &mycomap, "POST", "", a_pool()).await.0, 400, "a server names its run");
+    // The same reference gives the same pool, also when both come at once.
+    let (one, two) = tokio::join!(upload(&app, &mycomap, "POST", "", a_run("7", "1")), upload(&app, &mycomap, "POST", "", a_run("7", "1")));
+    assert_eq!((one.0, two.0, &one.2["id"]), (200, 200, &two.2["id"]));
+    assert_ne!(one.2["existing"], two.2["existing"]);
+    assert_eq!(a.lock().unwrap().files.len(), 1, "one sheet");
+    let id = sent(&app, &a, &mycomap, a_run("7", "1")).await;
+    assert_eq!(one.2["id"], id.as_str());
+    let mut changed = a_run("7", "1");
+    changed["files"][0]["bytes"] = json!(6);
+    assert_eq!(upload(&app, &mycomap, "POST", "", changed).await.2["error"]["code"], "reference_used");
+    let (status, _, started) = upload(&app, &mycomap, "POST", &format!("/{id}/start"), Value::Null).await;
+    assert_eq!((status, &started["cost"]["checks"], &started["cost"]["dollars"]), (200, &json!(1), &Value::Null), "{started}");
+    let again = upload(&app, &mycomap, "POST", "", a_run("7", "1")).await.2;
+    assert_eq!((&again["state"], &again["to_send"], &again["existing"]), (&json!("waiting"), &json!([]), &json!(true)));
+    machine_says(&a, &id, json!({"state": "done", "at": now() + 600, "summary": {"reads": 9}}));
+    let done = upload(&app, &mycomap, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert_eq!((&done["summary"]["reads"], &done["cost"]["dollars"], &done["sent_by"], &done["reference"]), (&json!(9), &json!(0.15), &json!("MycoMap.org"), &json!({"run": "7", "version": "1"})), "{done}");
+    assert_eq!(upload(&app, &mycomap, "GET", &format!("/{id}/report"), Value::Null).await.0, 302);
+
+    // It opens only its own. Administrators see both, marked.
+    let theirs = sent(&app, &a, &admin, a_pool()).await;
+    for rest in ["", "/report"] {
+        assert_eq!(upload(&app, &mycomap, "GET", &format!("/{theirs}{rest}"), Value::Null).await.0, 404);
+    }
+    assert_eq!(upload(&app, &mycomap, "GET", "", Value::Null).await.2["total"], 1);
+    assert_eq!(upload(&app, &admin, "GET", "?sent_by=mycomap.org", Value::Null).await.2["uploads"][0]["id"], id.as_str());
+    assert_eq!(upload(&app, &admin, "GET", "?sent_by=members", Value::Null).await.2["uploads"][0]["id"], theirs.as_str());
+    assert_eq!(upload(&app, &bob, "GET", &format!("/{id}"), Value::Null).await.0, 403);
+
+    // A new version replaces the old pool once it is done, not before.
+    let mut newer = a_run("7", "2");
+    newer["replaces"] = json!(theirs);
+    assert_eq!(upload(&app, &mycomap, "POST", "", newer.clone()).await.0, 404);
+    newer["replaces"] = json!(id);
+    let second = sent(&app, &a, &mycomap, newer).await;
+    upload(&app, &mycomap, "POST", &format!("/{second}/start"), Value::Null).await;
+    assert_eq!(upload(&app, &mycomap, "GET", &format!("/{id}"), Value::Null).await.2["replaced_by"], Value::Null);
+    machine_says(&a, &second, json!({"state": "done", "summary": {"reads": 8}}));
+
+    // An administrator's release, passed on by MycoMap.org. Nobody has looked at the new version yet, and the old one can't be released any more.
+    let (release, who) = (format!("/{second}/release"), json!({"administrator": "3", "name": "Cyd"}));
+    let old = upload(&app, &mycomap, "POST", &format!("/{id}/release"), who.clone()).await;
+    assert_eq!((old.0, &old.2["error"]["code"]), (409, &json!("replaced")), "{}", old.2);
+    assert_eq!(upload(&app, &mycomap, "GET", &format!("/{id}"), Value::Null).await.2["replaced_by"], second.as_str());
+    let mut third = a_run("7", "3");
+    third["replaces"] = json!(id);
+    assert_eq!(upload(&app, &mycomap, "POST", "", third).await.0, 409);
+    for (wrong, code) in [(Value::Null, 400), (json!({"administrator": "3"}), 400), (json!({"administrator": "2", "name": "Bob"}), 403)] {
+        assert_eq!(upload(&app, &mycomap, "POST", &release, wrong).await.0, code);
+    }
+    assert_eq!(upload(&app, &mycomap, "GET", &format!("/{second}"), Value::Null).await.2["release_asked"], Value::Null);
+    let (status, _, released) = upload(&app, &mycomap, "POST", &release, who).await;
+    assert!(status == 200 && released["release_asked"].is_string() && released["released_by"] == "Cyd" && released["public"] == false, "{released}");
+    assert_eq!(upload(&app, &mycomap, "GET", "?released=yes", Value::Null).await.2["total"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_are_counted_for_each_sender_and_removing_gives_none_back() {
+    let (address, a) = amazon().await;
+    let (app, [.., admin], [mycomap, _]) = with_servers("limits", &address);
+    for (who, most) in [(&admin, 10), (&mycomap, 30)] {
+        for i in 0..=most {
+            let id = sent(&app, &a, who, a_run(&i.to_string(), "1")).await;
+            let (status, _, said) = upload(&app, who, "POST", &format!("/{id}/start"), Value::Null).await;
+            assert_eq!(status, if i < most { 200 } else { 429 }, "{i} {said}");
+            if i == 0 {
+                machine_says(&a, &id, json!({"state": "failed"}));
+                assert_eq!(upload(&app, who, "DELETE", &format!("/{id}"), Value::Null).await.0, 200);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_has_the_counts_and_can_be_searched() {
+    let (address, a) = amazon().await;
+    // A server that ran before had pools without the newer columns. One was done, and its machine was started 10 minutes before it said so.
+    let services = uploads("list", &address, "");
+    drop(services);
+    let folder = std::env::temp_dir().join(format!("datamine-uploads-{}-list", std::process::id()));
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = rusqlite::Connection::open(folder.join("uploads.sqlite")).unwrap();
+    old.execute_batch("create table pool (id text primary key, owner text not null, title text not null, state text not null, made integer not null, started integer, run text not null default '', released integer, released_by text);
+        create table file (pool text not null references pool on delete cascade, name text not null, bytes integer not null, primary key (pool, name)) without rowid;
+        insert into pool values ('old', '3', 'Birches 100%', 'done', 1767225600, 1767225600, 'old-1', null, null);").unwrap();
+    drop(old);
+    a.lock().unwrap().files.insert("uploads/old/status.json".into(), br#"{"run": "old-1", "at": 1767226200, "state": "done", "summary": {"reads": 5}}"#.to_vec());
+    let open = Uploads::from_env(|k| Some(match k {
+        "DATAMINE_UPLOADS_BUCKET" => "b".into(),
+        "DATAMINE_UPLOADS_KEY" | "DATAMINE_UPLOADS_SECRET" | "DATAMINE_UPLOADS_TEMPLATE" => "k".into(),
+        "DATAMINE_UPLOADS_STORAGE" | "DATAMINE_UPLOADS_MACHINES" => address.clone(),
+        "DATAMINE_UPLOADS_ADMINS" => "3".into(),
+        "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
+        _ => return None,
+    })).0;
+    let (app, [.., admin]) = signed_in_to("upload-list", Services { uploads: open, ..alone() });
+    let (running, failed) = (sent(&app, &a, &admin, a_pool()).await, sent(&app, &a, &admin, a_run("Elm", "1")).await);
+    for id in [&running, &failed] {
+        assert_eq!(upload(&app, &admin, "POST", &format!("/{id}/start"), Value::Null).await.0, 200);
+    }
+    machine_says(&a, &running, json!({"state": "running", "step": "Cutting the reads"}));
+    machine_says(&a, &failed, json!({"state": "failed", "message": "No reads"}));
+    let get = |q: &'static str| { let (app, admin) = (app.clone(), admin.clone()); async move { let r = upload(&app, &admin, "GET", q, Value::Null).await; assert_eq!(r.0, 200, "{q} {}", r.2); r.2 } };
+    let all = get("").await;
+    assert_eq!((&all["total"], all["uploads"].as_array().unwrap().len()), (&json!(3), 3));
+    let last = &all["uploads"][2];
+    assert_eq!((&last["id"], &last["summary"]["reads"], &last["cost"]["minutes"], &last["cost"]["dollars"]), (&json!("old"), &json!(5), &json!(10.0), &json!(0.15)), "{last}");
+    // What is kept is told without the storage.
+    a.lock().unwrap().files.remove("uploads/old/status.json");
+    for (q, titles) in [("?state=done", vec!["old"]), ("?state=checking", vec![running.as_str()]), ("?state=failed", vec![failed.as_str()]), ("?state=uploading", vec![]), ("?q=BIRCH", vec!["old"]), ("?q=100%25", vec!["old"]), ("?q=_", vec![]),
+        ("?q=elm&released=no", vec![failed.as_str()]), ("?run=Elm", vec![failed.as_str()]), ("?released=yes", vec![]), ("?to=2026-01-01", vec!["old"]), ("?from=2026-01-01&to=2026-01-01", vec!["old"]), ("?to=2025-12-31", vec![]), ("?limit=1&offset=2", vec!["old"])] {
+        let found = get(q).await;
+        assert_eq!(found["uploads"].as_array().unwrap().iter().map(|u| u["id"].as_str().unwrap()).collect::<Vec<_>>(), titles, "{q}");
+    }
+    assert_eq!(get("?state=done").await["uploads"][0]["summary"]["reads"], 5);
+    assert_eq!(get("?limit=1").await["total"], 3);
+    for q in ["?state=gone", "?released=maybe", "?from=yesterday", "?limit=0", "?limit=101", "?titel=x", "?sent_by=me"] {
+        assert_eq!(upload(&app, &admin, "GET", q, Value::Null).await.0, 400, "{q}");
+    }
+}
+
 /// The specimens of an edition with both halves of ITS, as site/edition/update_specimens.py leaves them: MM number, observation, marks, flags, ITS1 and ITS2.
 type Half<'a> = Option<(&'a str, u8)>;
 fn with_halves(folder: &Path, records: &[(&str, &str, u8, &str, Half, Half)]) {
@@ -3197,7 +3354,7 @@ async fn an_its1_lists_the_its2_read_with_it_and_how_strong_that_is_both_ways() 
 }
 
 #[tokio::test]
-async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
+async fn what_mycomap_set_aside_counts_for_nothing_and_is_searched_unless_it_was_read_once() {
     let (s, x, z, own) = (sequences(), bases(51, 180), bases(52, 180), bases(53, 180));
     let folder = edition("set-aside");
     with_halves(&folder, &[("MM13", "inat:2", GOOD, "", None, Some((&own, 0)))]);
@@ -3207,8 +3364,12 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
     assert_eq!((&before["set_aside"], json_of(&without, &of(&x)).await.0), (&Value::Null, 404));
 
     let filed = |relation: &str, reasons: Value| json!({"relation": relation, "reasons": reasons, "observation": "inat:5", "observation_url": "https://www.inaturalist.org/observations/5", "run": "Run162", "reads": 7});
+    let (once, twice, uncounted) = (bases(54, 180), bases(55, 180), bases(56, 180));
+    let (mut single, mut unsaid) = (filed("filed under", json!(["few reads"])), filed("filed under", json!([])));
+    single["reads"] = 1.into();
+    unsaid["reads"].take();
     with_set_aside(&folder, &[("MM901", &own, filed("was filed under", json!(["wrong specimen"]))), ("MM902", &x, filed("found with", json!(["non-target"]))), ("MM13", &z, filed("filed under", json!([]))),
-        ("MM903", &s.shared, filed("filed under", json!(["few reads"])))]);
+        ("MM903", &s.shared, filed("filed under", json!(["few reads"]))), ("MM904", &once, single.clone()), ("MM905", &twice, single.clone()), ("MM906", &twice, single), ("MM907", &uncounted, unsaid)]);
     Edition::open(&folder).unwrap().check(None).unwrap();
     let app = site_at(&folder, "open");
 
@@ -3231,15 +3392,26 @@ async fn what_mycomap_set_aside_is_shown_apart_and_counts_for_nothing() {
         ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         ask_json(&app, "/api/v1/search", &ask).await
     };
-    let pieces = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().clone();
+    let pieces = |v: &Value| v["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "ITS2").unwrap().clone();
     let (_, _, usual) = search(json!({})).await;
-    assert!(pieces(&usual).iter().all(|p| p["total"] == 0 && p["set_aside"].is_null()) && !usual.to_string().contains("MM902"), "a search says nothing of it unless asked");
-    for more in [json!({"set_aside": "show"}), json!({"set_aside": "show", "state": "Ohio"})] {
-        let (_, _, found) = search(more).await;
-        let near: Vec<Value> = pieces(&found).iter().filter(|p| p["region"] == "ITS2").map(|p| p["set_aside"].clone()).collect();
-        assert_eq!((&near[0]["total"], &near[0]["matches"][0]["records"][0]["id"]), (&json!(1), &json!("MM902")));
-        assert!(pieces(&found).iter().all(|p| p["total"] == 0), "and then in a list of its own");
+    let (piece, hit) = (pieces(&usual), pieces(&usual)["matches"][0].clone());
+    assert_eq!((&piece["total"], &hit["id"], &hit["samples"], &hit["vouchers"]), (&json!(1), &json!(hex(&identify(&x))), &json!(0), &json!([])), "a search finds what was read more than once, as no sample's and no specimen's");
+    assert_eq!((&hit["set_aside"]["total"], &hit["set_aside"]["records"][0]["id"], &hit["set_aside"]["records"][0]["observation_url"]), (&json!(1), &json!("MM902"), &json!("https://www.inaturalist.org/observations/5")), "with the way to its specimen");
+    assert!(piece["set_aside"].is_null() && piece["within"][0]["samples"] == 0);
+    let (_, _, there) = search(json!({"state": "Ohio", "set_aside": "show"})).await;
+    assert_eq!((&pieces(&there)["total"], &pieces(&there)["set_aside"]["matches"][0]["records"][0]["id"]), (&json!(0), &json!("MM902")), "it has no place, so a search in one place lists it only when asked");
+    // The same bases on a specimen are one match, and one that was read once or came back is none.
+    for (bases, id, total) in [(&own, "MM901", 1), (&s.shared, "MM903", 1), (&once, "MM904", 0), (&z, "MM13", 0)] {
+        let (_, _, found) = search(json!({"sequences": bases, "set_aside": "show"})).await;
+        let same: Vec<Value> = pieces(&found)["matches"].as_array().unwrap().iter().filter(|m| m["differences"] == 0).cloned().collect();
+        assert_eq!(same.len(), total, "{id}");
+        assert!(same.iter().all(|m| m["set_aside"]["records"][0]["id"] == id), "{id}");
+        assert_eq!(pieces(&found)["set_aside"].to_string().contains(id), id == "MM904", "{id}: single reads are in the list apart, and what is among the matches isn't there twice");
     }
+    let (_, _, found) = search(json!({"sequences": twice})).await;
+    assert_eq!(pieces(&found)["matches"][0]["set_aside"]["total"], 2, "two single reads with the same bases are not a single one");
+    let (_, _, found) = search(json!({"sequences": uncounted})).await;
+    assert_eq!(pieces(&found)["total"], 1, "nor is one that doesn't say how often it was read");
     assert_eq!(search(json!({"set_aside": "yes"})).await.0, 400);
 }
 
@@ -3392,7 +3564,7 @@ fn with_reads(folder: &Path, wells: &[(i64, &[&str])], finds: &[(usize, &str, i6
         }
     }
     for (region, b, well, reads, belongs, standing, stray) in finds {
-        db.execute("insert into find values (?, ?, ?, ?, ?, ?, 0.5, 0, ?)", rusqlite::params![region, numbered[b], well, reads, belongs, standing, stray]).unwrap();
+        db.execute("insert into find values (?, ?, ?, ?, ?, ?, 0.5, 0, ?, 3, 1)", rusqlite::params![region, numbered[b], well, reads, belongs, standing, stray]).unwrap();
     }
     for (a, b, well, reads) in pairs {
         db.execute("insert into pair values (?, ?, ?, ?)", rusqlite::params![numbered[a], numbered[b], well, reads]).unwrap();
@@ -3432,6 +3604,7 @@ async fn what_raw_reads_hold_is_shown_apart_and_follows_the_specimens() {
     assert_eq!((status, &page["only_specimen_reads"], &page["bases"], &page["counts"]["samples"], &page["vouchers"]), (200, &json!(true), &json!(mold), &json!(0), &json!([])));
     let with = &page["specimen_reads"]["found_with"];
     assert_eq!((&with["specimens"], &with["possible_strays"], &with["runs"], &with["runs_without_strays"]), (&json!(2), &json!(1), &json!(2), &json!(1)), "a stray is no second find, and a well without a specimen says nothing");
+    assert_eq!((&with["finds"][0]["other_wells_of_run"], &with["finds"][0]["control_wells_of_run"]), (&json!(3), &json!(1)), "how a contaminant shows");
     assert_eq!((&with["hosts"], &with["finds"][0]["id"], &with["finds"][0]["run"]), (&json!([["Psathyrella candolleana", 2]]), &json!("MM11"), &json!("Run1")), "the validated sequence says what the specimen is, not the non-target one");
     assert_eq!(page["specimen_reads"]["tentative"]["name"], "Cladosporium");
     assert_eq!(page["specimen_reads"]["read_together"]["partners"], json!([{"id": hex(&identify(&mold1)), "specimens_own": 0, "specimens_found_with": 1, "specimens_unclear": 0, "reads": 18}]));
@@ -3441,4 +3614,29 @@ async fn what_raw_reads_hold_is_shown_apart_and_follows_the_specimens() {
     assert_eq!((status, well["wells"].as_array().unwrap().len(), well["wells"][0]["finds"].as_array().unwrap().len()), (200, 1, 3));
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM99/reads").await.0, 404);
     assert_eq!(json_of(&app, "/api/v1/vouchers/MM14/reads").await.0, 404);
+}
+
+#[tokio::test]
+async fn what_most_likely_came_from_another_well_is_not_listed_with_the_specimen() {
+    let (a, b) = (bases(71, 150), bases(72, 180));
+    let folder = edition("carryover");
+    with_halves(&folder, &[("MM21", "inat:1", GOOD, "", None, Some((&a, 0))), ("MM22", "inat:2", 0, "contaminant", None, Some((&a, 0))), ("MM23", "inat:3", 0, "contaminant", None, Some((&a, 0))), ("MM24", "inat:4", GOOD, "", None, Some((&a, 0)))]);
+    let found = json!({"relation": "found with", "reasons": ["non-target"], "observation": "inat:5"});
+    with_set_aside(&folder, &[("MM31", &a, found.clone()), ("MM32", &a, found.clone()), ("MM33", &b, found)]);
+    let said = |page: &Value| (page["set_aside"]["total"].clone(), page["vouchers"].as_array().unwrap().iter().filter(|v| v["likely_carryover"] == true).map(|v| v["id"].clone()).collect::<Vec<_>>());
+    let page = format!("/api/v1/sequences/{}", short(&a));
+    assert_eq!(said(&json_of(&site_at(&folder, "open"), &page).await.1), (json!(2), vec![]), "an edition that can't say marks nothing");
+
+    // The daily update keeps the specimens in a file of their own, with the list. MM24 lost its flag since.
+    let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
+    db.execute_batch(&format!("attach '{}' as old; create table sequence as select * from old.sequence where collection = 0; create table record as select * from old.record;
+        create table link as select * from old.link; create table marks as select * from old.marks; create table carryover (id text primary key) without rowid;
+        insert into carryover values ('MM22'), ('MM24'), ('MM31'), ('MM33');", folder.join("datamine.sqlite").display())).unwrap();
+    drop(db);
+    list_again(&folder, &["specimens.sqlite"], &[]);
+    let app = site_at(&folder, "open");
+    let of = json_of(&app, &page).await.1;
+    assert_eq!(said(&of), (json!(1), vec![json!("MM22")]), "a sequence that is not non-target any more is the specimen's own");
+    assert_eq!(of["set_aside"]["records"][0]["id"], "MM32");
+    assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&b))).await.0, 404, "nothing else has it");
 }

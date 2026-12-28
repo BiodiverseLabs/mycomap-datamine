@@ -27,6 +27,10 @@ flags the sequence as a likely error.
 The site's side is `../site/server/src/uploads.rs`, and `../site/deploy/uploads-setup.sh` makes the storage, the rights and the key. The API is described at
 https://datamine.mycomap.org/downloads#uploads.
 
+MycoMap.org sends its own runs with the key that `DATAMINE_UPLOADS_SERVER` names. It sees only its own pools. It gives each a `reference`, the run and the version of its
+reads, so that a request sent twice makes one pool. A pool that `replaces` another marks that one as replaced once it is done. Only an administrator releases a pool:
+MycoMap.org may pass that on, with the account number and the name of who asked.
+
 ## Rules
 
 - A sequence that cleaning drops still counts when DataMine lists exactly that sequence without a likely-error flag. The same goes for single reads.

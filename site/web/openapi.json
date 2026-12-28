@@ -1501,15 +1501,25 @@
   "/uploads": {
    "get": {
     "operationId": "uploads",
-    "summary": "Your private eDNA pools, the newest first.",
+    "summary": "Your private eDNA pools, the newest first, with what was counted in each. Administrators see all.",
     "responses": {
      "200": {
-      "description": "Your private eDNA pools, the newest first.",
+      "description": "Your private eDNA pools, the newest first, with what was counted in each. Administrators see all.",
       "content": {
        "application/json": {
         "schema": {
          "type": "object",
          "properties": {
+          "total": {
+           "type": "integer",
+           "description": "All that fit."
+          },
+          "offset": {
+           "type": "integer"
+          },
+          "limit": {
+           "type": "integer"
+          },
           "uploads": {
            "type": "array",
            "items": {
@@ -1524,7 +1534,104 @@
      "default": {
       "$ref": "#/components/responses/Error"
      }
-    }
+    },
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "description": "Part of a pool's name, or of its run.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "description": "checking is waiting or running. uploading: not all files have arrived, or it was not started.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "uploading",
+        "checking",
+        "waiting",
+        "running",
+        "done",
+        "failed"
+       ]
+      }
+     },
+     {
+      "name": "released",
+      "in": "query",
+      "description": "yes or no.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "yes",
+        "no"
+       ]
+      }
+     },
+     {
+      "name": "run",
+      "in": "query",
+      "description": "Exactly this reference.run.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "sent_by",
+      "in": "query",
+      "description": "Useful for administrators.",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "mycomap.org",
+        "members"
+       ]
+      }
+     },
+     {
+      "name": "from",
+      "in": "query",
+      "description": "Made on this day or later, in UTC, such as 2026-12-31.",
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     },
+     {
+      "name": "to",
+      "in": "query",
+      "description": "Made on this day or earlier, in UTC.",
+      "schema": {
+       "type": "string",
+       "format": "date"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "description": "Pools in the answer.",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 100
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "description": "Pools to skip.",
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0
+      }
+     }
+    ]
    },
    "post": {
     "operationId": "addUpload",
@@ -1809,6 +1916,32 @@
      },
      "default": {
       "$ref": "#/components/responses/Error"
+     }
+    },
+    "requestBody": {
+     "required": false,
+     "description": "Only for MycoMap.org's key, which passes on what an administrator asked for.",
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "administrator",
+         "name"
+        ],
+        "properties": {
+         "administrator": {
+          "type": "string",
+          "description": "Their MycoMap account number. It must be one of DataMine's administrators."
+         },
+         "name": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Their name, shown with the pool."
+         }
+        }
+       }
+      }
      }
     }
    }
@@ -2192,7 +2325,7 @@
        "show",
        "hide"
       ],
-      "description": "show adds to each ITS1 and ITS2 a list, set_aside, of close sequences that MycoMap's curators took out of its collection, with the reasons. They are never among the matches, nor in a table or FASTA. The usual is hide."
+      "description": "What MycoMap's curators took out of its collection and was read more than once is among the matches of ITS1 and ITS2 anyway, unless the search asks for places, studies or samples. Each match says in set_aside, or null, which such sequences have exactly its bases, with the reasons and where they were filed. They count as no sample and no specimen. show adds to each region a list, set_aside, of the other close ones, such as those read only once. That list is in no table or FASTA. The usual is hide."
      },
      "genbank": {
       "type": "string",
@@ -2490,12 +2623,12 @@
      },
      "sheet": {
       "type": "string",
-      "description": "The text of the sample sheet, tab-separated, with a SampleID column. Sample, Replicate, ReplicateKind (extraction or PCR) and WellRole (sample, blank or mock) are read when they are there."
+      "description": "The text of the sample sheet, tab-separated, with a SampleID column. Sample, Replicate, ReplicateKind (extraction or PCR) and WellRole (sample, blank or mock) are read when they are there. Under 700 KB."
      },
      "files": {
       "type": "array",
       "minItems": 1,
-      "maxItems": 1000,
+      "maxItems": 3000,
       "items": {
        "type": "object",
        "required": [
@@ -2514,6 +2647,26 @@
        }
       },
       "description": "One for each well, 5 GB together."
+     },
+     "reference": {
+      "type": "object",
+      "required": [
+       "run",
+       "version"
+      ],
+      "description": "Your own names for the run and for this version of its reads, up to 100 letters each. The same reference with the same sheet and files gives back the same pool. MycoMap.org's key must send it.",
+      "properties": {
+       "run": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       }
+      }
+     },
+     "replaces": {
+      "type": "string",
+      "description": "The id of an older pool of yours. It is marked as replaced once this one is done."
      }
     }
    },
@@ -2572,6 +2725,105 @@
      "summary": {
       "type": "object",
       "description": "Once it is done: reads, counted, dropped, wells, dm_numbers, known, flagged, new and repeated."
+     },
+     "problems": {
+      "description": "More about what went wrong, when there is more."
+     },
+     "released_by": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Who released it, when that was done on MycoMap.org."
+     },
+     "yours": {
+      "type": "boolean"
+     },
+     "may_release": {
+      "type": "boolean"
+     },
+     "sent_by": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "MycoMap.org, when it sent the pool with its own key."
+     },
+     "reference": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "properties": {
+       "run": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       }
+      }
+     },
+     "replaces": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The pool that this one replaces."
+     },
+     "replaced_by": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "The newer pool that took its place. Set once that one is done."
+     },
+     "cost": {
+      "type": "object",
+      "description": "What the machine cost, estimated from its time and Amazon's list price. Null until a check has ended.",
+      "properties": {
+       "checks": {
+        "type": "integer",
+        "description": "How often it was started."
+       },
+       "minutes": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "description": "Of the last check."
+       },
+       "dollars": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "description": "Of the last check."
+       },
+       "all_dollars": {
+        "type": [
+         "number",
+         "null"
+        ],
+        "description": "Of all its checks."
+       },
+       "estimated": {
+        "type": "boolean"
+       }
+      }
+     },
+     "report": {
+      "type": "string",
+      "description": "Address of report.json, once it is done."
+     },
+     "report_files": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "existing": {
+      "type": "boolean",
+      "description": "Only when a pool is made: true when the same reference had made it before."
      },
      "to_send": {
       "type": "array",

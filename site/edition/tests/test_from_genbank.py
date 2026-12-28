@@ -161,5 +161,5 @@ def test_an_edition_gets_it_without_changing_the_old_one(made, tmp_path):
 
 def test_genbanks_doubt_about_a_name_is_kept():
     def flags(title):
-        return from_genbank.facts("MF1", "uncultured Lamiales", "Eukaryota", title, None, None, "{}", None)[0].get("flags")
+        return genbank.facts("MF1", "uncultured Lamiales", "Eukaryota", title, None, None, "{}", None)[0].get("flags")
     assert [flags(t) for t in ("UNVERIFIED_ORG: x", "UNVERIFIED: x", "x")] == ["organism unverified", "unverified", None]

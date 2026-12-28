@@ -361,7 +361,7 @@ pub struct Leave {
 pub struct Omit {
     pub errors: Option<bool>,
     pub others: Option<bool>,
-    /// Whether to look among what MycoMap's curators set aside too. Its answer is a list of its own.
+    /// Whether to list what MycoMap's curators set aside and isn't among the matches too, such as what was read only once.
     pub set_aside: bool,
     /// Whether to look on GenBank too, in the same way.
     pub genbank: bool,
@@ -615,6 +615,9 @@ impl Edition {
                 if own.exists() {
                     db.execute("attach ? as own", [format!("file:{}?immutable=1", own.display())])?;
                 }
+                // What most likely came from another well of its run (site/edition/carryover.py). An edition from before 2026-12-28 can't say.
+                let told = own.exists() && db.prepare("select 1 from own.sqlite_master where name = 'carryover'")?.exists([])?;
+                db.execute_batch(if told { "create temp view carryover as select id from own.carryover;" } else { "create temp view carryover as select null as id where false;" })?;
                 let mut public = SAMPLE_SEQUENCES.to_owned();
                 if self.has_one_sample {
                     db.execute("attach ? as one", [format!("file:{}?immutable=1", self.folder.join(ONE_SAMPLE).display())])?;
@@ -914,6 +917,13 @@ impl Edition {
         Ok(Near { found: vouchers.into_iter().map(found(VOUCHERS)).chain(samples.into_iter().map(found(SAMPLES))).collect(), rest })
     }
 
+    /// The same, with what MycoMap set aside and was read more than once.
+    fn find_all(&self, region: usize, wanted: Wanted, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>) -> Result<Near, Refusal> {
+        let mut near = self.find_in(region, wanted, q, ends, limit, only)?;
+        near.found.extend(self.aside_repeated(region, wanted, q, ends, limit, only)?.into_iter().map(|c| Found { collection: SET_ASIDE, hit: c.hit, score: c.score }));
+        Ok(near)
+    }
+
     /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit` of each, by adjusted identity.
     pub fn find(&self, bases: &str, limit: f64, asked: Omit) -> Result<Value, Refusal> {
         self.find_fitting(bases, limit, self.wanted(self.leaves(asked)), None, asked)
@@ -930,10 +940,10 @@ impl Edition {
             // No boundary found: try the whole sequence, both ways round, against both regions.
             let ends = (LEFT_OPEN | RIGHT_OPEN) * (1 + OVERRUNS);
             for region in (0..ALL).filter(|r| self.has(*r) && looked_at(*r)) {
-                let (one, two) = (self.find_in(region, wanted, &s, ends, limit, only)?, self.find_in(region, wanted, &turned, ends, limit, only)?);
+                let (one, two) = (self.find_all(region, wanted, &s, ends, limit, only)?, self.find_all(region, wanted, &turned, ends, limit, only)?);
                 let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
                 let mut piece = self.piece(region, q, 0, ["open", "open"], found, only)?;
-                self.add_apart(&mut piece, region, q, ends, limit, asked)?;
+                self.add_apart(&mut piece, region, q, ends, limit, only, asked)?;
                 pieces.push(piece);
             }
         } else {
@@ -943,9 +953,9 @@ impl Edition {
                 if !looked_at(region) {
                     continue;
                 }
-                let found = self.find_in(region, wanted, q, open_ends(p.left, p.right), limit, only)?;
+                let found = self.find_all(region, wanted, q, open_ends(p.left, p.right), limit, only)?;
                 let mut piece = self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found, only)?;
-                self.add_apart(&mut piece, region, q, open_ends(p.left, p.right), limit, asked)?;
+                self.add_apart(&mut piece, region, q, open_ends(p.left, p.right), limit, only, asked)?;
                 pieces.push(piece);
             }
         }
@@ -956,9 +966,9 @@ impl Edition {
     }
 
     /// The lists of their own that a search asked for: what MycoMap's curators set aside, and GenBank.
-    fn add_apart(&self, piece: &mut Value, region: usize, q: &[u8], ends: u8, limit: f64, asked: Omit) -> Result<(), Refusal> {
+    fn add_apart(&self, piece: &mut Value, region: usize, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>, asked: Omit) -> Result<(), Refusal> {
         if asked.set_aside {
-            piece["set_aside"] = self.aside_near(region, q, ends, limit)?;
+            piece["set_aside"] = self.aside_near(region, q, ends, limit, only)?;
         }
         if asked.genbank {
             piece["genbank"] = self.genbank_near(region, q, ends, limit)?;
@@ -976,10 +986,15 @@ impl Edition {
             self.read(region, f.collection, f.hit.id, &mut t);
             let bases = dna::to_string(&t);
             let id = identify(&bases);
+            // What was set aside is no find of a sample or a specimen. It comes last, so it only adds a sequence that neither has.
+            let aside = f.collection == SET_ASIDE;
             match merged.get_mut(&id) {
+                Some(_) if aside => {}
                 None => {
                     let mut at = [Vec::new(), Vec::new()];
-                    at[f.collection].push(f.hit.id);
+                    if !aside {
+                        at[f.collection].push(f.hit.id);
+                    }
                     order.push(id);
                     merged.insert(id, (at, f, bases));
                 }
@@ -1048,6 +1063,7 @@ impl Edition {
                 "query_start": a.q_start, "match_start": a.t_start, "alignment": ops, "bases": bases,
                 "samples": here.samples, "studies": here.studies(), "one_sample": one_sample, "likely_error": if f.hit.open == 0 { self.flagged(region, sample)? } else { Value::Null }, "fungal": self.fungal(region, sample)?, "group": self.group(region, sample), "places": most_first(&here.places).into_iter().map(|(p, n)| json!([self.places[p].0, self.places[p].1, n])).collect::<Vec<_>>(),
                 "materials": most_first(&here.materials).iter().take(MOST_MATERIALS).map(|m| &self.materials[m.0]).collect::<Vec<_>>(), "vouchers": Value::Array(vouchers),
+                "set_aside": self.aside_brief(region, id)?,
             }));
         }
         Ok(json!({"region": REGIONS[region], "start": start, "left": edges[0], "right": edges[1], "bases": dna::to_string(q), "total": total,
@@ -1208,7 +1224,11 @@ impl Edition {
             },
             "ecology": if open == 0 && in_samples.is_some() { self.ecology(region, &id) } else { Value::Null },
             "samples": first, "studies": studies,
-            "vouchers": vouchers.iter().map(plain).collect::<Vec<_>>(),
+            "vouchers": self.with(|db| vouchers.iter().map(|r| {
+                let mut told = plain(r);
+                told["likely_carryover"] = (linked::something_else(r) && is_carryover(db, r)?).into();
+                Ok(told)
+            }).collect::<rusqlite::Result<Vec<_>>>())?,
             "linked": linked, "set_aside": set_aside, "only_set_aside": collection == SET_ASIDE,
             "genbank": genbank, "only_genbank": matches!(collection, GENBANK | GENBANK_SETS),
             "specimen_reads": self.reads_with(region, &id)?, "only_specimen_reads": collection == FROM_READS,
@@ -1845,6 +1865,11 @@ fn records_of(db: &Connection, region: usize, number: usize) -> rusqlite::Result
         .query_map(params![region + 1, number], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     let mut one = db.prepare_cached("select facts from record where number = ?")?;
     numbers.into_iter().map(|n| Ok(serde_json::from_str(one.query_row([n], |r| r.get_ref(0)?.as_str().map(str::to_owned).map_err(Into::into))?.as_str()).expect("facts are JSON"))).collect()
+}
+
+/// Whether a record that MycoMap flags as non-target most likely came from another well of its run.
+fn is_carryover(db: &Connection, record: &Value) -> rusqlite::Result<bool> {
+    db.prepare_cached("select 1 from carryover where id = ?")?.exists([record["id"].as_str()])
 }
 
 fn marks(record: &Value) -> i64 {

@@ -83,8 +83,8 @@ up a whole server in a container and uses it.
 - **A link between an ITS1 and an ITS2 needs one molecule or one consensus.** `server/src/edition/linked.rs` works them out when a page asks, from the records that hold a whole one
   of each. Only validated records count, without those flagged as non-target or as on the wrong specimen. Links are never chained, each source keeps its own counts, and a rare link is
   shown as weak, not hidden.
-- **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map, link or
-  search, unless a search asks for it (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
+- **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map or link.
+  A search finds what was read more than once (`read_again` in `server/src/edition/linked.rs`), marked as set aside, and single reads only when asked (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
 - **GenBank is a source of its own.** `edition/from_genbank.py` puts its records and bulk amplicon sets in files of their own (`genbank.*`, `genbank-sets.*`). They are never added to samples,
   studies, reads or specimens, and a search has a list of its own for them (`genbank=show`). A record's name is its submitter's: it names no sequence. MycoMap's current name stands beside it, from the
   specimen if MycoMap has it, or else from MycoMap.org's list of earlier names (`edition/synonymy.py`, read again every day). A link that only one record or specimen has is weak, and bulk sets make none.
