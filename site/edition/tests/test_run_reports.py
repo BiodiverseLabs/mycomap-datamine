@@ -84,6 +84,21 @@ def test_a_run_counts_what_it_added_by_what_public_samples_and_other_specimens_h
     assert all(f["observations"] == ["inat:2"] and f["has_page"] for f in report["first_specimen"])
 
 
+def test_a_copy_on_the_observation_of_a_specimen_of_the_run_is_no_other_specimen(edition):
+    counts = lambda: [make(edition, entry())["totals"][k] for k in ("variants_new", "variants_specimens_only", "links_new")]
+    records = f"{edition}/vouchers/voucher_sequences.parquet"
+
+    def change(what):
+        duckdb.execute(f"copy (select * replace ({what}) from '{records}') to '{records}.next' (format parquet)")
+        os.replace(f"{records}.next", records)
+    change("case when mm_id = 'MM1010' then 'mushroom_observer' else 'ont' end as method")
+    assert counts() == [8, 2, 5], "of another specimen"
+    change("case when mm_id = 'MM1010' then 'inat:4' else observation end as observation")
+    assert counts() == [10, 0, 6]
+    change("'ont' as method")
+    assert counts() == [8, 2, 5], "an earlier run had it"
+
+
 def test_other_dna_is_told_apart_from_what_most_likely_came_from_another_well(edition):
     report = make(edition, entry())
     assert [(f["mm"], f["group"], f["in_trash"], f["plate"], f["well"], f["specimen_name"]) for f in report["finds"]] == [
@@ -142,6 +157,12 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
 
 
+def test_dna_in_a_well_whose_specimen_has_no_validated_sequence_is_not_called_anothers(edition, cleaned):
+    unknown = [well(1, "A01", "inat:9999", trashed=[901]), well(3, "H12", "inat:5", 5)]
+    report = make(edition, entry(wells=unknown), cleaned)
+    assert [(f["well"], f["group"]) for f in report["finds"]] == [("H12", "found_with")]
+
+
 def test_a_variant_of_noisy_reads_is_new_only_with_another_specimen_or_run(edition, cleaned):
     count = lambda e=edition: [make(e, entry(), cleaned)["totals"][k] for k in ("raw_variants", "raw_variants_new", "raw_variants_unconfirmed")]
     assert count() == [1, 1, 0]
@@ -181,6 +202,34 @@ def test_the_daily_update_takes_in_the_cleaned_runs_once_each(tmp_path):
         (tmp_path / folder / "reads.json").write_text(json.dumps({"run": name}))
     assert specimen_reads.cleaned(str(tmp_path)) == [f"{tmp_path}/Run152", f"{tmp_path}/9"], "by its ID where MycoMap.org gave one"
     assert specimen_reads.cleaned(str(tmp_path / "none")) == []
+
+
+def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeypatch):
+    asked = []
+
+    class References:
+        def __init__(self, folder, near):
+            pass
+
+        def matches(self, sequences, region):
+            asked.append(sorted(sequences.values()))
+            return {}
+    load = run_reports.importlib.util.module_from_spec
+
+    def module(spec):
+        made = load(spec)
+        run = spec.loader.exec_module
+        spec.loader.exec_module = lambda m: (run(m), setattr(m, "References", References))
+        return made
+    monkeypatch.setattr(run_reports.importlib.util, "module_from_spec", module)
+    (tmp_path / "u.tsv.gz").write_text("one")
+    db = sqlite3.connect(tmp_path / "reports.sqlite")
+    names = lambda *bases: run_reports.closest_names(str(tmp_path), db)({("ITS1", b) for b in bases})
+    assert names("ACGT") == {("ITS1", "ACGT"): None} and set(names("ACGT", "TTTT")) == {("ITS1", "ACGT"), ("ITS1", "TTTT")}
+    assert asked == [["ACGT"], ["TTTT"]]
+    (tmp_path / "u.tsv.gz").write_text("another")
+    names("ACGT")
+    assert asked[2:] == [["ACGT"]]
 
 
 def test_the_files_hold_the_report_as_text(edition):
@@ -233,6 +282,22 @@ def test_a_report_is_made_once_and_again_only_when_it_says_something_new(edition
     (_, run, version, no_page, report) = written(reports)[-1]
     assert (run, version, no_page) == (9, 2, 1) and "inat:" not in report and json.loads(report)["removed"]
     assert not (reports / "wells/9").exists(), "nothing of it is kept"
+
+
+def test_a_run_whose_report_fails_does_not_stop_the_others(edition, tmp_path, monkeypatch):
+    other = {**entry(), "id": 10, "name": "Run163"}
+    lists(monkeypatch, ([entry(), other], "1"))
+    run_reports.main(edition, str(tmp_path))
+    good = run_reports.make
+    monkeypatch.setattr(run_reports, "make", lambda e, *more: 1 / 0 if e["id"] == 9 else good(e, *more))
+    lists(monkeypatch, ([entry(2), {**other, "version": 2, "wells": [well(1, "A01", "inat:8", 8)]}], "2"))
+    with pytest.raises(SystemExit, match="runs 9$"):
+        run_reports.main(edition, str(tmp_path))
+    assert [(run, version, bool(no_page)) for _, run, version, no_page, _ in written(tmp_path)] == [(9, 2, True), (10, 2, False)], "the old report may show what is private now"
+    monkeypatch.setattr(run_reports, "make", good)
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path))
+    assert {(run, bool(no_page)) for _, run, _, no_page, _ in written(tmp_path)} == {(9, False), (10, False)}, "it is tried again"
 
 
 def test_a_run_with_nothing_public_left_is_taken_back(edition, tmp_path, monkeypatch):

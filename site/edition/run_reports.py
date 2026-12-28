@@ -17,7 +17,8 @@ A report has specimens that are public, and no people or places. Every one that 
 that the JSON doesn't, so that MycoMap.org can leave out what became private before the report is made again. The words are the ones MycoMap.org shows:
 
   variant           an exact ITS1 or ITS2, whole at both ends and without mixed letters
-  new               in no public sample of the edition, which leaves out what was read once in all, and in no MycoMap specimen outside the run
+  new               in no public sample of the edition, which leaves out what was read once in all, and in no MycoMap sequence outside the run. A copy on the
+                    iNaturalist or Mushroom Observer page of a specimen of the run does not count
   first specimen    public samples have it, but no specimen outside the run
   find              DNA over 10% from the validated sequence of its specimen, in one of four groups: see `Kinds`
 """
@@ -36,6 +37,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,6 +53,7 @@ from update_specimens import samples_of  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
+COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
 OTHER = 0.10                            # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
@@ -76,9 +79,9 @@ class Edition:
         self.samples, self.own = samples_of(self.folder), self.open("specimens.sqlite")
         self.aside = self.open("aside.sqlite") if os.path.exists(f"{folder}/aside.sqlite") else None
         self.reads = self.open("reads.sqlite") if os.path.exists(f"{folder}/reads.sqlite") else None
-        columns = "mm_id, observation, flags, record_read, coalesce(record_name, name), reads_in_consensus"
-        self.about = {i: dict(specimen=o or i, flags=f.lower(), main=read == "main", second=read == "second", name=name or "", reads=int(n) if (n or "").isdigit() else None)
-                      for i, o, f, read, name, n in duckdb.execute(f"select {columns} from '{folder}/vouchers/voucher_sequences.parquet'").fetchall()}
+        columns = "mm_id, observation, flags, record_read, coalesce(record_name, name), reads_in_consensus, method"
+        self.about = {i: dict(specimen=o or i, flags=f.lower(), main=read == "main", second=read == "second", name=name or "", reads=int(n) if (n or "").isdigit() else None, copy=method in COPIES)
+                      for i, o, f, read, name, n, method in duckdb.execute(f"select {columns} from '{folder}/vouchers/voucher_sequences.parquet'").fetchall()}
         self.links_aside = None
         self.by_specimen = collections.defaultdict(list)
         for i, a in self.about.items():
@@ -117,11 +120,12 @@ class Edition:
                     out[i][region] = whole[number]
         return out
 
-    def elsewhere(self, region, sid, run):
-        """The MycoMap sequences outside a run that hold this one, but for those filed on the wrong specimen."""
+    def elsewhere(self, region, sid, run, specimens):
+        """The MycoMap sequences outside a run that hold this one, but for those filed on the wrong specimen, and for what iNaturalist or Mushroom Observer
+        says of the run's own specimens: that is most often a copy of what the run read."""
         found = self.own.execute(f"""select r.id from sequence s join link l on l.region = s.region and l.number = s.number join record r on r.number = l.record
             where s.id = ? and s.region = ? and s.collection = {build.VOUCHERS} and s.open_ends = 0""", (bytes.fromhex(sid), build.REGIONS[region]))
-        return {i for i, in found if i in self.about and i not in run and "wrong" not in self.about[i]["flags"]}
+        return {i for i, in found if i in self.about and i not in run and "wrong" not in self.about[i]["flags"] and not (self.about[i]["copy"] and self.about[i]["specimen"] in specimens)}
 
     def public(self, region, sid):
         """(samples, studies) that have it. One that the summary doesn't list is in a single sample."""
@@ -140,8 +144,9 @@ class Edition:
             where s.id = ? and s.region = ? and r.name <> ? limit 1""", (bytes.fromhex(sid), build.REGIONS[region], run)).fetchone() is not None
 
 
-def closest_names(references):
-    """A function that gives tentative names, {(region, bases): name}. Without the references nothing is named."""
+def closest_names(references, db=None):
+    """A function that gives tentative names, {(region, bases): name}. Without the references nothing is named. Naming takes most of the time of a report, so
+    `db` keeps the names for the next one, until the references or the way of naming change."""
     root = os.path.join(HERE, "..", "..")
     root = root if os.path.exists(f"{root}/uploads/names.py") else os.path.join(HERE, "..")  # a release has the folders side by side
     if not references or not os.path.exists(f"{references}/u.tsv.gz"):
@@ -150,8 +155,24 @@ def closest_names(references):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     known = module.References(references, f"{root}/search/target/release/near")
+    db = db or sqlite3.connect(":memory:")
+    db.execute("create table if not exists name (region text, id text, name text, made_with text, primary key (region, id)) without rowid")
+    with open(module.__file__, "rb") as f:
+        source = hashlib.sha256(f.read()).hexdigest()
+    files = sorted((e.name, e.stat().st_size, int(e.stat().st_mtime)) for e in os.scandir(references))
+    made_with = hashlib.sha256(json.dumps([source, files]).encode()).hexdigest()
+    with db:
+        db.execute("delete from name where made_with <> ?", (made_with,))
+    kept = lambda key: db.execute("select name from name where region = ? and id = ?", (key[0], hashlib.sha256(key[1].encode()).hexdigest())).fetchone()
 
     def named(asked):
+        have = {key: found[0] for key in asked if (found := kept(key))}
+        new = name({key for key in asked if key not in have})
+        with db:
+            db.executemany("insert or replace into name values (?, ?, ?, ?)", [(r, hashlib.sha256(s.encode()).hexdigest(), n, made_with) for (r, s), n in new.items()])
+        return have | new
+
+    def name(asked):
         out = {}
         for region in build.REGIONS:
             some = sorted({s for r, s in asked if r == region})
@@ -265,14 +286,14 @@ def make(entry, edition, named, folder=None):
                 has[region, p.id].add(i)
 
     def standing(region, sid):
-        others, samples = edition.elsewhere(region, sid, run), edition.public(region, sid)
+        others, samples = edition.elsewhere(region, sid, run, specimens), edition.public(region, sid)
         return ("known" if others else "first_specimen") if samples else "specimens_only" if others else "new"
     stands = {key: standing(*key) for key in counted}
     of = lambda kind, region=None: [k for k, s in stands.items() if s == kind and region in (None, k[0])]
     who = lambda key: {specimen_at[i] for i in has[key]}
     pair = lambda i: tuple(pieces[i][r].id for r in build.REGIONS) if all((r, pieces.get(i, {}).get(r, Piece("", "")).id) in counted for r in build.REGIONS) else None
     links = {p: i for i in public if (p := pair(i))}
-    linked = lambda p: edition.elsewhere("ITS1", p[0], run) & edition.elsewhere("ITS2", p[1], run)
+    linked = lambda p: edition.elsewhere("ITS1", p[0], run, specimens) & edition.elsewhere("ITS2", p[1], run, specimens)
     totals = {"specimens": len(specimens), "variants": len(counted), **{f"variants_{k}": len(of(k)) for k in ("new", "first_specimen", "specimens_only", "known")},
               "variants_new_in_2_specimens": sum(len(who(k)) > 1 for k in of("new")), "specimens_with_new": len({s for k in of("new") for s in who(k)}),
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
@@ -320,7 +341,7 @@ def make(entry, edition, named, folder=None):
             found.append((specimen, place_of[i], i, edition.about[i]["reads"] if i in run else said[i].get("reads"), far))
     raw, links_of, noisy = raw_finds(folder, place_of, owner)
     if raw is not None:
-        found = with_raw(found, raw, links_of, owner, kinds)
+        found = with_raw(found, raw, links_of, owner, kinds, own)
         more = collections.defaultdict(set)
         for plate, well, region, s, _, belongs, seen in raw:
             if belongs == "own" and not seen and (plate, well) in owner:
@@ -348,9 +369,9 @@ def make(entry, edition, named, folder=None):
             "plates": [{"plate": p, **on(p)} for p in sorted({w["plate"] for w in entry["wells"]})], "finds": finds}
 
 
-def with_raw(saved, raw, links_of, owner, kinds):
+def with_raw(saved, raw, links_of, owner, kinds, own):
     """The finds of all reads. A saved sequence that they have too is the same find, and one that they lack is kept beside them. An ITS1 and an ITS2 are one
-    find if a read holds both."""
+    find if a read holds both. The specimen's validated sequences may have changed since the reads were cleaned: without one nothing can be called another's."""
     for plate, well, region, bases, _, belongs, _ in raw:
         if specimen := owner.get((plate, well)):
             if belongs != "own":
@@ -363,7 +384,7 @@ def with_raw(saved, raw, links_of, owner, kinds):
             kinds.main[region, bases].add(specimen)
     far = collections.defaultdict(dict)
     for plate, well, region, bases, reads, belongs, _ in raw:
-        if belongs == "other" and (plate, well) in owner:
+        if belongs == "other" and (plate, well) in owner and (differs(bases, own[owner[plate, well], region]) or 0) > OTHER:
             far[plate, well][region, bases] = reads
     out, used = [], set()
     for specimen, place, mm, reads, held in saved:
@@ -496,7 +517,7 @@ def main(folder, reports, references=None, site=SITE):
         if made_from != done:
             waiting.append((run, entry, done))
     if waiting:
-        edition, named = Edition(folder), closest_names(references)
+        edition, named, failed = Edition(folder), closest_names(references, db), []
         for run, entry, done in waiting:
             gone = entry.get("removed")
             if gone:
@@ -505,7 +526,16 @@ def main(folder, reports, references=None, site=SITE):
                 had = db.execute("select 1 from report where run = ?", (run,)).fetchone()
                 report = had and {"format": FORMAT, "run": {"id": run, "version": entry["version"]}, "removed": True}
             elif ready(entry, edition):
-                report = make(entry, edition, named, whole(run, entry))
+                try:
+                    report = make(entry, edition, named, whole(run, entry))
+                except Exception:  # the other runs still get theirs, and this one is tried again next time
+                    traceback.print_exc()
+                    failed.append(run)
+                    was = db.execute("select version from report where run = ?", (run,)).fetchone()
+                    if was and was[0] != entry["version"]:  # it may show what is private now
+                        with db:
+                            write(db, run, entry["version"], {"format": FORMAT, "run": {"id": run, "version": entry["version"]}, "removed": True})
+                    continue
             else:
                 continue
             with db:
@@ -517,6 +547,8 @@ def main(folder, reports, references=None, site=SITE):
         with db:
             db.execute("update about set said = ?", (says,))
     db.close()
+    if waiting and failed:
+        sys.exit(f"no report could be made of the runs {', '.join(map(str, failed))}")
 
 
 if __name__ == "__main__":
