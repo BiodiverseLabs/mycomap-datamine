@@ -16,9 +16,9 @@ A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each 
        99.5% alike or more. One specimen is enough when it is the only one there
     2. they vote again, at least two and 70% of those 99.2% alike or more, unless a specimen or a type of another species is closer than the one that wins
     3. every validated specimen with a species name that is 99.5% alike or more is of one species. When they are of several, only their genus or family is given
-    4. where no validated specimen with a species name is that close: 90% of the records with a species name, from any source, that are 99.5% alike or more, in the genus
-       of the specimens when there are any
-    5. the same at 99.2%
+    4. where no validated specimen with a species name is that close: 90% of the records with a species name in GenBank and UNITE that are 99.5% alike or more, in the
+       genus of the specimens when there are any
+    5. the same at 99.2%, unless a validated specimen that close is of another species. A single specimen there can stop a name but not give one
 A genus with a single specimen at 99.5% or more is passed over when GenBank and UNITE have species that close and none of them is of that genus. Some validated specimens
 hold the DNA of a mold on them, and such a specimen would give its name to every read of that mold.
 MycoMap comes first because many records in GenBank and UNITE have a wrong name. A specimen that isn't validated decides nothing; it is only listed.
@@ -232,11 +232,13 @@ def fungus(matches):
             return next(m["name"] for m in there if m["named"]), f"every validated MycoMap specimen with a species name at {FIRST}% or more agrees"
     genus = most([m["genus"] for m in there for _ in m["specimens"]])
     for limit in (FIRST, SPECIES):
-        named = [m for m in near if m["named"] and m["percent"] >= limit]
+        named = [m for m in near if m["named"] and m["percent"] >= limit and not (MYCOMAP_FIRST and m.get("specimens"))]
         if MYCOMAP_FIRST and there and any(m["genus"] != genus for m in named):
             return "", "GenBank and UNITE name another genus than MycoMap's validated specimens"
         if won := often([(m["name"], m.get("records", 1)) for m in named], AGREE):
             if most(group_of(m) for m in named if same(m["name"]) == same(won[0])) == "fungus":
+                if MYCOMAP_FIRST and any(m["named"] and m["percent"] >= limit and same(m["name"]) != same(won[0]) for m in voters):
+                    return "", "GenBank and UNITE name another species than the closest validated MycoMap specimen"
                 return won[0], f"{won[1]} of {won[2]} named references at {limit}% or more agree"
     return None
 

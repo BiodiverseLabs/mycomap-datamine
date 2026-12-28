@@ -98,6 +98,15 @@ def test_specimens_of_a_genus_only_count_when_a_lone_one_is_looked_for():
     assert names.as_close("Ramaria violacea", [ramaria, *clavaria, specimens("Clavaria", 100, 4, named=False)]) == ["Clavaria fennica"]
 
 
+def test_a_lone_specimen_below_the_first_limit_can_stop_a_name_but_not_give_one():
+    lone, same_, other = specimens("Russula alba", 99.3, 1), match("Russula alba", 99.3), match("Russula flava", 99.3, records=10)
+    assert names.fungus([lone]) is None
+    assert names.fungus([lone, same_])[0] == "Russula alba"
+    assert names.fungus([other])[0] == "Russula flava"
+    assert names.fungus([lone, other])[0] == ""
+    assert names.fungus([lone, dict(other, identity=99.6)])[0] == "Russula flava", "closer than the specimen"
+
+
 def test_the_databases_need_nine_in_ten():
     alba, rosea = "Amanita alba", "Amanita rosea"
     assert called(*[match(alba, 99.6)] * 9, match(rosea, 100))[0] == alba and called(*[match(alba, 99.6)] * 8, match(rosea, 100))[0] == "(Amanita)"
