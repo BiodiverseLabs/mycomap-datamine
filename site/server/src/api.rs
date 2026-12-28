@@ -938,6 +938,25 @@ pub fn together(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
 /// Most records whose spots are given at once. A search lists up to `MOST_LISTED` sequences of a region, and a common one is on hundreds.
 const MOST_RECORDS: usize = 50_000;
 
+/// Most sequences of one species. The largest on MycoMap.org had about 1,600 in December 2026.
+const MOST_OF_SPECIES: usize = 3000;
+
+/// Where the DNA of a species' specimens was found, for MycoMap.org's page of it, which sends the sequences.
+pub fn species_dna(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let fields = object(body)?;
+    if let Some(k) = fields.keys().find(|k| !["name", "names", "sequences"].contains(&k.as_str())) {
+        return bad(format!("there is no field {k:?} here. Fields: name, names, sequences"));
+    }
+    let list = |field: &str, most: usize| fields.get(field).and_then(Value::as_array).filter(|a| a.len() <= most)
+        .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<Vec<String>>>());
+    let Some(name) = fields.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) else { return bad("name is the species' name") };
+    let names = if fields.contains_key("names") { list("names", 1000) } else { Some(Vec::new()) };
+    let Some(mut names) = names else { return bad("names is a list of up to 1000 names") };
+    let Some(sequences) = list("sequences", MOST_OF_SPECIES) else { return bad(format!("sequences is a list of up to {MOST_OF_SPECIES} MycoMap sequence numbers, such as \"MM104234\"")) };
+    names.push(name.to_owned());
+    Ok(Answer::Json(e.species_dna(name, &names, &sequences)?))
+}
+
 /// Each find of some sequences, for the map of a group of matches.
 pub fn finds(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let mut fields = object(body)?;

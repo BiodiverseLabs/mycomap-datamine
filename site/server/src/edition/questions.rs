@@ -44,7 +44,7 @@ pub(super) fn fold(text: &str) -> String {
 }
 
 /// One spelling for a code name, as in pages/names.json: Agaricus "sp-CO01" is Agaricus sp. 'CO01'.
-fn tidy(name: &str) -> String {
+pub(super) fn tidy(name: &str) -> String {
     match name.split_once(' ') {
         Some((genus, rest)) if rest.len() > 2 && rest.starts_with('"') && rest.ends_with('"') => {
             let code = &rest[1..rest.len() - 1];

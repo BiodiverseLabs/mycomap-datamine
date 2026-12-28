@@ -56,7 +56,7 @@ fn mixed(bases: &[u8]) -> bool {
 }
 
 /// How two whole sequences differ: the bases that count for adjusted identity, the places compared, and every base that differs. None beyond a fifth.
-fn differ(a: &[u8], b: &[u8]) -> Option<(usize, usize, usize)> {
+pub(super) fn differ(a: &[u8], b: &[u8]) -> Option<(usize, usize, usize)> {
     let k = a.len().max(b.len()) / 5;
     let mut found = align(a, 0, b, 0, 0, k).filter(|f| f.edits <= k)?;
     let score = adjust(a, b, &mut found);
@@ -70,7 +70,7 @@ fn read_again(records: &[Value]) -> bool {
 }
 
 impl Edition {
-    fn is_whole(&self, region: usize, number: usize) -> bool {
+    pub(super) fn is_whole(&self, region: usize, number: usize) -> bool {
         self.vouchers[region].0[number / MAX_SEQUENCES].class_of(number % MAX_SEQUENCES).open == 0
     }
 

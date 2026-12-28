@@ -15,7 +15,7 @@ pub const MOST: usize = 120;
 struct Key {
     name: String,
     hash: String,
-    /// It opens the reports of sequencing runs, and nothing else.
+    /// MycoMap.org's own: it opens the reports of sequencing runs and the DNA of a species' specimens and the tags of its sequences, and nothing else.
     reports: bool,
     asked: Mutex<VecDeque<Instant>>,
 }
@@ -27,7 +27,7 @@ pub struct Keys(Vec<Key>);
 pub enum Pass {
     /// The key's name.
     Yes(String),
-    /// The key for the reports of sequencing runs.
+    /// MycoMap.org's key for the reports of sequencing runs and its species pages.
     Reports,
     No,
     TooMany,

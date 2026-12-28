@@ -28,6 +28,7 @@ pub mod lists;
 pub mod neon;
 pub mod narrow;
 pub mod questions;
+mod species_dna;
 pub mod tree;
 pub mod verified;
 pub mod whole;
@@ -179,6 +180,8 @@ pub struct Base {
     settings: OnceLock<(Vec<String>, Vec<Option<u32>>)>,
     wide: OnceLock<Vec<questions::Wide>>,
     genera: OnceLock<Vec<(String, Vec<u32>)>>,
+    /// Where each sample was taken, by number.
+    spots: OnceLock<Vec<[f32; 2]>>,
     /// What the latest searches found among the public sequences of ITS. The distance chart asks for the same right after its search.
     recent: distances::Recent,
 }
@@ -461,7 +464,7 @@ impl Edition {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
             folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, genbank_finds, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
-            names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
+            names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), spots: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
         let mut groups = Listed::new();
