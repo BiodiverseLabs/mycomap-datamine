@@ -2909,6 +2909,8 @@ struct Amazon {
     started: Vec<String>,
     /// Starting a machine fails.
     full: bool,
+    /// What MycoMap.org, at the same address, gives as its list of names.
+    names: Option<String>,
 }
 
 async fn amazon() -> (String, Arc<Mutex<Amazon>>) {
@@ -2918,9 +2920,14 @@ async fn amazon() -> (String, Arc<Mutex<Amazon>>) {
         let state = held.clone();
         async move {
             let (method, uri) = (request.method().clone(), request.uri().clone());
+            let key = request.headers().get("x-datamine-key").map(|k| k.to_str().unwrap().to_owned());
             let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap();
             let mut a = state.lock().unwrap();
             let query = uri.query().unwrap_or_default().to_owned();
+            if uri.path() == "/api/taxonomy/names" {
+                assert_eq!(key.as_deref(), Some("names key"));
+                return a.names.clone().map_or((axum::http::StatusCode::BAD_GATEWAY, String::new()), |n| (axum::http::StatusCode::OK, n));
+            }
             assert!(query.contains("X-Amz-Signature="), "{uri}");
             if query.contains("Action=RunInstances") {
                 if a.full {
@@ -2959,6 +2966,8 @@ fn uploads(name: &str, address: &str, people: &str) -> Services {
         "DATAMINE_UPLOADS_ADMINS" => "3".into(),
         "DATAMINE_UPLOADS_FOR" => people.to_owned(),
         "DATAMINE_UPLOADS_SERVER" => "mycomap".into(),
+        "DATAMINE_MYCOBLAST_SITE" => address.to_owned(),
+        "DATAMINE_MYCOBLAST_KEY" => "names key".into(),
         "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
         _ => return None,
     }));
@@ -2987,6 +2996,29 @@ fn machine_says(a: &Mutex<Amazon>, id: &str, what: Value) {
     let mut status = json!({"run": job["run"], "at": now()});
     status.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
     a.files.insert(format!("uploads/{id}/status.json"), status.to_string().into_bytes());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pool_is_named_with_the_newest_list_of_names_or_the_last_good_one() {
+    let (address, a) = amazon().await;
+    let (app, [ada, ..]) = signed_in_to("taxonomy", uploads("taxonomy", &address, "everyone"));
+    let list = |of: &str, n: usize| json!({"taxonomy_of": of, "names": vec![["Phellinus gilvus", "Fuscoporia gilva"]; n], "genera": {}}).to_string();
+    // What MycoMap.org gives when a pool starts, and the date of the list that goes with the pool.
+    for (gives, of) in [(None, None), (Some(list("first", 20)), Some("first")), (Some(list("second", 19)), Some("second")), (None, Some("second")), (Some(list("lost", 9)), Some("second")), (Some("<html>".into()), Some("second")),
+        (Some(json!({"taxonomy_of": "x", "names": [["a"]], "genera": {}}).to_string()), Some("second"))] {
+        a.lock().unwrap().names = gives;
+        let (status, _, made) = upload(&app, &ada, "POST", "", a_pool()).await;
+        assert_eq!(status, 200, "{made}");
+        let id = made["id"].as_str().unwrap().to_owned();
+        for (name, bytes) in [("P1.01-A01-Oak 3.fastq", 5), ("P1.02-B01-Empty.fastq.gz", 3)] {
+            a.lock().unwrap().files.insert(format!("uploads/{id}/fastq/{name}"), vec![0; bytes]);
+        }
+        let (status, _, said) = upload(&app, &ada, "POST", &format!("/{id}/start"), Value::Null).await;
+        assert_eq!(status, 200, "{said}");
+        let sent = a.lock().unwrap().files.get(&format!("uploads/{id}/taxonomy.json")).map(|f| serde_json::from_slice::<Value>(f).unwrap()["taxonomy_of"].clone());
+        assert_eq!(sent, of.map(|x| json!(x)));
+        a.lock().unwrap().files.clear();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
