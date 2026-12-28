@@ -15,6 +15,10 @@ whole ITS1 and ITS2 whose it is and how good the evidence is. Its first lines ha
 - An ITS1 and an ITS2 are linked only when one read holds both. Two strands can still join during PCR, so a link with few reads is weak.
 - A run whose reads have more than 4% expected errors is not cleaned (`its1_status` and `its2_status` in `wells.parquet`).
 
+`store.py` keeps the reads of a run for good, in the same tables as every other run of DataMine (`../sequences/schema.sql`): each untrimmed read, its quality at each base,
+and where its ITS1, 5.8S and ITS2 begin and end, with the plate, place and specimen of each well and the checksum of its original file. A run counts as stored only once every
+read was compared with the original files. The stored reads are private, and `store.py drop` takes one well out again.
+
 Two more programs are for the old runs, whose wells were sorted into one FASTQ file each. `sorted_wells.py` makes the run's list of wells from those files, with the
 specimens as MycoMap.org has them today. `counts.py` counts what a run adds, and how much of it comes back when a specimen was sequenced again.
 
