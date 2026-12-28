@@ -15,7 +15,7 @@ pub const MOST: usize = 120;
 struct Key {
     name: String,
     hash: String,
-    /// MycoMap.org's own: it opens the reports of sequencing runs and the DNA of a species' specimens, and nothing else.
+    /// MycoMap.org's own: it opens the reports of sequencing runs and the DNA of a species' specimens and the tags of its sequences, and nothing else.
     reports: bool,
     asked: Mutex<VecDeque<Instant>>,
 }

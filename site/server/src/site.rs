@@ -479,7 +479,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let caller = if let Asks::As(caller) = &asks { Some(caller.clone()) } else { None };
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     // The key for the reports opens them alone, and what is open to everyone.
-    let may = known || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna") || is_public(&path) || browse && for_visitors(request.method(), &path);
+    let may = known || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna" || path == "/api/v1/vouchers/tags") || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
     let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names/"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };

@@ -971,6 +971,7 @@ async fn the_dna_of_a_species_is_added_up_from_its_own_sequences_and_counts_each
     assert_eq!(found["materials"]["list"][0]["name"], "soil");
     assert_eq!(found["by_share"]["samples"], json!([0, 0, 0, 3]));
     assert_eq!(page["ecology"], Value::Null, "this edition has none");
+    assert_eq!(page.get("specimens_dna"), Some(&Value::Null), "nor lists of verified variants");
 
     // The other species: it shares its only sequence, and no sample would show it by anything else.
     let (_, page) = of(json!({"name": "Candolleomyces typhae", "sequences": ["mm7", "MM8"]})).await;
@@ -4165,6 +4166,12 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     assert_eq!(of(&["MM41", "MM43", "MM46"])["specimens"], json!(1), "a specimen counts only by a validated sequence of its own");
     let near = of(&["MM41", "MM45"]);
     assert_eq!((&near["non_targets"], near["second_copies_or_relatives"].as_array().unwrap().len()), (&json!([]), 1), "it may be the species' own");
+    // The same inside the answer for a species page, from the sequences under its name.
+    let asked = json!({"name": "Psathyrella candolleana", "sequences": ["MM41", "MM42", "MM43", "MM44"]});
+    let (status, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
+    assert_eq!((status, &page["specimens_dna"]), (200, &three));
+    let (_, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &json!({"name": "Psathyrella corrugis", "sequences": ["MM41", "MM44"]})).await;
+    assert_eq!(page["specimens_dna"]["specimens"], 0, "another species' specimens");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4208,6 +4215,8 @@ async fn only_mycomap_reads_the_reports_of_runs_and_its_key_opens_nothing_else()
     assert_eq!(get("reports-key", "/api/v1/samples").await.0, 401, "the key opens nothing else");
     let species = Request::post("/api/v1/species/dna").header("authorization", "Bearer reports-key").body(Body::from(r#"{"name": "Psathyrella candolleana", "sequences": ["MM1"]}"#)).unwrap();
     assert_eq!(app.clone().oneshot(species).await.unwrap().status(), 200, "but the DNA of a species' specimens, for its page there");
+    let tags = Request::post("/api/v1/vouchers/tags").header("authorization", "Bearer reports-key").body(Body::from(r#"{"ids": ["MM1"]}"#)).unwrap();
+    assert_eq!(app.clone().oneshot(tags).await.unwrap().status(), 404, "and the tags for its sequence pages, which this edition lacks");
     assert_eq!(get("a-key", "/api/v1/samples").await.0, 200);
     for path in ["/api/v1/runs/reports", "/api/v1/runs/1/report", "/api/v1/runs/1/report.html", "/api/v1/runs/1/finds.csv"] {
         assert_eq!(get("a-key", path).await.0, 403, "{path}");
