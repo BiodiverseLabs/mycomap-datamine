@@ -1,6 +1,7 @@
 """Fetch the sequences of GenBank's bulk amplicon sets of ITS, called Targeted Locus Studies.
 
   python fetch_sets.py DIR          # about 170 sets with 9 million sequences, several hours. Run again to go on after a stop
+  python fetch_sets.py DIR --again  # later: looks for new, changed and withdrawn sets first
 
 A search of GenBank finds a set's one main record but not the sequences in it, so records.sqlite from fetch.py lacks them. DIR gets sets.json, what
 each main record says (accession, sequences, organism, project, sample, source, paper, submitter), and SET.tsv.gz for each: accession and bases. The
@@ -12,6 +13,7 @@ import gzip
 import json
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
@@ -53,11 +55,19 @@ def some(ids):
     return got
 
 
-def main(folder):
+def main(folder, again=False):
     os.makedirs(folder, exist_ok=True)
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        if not os.path.exists(f"{folder}/sets.json"):
-            found = sets(pool)
+        if again or not os.path.exists(f"{folder}/sets.json"):
+            found, before = sets(pool), {}
+            if os.path.exists(f"{folder}/sets.json"):
+                with open(f"{folder}/sets.json") as f:
+                    before = json.load(f)
+            if len(found) < 0.9 * len(before):
+                sys.exit(f"NCBI lists {len(found)} sets and there were {len(before)}. Nothing was changed.")
+            for name, s in before.items():      # one that was withdrawn, or has a new version
+                if s["version"] != found.get(name, {}).get("version") and os.path.exists(f"{folder}/{name}.tsv.gz"):
+                    os.remove(f"{folder}/{name}.tsv.gz")
             with open(f"{folder}/sets.json.part", "w") as f:
                 json.dump(found, f, ensure_ascii=False, indent=1)
             os.rename(f"{folder}/sets.json.part", f"{folder}/sets.json")
@@ -82,4 +92,6 @@ def main(folder):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("folder")
-    main(p.parse_args().folder)
+    p.add_argument("--again", action="store_true")
+    a = p.parse_args()
+    main(a.folder, a.again)

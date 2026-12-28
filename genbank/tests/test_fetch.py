@@ -120,3 +120,23 @@ def test_when_asked_too_often_ncbi_says_how_long_to_wait(monkeypatch):
     monkeypatch.setattr(fetch.genbank, "GAP", 0)
     assert fetch.ask("efetch.fcgi", db="nuccore") == "good"
     assert [s for s in slept if s] == [2, 2, fetch.WAITS[0]]
+
+
+def test_a_later_look_at_the_sets_fetches_only_what_changed(tmp_path, monkeypatch):
+    import fetch_sets
+
+    def listed(**versions):
+        return {n: {"version": f"{n}.{v}", "sequences": 2, "ranges": [["KAAA01000001", "KAAA01000002"]]} for n, v in versions.items()}
+    fetched = []
+    monkeypatch.setattr(fetch_sets, "some", lambda ids: fetched.append(ids) or {i: "ACGT" for i in ids})
+    monkeypatch.setattr(fetch_sets, "sets", lambda pool: listed(A=1, B=1, C=1))
+    fetch_sets.main(str(tmp_path))
+    assert len(fetched) == 3
+    monkeypatch.setattr(fetch_sets, "sets", lambda pool: listed(A=1, B=2, D=1))
+    fetch_sets.main(str(tmp_path))
+    assert len(fetched) == 3, "a stopped run goes on with the list it has"
+    fetch_sets.main(str(tmp_path), again=True)
+    assert len(fetched) == 5 and sorted(p.name for p in tmp_path.glob("*.tsv.gz")) == ["A.tsv.gz", "B.tsv.gz", "D.tsv.gz"]
+    monkeypatch.setattr(fetch_sets, "sets", lambda pool: listed(A=1))
+    with pytest.raises(SystemExit, match="Nothing was changed"):
+        fetch_sets.main(str(tmp_path), again=True)

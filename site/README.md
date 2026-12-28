@@ -272,6 +272,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
+| Look for newer GenBank files now | `sudo systemctl start datamine-genbank` |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
