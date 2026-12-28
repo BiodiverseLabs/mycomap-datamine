@@ -119,6 +119,11 @@ main .big{margin-top:8px}
 .lead .nm{font:600 clamp(32px,4.6vw,58px)/1.08 "Libre Franklin",ui-sans-serif,system-ui,sans-serif;color:var(--head);letter-spacing:-.01em;overflow-wrap:anywhere}
 .lead .nm a,.nx .nm a{color:inherit;text-decoration:none}
 .lead .nm a:hover,.nx .nm a:hover{text-decoration:underline}
+.lead.tied{grid-template-columns:minmax(0,1fr)}
+.lead.tied li+li{margin-top:16px}
+.lead.tied li .nm{font-size:clamp(26px,3.4vw,42px)}
+.lead.tied li .m{margin-top:2px}
+.lead.tied ul+.how{margin-top:20px}
 .lead .how{font-size:20px;margin-top:12px;color:var(--ink)}
 .lead .how b{color:var(--deep)}
 .lead .soft b{color:var(--brown)}
