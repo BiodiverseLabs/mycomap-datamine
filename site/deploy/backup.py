@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copies what the site can't make again: saved searches, cited results, keys and jobs, and feedback.
+"""Copies what the site can't make again: saved searches, cited results, keys and jobs, the list of private eDNA pools, and feedback.
 
     backup.py                      makes today's copies, checks them, and removes those that are too old
     backup.py restore FILE DATE    puts one back, with the site stopped; what was there is kept beside it
@@ -20,7 +20,7 @@ import sys
 
 FOLDER = os.environ.get("DATAMINE_BACKUPS", "/var/lib/datamine-backups")
 STATE = os.environ.get("DATAMINE_STATE", "/var/lib")
-FILES = {"searches": "datamine-searches/searches.sqlite", "cited": "datamine-results/results-cited.sqlite", "account": "datamine-account/account.sqlite", "feedback": "datamine-feedback/feedback.sqlite"}
+FILES = {"searches": "datamine-searches/searches.sqlite", "cited": "datamine-results/results-cited.sqlite", "account": "datamine-account/account.sqlite", "uploads": "datamine-account/uploads.sqlite", "feedback": "datamine-feedback/feedback.sqlite"}
 KEEP = 14  # days. The search page says so, and offsite-setup.sh keeps to it: change all three.
 
 

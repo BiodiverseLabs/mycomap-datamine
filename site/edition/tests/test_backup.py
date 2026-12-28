@@ -27,7 +27,7 @@ def site(tmp_path, monkeypatch):
     open_files = {}
     for name, file in backup.FILES.items():
         path = tmp_path / "lib" / file
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         db = open_files[name] = sqlite3.connect(path)
         db.executescript("pragma journal_mode = wal; create table t (x text)")
         db.execute("insert into t values (?)", (name,))
@@ -40,7 +40,7 @@ def site(tmp_path, monkeypatch):
 
 def test_every_file_is_copied_while_the_site_has_it_open(site, tmp_path):
     assert backup.make(TODAY) == 0
-    assert [(n, d) for n, d, _ in backup.copies()] == [(n, "2027-01-20") for n in ("account", "cited", "feedback", "searches")]
+    assert [(n, d) for n, d, _ in backup.copies()] == [(n, "2027-01-20") for n in ("account", "cited", "feedback", "searches", "uploads")]
     for name, _, path in backup.copies():
         (tmp_path / "x").write_bytes(gzip.decompress(open(path, "rb").read()))
         assert rows(tmp_path / "x") == [name]
@@ -68,7 +68,7 @@ def test_a_damaged_file_fails_the_run_keeps_its_old_copies_and_spares_the_others
     with open(file, "wb") as f:
         f.write(b"not a database" * 1000)
     assert backup.make(TODAY) == 1
-    assert [(n, d) for n, d, _ in backup.copies()] == [("account", "2027-01-20"), ("cited", "2027-01-20"), ("feedback", "2027-01-20"), ("searches", "2026-12-11")]
+    assert [(n, d) for n, d, _ in backup.copies()] == [("account", "2027-01-20"), ("cited", "2027-01-20"), ("feedback", "2027-01-20"), ("searches", "2026-12-11"), ("uploads", "2027-01-20")]
 
 
 def test_a_file_the_site_has_not_made_yet_is_no_failure(site):
