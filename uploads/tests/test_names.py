@@ -91,6 +91,13 @@ def test_a_lone_specimen_that_holds_another_fungus_is_passed_over():
     assert called(specimens("Exidia crenata", 100, 1, 2), mould)[0] == "Exidia crenata", "two specimens"
 
 
+def test_specimens_of_a_genus_only_count_when_a_lone_one_is_looked_for():
+    ramaria = specimens("Ramaria violacea", 100, 1, 2)
+    clavaria = [specimens("Clavaria fennica", 100, 3), match("Ramaria fennica", 99.6, source="UNITE")]
+    assert names.as_close("Ramaria violacea", [ramaria, *clavaria]) == []
+    assert names.as_close("Ramaria violacea", [ramaria, *clavaria, specimens("Clavaria", 100, 4, named=False)]) == ["Clavaria fennica"]
+
+
 def test_the_databases_need_nine_in_ten():
     alba, rosea = "Amanita alba", "Amanita rosea"
     assert called(*[match(alba, 99.6)] * 9, match(rosea, 100))[0] == alba and called(*[match(alba, 99.6)] * 8, match(rosea, 100))[0] == "(Amanita)"
@@ -101,7 +108,7 @@ def test_the_databases_need_nine_in_ten():
 
 def test_ways_to_write_one_code():
     assert len({names.same(x) for x in ("Russula sp. 'IN 12'", "Russula sp. 'IN12'", "Russula \u201cIN-12\u201d", "Russula sp. 'IN-12'", "Russula IN12")}) == 1
-    assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba")] == [True, True, False, False, False]
+    assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba", "Russula sect. Alba", "Russula subsect. Alba", "Russula subg. Alba")] == [True, True] + [False] * 6
 
 
 def test_a_plant_species_needs_two_reference_sequences():
