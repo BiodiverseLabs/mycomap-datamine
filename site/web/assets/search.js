@@ -30,6 +30,8 @@ let view = 'modern'; // or 'classic', which leaves nothing out
 const limitBox = $('limit');
 /** On /embed/search, the address of the site that shows this page inside its own, mycomap.org. See "inside another site" below. */
 const shownBy = document.body.dataset.shownBy || '';
+/** The ID of the cited result that this page shows, at /cited/<ID>: a saved result that is kept for good. It opens without a sign-in, and nothing can be searched on it. */
+const cited = location.pathname.match(/^\/cited\/([\w-]+)$/)?.[1];
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
@@ -282,7 +284,7 @@ async function search(before, sameView = false) {
     if (one.result.pieces) bringUpToDate(one);
     if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
-  if (!shownBy && !link && !list.every(s => s.result.error)) saveSearch(true);
+  if (!shownBy && !saved && !link && !list.every(s => s.result.error)) saveSearch(true);
   if (keepResults && !saved && !list[0].result.error) saveResult(list[0].bases, limit);
 }
 /** The same search of one sequence, among the likely errors too, or what is likely not a fungus. The server reads those from its disk. */
@@ -360,8 +362,8 @@ async function saveResult(sequence, difference) {
 const KEPT = 'datamine-last-search';
 let submitted = '';
 function keep() {
-  if (shownBy) return;
-  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers, link, from, address: location.pathname + location.search, open: [...open], scroll: scrollY };
+  if (shownBy || cited) return;
+  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers, link, from, cites: results.map(s => s.cite), address: location.pathname + location.search, open: [...open], scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -378,6 +380,7 @@ function lookAgain(before) {
   view = before.view || 'modern';
   ({ link = null, from = null } = before);
   if (!link?.base) link = null;
+  before.cites?.forEach((cite, i) => { if (results[i] && cite?.id) results[i].cite = cite; });
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
   });
@@ -396,9 +399,9 @@ const inWords = s => ({ within: `${Math.round(s.limit * 1000) / 10}%`, sequence:
 const PLAIN = { limit: .03, shown: 0, tab: 'datamine', view: 'modern', region: '', cut: null, merge: { on: true, at: MERGE_AT }, sorts: FIRST_SORTS, hideErrors: false, searchErrors: false, hideOthers: false, searchOthers: false };
 const settings = () => ({ limit: searched, shown, tab, view, region: region === usual ? '' : region, cut, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers });
 /** The address names only what differs from `link.base`, the settings the search was saved with. */
-function pathOf({ id, base }) {
-  const said = Object.entries(inWords(settings())).filter(([k, v]) => String(v) !== String(inWords(base)[k]));
-  return `/search/${id}${said.length ? `?${new URLSearchParams(said)}` : ''}`;
+function pathOf({ id, base, cited }, now = settings()) {
+  const said = Object.entries(inWords(now)).filter(([k, v]) => String(v) !== String(inWords(base)[k]));
+  return `/${cited ? 'cited' : 'search'}/${id}${said.length ? `?${new URLSearchParams(said)}` : ''}`;
 }
 const addressOf = link => location.origin + pathOf(link);
 /** The other way round: the settings an address asks for, over those the search was saved with. `readSaved` checks them. */
@@ -411,14 +414,34 @@ function followLink() {
   const path = link ? pathOf(link) : '/search';
   if (!shownBy && location.pathname + location.search !== path) history.replaceState(null, '', path);
 }
+/** A cited result has one sequence and DataMine's own matches, so the address says nothing about others. It keeps the view that is on the page. */
+const citePath = ({ id, difference }) => pathOf({ id, cited: true, base: { ...PLAIN, limit: difference } }, { ...settings(), limit: difference, shown: 0, tab: 'datamine', sorts: { ...sorts, blast: FIRST_SORTS.blast } });
+const citation = x => `MycoMap DataMine (${new Date(x.made * 1000).getFullYear()}). Search result of ${dayOf(x.made)}, data edition ${x.edition}. ${location.origin}${citePath(x)}`;
+const citeBox = x => `<div class="share cite"><label for="citation">Cite this result</label><textarea id="citation" rows="2" readonly>${E(citation(x))}</textarea><button type="button" class="b" data-copy-cite>Copy citation</button><span class="soft">Kept for good, as it was on ${dayOf(x.made)}. Anyone with the link can open it without signing in.</span></div>`;
+/** What a result is searched with, besides the sequence. One that was cited with other choices is another result. */
+const askedWith = () => JSON.stringify([searched, moreToSearch()]);
+function citeTools(one) {
+  if (!one.result?.pieces?.some(p => p.total)) return '';
+  if (one.cite?.asked === askedWith()) return citeBox(one.cite);
+  return `<div class="share cite"><button type="button" class="b" data-cite ${one.citing ? 'disabled' : ''}>${one.citing ? 'Saving the result…' : 'Cite this result'}</button><span class="soft" role="status">${one.citing ? 'This can take up to a minute.' : `${one.notCited ? `It could not be saved. ${E(one.notCited)} ` : ''}Keeps DataMine’s matches for ${results.length > 1 ? 'the sequence shown' : 'this sequence'} for good, as they are today, at a link that anyone can open without signing in. The tree, GenBank and MycoBLAST are not part of it.`}</span></div>`;
+}
+/** Has the server search again and keep what it finds, so that nothing in a cited result comes from this browser but the sequence. */
+async function cite(one) {
+  const mine = job, asked = askedWith();
+  one.citing = true; one.notCited = ''; redraw();
+  try { one.cite = { ...await askServer('saved-results', { sequence: one.bases, difference: searched, ...moreToSearch(), cite: true }), asked }; } catch (e) { one.notCited = e.message; }
+  one.citing = false;
+  if (mine === job) redraw(one.cite?.asked === asked ? '[data-copy-cite]' : '[data-cite]');
+}
 const yours = () => `your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}`;
 function linkTools() {
-  if (link) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${shownBy ? '' : 'This search is saved. '}Anyone who signs in to DataMine can open the link and see ${yours()}.${shownBy ? '' : ' If nobody uses it for 90 days, it is deleted.'}</span></div>`;
+  if (cited) return citeBox({ id: cited, made: saved.made, edition: saved.edition, difference: saved.difference });
+  if (link) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${shownBy ? '' : 'This search is saved. '}Anyone who signs in to DataMine can open the link and see ${yours()}.${shownBy ? '' : ' If nobody uses it for 90 days, it is deleted.'}</span></div>${shownBy ? '' : citeTools(results[shown])}`;
   if (shownBy || results.some(s => !s.result)) return '';
   return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
 }
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const fromNote = () => saved ? `<p class="from">Saved result of ${dayOf(saved.made)}, from data edition ${E(saved.edition)}.</p>` : !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
+const fromNote = () => saved ? `<p class="from">Saved result of ${dayOf(saved.made)}, from data edition ${E(saved.edition)}.${cited ? ' It does not change. <button type="button" class="lk" data-anew>Search again in today’s data</button>' : ''}</p>` : !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
 
 let unsaved = ''; // why the search on the page could not be saved
 /** Saves the search on the page, by itself when it has finished, or because someone asked for a link where that isn't done. */
@@ -1205,10 +1228,10 @@ function blastBox(state, db) {
 // ---------------------------------------------------------------- the page
 
 /** MycoMap.org's own tables, in theirs.js, and the search and database whose table the page being drawn wants. */
-const theirs = shownBy ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
+const theirs = shownBy || cited ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
 let framed = null;
 /** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
-const tree = shownBy ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
+const tree = shownBy || cited ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
 
 function draw() {
   const one = results[shown], r = one?.result;
@@ -1257,9 +1280,9 @@ function write(one, r) {
 ${group('Built by Dikarya', box('tree', 'Tree', ...tree.box(one)))}
 ${group('MycoBLAST', DATABASES.map(([key, name]) => box(key, name, ...blastBox(one.blast?.[key], key))).join(''))}</div>`;
   const across = $('out').querySelector('.dbs')?.scrollLeft || 0;
-  $('out').innerHTML = `${shownBy ? `${top('')}</div>${pasted}${facts}` : `${top(`<p>${s.text}</p>`)}${facts}</div>${pasted}${linkTools()}${tabs()}`}</div></div>
+  $('out').innerHTML = `${shownBy ? `${top('')}</div>${pasted}${facts}` : `${top(`<p>${s.text}</p>`)}${facts}</div>${pasted}${linkTools()}${cited ? '' : tabs()}`}</div></div>
 <section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
-  if (!shownBy) keepInSight($('out').querySelector('.dbs'), across);
+  if (!shownBy && !cited) keepInSight($('out').querySelector('.dbs'), across);
 }
 
 /** The row of tabs swipes on a narrow screen: it stays where it was, unless the chosen tab would then be cut off. */
@@ -1358,6 +1381,9 @@ $('out').addEventListener('click', e => {
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
   if ('share' in b.dataset) makeLink(b);
   if ('copyLink' in b.dataset) copyLink(b);
+  if ('cite' in b.dataset) cite(results[shown]);
+  if ('copyCite' in b.dataset) { $('citation').select(); copy(b, $('citation').value, 'Copied'); }
+  if ('anew' in b.dataset) { try { sessionStorage.setItem('datamine-search', `>Cited sequence\n${saved.sequence}`); } catch { /* storage is blocked, so the box is empty there */ } location.assign('/search'); }
   if (b.dataset.sort) { sortBy(b.dataset.whichTable, b.dataset.sort); redraw(`[data-sort="${b.dataset.sort}"]`); }
   if (b.dataset.turn) { const which = b.dataset.turn; sortBy(which, sorts[which].by); redraw(`[data-turn="${which}"]`); }
   if ('errors' in b.dataset && results[shown].result.errorsLeftOut) withMore(results[shown], 'errors');
@@ -1442,9 +1468,9 @@ EXAMPLES.forEach(x => {
 
 // What the home page or a sequence page handed over.
 let handed = null;
-if (!shownBy) try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
+if (!shownBy && !cited) try { handed = sessionStorage.getItem('datamine-search'); sessionStorage.removeItem('datamine-search'); } catch { /* storage is blocked, so nothing was handed over */ }
 let before = null;
-if (!shownBy) try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
+if (!shownBy && !cited) try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
 /** Starts with what was kept or saved, if there is any. */
 function begin(before) {
   if (handed || before) $('bases').value = handed || before.text;
@@ -1489,7 +1515,22 @@ if (shownBy) {
   tell({ type: 'ready', margins: false });
 }
 const wanted = location.pathname.match(/^\/search\/([^/]+)/)?.[1];
-if (shownBy) { /* it waits to be sent a sequence */ } else if (!wanted || (before?.link?.base && before.address === location.pathname + location.search)) begin(before);
+if (shownBy) { /* it waits to be sent a sequence */ } else if (cited) {
+  // Only the result, without the box to search from.
+  document.title = document.title.replace('Search', 'Cited result');
+  document.querySelector('h1').textContent = 'Cited search result';
+  for (const part of [$('lede'), $('form'), $('try'), document.querySelector('.kept')]) part.hidden = true;
+  const note = document.body.appendChild(Object.assign(document.createElement('p'), { className: 'lede', textContent: 'Opening the result…' }));
+  $('lede').after(note);
+  askServer(`saved-results/${cited}`).then(file => {
+    const opened = savedResult(file), base = { ...PLAIN, limit: opened.difference };
+    answerFrom(opened, false);
+    const before = readSaved({ id: cited, made: opened.made, edition: opened.edition, current_edition: opened.edition, sequences: `>Cited sequence\n${opened.sequence}`, settings: { ...fromWords(location.search, base), limit: opened.difference, tab: 'datamine' } });
+    before.link = { id: cited, base, cited: true };
+    note.remove();
+    begin(before);
+  }).catch(e => { note.textContent = e.message; });
+} else if (!wanted || (before?.link?.base && before.address === location.pathname + location.search)) begin(before);
 else {
   say('Opening the saved search…');
   ask(`searches/${wanted}`).then(saved => {

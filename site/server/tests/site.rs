@@ -338,7 +338,7 @@ async fn only_mycomap_can_show_the_results_alone_and_no_other_page() {
     assert_eq!((status, policy(&headers).as_str()), (200, "frame-ancestors https://mycomap.org"));
     assert!(page.contains("data-shown-by=\"https://mycomap.org\"") && !page.contains("site-head") && !page.contains("{{"), "the page alone, without the site around it");
     let script = |name: &str| std::fs::read_to_string(Path::new(WEB).join("pages").join(name)).unwrap().lines().find(|l| l.starts_with("js: ")).unwrap().to_owned();
-    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", " saved.js"), "both pages run search.js, which needs the same files, apart from the tree, MycoMap.org's tables and saved results");
+    assert_eq!(script("embed.html"), script("search.html").replace(" tree.js theirs.js", ""), "both pages run search.js, which needs the same files, apart from the tree and MycoMap.org's tables");
     for other in ["/signin", "/search", "/embed/search/", "/embed/other", "/auth/me", "/api/v1/studies"] {
         assert_eq!(policy(&ask(&app, "GET", other, "").await.1), "frame-ancestors 'none'", "{other}");
     }
@@ -1238,7 +1238,7 @@ async fn saving_a_result_needs_a_sign_in_and_one_good_sequence() {
 #[test]
 fn a_saved_result_goes_after_90_days_only_if_nobody_opened_it() {
     let (kept, day) = (Results::open(&results_file("unopened")).unwrap(), 24 * 60 * 60);
-    let save = |person: &str, on: i64| kept.save(Some(person), json!({"edition": "e"}), on * day).map_err(|e| e.2).map(|r| r["id"].as_str().unwrap().to_owned());
+    let save = |person: &str, on: i64| kept.save(Some(person), json!({"edition": "e"}), false, on * day).map_err(|e| e.2).map(|r| r["id"].as_str().unwrap().to_owned());
     let (unopened, opened) = (save("1", 0).unwrap(), save("1", 0).unwrap());
     assert!(kept.find(&opened).is_ok());
     save("1", 91).unwrap();
@@ -1247,6 +1247,40 @@ fn a_saved_result_goes_after_90_days_only_if_nobody_opened_it() {
         save("2", 200).unwrap();
     }
     assert!(save("2", 200).unwrap_err().contains("500") && save("3", 200).is_ok() && save("2", 202).is_ok(), "a day has a limit for each person");
+}
+
+#[test]
+fn a_cited_result_stays_for_good_in_a_file_of_its_own() {
+    let file = results_file("cited");
+    let own = file.with_file_name(format!("{}-cited.sqlite", file.file_stem().unwrap().to_str().unwrap()));
+    let _ = std::fs::remove_file(&own);
+    let (kept, day) = (Results::open(&file).unwrap(), 24 * 60 * 60);
+    let save = |person: &str, cite: bool, on: i64| kept.save(Some(person), json!({"edition": "e"}), cite, on * day).map_err(|e| e.2).map(|r| r["id"].as_str().unwrap().to_owned());
+    let (saved, cited) = (save("1", false, 0).unwrap(), save("1", true, 0).unwrap());
+    save("1", false, 4000).unwrap();
+    assert!(kept.find(&saved).is_err() && kept.find(&cited).is_ok(), "nobody opened it for years");
+    for _ in 0..50 {
+        save("2", true, 5000).unwrap();
+    }
+    assert!(save("2", true, 5000).unwrap_err().contains("50") && save("2", false, 5000).is_ok() && save("3", true, 5000).is_ok(), "a day has a limit for each person");
+    drop(kept);
+    std::fs::remove_file(&file).unwrap();
+    assert!(own.exists() && Results::open(&file).unwrap().find(&cited).is_ok(), "the copied file alone is enough");
+}
+
+#[tokio::test]
+async fn a_cited_result_opens_for_every_reader_on_a_page_of_its_own() {
+    let (app, [ada, _, _]) = signed_in_at("cited", "browse", Services { results: Results::open(&results_file("cited-page")).unwrap(), ..alone() });
+    let ask_for = |cite: Value| json!({"sequence": sequences().shared, "cite": cite}).to_string();
+    let (status, made) = as_person(&app, &ada, "POST", "/api/v1/saved-results", ask_for(json!(true))).await;
+    assert_eq!(status, 200, "{made}");
+    let id = made["id"].as_str().unwrap();
+    let (status, headers, page) = ask(&app, "GET", &format!("/cited/{id}"), "").await;
+    assert!(status == 200 && page.contains("id=\"out\"") && headers["x-robots-tag"].to_str().unwrap().contains("noindex"));
+    assert_eq!(ask(&app, "GET", &format!("/api/v1/saved-results/{id}"), "").await.0, 200);
+    assert_eq!(ask(&app, "POST", "/api/v1/saved-results", &ask_for(json!(true))).await.0, 401, "citing needs a sign-in");
+    assert_eq!(ask(&app, "GET", "/search", "").await.0, 302, "and so does the search page");
+    assert_eq!(as_person(&app, &ada, "POST", "/api/v1/saved-results", ask_for(json!("yes"))).await.0, 400);
 }
 
 #[test]
@@ -2628,7 +2662,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
             }
         }
     }
-    let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", "/sequences/{id}", "/no-such-page",
+    let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", "/sequences/{id}", "/cited/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches", "/api/v1/vouchers/{id}/reads",
         "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/saved-results/{id}"];

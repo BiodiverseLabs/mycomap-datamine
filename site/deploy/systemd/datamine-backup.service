@@ -1,7 +1,7 @@
 # A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it.
 # It runs as the site's account, which owns the files, but the site itself can't write to the copies (ProtectSystem= in datamine.service).
 [Unit]
-Description=Copy DataMine's saved searches, keys and feedback
+Description=Copy DataMine's saved searches, cited results, keys and feedback
 OnFailure=datamine-alert@%N.service
 
 [Service]
@@ -18,7 +18,7 @@ IOSchedulingClass=idle
 NoNewPrivileges=yes
 ProtectSystem=strict
 # SQLite needs to write beside a file that the site has open, even to read it.
-ReadWritePaths=-/var/lib/datamine-searches -/var/lib/datamine-account -/var/lib/datamine-feedback
+ReadWritePaths=-/var/lib/datamine-searches -/var/lib/datamine-results -/var/lib/datamine-account -/var/lib/datamine-feedback
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

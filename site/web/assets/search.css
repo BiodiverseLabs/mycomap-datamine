@@ -122,6 +122,10 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .share label { font-weight: 600; }
 .share input { flex: 0 1 440px; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
 .share .soft { font-size: 13px; }
+.cite textarea { flex: 1 1 440px; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; font: inherit; font-size: 13px; line-height: 1.45; color: var(--ink); background: #fff; resize: vertical; }
+.from .lk { color: var(--link, #3f5a10); }
+.cite .soft { flex: 1 1 320px; }
+.band .share + .share { border-top: 0; margin-top: 0; padding-top: 10px; }
 .top .from { padding: 9px 13px; border-left: 3px solid var(--chosen); background: var(--lead); font-size: 14px; }
 .merge { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 14px; color: var(--ink); }
 .merge label { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }

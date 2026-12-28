@@ -20,7 +20,7 @@ def rows(file):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    """The three files as the running site has them: open, with what was written last still in the -wal file."""
+    """The files as the running site has them: open, with what was written last still in the -wal file."""
     monkeypatch.setattr(backup, "STATE", str(tmp_path / "lib"))
     monkeypatch.setattr(backup, "FOLDER", str(tmp_path / "copies"))
     (tmp_path / "copies").mkdir()
@@ -40,11 +40,11 @@ def site(tmp_path, monkeypatch):
 
 def test_every_file_is_copied_while_the_site_has_it_open(site, tmp_path):
     assert backup.make(TODAY) == 0
-    assert [(n, d) for n, d, _ in backup.copies()] == [(n, "2027-01-20") for n in ("account", "feedback", "searches")]
+    assert [(n, d) for n, d, _ in backup.copies()] == [(n, "2027-01-20") for n in ("account", "cited", "feedback", "searches")]
     for name, _, path in backup.copies():
         (tmp_path / "x").write_bytes(gzip.decompress(open(path, "rb").read()))
         assert rows(tmp_path / "x") == [name]
-    assert len(os.listdir(backup.FOLDER)) == 3, "nothing half made is left"
+    assert len(os.listdir(backup.FOLDER)) == len(backup.FILES), "nothing half made is left"
 
 
 def test_copies_are_kept_two_weeks_and_other_files_are_left_alone(site):
@@ -68,7 +68,7 @@ def test_a_damaged_file_fails_the_run_keeps_its_old_copies_and_spares_the_others
     with open(file, "wb") as f:
         f.write(b"not a database" * 1000)
     assert backup.make(TODAY) == 1
-    assert [(n, d) for n, d, _ in backup.copies()] == [("account", "2027-01-20"), ("feedback", "2027-01-20"), ("searches", "2026-12-11")]
+    assert [(n, d) for n, d, _ in backup.copies()] == [("account", "2027-01-20"), ("cited", "2027-01-20"), ("feedback", "2027-01-20"), ("searches", "2026-12-11")]
 
 
 def test_a_file_the_site_has_not_made_yet_is_no_failure(site):
