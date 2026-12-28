@@ -1,5 +1,6 @@
 """What the machine of an upload does, with folders in place of Amazon's storage."""
 import gzip
+import hashlib
 import json
 import os
 import shutil
@@ -184,3 +185,80 @@ def test_what_is_wrong_is_told(tmp_path, pool, lists, change, says):  # noqa: F8
     status, mine, log = run(tmp_path, pool, lists, change)
     assert status["state"] == "failed" and says in status["message"], (status, log)
     assert not (mine / "report").exists()
+
+
+def renewed(store, files):
+    """A set of references as the site's server leaves it in the storage."""
+    folder = store / "b" / "references"
+    (folder / "files").mkdir(parents=True)
+    now = {}
+    for name, content in files.items():
+        now[name] = hashlib.sha256(content).hexdigest()
+        (folder / "files" / now[name]).write_bytes(content)
+    (folder / "now.json").write_text(json.dumps({"references": "2026-03-03", "files": now}))
+
+
+def test_newer_references_go_before_those_that_came_with_the_programs(tmp_path, pool, lists):  # noqa: F811
+    def change(mine):
+        first = tmp_path / "first"
+        first.mkdir()
+        for region in process.REGIONS:
+            duckdb.execute(f"""copy (select 0 number, '' name, false named, '' genus, '' family, '' phylum, '' kingdom, '' accession, '' mark, '' bases limit 0)
+                to '{first}/P.{region}.names.parquet' (format parquet)""")
+            for source in "MGTU":
+                (first / f"{source}.{region}.names.tsv").touch()
+        renewed(tmp_path / "store", {f.name: f.read_bytes() for f in first.iterdir()})
+    status, mine, log = run(tmp_path, pool, lists, change)
+    assert status["state"] == "done", log
+    about = json.loads((mine / "report" / "report.json").read_text())["data"]
+    assert (about["references"], about["edition"]) == ("2026-03-03", "2026-01-02")
+
+
+def test_references_that_arrive_damaged_stop_the_check(tmp_path, pool, lists):  # noqa: F811
+    def change(mine):
+        renewed(tmp_path / "store", {"M.ITS1.names.tsv": b"x"})
+        next((tmp_path / "store" / "b" / "references" / "files").iterdir()).write_bytes(b"y")
+    assert run(tmp_path, pool, lists, change)[0]["state"] == "failed"
+
+
+def test_the_monthly_look_lists_what_would_change_and_changes_nothing(tmp_path, pool, lists):  # noqa: F811
+    status, mine, log = run(tmp_path, pool, lists)
+    assert status["state"] == "done", log
+    store = tmp_path / "store" / "b"
+    report = json.loads((mine / "report" / "report.json").read_text())
+    old = {f.name: f.read_bytes() for f in (mine / "report").iterdir()}
+    # One pool has a name that the references no longer give, and the other says what they say. A third was removed.
+    named = json.loads(json.dumps(report))
+    kept = next(d for d in named["dm_numbers"] if d["sequence"] == pool[2])
+    kept.update(name="Quercus alba", level="species")
+    for name, data in (("p1", named), ("p2", report)):
+        (store / "uploads" / name / "report").mkdir(parents=True)
+        (store / "uploads" / name / "report" / "report.json").write_text(json.dumps(data))
+    renewed(tmp_path / "store", {f.name: f.read_bytes() for f in (store / "worker" / "references").iterdir()})
+    look = store / "uploads" / "names-1"
+    look.mkdir()
+    (look / "job.json").write_text(json.dumps({"run": "names-1", "pools": {"p1": 11, "p2": 12, "gone": 13}}))
+    subprocess.run(["bash", str(HERE.parent / "names.sh"), "b", "names-1"], check=False, timeout=300, env={
+        **os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "STORE": str(tmp_path / "store"), "POOL_WORK": str(tmp_path / "look"), "POOL_PYTHON": sys.executable, "POOL_STAY": "1"})
+    status, log = json.loads((look / "status.json").read_text()), (tmp_path / "look" / "log.txt").read_text()
+    assert (status["state"], status["run"]) == ("done", "names-1"), log
+    one = status["summary"]["p1"]
+    assert (one["of"], one["references"], one["changed"], one["reads"], one["gained"], one["lost"]) == (11, "2026-03-03", 1, kept["reads"], 0, 1)
+    assert status["summary"]["p2"]["changed"] == 0 and set(status["summary"]) == {"p1", "p2"}
+    assert json.loads((store / "uploads" / "p1" / "report" / "report.json").read_text()) == named, "the report itself stays"
+    new = store / "uploads" / "p1" / "report" / "next"
+    assert sorted(f.name for f in new.iterdir()) == ["changed.tsv", "dm_numbers.tsv", "reads.tsv", "report.html", "report.json", "wells.tsv"]
+    assert (new / "changed.tsv").read_text().splitlines()[1].split("\t")[3] == "Quercus alba"
+    assert not (store / "uploads" / "p2" / "report" / "next").exists() and {f.name: f.read_bytes() for f in (mine / "report").iterdir()} == old
+
+
+def test_a_monthly_look_that_fails_says_so(tmp_path, pool, lists):  # noqa: F811
+    _, mine, _ = run(tmp_path, pool, lists)
+    store = tmp_path / "store" / "b"
+    look = store / "uploads" / "names-1"
+    look.mkdir()
+    (look / "job.json").write_text(json.dumps({"run": "names-1", "pools": {"x1": 1}}))
+    (store / "worker" / "near").unlink()
+    subprocess.run(["bash", str(HERE.parent / "names.sh"), "b", "names-1"], check=False, timeout=300, env={
+        **os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "STORE": str(tmp_path / "store"), "POOL_WORK": str(tmp_path / "look"), "POOL_PYTHON": sys.executable, "POOL_STAY": "1"})
+    assert json.loads((look / "status.json").read_text())["state"] == "failed" and not (mine / "report" / "next").exists()

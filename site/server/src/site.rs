@@ -97,6 +97,9 @@ const WAIT: Duration = Duration::from_secs(30);
 const SEARCH_WAIT: Duration = Duration::from_secs(75);
 /// 100 sequences of 5,000 bases, with their names.
 const LARGEST_REQUEST: usize = 1 << 20;
+/// When the names of eDNA pools are looked after: once the start is over, and then so often.
+const AFTER_START: Duration = Duration::from_secs(60);
+const NAMES_EVERY: Duration = Duration::from_secs(30 * 60);
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
 /// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
@@ -297,6 +300,20 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
             }
         });
     }
+    if site.uploads.has_references() {
+        let site = Arc::downgrade(&site);
+        std::thread::spawn(move || {
+            std::thread::sleep(AFTER_START);
+            while let Some(site) = site.upgrade() {
+                for problem in site.uploads.keep_names(now()) {
+                    eprintln!("[ALERT] uploads: {problem}");
+                    site.feedback.tell(&problem, "/uploads", &site.edition().name(), now());
+                }
+                drop(site);
+                std::thread::sleep(NAMES_EVERY);
+            }
+        });
+    }
     let v1 = Router::new()
         .route("/search", post(|State(s): State<Shared>, body: Bytes| {
             let line = if api::is_for_one(&body) { Line::Search } else { Line::After };
@@ -354,6 +371,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/uploads/{id}/start", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.start(&who, &id, false, now()))))
         .route("/uploads/{id}/rerun", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.start(&who, &id, true, now()))))
         .route("/uploads/{id}/release", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>, body: Bytes| saved(s, move |s| s.uploads.release(&who, &id, &body, now()))))
+        .route("/uploads/{id}/names", post(|State(s): State<Shared>, Extension(who): Extension<Caller>, InPath(id): InPath<String>| saved(s, move |s| s.uploads.take_names(&who, &id, now()))))
         .route("/uploads/{id}/report", get(|state: State<Shared>, who: Extension<Caller>, InPath(id): InPath<String>| upload_file(state, who, InPath((id, "report.json".into())))))
         .route("/uploads/{id}/files/{name}", get(upload_file))
         .route("/runs/reports", get(|State(s): State<Shared>, Extension(who): Extension<Caller>, InQuery(q): InQuery<Query>| saved(s, move |s| s.reports.list(&who, q.get("after").map(String::as_str)))))

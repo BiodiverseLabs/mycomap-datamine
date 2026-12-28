@@ -1,0 +1,11 @@
+[Unit]
+Description=Renew the references that name private eDNA pools once a day
+
+[Timer]
+# After the daily specimens, which start by 13:00 UTC. GenBank's new files come the evening before.
+OnCalendar=*-*-* 14:30:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

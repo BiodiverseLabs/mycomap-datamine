@@ -1916,6 +1916,38 @@
     }
    }
   },
+  "/uploads/{id}/names": {
+   "post": {
+    "operationId": "renameUpload",
+    "summary": "Gives a finished report the newer names that `new_names` tells of. Reads and DM numbers stay as they are, and the report gets a new version.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "description": "The upload's ID.",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Gives a finished report the newer names that `new_names` tells of. Reads and DM numbers stay as they are, and the report gets a new version.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Upload"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/uploads/{id}/report": {
    "get": {
     "operationId": "uploadReport",
@@ -1958,7 +1990,7 @@
      {
       "name": "name",
       "in": "path",
-      "description": "Which file.",
+      "description": "Which file. changed.tsv, the names that would change, is there while the pool has `new_names`.",
       "required": true,
       "schema": {
        "type": "string",
@@ -1968,7 +2000,8 @@
         "dm_numbers.tsv",
         "wells.tsv",
         "reads.tsv",
-        "dropped.tsv.gz"
+        "dropped.tsv.gz",
+        "changed.tsv"
        ]
       }
      }
@@ -2831,6 +2864,13 @@
        "null"
       ],
       "description": "The rule that gave the tentative names. Null for reports made before 2026-12-28."
+     },
+     "new_names": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "There when newer references would give a finished report other tentative names, as worked out once a month: references, changed (DM numbers with another name or group), reads (theirs), gained and lost (species names), and list, the address of changed.tsv. POST /uploads/{id}/names takes them. Nothing changes before that."
      },
      "problems": {
       "description": "More about what went wrong, when there is more."

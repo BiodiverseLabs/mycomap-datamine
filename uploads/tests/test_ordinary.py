@@ -30,3 +30,9 @@ def test_a_record_far_from_all_others_of_its_name_does_not_vote():
     assert ordinary.contradicts("Russula alba", {"Russula alba"}, {"Mucor albus"})
     assert not ordinary.contradicts("Russula alba", {"Russula alba"}, {"Russula alba", "Mucor albus"})
     assert not ordinary.contradicts("Russula alba", {"Mucor albus"}, {"Mucor albus"}), "nothing to compare it with"
+
+
+def test_a_copy_of_a_type_record_votes_only_for_a_name_without_another_record():
+    kept = {"A": {"Russula alba": {"NR_1", "AB2"}}, "C": {"Russula alba": {"NR_3"}}, "G": {"Russula rubra": {"NR_4"}}, "T": {"Mucor albus": {"NR_5"}, "Mucor niger": {"NR_6"}}}
+    assert ordinary.without_copies(kept, {"Mucor albus"}, lambda name: name) == 3
+    assert kept == {"A": {"Russula alba": {"AB2"}}, "G": {"Russula rubra": {"NR_4"}}, "T": {"Mucor niger": {"NR_6"}}}

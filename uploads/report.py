@@ -175,13 +175,14 @@ def write_tables(data, folder):
     wells = {w["run"]: w for w in data["wells"]}
     table("dm_numbers.tsv", ["dm_number", "region", "length", "status", "reads", "samples", "wells", "reads_in_blanks", "partial_reads", "datamine_reads", "datamine_samples",
                              "datamine_studies", "tentative_name", "name_level", "likely_group", "name_rests_on", "closest_reference", "reference_kind", "percent_identity",
-                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence", "datamine_page", "other_private_samples", "its_cannot_tell_from"],
+                             "bases_compared", "one_base_from", "possible_chimera_of", "close_variant_of", "nearest_in_datamine", "nearest_identity", "nearest_bases_apart", "only_repeat_lengths_from", "sequence", "datamine_page", "other_private_samples", "its_cannot_tell_from", "weak_samples", "weak_reads"],
           ([d["dm"], d["region"], d["length"], STATUS[d["status"]], d["reads"], d["samples"], d["wells"], d["blank_reads"], d["partial"],
             *([d["datamine"][k] for k in ("reads", "samples", "studies")] if d["datamine"] else ["", "", ""]), d["name"] and f"{d['name']} (tentative)", d["level"], d["group"], d["why"],
             *([m["name"] + " " + m["record"], kind(m), f"{m['identity']:.2f}", m["compared"]] if (m := (d["matches"] or [None])[0]) else ["", "", "", ""]),
-            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"], "yes" if d.get("page") else "no", d["private"]["samples"] if d.get("private") else "", "; ".join(d.get("cannot_tell_from") or [])] for d in data["dm_numbers"]))
-    table("wells.tsv", ["dm_number", "region", "well", "sample", "role", "reads"],
-          ([d["dm"], d["region"], wells[r]["id"], wells[r]["sample"], wells[r]["role"], n] for d in data["dm_numbers"] for r, n in d["in_wells"]))
+            d["likely_error_of"], d["chimera_of"], d["variant_of"], *([d["neighbours"][0][k] for k in ("dm", "identity", "bases_apart")] if d["neighbours"] else ["", "", ""]), d["repeat_of"], d["sequence"], "yes" if d.get("page") else "no", d["private"]["samples"] if d.get("private") else "", "; ".join(d.get("cannot_tell_from") or []), d.get("weak_samples", ""), d.get("weak_reads", "")] for d in data["dm_numbers"]))
+    table("wells.tsv", ["dm_number", "region", "well", "sample", "role", "reads", "weak_find"],
+          ([d["dm"], d["region"], wells[r]["id"], wells[r]["sample"], wells[r]["role"], n, weak] for d in data["dm_numbers"]
+           for these, weak in ((d["in_wells"], ""), (d.get("weak_wells", []), "yes")) for r, n, *_ in these))
     table("reads.tsv", ["well", "sample", "role", "role_assumed", "reads", "counted", *ORDER],
           ([w["id"], w["sample"], w["role"], "yes" if w["assumed"] else "no", w["reads"], w["counted"], *(w["outcomes"].get(o, 0) for o in ORDER)] for w in data["wells"]))
 

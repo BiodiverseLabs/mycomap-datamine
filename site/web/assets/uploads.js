@@ -41,6 +41,8 @@ function row(p) {
   const acts = make('div', { className: 'acts' });
   if (p.state === 'done') acts.append(make('a', { className: 'btn', href: `/api/v1/uploads/${p.id}/files/report.html`, target: '_blank', rel: 'noopener', textContent: 'Open the report' }),
     file('dm_numbers.tsv', 'DM numbers'), file('wells.tsv', 'By well'), file('reads.tsv', 'Reads by outcome'), file('dropped.tsv.gz', 'Everything dropped'), file('report.json', 'Report for MycoMap.org (JSON)'));
+  const newer = p.new_names;
+  if (newer && p.yours) acts.append(button('Use the new names', `Change ${n(newer.changed)} names in this report?`, () => ask(`/${p.id}/names`, 'POST')));
   if (p.yours && p.state === 'uploading') acts.append(button('Send the rest', '', async () => { resume = p; show(); $('new').scrollIntoView(); $('files').focus(); }));
   if (p.state === 'failed') acts.append(button('Check again', '', () => ask(`/${p.id}/rerun`, 'POST')));
   if (p.may_release && p.state === 'done' && !p.release_asked && !p.replaced_by) acts.append(button('Release', 'Release into the public data?', () => ask(`/${p.id}/release`, 'POST')));
@@ -50,7 +52,7 @@ function row(p) {
   if (p.cost.dollars) about.push(`This check cost about $${p.cost.dollars.toFixed(2)}`);
   if (p.replaced_by) about.push('Replaced by a newer version');
   return make('li', {}, make('h3', { textContent: p.title }), make('p', { className: 'note', textContent: about.join(' · ') }),
-    make('p', { textContent: says(p) }), make('p', { className: 'wrong', textContent: p.message || '' }), acts);
+    make('p', { textContent: says(p) }), ...newer ? [make('p', { className: 'note' }, `${n(newer.changed)} tentative names or groups would change with newer references: ${n(newer.gained)} DM numbers would gain a species name and ${n(newer.lost)} would lose one. Nothing changes until you ask for it. `, file('changed.tsv', 'See which'))] : [], make('p', { className: 'wrong', textContent: p.message || '' }), acts);
 }
 async function list() {
   clearTimeout(timer);

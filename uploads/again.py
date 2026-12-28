@@ -3,7 +3,8 @@
   python again.py REPORTS REFERENCES NEAR OUT --references-of DATE
 
 REPORTS  a folder with ID/report.json for each pool
-OUT      gets ID/report.json, report.html, dm_numbers.tsv, wells.tsv and reads.tsv for each, and ID/changed.tsv: what the name or group was, and is now
+OUT      gets ID/report.json, report.html, dm_numbers.tsv, wells.tsv and reads.tsv for each, ID/changed.tsv: what the name or group was, and is now,
+         and ID/summary.json: how many changed and their reads, and how many DM numbers gained a species name or lost it
 
 A sequence of several pools is looked up once. Reads, counts, DM numbers and what DataMine had of them stay as they were, and so does dropped.tsv.gz.
 """
@@ -61,6 +62,9 @@ def main():
             out = csv.writer(f, delimiter="\t", lineterminator="\n")
             out.writerow(["dm_number", "region", "reads", "name_before", "level_before", "group_before", "name", "level", "group"])
             out.writerows(changed)
+        species = [(r[4] == "species", r[7] == "species") for r in changed]
+        (folder / "summary.json").write_text(json.dumps(dict(references=a.references_of, named_with=names.RULE, changed=len(changed), reads=sum(r[2] for r in changed),
+            gained=species.count((False, True)), lost=species.count((True, False)))))
         groups = Counter((r[5], r[8]) for r in changed if r[5] != r[8])
         print(name, len(data["dm_numbers"]), "DM numbers,", len(changed), "changed;", ", ".join(f"{x} to {y}: {n}" for (x, y), n in groups.most_common()), flush=True)
 

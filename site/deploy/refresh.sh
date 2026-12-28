@@ -8,6 +8,8 @@
 #   refresh.sh changes     the specimens that changed since then, from MycoMap.org's list (datamine-changes.timer). It makes no
 #                          edition: the site puts them in front of the one it has, without a restart
 #
+#   refresh.sh naming      the references that name private eDNA pools, from the live edition (datamine-naming.timer). It makes no edition either
+#
 #   refresh.sh runs        the reports of MycoMap.org's sequencing runs (datamine-runs.timer)
 #   refresh.sh reads       cleans the reads of the next run that has them ready, for its report (datamine-reads.timer)
 #
@@ -32,11 +34,22 @@ case "${1:-}" in changes | runs | reads)
         --only "$only" --references "$root/references" --near "$root/release/search/target/release/near" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
   esac ;;
 esac
+if [ "${1:-}" = naming ]; then
+  [ -e "$root/naming/current" ] || exit 0  # no first set was put there
+  cd /
+  # The list of names in use is the site's, which this account can't read. It is private, so it is not left where others can.
+  work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
+  list="${DATAMINE_NAMES:-/var/lib/datamine-account/taxonomy.json}"
+  if [ -e "$list" ]; then install -o datamine-data -m 400 "$list" "$work/taxonomy.json"; chown datamine-data "$work"; fi
+  runuser -u datamine-data -- "$root/python-reads/bin/python" -I "$root/release/uploads/renew.py" "$root/current" "$root/naming" "$root/release/search/target/release" \
+    $([ -e "$work/taxonomy.json" ] && echo --taxonomy "$work/taxonomy.json")
+  exit
+fi
 case "${1:-catalog}" in
   catalog) script=(refresh.py) list="${DATAMINE_RELEASES:-}" ;;
   specimens) script=(update_specimens.py) list="${DATAMINE_DOWNLOADS:-}" ;;
   genbank) script=(genbank_release.py update) list="${DATAMINE_RELEASES:-}" ;;
-  *) echo "usage: refresh.sh [catalog|specimens|genbank|changes|runs|reads]" >&2; exit 64 ;;
+  *) echo "usage: refresh.sh [catalog|specimens|genbank|naming|changes|runs|reads]" >&2; exit 64 ;;
 esac
 one_at_a_time
 cd /

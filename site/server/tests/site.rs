@@ -2599,6 +2599,19 @@ async fn feedback_needs_no_account_is_saved_and_is_emailed() {
 }
 
 #[tokio::test]
+async fn what_the_site_notices_itself_is_emailed_once_in_some_days() {
+    const DAY: i64 = 24 * 60 * 60;
+    let (address, got) = mail_server(true);
+    let (_, feedback) = feedback("noticed", Some(&address));
+    for (text, day) in [("no new names", 0), ("no new names\n", 2), ("something else", 2), ("no new names", 4)] {
+        feedback.tell(text, "/uploads", "e", 1000 + day * DAY);
+        feedback.send_waiting(|| 1000 + day * DAY);
+    }
+    let got = got.lock().unwrap();
+    assert_eq!(got.iter().map(|m| m.contains("something else")).collect::<Vec<_>>(), [false, true, false]);
+}
+
+#[tokio::test]
 async fn feedback_waits_while_email_does_not_work() {
     let (address, _) = mail_server(false);
     let (file, broken) = feedback("waits", Some(&address));
@@ -2982,8 +2995,12 @@ fn an_edition_whose_shelves_do_not_fit_is_refused() {
 struct Amazon {
     files: std::collections::BTreeMap<String, Vec<u8>>,
     started: Vec<String>,
+    /// What was put there, in this order.
+    sent: Vec<String>,
     /// Starting a machine fails.
     full: bool,
+    /// A copy to this path fails.
+    no_copy: Option<String>,
     /// What MycoMap.org, at the same address, gives as its list of names.
     names: Option<String>,
 }
@@ -2996,6 +3013,7 @@ async fn amazon() -> (String, Arc<Mutex<Amazon>>) {
         async move {
             let (method, uri) = (request.method().clone(), request.uri().clone());
             let key = request.headers().get("x-datamine-key").map(|k| k.to_str().unwrap().to_owned());
+            let copied = request.headers().get("x-amz-copy-source").map(|k| k.to_str().unwrap().to_owned());
             let body = axum::body::to_bytes(request.into_body(), usize::MAX).await.unwrap();
             let mut a = state.lock().unwrap();
             let query = uri.query().unwrap_or_default().to_owned();
@@ -3018,7 +3036,17 @@ async fn amazon() -> (String, Arc<Mutex<Amazon>>) {
             }
             let path = uri.path().trim_start_matches('/').replace("%20", " ");
             match method.as_str() {
-                "PUT" => { a.files.insert(path, body.to_vec()); (axum::http::StatusCode::OK, String::new()) }
+                "PUT" if copied.is_some() => {
+                    assert!(query.contains("x-amz-copy-source"), "signed too");
+                    let from = a.files.get(copied.unwrap().strip_prefix("/b/").unwrap()).cloned();
+                    // Amazon has already said 200 when a copy fails.
+                    if a.no_copy.as_ref() == Some(&path) || from.is_none() {
+                        return (axum::http::StatusCode::OK, "<Error><Code>InternalError</Code></Error>".into());
+                    }
+                    a.files.insert(path, from.unwrap());
+                    (axum::http::StatusCode::OK, "<CopyObjectResult/>".into())
+                }
+                "PUT" => { a.sent.push(path.clone()); a.files.insert(path, body.to_vec()); (axum::http::StatusCode::OK, String::new()) }
                 "DELETE" => { a.files.remove(&path); (axum::http::StatusCode::NO_CONTENT, String::new()) }
                 _ => a.files.get(&path).map_or((axum::http::StatusCode::NOT_FOUND, String::new()), |f| (axum::http::StatusCode::OK, String::from_utf8(f.clone()).unwrap())),
             }
@@ -3044,6 +3072,7 @@ fn uploads(name: &str, address: &str, people: &str) -> Services {
         "DATAMINE_MYCOBLAST_SITE" => address.to_owned(),
         "DATAMINE_MYCOBLAST_KEY" => "names key".into(),
         "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
+        "DATAMINE_NAMING" => folder.join("naming/current").to_str().unwrap().to_owned(),
         _ => return None,
     }));
     assert_eq!(alert, None);
@@ -3149,6 +3178,191 @@ async fn a_pool_goes_from_files_to_a_report() {
     let (status, _, released) = upload(&app, &admin, "POST", &format!("/{id}/release"), Value::Null).await;
     assert!(status == 200 && released["release_asked"].is_string() && released["public"] == false, "{released}");
     assert_eq!(upload(&app, &ada, "DELETE", &format!("/{id}"), Value::Null).await.0, 409);
+}
+
+/// The folder of the references that name pools, as uploads/renew.py leaves it, with this set in use.
+fn a_set(folder: &Path, name: &str, files: &[(&str, &str)]) {
+    let (sets, link) = (folder.join("naming"), folder.join("naming/current"));
+    std::fs::create_dir_all(sets.join(name)).unwrap();
+    std::fs::write(sets.join(name).join("about.json"), json!({"references": name}).to_string()).unwrap();
+    for (file, text) in files {
+        std::fs::write(sets.join(name).join(file), text).unwrap();
+    }
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(name, link).unwrap();
+}
+
+/// The same uploads for the site and for what it does by itself, which would otherwise start a minute later.
+fn keeping_names(name: &str, address: &str) -> (Services, Uploads, std::path::PathBuf) {
+    let services = uploads(name, address, "everyone");
+    let folder = std::env::temp_dir().join(format!("datamine-uploads-{}-{name}", std::process::id()));
+    (services, uploads_again(name, address), folder)
+}
+
+/// A second server on the same folder.
+fn uploads_again(name: &str, address: &str) -> Uploads {
+    let folder = std::env::temp_dir().join(format!("datamine-uploads-{}-{name}", std::process::id()));
+    Uploads::from_env(|k| Some(match k {
+        "DATAMINE_UPLOADS_BUCKET" => "b".into(),
+        "DATAMINE_UPLOADS_KEY" | "DATAMINE_UPLOADS_SECRET" => "k".into(),
+        "DATAMINE_UPLOADS_TEMPLATE" => "pools".into(),
+        "DATAMINE_UPLOADS_STORAGE" | "DATAMINE_UPLOADS_MACHINES" => address.to_owned(),
+        "DATAMINE_ACCOUNT" => folder.to_str().unwrap().to_owned(),
+        "DATAMINE_NAMING" => folder.join("naming/current").to_str().unwrap().to_owned(),
+        _ => return None,
+    })).0
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_references_are_sent_to_the_storage_once_and_old_ones_go() {
+    let (address, a) = amazon().await;
+    let (_services, own, folder) = keeping_names("references", &address);
+    let own = Arc::new(own);
+    let keep = |at: i64| { let own = own.clone(); async move { tokio::task::spawn_blocking(move || own.keep_names(at)).await.unwrap() } };
+    assert!(own.has_references());
+    assert_eq!(keep(1).await.len(), 1, "there is no set yet, and a person should know");
+    a_set(&folder, "2026-01-01", &[("P.seg", "plants"), ("M.seg", "one")]);
+    assert_eq!(keep(2).await, Vec::<String>::new());
+    {
+        let a = a.lock().unwrap();
+        assert_eq!((a.sent.len(), a.sent.last().unwrap().as_str()), (4, "references/now.json"), "the list comes last: {:?}", a.sent);
+        let now: Value = serde_json::from_slice(&a.files["references/now.json"]).unwrap();
+        assert_eq!((&now["references"], now["files"].as_object().unwrap().len()), (&json!("2026-01-01"), 3));
+        assert_eq!(a.files[&format!("references/files/{}", now["files"]["P.seg"].as_str().unwrap())], b"plants");
+    }
+    keep(3).await;
+    assert_eq!(a.lock().unwrap().sent.len(), 4, "nothing is new");
+    // Later sets send only what changed, and the files of the fifteenth last set go.
+    for n in 2..=15 {
+        a_set(&folder, &format!("2026-01-{n:02}"), &[("P.seg", "plants"), ("M.seg", &format!("specimens of {n}"))]);
+        assert_eq!(keep(n * 100).await, Vec::<String>::new());
+    }
+    let a = a.lock().unwrap();
+    assert_eq!(a.sent.len(), 4 + 14 * 3);
+    let has = |text: &str| a.files.iter().any(|(k, v)| k.starts_with("references/files/") && v == text.as_bytes());
+    assert!(!has("one") && has("specimens of 2") && has("specimens of 15") && has("plants"));
+    assert!(a.started.is_empty(), "there is no report to look at");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_problem_with_the_references_is_told() {
+    let (address, a) = amazon().await;
+    let (_services, own, folder) = keeping_names("problem", &address);
+    a_set(&folder, "2026-01-01", &[]);
+    std::fs::write(folder.join("naming/problem.txt"), "They were not renewed: too few names").unwrap();
+    let told = tokio::task::spawn_blocking(move || own.keep_names(1)).await.unwrap();
+    assert_eq!(told, ["They were not renewed: too few names"]);
+    assert!(a.lock().unwrap().files.contains_key("references/now.json"), "the set in use is sent all the same");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_report_gets_new_names_only_when_someone_asks() {
+    const NAMED: [&str; 5] = ["report.json", "report.html", "dm_numbers.tsv", "wells.tsv", "reads.tsv"];
+    let (address, a) = amazon().await;
+    let (services, own, folder) = keeping_names("names", &address);
+    let own = Arc::new(own);
+    let keep = |at: i64| { let own = own.clone(); async move { tokio::task::spawn_blocking(move || own.keep_names(at)).await.unwrap() } };
+    let (app, [ada, bob, _]) = signed_in_to("upload-names", services);
+    a_set(&folder, "2026-01-01", &[("M.seg", "one")]);
+    let id = sent(&app, &a, &ada, a_pool()).await;
+    upload(&app, &ada, "POST", &format!("/{id}/start"), Value::Null).await;
+    machine_says(&a, &id, json!({"state": "done", "summary": {"reads": 9, "named_with": "rule 1"}}));
+    for name in NAMED {
+        a.lock().unwrap().files.insert(format!("uploads/{id}/report/{name}"), format!("old {name}").into());
+    }
+    let first = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    let version = first["report_version"].as_i64().unwrap();
+    assert!(first["new_names"].is_null());
+    let names = format!("/{id}/names");
+    assert_eq!(upload(&app, &ada, "POST", &names, Value::Null).await.2["error"]["code"], "no_new_names");
+
+    // The look: one machine, which runs its own program and is told which report is which.
+    let t = now();
+    assert_eq!((keep(t).await, a.lock().unwrap().started.len()), (vec![], 2));
+    keep(t + 60).await;
+    let look = {
+        let a = a.lock().unwrap();
+        assert_eq!(a.started.len(), 2, "one look at a time");
+        let script = a.started[1].split('&').find_map(|q| q.strip_prefix("UserData=")).unwrap().replace("%2B", "+").replace("%2F", "/").replace("%3D", "=");
+        let script = String::from_utf8(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, script).unwrap()).unwrap();
+        assert!(script.contains("worker/names.sh"), "{script}");
+        let look = a.files.keys().find_map(|k| k.strip_prefix("uploads/names-")?.strip_suffix("/job.json")).unwrap().to_owned();
+        format!("names-{look}")
+    };
+    let job: Value = serde_json::from_slice(&a.lock().unwrap().files[&format!("uploads/{look}/job.json")]).unwrap();
+    assert_eq!(job, json!({"run": look, "pools": {id.as_str(): version}}));
+    let new = json!({"of": version, "references": "2026-01-01", "named_with": "rule 2", "changed": 3, "reads": 40, "gained": 2, "lost": 1});
+    machine_says(&a, &look, json!({"state": "done", "at": t + 120, "summary": {id.as_str(): new}}));
+    for name in NAMED {
+        a.lock().unwrap().files.insert(format!("uploads/{id}/report/next/{name}"), format!("new {name}").into());
+    }
+    assert_eq!(keep(t + 180).await, Vec::<String>::new());
+    let offered = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert_eq!((&offered["new_names"]["changed"], &offered["new_names"]["gained"], &offered["report_version"], &offered["named_with"]), (&json!(3), &json!(2), &json!(version), &json!("rule 1")), "{offered}");
+    let (status, to, _) = upload(&app, &ada, "GET", &format!("/{id}/files/changed.tsv"), Value::Null).await;
+    assert!(status == 302 && to.contains(&format!("/uploads/{id}/report/next/changed.tsv?")), "{status} {to}");
+    for (method, path) in [("POST", names.clone()), ("GET", format!("/{id}/files/changed.tsv"))] {
+        assert_eq!(upload(&app, &bob, method, &path, Value::Null).await.0, 404, "someone else is told nothing");
+    }
+    let file = |path: &str| String::from_utf8(a.lock().unwrap().files[&format!("uploads/{id}/{path}")].clone()).unwrap();
+    assert_eq!(file("report/wells.tsv"), "old wells.tsv", "nothing changes before that");
+
+    // It stops half way. The next try finishes, and what is kept is the report as it was, not one that is half new.
+    a.lock().unwrap().no_copy = Some(format!("uploads/{id}/report/reads.tsv"));
+    assert_eq!(upload(&app, &ada, "POST", &names, Value::Null).await.0, 502);
+    a.lock().unwrap().no_copy = None;
+    assert_eq!(upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2["report_version"], version);
+    let (one, two) = tokio::join!(upload(&app, &ada, "POST", &names, Value::Null), upload(&app, &ada, "POST", &names, Value::Null));
+    let mut both = [one.0, two.0];
+    both.sort();
+    assert_eq!(both, [200, 409], "{} {}", one.2, two.2);
+    let done = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert!(done["report_version"].as_i64() > Some(version) && done["new_names"].is_null(), "{done}");
+    assert_eq!((&done["state"], &done["named_with"], &done["summary"]["reads"]), (&json!("done"), &json!("rule 2"), &json!(9)));
+    for name in NAMED {
+        assert_eq!((file(&format!("report/{name}")), file(&format!("report/before/{version}/{name}"))), (format!("new {name}"), format!("old {name}")));
+    }
+    assert_eq!(upload(&app, &ada, "GET", &format!("/{id}/files/changed.tsv"), Value::Null).await.0, 404);
+
+    // The next look comes a month later. When it fails, a person is told, and it is tried a week after.
+    const DAY: i64 = 24 * 60 * 60;
+    keep(t + 29 * DAY).await;
+    assert_eq!(a.lock().unwrap().started.len(), 2);
+    keep(t + 31 * DAY).await;
+    assert_eq!(a.lock().unwrap().started.len(), 3);
+    let told = keep(t + 32 * DAY).await;
+    assert!(told.len() == 1 && told[0].contains("did not work"), "a machine that said nothing: {told:?}");
+    assert_eq!((keep(t + 33 * DAY).await.len(), a.lock().unwrap().started.len()), (0, 3));
+    keep(t + 39 * DAY).await;
+    assert_eq!(a.lock().unwrap().started.len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_offers_nothing_for_a_report_that_changed_meanwhile() {
+    let (address, a) = amazon().await;
+    let (services, own, folder) = keeping_names("late", &address);
+    let own = Arc::new(own);
+    let keep = |at: i64| { let own = own.clone(); async move { tokio::task::spawn_blocking(move || own.keep_names(at)).await.unwrap() } };
+    let (app, [ada, ..]) = signed_in_to("upload-late", services);
+    a_set(&folder, "2026-01-01", &[("M.seg", "one")]);
+    let id = sent(&app, &a, &ada, a_pool()).await;
+    upload(&app, &ada, "POST", &format!("/{id}/start"), Value::Null).await;
+    machine_says(&a, &id, json!({"state": "done", "summary": {"reads": 9}}));
+    let version = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2["report_version"].as_i64().unwrap();
+    let t = now();
+    a.lock().unwrap().full = true;
+    let told = keep(t).await;
+    assert!(told.len() == 1 && told[0].contains("did not start"), "{told:?}");
+    a.lock().unwrap().full = false;
+    assert_eq!((keep(t + 60).await.len(), a.lock().unwrap().started.len()), (0, 1), "not every few minutes");
+    keep(t + 8 * 24 * 60 * 60).await;
+    let look = a.lock().unwrap().files.keys().filter_map(|k| k.strip_prefix("uploads/names-")?.strip_suffix("/job.json")).max().map(|k| format!("names-{k}")).unwrap();
+    machine_says(&a, &id, json!({"state": "done", "at": version + 60, "summary": {"reads": 9}}));
+    machine_says(&a, &look, json!({"state": "done", "at": t + 8 * 24 * 60 * 60 + 60, "summary": {id.as_str(): {"of": version, "changed": 3}}}));
+    keep(t + 8 * 24 * 60 * 60 + 120).await;
+    let look = upload(&app, &ada, "GET", &format!("/{id}"), Value::Null).await.2;
+    assert!(look["new_names"].is_null() && look["report_version"] == version + 60, "{look}");
+    assert_eq!(upload(&app, &ada, "POST", &format!("/{id}/names"), Value::Null).await.0, 409);
 }
 
 #[tokio::test(flavor = "multi_thread")]

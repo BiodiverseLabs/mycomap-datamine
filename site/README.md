@@ -287,6 +287,8 @@ Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Look for newer GenBank files now | `sudo systemctl start datamine-genbank` |
+| Renew the references that name private pools now | `sudo systemctl start datamine-naming`, then look at `/srv/datamine/naming/problem.txt`, which is there only when it did not work |
+| Go back to the references before | `sudo -u datamine-data ln -sfn <set> /srv/datamine/naming/current`. The next run makes a new set from today's data |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Make the reports of sequencing runs now | `sudo systemctl start datamine-runs`, and `datamine-reads` to clean the reads of the next run |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |

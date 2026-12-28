@@ -1,0 +1,19 @@
+# A failed run is recorded by datamine-alert@ (alert.sh) and emailed by the site; a good one clears it. The references before it stay in use.
+[Unit]
+Description=Renew the references that name private eDNA pools
+OnFailure=datamine-alert@%N.service
+ConditionPathExists=/srv/datamine/release/uploads/renew.py
+ConditionPathExists=/srv/datamine/current
+ConditionPathExists=/srv/datamine/naming/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/refresh.sh naming
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=3h
+# A few minutes a day, and longer once a week, when GenBank is new. The site always goes first.
+MemoryMax=6G
+Nice=19
+CPUWeight=10
+IOWeight=10
+PrivateTmp=yes
