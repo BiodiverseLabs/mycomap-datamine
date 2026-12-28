@@ -71,7 +71,9 @@ impl Edition {
     }
 
     /// The dominant variants of the validated specimens that some sequences are of, and the other DNA that two or more of them have. Null when the edition can't say.
-    pub fn specimens_dna(&self, records: &[String]) -> Result<Value, Refusal> {
+    /// `belongs` says whether a name is the species'. The name of a specimen's validated record counts, because a sequence can carry an older one, or that of another
+    /// specimen; for a sequence that changed since the edition was made, its new name counts too.
+    pub fn specimens_dna(&self, records: &[String], belongs: impl Fn(&str) -> bool) -> Result<Value, Refusal> {
         if !self.has_verified()? {
             return Ok(Value::Null);
         }
@@ -79,8 +81,19 @@ impl Edition {
             .query_map([json!(records).to_string()], |r| Ok(serde_json::from_str(&r.get::<_, String>(0)?).expect("facts are JSON")))?.collect())?;
         // Only a specimen validated under the name counts (Stephen, 2026-12-28), and not one that is known here by the DNA of something else in it.
         let right: Vec<&Value> = facts.iter().filter(|r| marks(r) & VALIDATED != 0 && !linked::something_else(r)).collect();
-        let specimens: HashSet<&str> = right.iter().map(|r| specimen_of(r)).collect();
-        let genera: HashSet<String> = right.iter().filter_map(|r| r["name"].as_str()?.split(' ').next().map(str::to_owned)).collect();
+        let changed: HashSet<String> = if self.news.is_none() { HashSet::new() } else {
+            self.with(|db| db.prepare_cached("select n.id from json_each(?) j join news.record n on n.id = j.value")?.query_map([json!(records).to_string()], |r| r.get(0))?.collect())?
+        };
+        let named: HashMap<String, String> = self.with(|db| db.prepare_cached("select n.specimen, n.name from json_each(?) j join own.specimen_name n on n.specimen = j.value")?
+            .query_map([json!(right.iter().map(|r| specimen_of(r)).collect::<HashSet<_>>()).to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
+        let (mut specimens, mut genera) = (HashSet::new(), HashSet::new());
+        for r in right {
+            let now = r["name"].as_str().filter(|_| r["id"].as_str().is_some_and(|id| changed.contains(id)));
+            if let Some(name) = named.get(specimen_of(r)).map(String::as_str).filter(|n| belongs(n)).or(now.filter(|n| belongs(n))) {
+                specimens.insert(specimen_of(r));
+                genera.extend(name.split(' ').next().map(str::to_owned));
+            }
+        }
         let list = json!(specimens).to_string();
         let own: Vec<(usize, Vec<u8>, String, String)> = self.with(|db| db.prepare_cached("select v.region, v.id, v.specimen, v.tag from json_each(?) j join own.variant v on v.specimen = j.value")?
             .query_map([&list], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())?;

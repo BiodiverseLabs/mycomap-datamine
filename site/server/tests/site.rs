@@ -4140,7 +4140,7 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     with_halves(&folder, &[("MM41", "inat:1", GOOD, "", None, whole(&a)), ("MM42", "inat:2", GOOD, "", None, whole(&a)), ("MM43", "inat:2", 0, "contaminant", None, whole(&yeast)), ("MM44", "inat:3", GOOD, "", None, whole(&b)), ("MM45", "inat:4", GOOD, "", None, whole(&b)), ("MM46", "inat:3", 0, "", None, whole(&b))]);
     let ask_tags = json!({"ids": ["MM41", "MM43", "MM44", "MM99"]});
     assert_eq!(ask_json(&site_at(&folder, "open"), "/api/v1/vouchers/tags", &ask_tags).await.0, 404, "an edition that can't say");
-    assert_eq!(Edition::open(&folder).unwrap().specimens_dna(&["MM41".into()]).unwrap(), Value::Null);
+    assert_eq!(Edition::open(&folder).unwrap().specimens_dna(&["MM41".into()], |_| true).unwrap(), Value::Null);
 
     let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
     db.execute_batch(&format!("attach '{}' as old; create table sequence as select * from old.sequence where collection = 0; create table record as select * from old.record;
@@ -4151,6 +4151,7 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     for (bases, specimen) in [(&a, "inat:1"), (&a, "inat:2"), (&b, "inat:3"), (&b, "inat:4")] {
         db.execute("insert into variant values (2, ?, ?, 'dominant', 9, 1, 0, 1, 0)", rusqlite::params![identify(bases).to_vec(), specimen]).unwrap();
     }
+    db.execute_batch("insert into specimen_name select 'inat:' || value, 'Psathyrella candolleana' from json_each('[1, 2, 3, 4]')").unwrap();
     db.execute("insert into other_dna values (2, ?, 4, 2, 'Saitozyma', 'tentative')", [identify(&yeast).to_vec()]).unwrap();
     // 1 and 2 share a plate, 3 is in another run, and 4 has something near its own.
     for (specimen, runs, ids, differs) in [("inat:1", r#"[["run 1", [["1", "A1"]]]]"#, r#"["MM98"]"#, 0.5), ("inat:2", r#"[["run 1", [["1", "B1"]]]]"#, r#"["MM43"]"#, 0.5), ("inat:3", r#"[["run 2", [["1", "A1"]]]]"#, "[]", 0.5), ("inat:4", r#"[["run 3", []]]"#, "[]", 0.1)] {
@@ -4171,7 +4172,7 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     assert_eq!(ask_json(&site_at(&folder, "open"), "/api/v1/vouchers/tags", &json!({"ids": "MM41"})).await.0, 400);
 
     let edition = Edition::open(&folder).unwrap();
-    let of = |ids: &[&str]| edition.specimens_dna(&ids.iter().map(|i| i.to_string()).collect::<Vec<_>>()).unwrap();
+    let of = |ids: &[&str]| edition.specimens_dna(&ids.iter().map(|i| i.to_string()).collect::<Vec<_>>(), |n| n == "Psathyrella candolleana").unwrap();
     assert_eq!(of(&["MM41", "MM42"])["non_targets"], json!([]), "one well may explain both");
     let three = of(&["MM41", "MM42", "MM43", "MM44"]);
     let found = &three["non_targets"][0];
@@ -4196,10 +4197,13 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     // A variant known only from the raw reads is in none of the species' sequences, but can be in public samples.
     let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
     db.execute("insert into variant values (2, ?, 'inat:1', 'verified secondary', 9, 1, 0, 1, 0)", [identify(&sequences().shared).to_vec()]).unwrap();
+    db.execute("update specimen_name set name = 'Psathyrella corrugis' where specimen = 'inat:2'", []).unwrap();
     drop(db);
     list_again(&folder, &["specimens.sqlite"], &[]);
     let (_, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
     assert_eq!(page["specimens_dna"]["secondary_variants"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "specimens": 1, "samples": 3, "studies": 2}]));
+    let (_, _, other) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &json!({"name": "Psathyrella corrugis", "sequences": ["MM41", "MM42", "MM44"]})).await;
+    assert_eq!((&page["specimens_dna"]["specimens"], &other["specimens_dna"]["specimens"]), (&json!(2), &json!(1)), "the record's name counts, not that of the sequence");
 }
 
 #[tokio::test(flavor = "multi_thread")]

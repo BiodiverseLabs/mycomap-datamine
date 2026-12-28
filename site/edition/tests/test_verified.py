@@ -116,6 +116,7 @@ def test_the_daily_update_tags_the_sequences_and_lists_the_non_targets(live, tmp
     dm = lambda x: hashlib.sha256(x.encode()).digest()
     assert db.execute("select specimen, species, its1, id1, specimens1, its2, id2, specimens2 from tag where id = 'MM703'").fetchall() == [("inat:701", "Amanita muscaria", None, None, None, "verified non-target", dm(yeast), 2)]
     assert db.execute("select species, its2, id2, specimens2 from tag where id = 'MM701'").fetchall() == [(None, "dominant", dm(top), 2)]
+    assert dict(db.execute("select * from specimen_name where specimen in ('inat:701', 'inat:704')")) == {"inat:701": "Amanita muscaria", "inat:704": "Amanita muscaria"}
     with gzip.open(f"{made}/{verified.MADE[1]}", "rt") as f:
         listed = list(csv.DictReader(f, delimiter="\t"))
     assert [(r["species"], r["DM"], r["name"], r["name_from"], r["specimens"], r["found_in"]) for r in listed] == [("Amanita muscaria", "DM" + hashlib.sha256(yeast.encode()).hexdigest()[:12], "Saitozyma podzolica", "MycoMap", "2", "inat:701 inat:704")]
