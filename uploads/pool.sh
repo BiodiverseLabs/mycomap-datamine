@@ -32,13 +32,13 @@ end() {
 trap end EXIT
 exec > log.txt 2>&1
 must() { "$@" || { echo "failed: $*"; exit 1; }; }
-now_at() { step="$1"; echo "== $(date -u +%T) $step"; say running; }
+now_at() { step="$1"; echo "$step" > step.txt; echo "== $(date -u +%T) $step"; say running; }
 
 must aws s3 cp --quiet "$mine/job.json" job.json
 run=$(must python3 -c 'import json; print(json.load(open("job.json"))["run"])') || exit 1
 title=$(must python3 -c 'import json; print(json.load(open("job.json"))["title"])') || exit 1
 now_at "Preparing"
-( while sleep 300; do say running; done ) & ticker=$!
+( while sleep 300; do step=$(cat step.txt); say running; done ) & ticker=$!
 if [ -z "${POOL_PYTHON:-}" ]; then
   must dnf install -y -q python3.13 python3.13-pip python3.13-devel gcc-c++ pigz; must python3.13 -m venv /opt/py
 fi
