@@ -36,6 +36,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -140,8 +141,9 @@ class Edition:
             where s.id = ? and s.region = ? and r.name <> ? limit 1""", (bytes.fromhex(sid), build.REGIONS[region], run)).fetchone() is not None
 
 
-def closest_names(references):
-    """A function that gives tentative names, {(region, bases): name}. Without the references nothing is named."""
+def closest_names(references, db=None):
+    """A function that gives tentative names, {(region, bases): name}. Without the references nothing is named. Naming takes most of the time of a report, so
+    `db` keeps the names for the next one, until the references or the way of naming change."""
     root = os.path.join(HERE, "..", "..")
     root = root if os.path.exists(f"{root}/uploads/names.py") else os.path.join(HERE, "..")  # a release has the folders side by side
     if not references or not os.path.exists(f"{references}/u.tsv.gz"):
@@ -150,8 +152,24 @@ def closest_names(references):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     known = module.References(references, f"{root}/search/target/release/near")
+    db = db or sqlite3.connect(":memory:")
+    db.execute("create table if not exists name (region text, id text, name text, made_with text, primary key (region, id)) without rowid")
+    with open(module.__file__, "rb") as f:
+        source = hashlib.sha256(f.read()).hexdigest()
+    files = sorted((e.name, e.stat().st_size, int(e.stat().st_mtime)) for e in os.scandir(references))
+    made_with = hashlib.sha256(json.dumps([source, files]).encode()).hexdigest()
+    with db:
+        db.execute("delete from name where made_with <> ?", (made_with,))
+    kept = lambda key: db.execute("select name from name where region = ? and id = ?", (key[0], hashlib.sha256(key[1].encode()).hexdigest())).fetchone()
 
     def named(asked):
+        have = {key: found[0] for key in asked if (found := kept(key))}
+        new = name({key for key in asked if key not in have})
+        with db:
+            db.executemany("insert or replace into name values (?, ?, ?, ?)", [(r, hashlib.sha256(s.encode()).hexdigest(), n, made_with) for (r, s), n in new.items()])
+        return have | new
+
+    def name(asked):
         out = {}
         for region in build.REGIONS:
             some = sorted({s for r, s in asked if r == region})
@@ -320,7 +338,7 @@ def make(entry, edition, named, folder=None):
             found.append((specimen, place_of[i], i, edition.about[i]["reads"] if i in run else said[i].get("reads"), far))
     raw, links_of, noisy = raw_finds(folder, place_of, owner)
     if raw is not None:
-        found = with_raw(found, raw, links_of, owner, kinds)
+        found = with_raw(found, raw, links_of, owner, kinds, own)
         more = collections.defaultdict(set)
         for plate, well, region, s, _, belongs, seen in raw:
             if belongs == "own" and not seen and (plate, well) in owner:
@@ -348,9 +366,9 @@ def make(entry, edition, named, folder=None):
             "plates": [{"plate": p, **on(p)} for p in sorted({w["plate"] for w in entry["wells"]})], "finds": finds}
 
 
-def with_raw(saved, raw, links_of, owner, kinds):
+def with_raw(saved, raw, links_of, owner, kinds, own):
     """The finds of all reads. A saved sequence that they have too is the same find, and one that they lack is kept beside them. An ITS1 and an ITS2 are one
-    find if a read holds both."""
+    find if a read holds both. The specimen's validated sequences may have changed since the reads were cleaned: without one nothing can be called another's."""
     for plate, well, region, bases, _, belongs, _ in raw:
         if specimen := owner.get((plate, well)):
             if belongs != "own":
@@ -363,7 +381,7 @@ def with_raw(saved, raw, links_of, owner, kinds):
             kinds.main[region, bases].add(specimen)
     far = collections.defaultdict(dict)
     for plate, well, region, bases, reads, belongs, _ in raw:
-        if belongs == "other" and (plate, well) in owner:
+        if belongs == "other" and (plate, well) in owner and (differs(bases, own[owner[plate, well], region]) or 0) > OTHER:
             far[plate, well][region, bases] = reads
     out, used = [], set()
     for specimen, place, mm, reads, held in saved:
@@ -496,7 +514,7 @@ def main(folder, reports, references=None, site=SITE):
         if made_from != done:
             waiting.append((run, entry, done))
     if waiting:
-        edition, named = Edition(folder), closest_names(references)
+        edition, named, failed = Edition(folder), closest_names(references, db), []
         for run, entry, done in waiting:
             gone = entry.get("removed")
             if gone:
@@ -505,7 +523,16 @@ def main(folder, reports, references=None, site=SITE):
                 had = db.execute("select 1 from report where run = ?", (run,)).fetchone()
                 report = had and {"format": FORMAT, "run": {"id": run, "version": entry["version"]}, "removed": True}
             elif ready(entry, edition):
-                report = make(entry, edition, named, whole(run, entry))
+                try:
+                    report = make(entry, edition, named, whole(run, entry))
+                except Exception:  # the other runs still get theirs, and this one is tried again next time
+                    traceback.print_exc()
+                    failed.append(run)
+                    was = db.execute("select version from report where run = ?", (run,)).fetchone()
+                    if was and was[0] != entry["version"]:  # it may show what is private now
+                        with db:
+                            write(db, run, entry["version"], {"format": FORMAT, "run": {"id": run, "version": entry["version"]}, "removed": True})
+                    continue
             else:
                 continue
             with db:
@@ -517,6 +544,8 @@ def main(folder, reports, references=None, site=SITE):
         with db:
             db.execute("update about set said = ?", (says,))
     db.close()
+    if waiting and failed:
+        sys.exit(f"no report could be made of the runs {', '.join(map(str, failed))}")
 
 
 if __name__ == "__main__":
