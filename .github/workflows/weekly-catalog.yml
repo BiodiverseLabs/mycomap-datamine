@@ -5,6 +5,9 @@ name: Weekly catalog
 on:
   schedule:
     - cron: "17 11 * * 1"
+    # GitHub sometimes skips a start, as it did on December 28, 2026. These try again, and do nothing for a catalog that is already out ("due" below).
+    - cron: "43 16 * * 1"
+    - cron: "17 11 * * 2"
   workflow_dispatch:
     inputs:
       max_open:
@@ -19,16 +22,29 @@ permissions:
   contents: write  # releases
   actions: write   # keep the schedule switched on
 jobs:
+  due:
+    name: Which catalogs are due
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      catalogs: ${{ steps.due.outputs.catalogs }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: due
+        run: |
+          gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' > tags.txt
+          echo "catalogs=$(python3 catalog/due.py tags.txt ${{ github.event_name == 'workflow_dispatch' && '--all' || '' }})" | tee -a "$GITHUB_OUTPUT"
   update:
+    needs: due
+    if: ${{ needs.due.outputs.catalogs != '[]' }}
     strategy:
       fail-fast: false
       max-parallel: 1  # one after the other, to be polite to ENA
       matrix:
-        include:
-          # Not "catalog": the live site takes the newest catalog-DATE release for its studies (site/edition/refresh.py), and since December 25, 2026 it lists
-          # more than this one has: all of the Americas, NEON and other sources. Give a release that name only when it has every study of the site.
-          - {name: North America catalog, tag: north-america, copy: catalog-ena-copy, scope: north-america, seed: seed}
-          - {name: World catalog, tag: world, copy: world-ena-copy, scope: world, seed: seed/world}
+        include: ${{ fromJSON(needs.due.outputs.catalogs) }}
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -140,11 +156,12 @@ jobs:
         if: always()  # GitHub switches schedules off after 60 days without other activity
         run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-catalog.yml/enable"
 
-  # OTHER LOCI: off until it is switched on. To run it every week, replace the "if" line by: if: ${{ !cancelled() }}
+  # OTHER LOCI: off until it is switched on. To run it every week, replace the "if" line by:
+  #   if: ${{ !cancelled() && needs.due.outputs.catalogs != '[]' }}
   # Until then it runs only when the workflow is started by hand with "Also update the other fungal loci" ticked.
   loci:
     name: Other loci
-    needs: update  # reads this week's ITS catalogs, or the last ones if that job failed
+    needs: [due, update]  # reads this week's ITS catalogs, or the last ones if that job failed
     if: ${{ !cancelled() && inputs.other_loci == true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330

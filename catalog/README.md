@@ -157,6 +157,8 @@ A release holds the tables above and:
 
 North America (the USA, Canada and Mexico) is released as `north-america-DATE`, and everywhere else as `world-DATE`, without paper tables or sample terms so far. No run is in both.
 The live site takes its studies only from a release called `catalog-DATE`, which needs every study that the site lists. The workflow doesn't make one yet.
+The workflow starts on Mondays at 11:17 UTC and again on Monday at 16:43 and Tuesday at 11:17, because GitHub can skip a start. The later
+starts leave out a catalog that was released in the last few days (`due.py`). Starting it by hand updates both.
 The releases `catalog-ena-copy` and `world-ena-copy` are the workflow's own copies of ENA's records.
 
 The other fungal loci ([`loci/`](../loci/README.md)) have their own update, `update_loci.py`, as a third job in the same workflow. **It is
