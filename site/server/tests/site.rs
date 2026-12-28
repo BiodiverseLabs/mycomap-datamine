@@ -89,7 +89,8 @@ fn edition(name: &str) -> PathBuf {
         for (file, marks) in [("samples.ITS1.seg.groups", vec![]), ("samples.ITS2.seg.groups", vec![common]), ("samples.ITS2.1.seg.groups", vec![neighbour])] {
             std::fs::write(folder.join(file), marks).unwrap();
         }
-        std::fs::write(folder.join("pages/groups.json"), r#"{"names": ["unclear", "fungus", "plant"]}"#).unwrap();
+        // An edition of 2026-12-26 to 28 has the names where the study catalog keeps its own groups.
+        std::fs::write(folder.join(if name == "grouped" { "pages/groups.json" } else { "pages/likely-groups.json" }), r#"{"names": ["unclear", "fungus", "plant"]}"#).unwrap();
     }
     let vouchers = save("vouchers.ITS2.seg", &whole.iter().map(|(b, open)| (b.as_str(), *open)).collect::<Vec<_>>());
     save("samples.ITS1.seg", &[]);
@@ -168,7 +169,7 @@ fn edition(name: &str) -> PathBuf {
     let flanks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sequences").join(list);
     std::fs::copy(flanks, folder.join("flanks.tsv")).unwrap();
 
-    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "pages/groups.json", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
+    let files: serde_json::Map<String, Value> = ["flanks.tsv", "vouchers.ITS1.seg", "vouchers.ITS2.seg", "samples.ITS1.seg", "samples.ITS2.seg", "samples.ITS2.1.seg", "pages/likely-groups.json", "pages/groups.json", "datamine.sqlite", "specimens.sqlite", "pages/studies.json", "downloads/datamine-studies.csv"]
         .iter().filter(|f| folder.join(f).exists()).map(|f| (f.to_string(), json!({"sha256": hex(&Sha256::digest(std::fs::read(folder.join(f)).unwrap()))}))).collect();
     let (sequences, records) = match name { "stops-at-the-boundary" => (5, 5), n if n.starts_with("linked") => (4, 5), n if n.starts_with("crowded") => (6, 4), _ => (4, 4) };
     let manifest = json!({"edition": name, "format": 1, "made": "2026-01-01", "counts": {"sequence": sequences, "found": 4, "record": records}, "files": files,
@@ -2768,7 +2769,7 @@ async fn a_sequence_read_often_in_one_sample_is_found_and_says_so() {
 fn with_shelves(folder: &Path) {
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
     let edition = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
-    let shelves = if folder.join("pages/groups.json").exists() { vec!["main", "likely_errors", "other"] } else { vec!["main", "likely_errors"] };
+    let shelves = if folder.join("samples.ITS2.seg.groups").exists() { vec!["main", "likely_errors", "other"] } else { vec!["main", "likely_errors"] };
     for (name, region, part) in [("samples.ITS1", 1, 0), ("samples.ITS2", 2, 0), ("samples.ITS2.1", 2, 1)] {
         let whole = segment::Segment::open(std::fs::read(folder.join(format!("{name}.seg"))).unwrap()).unwrap();
         let mut shelf_of = vec![0u8; whole.len];

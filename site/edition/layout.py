@@ -43,6 +43,11 @@ def write_manifest(out, name, counts, checks, catalog=None, specimens=None, chan
 
 def place_catalog(made, out):
     """Puts what catalog.py wrote where the site looks for it."""
+    # Editions of 2026-12-26 to 28 have the likely groups of sequences (groups.py) in groups.json, which is the catalog's.
+    if os.path.exists(f"{out}/pages/groups.json"):
+        with open(f"{out}/pages/groups.json") as f:
+            if "names" in json.load(f):
+                os.rename(f"{out}/pages/groups.json", f"{out}/pages/likely-groups.json")
     for n in sorted(os.listdir(made)):
         target = f"{out}/{'pages' if n.endswith('.json') else 'downloads'}/{n}"
         if os.path.exists(target):

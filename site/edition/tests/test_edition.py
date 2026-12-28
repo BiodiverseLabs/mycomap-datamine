@@ -283,6 +283,15 @@ def test_a_newer_catalog_makes_a_new_edition_and_leaves_the_old_one_alone(live, 
     assert sorted(p.name for p in live.parent.iterdir()) == ["2026-12-22", "2027-01-04"], "nothing is left behind"
 
 
+def test_the_catalog_does_not_take_the_place_of_the_likely_groups_of_sequences(live, tmp_path):
+    (live / "pages/groups.json").unlink(missing_ok=True)
+    (live / "pages/groups.json").write_text('{"names": ["unclear", "fungus"]}')
+    made = refresh.refresh(str(live), str(live.parent), releases(tmp_path, ("2027-01-04", tables(tmp_path / "newer", RUNS))))
+    assert json.load(open(f"{made}/pages/likely-groups.json")) == {"names": ["unclear", "fungus"]}
+    assert "studies" in json.load(open(f"{made}/pages/groups.json")), "and the study list can count by its filters again"
+    assert "pages/likely-groups.json" in json.load(open(f"{made}/manifest.json"))["files"]
+
+
 def test_a_catalog_that_is_damaged_or_lost_its_studies_is_refused(live, tmp_path):
     url = releases(tmp_path, ("2026-12-28", tmp_path / "first"), digest="sha256:" + "0" * 64)
     with pytest.raises(SystemExit, match="checksum"):

@@ -7,7 +7,7 @@ The primers for ITS are made for fungi, but in samples with much plant they copy
 with its DM number. A group is a prediction. It never changes a sequence, its number or its counts.
 
 GROUP is search/src/bin/group.rs, which says how a group is chosen. The new edition has a file samples.ITS1.seg.groups for each file samples.ITS1.seg, with
-a byte for each of its sequences, and pages/groups.json with the names of the groups. pages/pilot.json gets, for each region under "groups", how many whole
+a byte for each of its sequences, and pages/likely-groups.json with the names of the groups. pages/pilot.json gets, for each region under "groups", how many whole
 sequences in two or more samples are of each group, and under "fungal" how many are fungal, unclear and not. With --catalog, "sources" counts only the likely
 fungal ones of each source, as loci.py does for 18S and 28S.
 The new edition shares every other file with the old one, which does not change. Add the groups after loci.py and before one_sample.py,
@@ -138,7 +138,7 @@ def add(edition, folder, target, tool, tables=None):
             for source, n in by_source(db, tables, likely, held).items():
                 facts["sources"].setdefault(source, {}).update(n)
             db.close()
-        for name, content in ("pilot", facts), ("groups", {"names": [UNCLEAR, *order]}):
+        for name, content in ("pilot", facts), ("likely-groups", {"names": [UNCLEAR, *order]}):
             if os.path.exists(f"{made}/pages/{name}.json"):
                 os.remove(f"{made}/pages/{name}.json")
             catalog.dump(f"{made}/pages/{name}.json", content)
@@ -149,9 +149,9 @@ def add(edition, folder, target, tool, tables=None):
 
 def add_rest(edition, folder, target, tool, old):
     """The same for an edition that got the sequences of one sample since: only the files without groups get them, and no count changes."""
-    if "pages/groups.json" not in old["files"]:
+    if "pages/likely-groups.json" not in old["files"]:
         sys.exit("that edition has the sequences of one sample already: add the groups to the one it was made from first")
-    with open(f"{edition}/pages/groups.json") as f:
+    with open(f"{edition}/pages/likely-groups.json") as f:
         order = json.load(f)["names"]
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".groups-") as work:
         made, found = f"{work}/edition", {}

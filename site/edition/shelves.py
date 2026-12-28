@@ -79,7 +79,7 @@ def main(edition, target, jobs=4):
         sys.exit("the edition does not say which sequences are likely errors")
     db.close()
     names = [n for n in old["files"] if WHOLE.fullmatch(n)]
-    shelves = SHELVES if "pages/groups.json" in old["files"] else SHELVES[:2]
+    shelves = SHELVES if "pages/likely-groups.json" in old["files"] else SHELVES[:2]
     if len(shelves) > 2 and (without := [n for n in names if f"{n}.groups" not in old["files"]]):
         sys.exit(f"groups.py has not been run for {', '.join(without)}")
     with tempfile.TemporaryDirectory(dir=os.path.dirname(target), prefix=".shelves-") as work:

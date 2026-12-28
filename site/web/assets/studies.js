@@ -173,7 +173,7 @@ function filter() {
 // The catalog's page works without the other two: no mark, or no count of matching samples.
 Promise.all([json('/data/studies.json'), json('/api/v1/studies?searched=yes&limit=5000').catch(() => null), json('/data/groups.json').catch(() => null)]).then(([all, marked, g]) => {
   studies = all;
-  groups = g?.studies.length === all.length ? g : null;
+  groups = g?.studies?.length === all.length ? g : null;
   const searched = new Map(marked?.studies.map(s => [s.id, s.samples_searched]));
   studies.forEach((s, i) => { s.at = i; s.searched = searched.get(s.id) || 0; });
   for (const s of studies) s.words = `${s.title} ${s.id} ${s.bioproject} ${s.center || ''}`.toLowerCase();
