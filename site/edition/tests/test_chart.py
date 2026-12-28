@@ -33,7 +33,14 @@ def test_a_bar_sets_merging_to_a_percentage_that_takes_it_in():
     assert answers[5] == 50, "never less than the box allows"
 
 
-def test_bars_past_a_list_that_was_cut_short_cannot_be_merged():
-    program = CHART.read_text() + ";console.log(JSON.stringify([reachOf([0, 0, 0], 5, 6), reachOf([0, 2, 1], 5, 6), reachOf([0, 2, 1], 3, 6), reachOf([], 4, 6)]))"
+def test_only_a_saved_result_stops_merging_where_its_list_does():
+    program = CHART.read_text() + ";console.log(JSON.stringify([reachOf([0, 0, 0], 5, 6, true), reachOf([0, 2, 1], 5, 6, true), reachOf([0, 2, 1], 3, 6, true), reachOf([], 4, 6, true), reachOf([0, 0, 0], 5, 6, false)]))"
     answers = json.loads(subprocess.run(["node", "-e", program], capture_output=True, text=True, check=True).stdout)
-    assert answers == [0, 2, 6, 0], "up to the farthest match listed, or as far as the search looks when all are listed"
+    assert answers == [0, 2, 6, 0, 6], "a search reaches as far as it looks, because the server adds up what is not listed"
+
+
+def test_the_server_is_asked_only_when_matches_past_the_list_can_be_merged():
+    cases = [(None, 198, 97), (0, 198, 100), (1, 198, 100), (1, 198, 99.4), (3, 198, 99.2), (3, 198, 98.4), (3, 376, 99.2)]
+    program = CHART.read_text() + ";console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0)).map(x => goesPast(...x))))"
+    answers = json.loads(subprocess.run(["node", "-e", program], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout)
+    assert answers == [False, True, False, True, False, True, True]

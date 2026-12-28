@@ -169,6 +169,7 @@ up a whole server in a container and uses it.
   and repeated pairs are free, and a gap counts once. `differences` and `compared` in a search answer are by it; `all_differences` has the plain count.
   "Identical" is still only for the same bases. The tree and a sequence's own page still count every base.
 - **The distance chart looks past the list, out to the next cluster.** `/api/v1/distances` only counts, so it can go to 10% and count every match. Each bar sets how much is merged (`mergeFor` in `distances.js`).
+  Bars past the closest 1,000 can be chosen too: `/api/v1/merged` then adds up all matches that close, by the same rules as the chart. A saved result holds only its list, so there they can't.
   `next_cluster()` in `server/src/edition/distances.rs` has the rule, and `web/assets/distances.js` draws it. For ITS1 and ITS2 together, past the list only
   what specimens have counts. Comparing is much slower past 31 bases, so both regions first look as far as that allows and go on only if no cluster shows.
 - **MycoBLAST runs only when a person chooses its tab.** The server then sends that one sequence to MycoMap.org with
