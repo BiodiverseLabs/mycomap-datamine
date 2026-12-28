@@ -8,7 +8,7 @@ import references  # noqa: E402
 
 
 def match(name, identity, kingdom="Fungi", phylum="Basidiomycota", family="F", named=True, bases="A", record="r"):
-    return dict(name=name, identity=identity, kingdom=kingdom, phylum=phylum, family=family, genus=name.split()[0], named=named, bases=bases, record=record)
+    return dict(name=name, identity=identity, kingdom=kingdom, phylum=phylum, family=family, genus=name.split()[0], named=named, bases=bases, record=record, source="UNITE")
 
 
 def plant(name, identity, **more):
@@ -43,6 +43,29 @@ def test_one_odd_record_in_many_does_not_undo_a_genus():
 def test_groups():
     assert [names.group_of(dict(kingdom=k, phylum=p)) for k, p in (("Fungi", "Ascomycota"), ("Metazoa", "Nematoda"), ("Metazoa", "Chordata"), ("Viridiplantae", "Chlorophyta"),
         ("Viridiplantae", "Streptophyta"), ("", "Rhodophyta"), ("", "Oomycota"))] == ["fungus", "nematode", "other animal", "alga", "plant", "alga", "other"]
+
+
+def soil(name, identity, **more):
+    return dict(plant(name, identity, **more), source="GenBank environmental")
+
+
+def test_an_environmental_record_gives_no_name_and_no_group():
+    # DM63FD3E50D7ED: GenBank called its closest record a killifish from soil. The next one is the type of a fungus.
+    fish = dict(soil("Cyprinodontiformes environmental sample", 99.3, named=False), kingdom="Metazoa", phylum="Chordata")
+    assert names.name([fish, match("Cercophora trotae", 97.4)])[:3] == ("F", "family", "fungus")
+    # DMD6545BF3F877: called a plant of the Lamiales, and 99.6% like a green alga.
+    alga = dict(plant("Chlorococcum vacuolatum", 99.6), phylum="Chlorophyta")
+    assert names.name([soil("Lamiales environmental sample", 100, named=False), alga])[2] == "alga"
+    assert names.name([soil("uncultured Trebouxia", 100, named=False)])[:3] == ("", "", "unclear"), "nothing else is close"
+    # Far closer than anything named: the group stands only if both say the same.
+    assert names.name([soil("Orchidaceae environmental sample", 99, named=False), match("Mucor alba", 82)])[2] == "unclear"
+    assert names.name([soil("Orchidaceae environmental sample", 99, named=False), plant("Rosa alba", 82)])[2] == "plant"
+
+
+def test_records_with_a_doubtful_organism_are_left_out():
+    killifish = "Cyprinodontiformes environmental sample isolate soil 4526 5.8S ribosomal RNA gene, partial sequence"
+    assert not references.usable("MF486547.1", killifish) and references.usable("KP486547.1", killifish) and references.usable("MF486547.1", "Rosa alba voucher 1")
+    assert not references.usable("MK424001.1", "UNVERIFIED_ORG: Huperzia serrata strain HL30-4-2")
 
 
 def test_only_real_species_names_count_as_species():
