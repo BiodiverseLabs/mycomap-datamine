@@ -198,7 +198,7 @@ up a whole server in a container and uses it.
   answer within 12 seconds, a link to MycoMap.org's FungAI shows in its place.
 - **MycoMap.org's species pages get their DataMine tab from one address,** `POST /api/v1/species/dna` (`server/src/edition/species_dna.rs`), with the key for the run reports, which also opens `/api/v1/vouchers/tags`. MycoMap.org sends the sequence
   numbers of a page, because which records belong to a species is its rule. Here only whole ITS1 and ITS2 of validated, unflagged records with one of the species' names count, and only those within 10% of the species' main sequence.
-  A page also gathers other DNA of the same wells, and one yeast would add thousands of places. What is left out is listed with the reason. A public sample or study counts once, whichever of the species' sequences it holds.
+  A page also gathers other DNA of the same wells, and one yeast would add thousands of places. What is left out is listed with the reason. A public sample or study counts once, whichever of the species' sequences it holds. With `without_shared`, samples that show only DNA another species has too are left out.
   The ecology is measured for each sequence and is never added up. MycoMap.org depends on the answer's shape, so tell that project before changing it.
 - **FungAI reads DataMine through the API, with a key of its own** in `DATAMINE_API_KEYS`. `server/src/edition/questions.rs` answers whole questions for it:
   `/api/v1/samples/totals`, `/api/v1/names/{name}`, `/api/v1/genera` and `/api/v1/widespread`. MycoMap.org's tools depend on their shape, so tell that project before changing it.

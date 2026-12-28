@@ -77,7 +77,8 @@ impl Edition {
     }
 
     /// `records` are MycoMap's sequence numbers, such as "MM104234", and `names` those that the species' own records can have.
-    pub fn species_dna(&self, name: &str, names: &[String], records: &[String]) -> Result<Value, Refusal> {
+    /// `without_shared` leaves out the samples that hold only sequences another species has too.
+    pub fn species_dna(&self, name: &str, names: &[String], records: &[String], without_shared: bool) -> Result<Value, Refusal> {
         let names: HashSet<String> = names.iter().map(|n| key(n)).collect();
         let mut left: BTreeMap<&str, usize> = BTreeMap::new();
         let mut other_names: HashMap<String, usize> = HashMap::new();
@@ -176,8 +177,9 @@ impl Edition {
 
         let mut in_samples: HashMap<usize, Held> = HashMap::new();
         let mut list = Vec::new();
+        let is_shared = |others: &[(String, usize)]| others.iter().any(|o| o.1 >= SHARED_BY);
         for (own, held, d, others) in &kept {
-            let shared = others.iter().any(|o| o.1 >= SHARED_BY);
+            let shared = is_shared(others);
             for (n, reads) in held {
                 let h = in_samples.entry(*n).or_insert(Held { reads: [0; ITS], alone: false });
                 h.reads[own.region] += reads;
@@ -194,17 +196,37 @@ impl Edition {
                 "negative_controls": negatives, "mock_communities": mocks,
             }));
         }
-        let own_specimens: HashSet<&String> = kept.iter().flat_map(|k| &k.0.specimens).collect();
         let regions: Vec<usize> = (0..ITS).filter(|r| mains[*r].is_some()).collect();
+        let only_shared = in_samples.values().filter(|h| !h.alone).count();
+        if without_shared {
+            in_samples.retain(|_, h| h.alone);
+        }
+        let mut found = self.found_of(&in_samples, &regions)?;
+        (found["samples_only_shared"], found["without_shared"]) = (only_shared.into(), without_shared.into());
+        let measured: Vec<_> = kept.iter().filter(|k| !without_shared || !is_shared(&k.3)).map(|k| (&k.0, k.1.len())).collect();
+        let own_specimens: HashSet<&String> = kept.iter().flat_map(|k| &k.0.specimens).collect();
         Ok(json!({
             "format": 1, "edition": self.name(), "specimens_read": self.specimens_read(), "name": name,
             "records": {"asked": asked.len(), "counted": counted, "left_out": left, "other_names": largest(other_names)},
             "specimens": own_specimens.len(),
             "sequences": {"total": list.len(), "in_public_samples": kept.iter().filter(|k| !k.1.is_empty()).count(), "list": list, "unlike": unlike},
-            "found": self.found_of(&in_samples, &regions)?,
-            "ecology": self.ecology_of(&kept.iter().map(|k| (&k.0, k.1.len())).collect::<Vec<_>>()),
-            "specimens_dna": self.specimens_dna(&own_records)?,
+            "found": found,
+            "ecology": self.ecology_of(&measured),
+            "specimens_dna": self.variants_found(self.specimens_dna(&own_records)?)?,
         }))
+    }
+
+    /// The same with the public samples and studies of each variant. Some variants are known only from the raw reads of a well, so they are not among the species' sequences.
+    fn variants_found(&self, mut dna: Value) -> Result<Value, Refusal> {
+        for kind in ["dominant_variants", "secondary_variants"] {
+            for row in dna.get_mut(kind).and_then(Value::as_array_mut).into_iter().flatten() {
+                let held = self.with(|db| db.prepare_cached("select region - 1, number from sequence where id = unhex(?) and region = ? and collection = 1 and open_ends = 0 limit 1")?
+                    .query_row(params![row["id"].as_str(), ITS_NAMES.iter().position(|n| row["region"] == *n).map(|r| r + 1)], |r| Ok((r.get(0)?, r.get(1)?))).optional())?
+                    .map_or(Ok(Vec::new()), |(region, number)| self.samples_with(region, number))?;
+                (row["samples"], row["studies"]) = (held.len().into(), count_studies(held.iter().map(|s| &self.sampled[s.0])).into());
+            }
+        }
+        Ok(dna)
     }
 
     /// The validated specimens of other species that have a sequence too. A specimen of this species that somebody also filed under another name is not one.
@@ -273,18 +295,23 @@ impl Edition {
             shares[SHARES.iter().filter(|s| share >= **s).count()] += 1;
         }
         let (from, to) = (at("collected_from"), at("collected_to"));
-        let (mut months, mut years, mut undated) = ([0; 12], BTreeMap::<String, usize>::new(), 0);
-        for s in samples() {
+        let dates = |s: &Sample| {
             let date = |f: usize| s.fields[f].and_then(|v| self.values[f][v as usize].as_str());
-            let (Some(a), Some(b)) = (date(from), date(to)) else {
+            Some((date(from)?, date(to)?))
+        };
+        // The month from 0, where a sample was taken within one.
+        let month = |(a, b): (&str, &str)| a.get(5..7).filter(|_| a.get(..7) == b.get(..7)).and_then(|m| m.parse::<usize>().ok()).filter(|m| (1..=12).contains(m)).map(|m| m - 1);
+        let (mut months, mut months_searched, mut years, mut undated) = ([0; 12], [0; 12], BTreeMap::<String, usize>::new(), 0);
+        for s in samples() {
+            let Some((a, b)) = dates(s) else {
                 undated += 1;
                 continue;
             };
             if a.get(..4).is_some() && a.get(..4) == b.get(..4) {
                 *years.entry(a[..4].to_owned()).or_default() += 1;
             }
-            if let Some(month) = a.get(5..7).filter(|_| a.get(..7) == b.get(..7)).and_then(|m| m.parse::<usize>().ok()).filter(|m| (1..=12).contains(m)) {
-                months[month - 1] += 1;
+            if let Some(month) = month((a, b)) {
+                months[month] += 1;
             }
         }
         let mut of_study: HashMap<usize, usize> = HashMap::new();
@@ -293,16 +320,16 @@ impl Edition {
         of_study.sort_by_key(|(s, n)| (std::cmp::Reverse(*n), &self.studied[*s]));
         let titles: HashMap<&str, &Value> = self.studies.iter().filter_map(|s| Some((s["id"].as_str()?, &s["title"]))).collect();
         let searched: Vec<&Sample> = self.sampled.iter().filter(|s| could(s)).collect();
+        searched.iter().filter_map(|s| month(dates(s)?)).for_each(|m| months_searched[m] += 1);
         Ok(json!({
             "samples": held.len(), "studies": count_studies(samples()),
             "searched": {"samples": searched.len(), "studies": count_studies(searched.iter().copied())},
             "by_region": regions.iter().map(|r| (ITS_NAMES[*r].to_owned(), held.values().filter(|h| h.reads[*r] > 0).count().into())).collect::<Map<_, _>>(),
-            "samples_only_shared": held.values().filter(|h| !h.alone).count(),
             "by_share": {"from": [0.0, SHARES[0], SHARES[1], SHARES[2]], "samples": shares},
             "points": points.into_iter().map(|([lat, lon], (n, g))| json!([lat as f64 / SPOT as f64, lon as f64 / SPOT as f64, n, g.len()])).collect::<Vec<_>>(),
             "samples_without_point": unplaced,
             "places": places, "material_groups": by("material_group"), "materials": by("material"), "habitats": by("habitat"), "hosts": by("host"),
-            "months": months, "years": years, "samples_without_date": undated,
+            "months": months, "months_searched": months_searched, "years": years, "samples_without_date": undated,
             "study_list": of_study.iter().take(MOST_LISTED).map(|(s, n)| { let id = self.studied[*s].as_str(); json!({"id": id, "title": titles.get(id), "samples": n}) }).collect::<Vec<_>>(),
         }))
     }
