@@ -16,7 +16,8 @@ const wrong = text => { $('wrong').textContent = text ?? ''; $('wrong').hidden =
 
 // ---------------------------------------------------------------- the list
 
-let resume = null, timer, sending = false;
+const PAGE = 20, FILTERS = ['q', 'state', 'released', 'sent_by', 'from', 'to'];
+let resume = null, timer, sending = false, page = 1, asked = 0;
 /** A button that says what went wrong beside it. One that can't be undone asks once more. */
 function button(words, sure, act) {
   const b = make('button', { type: 'button', className: 'plain', textContent: words });
@@ -40,23 +41,39 @@ function row(p) {
   const acts = make('div', { className: 'acts' });
   if (p.state === 'done') acts.append(make('a', { className: 'btn', href: `/api/v1/uploads/${p.id}/files/report.html`, target: '_blank', rel: 'noopener', textContent: 'Open the report' }),
     file('dm_numbers.tsv', 'DM numbers'), file('wells.tsv', 'By well'), file('reads.tsv', 'Reads by outcome'), file('dropped.tsv.gz', 'Everything dropped'), file('report.json', 'Report for MycoMap.org (JSON)'));
-  if (p.yours && p.state === 'uploading') acts.append(button('Send the rest', '', async () => { resume = p; show(); $('files').focus(); }));
+  if (p.yours && p.state === 'uploading') acts.append(button('Send the rest', '', async () => { resume = p; show(); $('new').scrollIntoView(); $('files').focus(); }));
   if (p.state === 'failed') acts.append(button('Check again', '', () => ask(`/${p.id}/rerun`, 'POST')));
-  if (p.may_release && p.state === 'done' && !p.release_asked) acts.append(button('Release', 'Release into the public data?', () => ask(`/${p.id}/release`, 'POST')));
-  if (!p.release_asked && !['waiting', 'running'].includes(p.state)) acts.append(button('Remove', 'Remove for good?', () => ask(`/${p.id}`, 'DELETE')));
-  return make('li', {}, make('h3', { textContent: p.title }), make('p', { className: 'note', textContent: `${day(p.made)} · ${n(p.files)} files, ${size(p.bytes)} · ${p.release_asked ? 'Released, and public with the next data edition' : 'Private'}${p.yours ? '' : ' · Someone else’s'}` }),
+  if (p.may_release && p.state === 'done' && !p.release_asked && !p.replaced_by) acts.append(button('Release', 'Release into the public data?', () => ask(`/${p.id}/release`, 'POST')));
+  if (p.yours && !p.release_asked && !['waiting', 'running'].includes(p.state)) acts.append(button('Remove', 'Remove for good?', () => ask(`/${p.id}`, 'DELETE')));
+  const about = [day(p.made), `${n(p.files)} files, ${size(p.bytes)}`, p.release_asked ? `Released${p.released_by ? ` by ${p.released_by}` : ''}, and public with the next data edition` : 'Private'];
+  if (p.sent_by) about.push(`Sent by ${p.sent_by}${p.reference ? `: ${p.reference.run}, version ${p.reference.version}` : ''}`); else if (!p.yours) about.push('Someone else’s');
+  if (p.cost.dollars) about.push(`This check cost about $${p.cost.dollars.toFixed(2)}`);
+  if (p.replaced_by) about.push('Replaced by a newer version');
+  return make('li', {}, make('h3', { textContent: p.title }), make('p', { className: 'note', textContent: about.join(' · ') }),
     make('p', { textContent: says(p) }), make('p', { className: 'wrong', textContent: p.message || '' }), acts);
 }
 async function list() {
   clearTimeout(timer);
-  const { uploads } = await ask();
-  // The state of a pool at work, and what came of it, are read one by one.
-  const all = await Promise.all(uploads.map(p => p.state === 'uploading' ? p : ask(`/${p.id}`).catch(() => p)));
-  $('pools').replaceChildren(...all.map(row));
-  $('none').hidden = all.length > 0;
+  const mine = ++asked, q = new URLSearchParams({ limit: PAGE, offset: (page - 1) * PAGE });
+  for (const id of FILTERS) if ($(id).value.trim()) q.set(id, $(id).value.trim());
+  const { total, uploads } = await ask(`?${q}`);
+  if (mine !== asked) return;       // the filters changed meanwhile
+  const pages = Math.max(1, Math.ceil(total / PAGE)), filtered = q.size > 2;
+  if (page > pages) { page = pages; return list(); }
+  $('pools').replaceChildren(...uploads.map(row));
+  $('count').textContent = total ? `${n(total)} ${total === 1 ? 'pool' : 'pools'}${pages > 1 ? `, ${n((page - 1) * PAGE + 1)} to ${n(Math.min(total, page * PAGE))} shown` : ''}` : filtered ? 'No pool fits this.' : 'You haven’t sent any yet.';
+  $('find').hidden = !total && !filtered;
+  if (uploads.some(p => p.may_release)) { $('sent_by').hidden = false; $('mine-title').textContent = 'All pools'; }
+  const go = (words, to) => make('button', { type: 'button', className: 'plain', textContent: words, disabled: to < 1 || to > pages, onclick: () => { page = to; list().then(() => $('mine').scrollIntoView()).catch(e => { $('count').textContent = e.message; }); } });
+  $('pager').replaceChildren(go('‹ Previous', page - 1), `Page ${n(page)} of ${n(pages)}`, go('Next ›', page + 1));
+  $('pager').hidden = pages < 2;
   $('mine').hidden = $('new').hidden = false;
-  if (all.some(p => ['waiting', 'running'].includes(p.state))) timer = setTimeout(() => list().catch(() => {}), 20_000);
+  if (uploads.some(p => ['waiting', 'running'].includes(p.state))) timer = setTimeout(() => list().catch(() => {}), 20_000);
 }
+let typing;
+const again = () => { page = 1; list().catch(e => { $('count').textContent = e.message; }); };
+$('find').oninput = e => { clearTimeout(typing); if (e.target.id === 'q') typing = setTimeout(again, 300); else again(); };
+$('find').onsubmit = e => { e.preventDefault(); clearTimeout(typing); again(); };
 
 // ---------------------------------------------------------------- sending
 

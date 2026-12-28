@@ -174,10 +174,15 @@ def one_base(a, b):
     return abs(len(a) - len(b)) <= 1 and edlib.align(a, b, k=1)["editDistance"] == 1
 
 
+# What every well is compared with. Set before the processes start, so that they share it: sending it with each of 3,000 wells took longer than the work.
+POOL_WIDE = ({}, set(), {})
+
+
 def count_well(task):
-    """The outcome of every piece and read of a well. listed: {(region, sequence): flagged}; repeated: [(region, sequence)] seen twice in the pool;
-    everywhere: {region: sequences kept or matched in the pool}."""
-    pool, run, flanks_path, listed, repeated, everywhere = task
+    """The outcome of every piece and read of a well. POOL_WIDE has listed: {(region, sequence): flagged}; repeated: {(region, sequence)} seen twice in the pool;
+    and everywhere: {region: sequences kept or matched in the pool}."""
+    pool, run, flanks_path = task
+    listed, repeated, everywhere = POOL_WIDE
     flanks = derive.flank_list(flanks_path, os.stat(flanks_path).st_mtime_ns)[1]
     reads, pieces, kept = pieces_of_well(pool, run, flanks)
     names = {r: {s for s, _ in kept[r]} for r in REGIONS}
@@ -269,6 +274,7 @@ def sequences_to_look_up(pool, jobs=1):
 
 
 def count(pool, flanks, known, jobs):
+    global POOL_WIDE
     runs, info, found = sequences_to_look_up(pool)
     if Path(flanks).stem != info["flanks"]:
         raise SystemExit(f"the pool was cut with {info['flanks']}")
@@ -283,7 +289,8 @@ def count(pool, flanks, known, jobs):
     for run in runs:
         for region, s in con.execute(f"select region::varchar, sequence from '{pool}/runs/{run}.consensus.parquet' where region::varchar in {REGIONS}").fetchall():
             everywhere[region].add(s)
-    tasks = [(str(pool), run, str(flanks), listed, repeated, everywhere) for run in runs]
+    POOL_WIDE = listed, repeated, everywhere
+    tasks = [(str(pool), run, str(flanks)) for run in runs]
     pieces, reads = [], []
     with ProcessPoolExecutor(jobs, mp_context=get_context("fork")) as ex:
         for p, r in ex.map(count_well, tasks):
