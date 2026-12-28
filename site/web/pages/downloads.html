@@ -140,7 +140,7 @@ for one in report["dm_numbers"][:20]:
     print(one["dm"], one["status"], one["reads"], one["group"], one["name"], "(tentative)")</pre>
 <p>The report has <code>report.json</code>, <code>report.html</code>, <code>dm_numbers.tsv</code>, <code>wells.tsv</code>, <code>reads.tsv</code> and <code>dropped.tsv.gz</code>, which lists every read that counts toward no DM number, with the reason. <code>data</code> says which edition of DataMine and of the references the pool was compared with, and <code>page</code> whether a DM number has a page here. Names in it are tentative and can change. The DM number never does.</p>
 <p>To send a pool again safely after a lost connection, add <code>"reference": {"run": "Run 12", "version": "1"}</code>: the same reference gives back the same pool. A pool with corrected reads can name the older one in <code>replaces</code>, which is marked as replaced once the new one is done. <code>cost</code> estimates what the machine cost.</p>
-<p>A pool can hold 3,000 files and 10 GB, and you can start 10 checks a day.</p>
+<p>A pool can hold 3,000 files and 5 GB, and you can start 10 checks a day.</p>
 <h3 id="tree">Sequences for a tree</h3><p>Send <code>{"sequence": "ACGT…"}</code> to <code>/api/v1/tree-sequences</code>, with any of these options:</p>
 <table class="stack"><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>include</code></td><td>A list of <code>specimens</code>, <code>types</code> and <code>samples</code> (sequences from public environmental samples). All three unless you say.</td></tr>

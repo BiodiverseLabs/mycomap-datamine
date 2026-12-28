@@ -2571,7 +2571,7 @@
         }
        }
       },
-      "description": "One for each well, 10 GB together."
+      "description": "One for each well, 5 GB together."
      },
      "reference": {
       "type": "object",

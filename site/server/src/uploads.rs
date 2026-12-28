@@ -22,7 +22,7 @@ use std::time::Duration;
 
 const MOST_FILES: usize = 3000;
 const LARGEST_FILE: u64 = 2 << 30;
-const LARGEST_POOL: u64 = 10 << 30;
+const LARGEST_POOL: u64 = 5 << 30;
 const LONGEST_TITLE: usize = 200;
 /// With the names of the files it stays under the 1 MB that nginx and this server take.
 const LARGEST_SHEET: usize = 700_000;
@@ -36,7 +36,7 @@ const DAY: i64 = 24 * 60 * 60;
 /// Dollars for an hour of the machine that uploads-setup.sh describes, with its disk and address, at Amazon's list prices of December 2026. For the cost that the API tells.
 const DOLLARS_AN_HOUR: f64 = 0.91;
 /// The machine shuts itself down after this long, whatever happens.
-const LONGEST_RUN: i64 = 3 * 60 * 60;
+const LONGEST_RUN: i64 = 6 * 60 * 60;
 /// Pools in one answer of the list.
 const PAGE: i64 = 100;
 /// How long an address for sending a file is good, and one for reading a file.
@@ -398,7 +398,7 @@ impl Uploads {
             kept.push((name.to_owned(), bytes));
         }
         if kept.iter().map(|f| f.1).sum::<u64>() > LARGEST_POOL {
-            return Err(bad("The files are more than 10 GB together. Compress them with gzip, or split the pool"));
+            return Err(bad("The files are more than 5 GB together. Compress them with gzip, or split the pool"));
         }
         let reference = match &ask["reference"] {
             Value::Null if self.is_server(who) => return Err(bad("reference is needed: {\"run\", \"version\"}, your own names for the run and for this version of its reads")),

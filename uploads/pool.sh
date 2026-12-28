@@ -12,7 +12,7 @@ export HOME="${HOME:-/root}" AWS_REGION="${AWS_REGION:-us-east-1}"
 bucket="$1"; id="$2"; store="s3://$bucket"; mine="$store/uploads/$id"; work="${POOL_WORK:-/w}"; python="${POOL_PYTHON:-/opt/py/bin/python}"
 [[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "not an id: $id" >&2; exit 64; }
 umask 077; mkdir -p "$work"; cd "$work" || exit 1
-shutdown -h +180 2>/dev/null             # whatever happens, the machine doesn't stay
+shutdown -h +360 2>/dev/null             # whatever happens, the machine doesn't stay
 
 run=""; step="Starting"; ticker=""
 say() { # state, message
