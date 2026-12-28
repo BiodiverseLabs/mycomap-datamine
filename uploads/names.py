@@ -7,6 +7,7 @@ A name can change when the references do. The DM number depends only on the base
 REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
     M  MycoMap's validated specimens (M.REGION.names.parquet, from voucher_references.py)
     G  MycoMap's other specimens, named only to genus   T  GenBank's fungal types   U  UNITE   (X.REGION.names.tsv: number, name, genus, records, one record)
+    N  ordinary GenBank records of fungi, from ordinary.py, in files like those of T and U. Older references have none
     P  plants, animals, algae and other non-fungi from GenBank (P.REGION.names.parquet, from references.py)
     E  GenBank's environmental records of these, such as "uncultured Chlorophyta" (E.REGION.names.parquet, from references.py)
 u.tsv.gz, UNITE's ranks for each fungal genus, and taxonomy.json when there is one: MycoMap.org's list of older names and those it uses instead
@@ -25,7 +26,8 @@ A genus with a single specimen at 99.5% or more is passed over when GenBank and 
 hold the DNA of a mold on them, and such a specimen would give its name to every read of that mold.
 MycoMap comes first because many records in GenBank and UNITE have a wrong name. A specimen that isn't validated decides nothing; it is only listed.
 Only references that the whole sequence is close to count for this, not those with a long piece missing.
-Anything else gets its species by steps 4 and 5. A plant's name that rests on one sequence is marked (one_sequence), because plants often share their ITS.
+Anything else gets its species by steps 4 and 5. A species that one record of GenBank or UNITE alone gave is marked (one_sequence), and so is a plant's when all its
+records have one sequence, because plants often share their ITS. Where that one record is an ordinary one of GenBank, one_record says so too: some have a wrong name.
 
 Without a species, the closest match by adjusted identity gives
     genus    98% or more, and at least 90% of the closest references are of that genus
@@ -61,12 +63,13 @@ RULE = f"MycoMap specimens {FIRST}% then {SPECIES}%, then others {DATABASES_SHAR
 UNSURE = "not validated"
 RECORDS = "named references"      # in the reason for a name that specimens did not give
 ONE = ", all with one sequence"  # of a plant
+ORDINARY = ", an ordinary GenBank record"  # not a type, and not checked by UNITE
 PART = 5000                     # sequences named at a time
 SHOWN = 5                       # matches kept for each source
 LINES = 8                       # lines of matches in a report
 # Percent by adjusted identity, percent by plain count, and matches kept for each source: all that count for a species, the closest few, and far ones.
 SEARCHES = ((100 - SPECIES, 4, 1000), (5, 8, SHOWN), (100 - GROUP, 25, SHOWN))
-SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank", "E": "GenBank environmental"}
+SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank", "N": "GenBank", "E": "GenBank environmental"}
 DATABASES = SOURCES["T"], SOURCES["U"]          # of fungi. GenBank's plants and animals neither pass over a specimen nor are listed beside a fungus
 GROUPS = {"Fungi": "fungus", "Viridiplantae": "plant", "Nematoda": "nematode", "Metazoa": "other animal", "Rhodophyta": "alga", "Chlorophyta": "alga"}
 
@@ -126,7 +129,7 @@ class References:
                         from '{self.folder}/M.{region}.names.parquet' group by number, name order by number, name""").fetchall():
                     out[row[0]].append(row[1:])
             else:
-                mark = {"T": "type", "U": "", "G": UNSURE}.get(source, "specimen")
+                mark = {"T": "type", "U": "", "N": "", "G": UNSURE}.get(source, "specimen")
                 with open(f"{self.folder}/{source}.{region}.names.tsv") as f:
                     for number, name, genus, records, record in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
                         family, _, _, phylum, _ = self.ranks.get(genus, ("",) * 5)
@@ -162,7 +165,7 @@ class References:
     def search(self, found, sequences, region, percent, look, top, whole=False):
         text = "".join(f"{k}\t{s}\n" for k, s in sequences.items())
         for source in SOURCES if sequences else ():
-            if source == "E" and not os.path.exists(f"{self.folder}/E.{region}.seg"):      # references made before 2026-12-28 have none
+            if source in "EN" and not os.path.exists(f"{self.folder}/{source}.{region}.seg"):      # references made before 2026-12-28 have none
                 continue
             names = self.of(source, region)
             done = subprocess.run([self.near, f"{self.folder}/{source}.{region}.seg", f"{percent:.1f}", str(look), str(top)], input=text, capture_output=True, text=True, check=True)
@@ -257,14 +260,21 @@ def fungus(matches):
     genus = most([m["genus"] for m in there for _ in m["specimens"]])
     for limit in (FIRST, SPECIES):
         named = [m for m in near if m["named"] and m["percent"] >= limit and not (MYCOMAP_FIRST and m.get("specimens"))]
-        if MYCOMAP_FIRST and there and any(m["genus"] != genus for m in named):
+        if MYCOMAP_FIRST and there and any(m["genus"] != genus for m in named if m["source"] in DATABASES):
             return "", "GenBank and UNITE name another genus than MycoMap's validated specimens"
         if won := often([(m["name"], m.get("records", 1)) for m in named], DATABASES_SHARE):
             if most(group_of(m) for m in named if same(m["name"]) == same(won[0])) == "fungus":
+                if MYCOMAP_FIRST and there and won[0].split()[0] != genus:
+                    return "", "GenBank and UNITE name another genus than MycoMap's validated specimens"
                 if MYCOMAP_FIRST and any(m["named"] and m["percent"] >= limit and same(m["name"]) != same(won[0]) for m in voters):
                     return "", "GenBank and UNITE name another species than the closest validated MycoMap specimen"
-                return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree"
+                return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree" + (ORDINARY if on_one_record(won, named) else "")
     return None
+
+
+def on_one_record(won, named):
+    """Whether the only named record this close is an ordinary one of GenBank: nobody but its submitter has looked at its name."""
+    return won[1:] == (1, 1) and all(m["source"] == SOURCES["N"] and m["mark"] != "type" for m in named)
 
 
 def other_organism(matches, group):
@@ -277,13 +287,17 @@ def other_organism(matches, group):
             kind = most(group_of(m) for m in those)
             if kind == "fungus" or group not in (kind, "unclear"):
                 return None
-            return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree", len({m["bases"] for m in those}) == 1
+            return won[0], f"{won[1]} of {won[2]} {RECORDS} at {limit}% or more agree" + (ORDINARY if on_one_record(won, named) else ""), len({m["bases"] for m in those}) == 1
     return None
 
 
-def one_sequence(why):
-    """{"one_sequence": True} for a plant's name that rests on one sequence, else nothing."""
-    return {"one_sequence": True} if (why or "").endswith(ONE) else {}
+MARKS = {"one_sequence": re.compile(rf"^1 of 1 {RECORDS}|{ONE}$"), "one_record": re.compile(ORDINARY)}
+
+
+def marks(why):
+    """What a report says beside a species that rests on little: {"one_sequence": True} where one record of GenBank or UNITE alone gave it, or where all the records of
+    a plant have one sequence, and {"one_record": True} too where that one record is an ordinary one of GenBank."""
+    return {mark: True for mark, says in MARKS.items() if says.search(why or "")}
 
 
 def as_close(name, matches, every=False):
