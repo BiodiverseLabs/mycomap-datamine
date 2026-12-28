@@ -30,7 +30,7 @@ def run(tmp_path):
         data = gzip.compress(text.encode())
         file = dict(name=f"{name}.fastq.gz", url=f"https://x.test/{name}.fastq.gz", size=len(data), md5=store.hashlib.md5(data).hexdigest())
         (d / "files" / wells.local_name(file)).write_bytes(data)
-        listed.append(dict(plate=1, well=str(i), kind="specimen", observation=f"inat:{i}", sequences=[i * 10], reads=[file]))
+        listed.append(dict(plate=1, well=str(i), kind="specimen", observation=f"inat:{i}", sequences=[i * 10], reads=[dict(file, primer_pool="ITSnew")], trashed=[i * 10 + 1]))
     (d / "reads.json").write_text(json.dumps(dict(run="Run9", reads_from="whole wells", sequences=[], wells=listed)))
     wells.cut(d, flanks, 2)
     return d
@@ -60,6 +60,8 @@ def test_each_well_keeps_its_place_its_specimen_and_the_checksum_of_its_file(run
         f"select plate, place, observation, sequences, files, note from '{tmp_path}/out/Run9.wells.parquet' where run = 'Run9.W0002'")
     file = info["wells"][1]["reads"][0]
     assert (plate, place, observation, sequences, note) == ("1", "2", "inat:2", ["20"], "sorted again")
+    [(more,)] = rows(f"select more from '{tmp_path}/out/Run9.wells.parquet' where run = 'Run9.W0002'")
+    assert json.loads(more) == {"trashed": [21], "primer_pool_of_file": {"b.fastq.gz": "ITSnew"}}
     assert files == [dict(name="b.fastq.gz", size=file["size"], md5=file["md5"])]
 
 

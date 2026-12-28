@@ -7,7 +7,7 @@ pack writes one file for each table, OUT/NAME.TABLE.parquet. A well is a run of 
 (reads), its quality at each base (read_quality), where its ITS1, 5.8S and ITS2 begin and end (placements), and what was made of them.
 
 OUT/NAME.wells.parquet says what each well is: plate, place, specimen, the numbers of its sequences on MycoMap.org, and the name, size and MD5 of each
-original file. It is written last, and only if every read of every original file is in the tables, base for base and as often as in the files.
+original file. `more` holds whatever else MycoMap.org's list said of the well, such as its primers and its sequences in the Trash. It is written last, and only if every read of every original file is in the tables, base for base and as often as in the files.
 
 The reads of private specimens are among them, so these files are not for publishing.
 """
@@ -69,6 +69,14 @@ def differences(con, folder, name, wanted):
     return wrong
 
 
+def more(info, well):
+    """What the list says of a well beyond the columns of the table, as JSON."""
+    listed = info["wells"][int(well[1:]) - 1] if info["reads_from"] == "whole wells" else {}
+    said = {k: v for k, v in listed.items() if k not in ("plate", "well", "kind", "observation", "sequences", "reads")}
+    pools = {f["name"]: f["primer_pool"] for f in listed.get("reads") or () if f.get("primer_pool")}
+    return json.dumps(dict(said, **({"primer_pool_of_file": pools} if pools else {})), sort_keys=True)
+
+
 def md5(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "md5").hexdigest()
@@ -93,7 +101,7 @@ def pack(run, out, name=None, note=""):
                 raise ValueError(f"{f['name']} is not the file that the list describes")
         rows.append(dict(run=f"{name}.{w['well']}", well=w["well"], plate=w["plate"], place=w["position"], kind=w["kind"], observation=w["observation"],
                          sequences=[str(s) for s in w["sequences"]], reads=reads[w["well"]]["reads"], damaged=reads[w["well"]]["damaged"], files=files,
-                         reads_from=info["reads_from"], flanks=made["flanks"], note=note))
+                         reads_from=info["reads_from"], flanks=made["flanks"], note=note, more=more(info, w["well"])))
         wanted.append((w["well"], paths))
     if missing := [w for w, x in reads.items() if x["reads"] and not (run / f"runs/{w}.run_report.parquet").exists()]:
         raise ValueError(f"{len(missing)} wells are not cut yet, such as {missing[0]}")
@@ -109,7 +117,7 @@ def pack(run, out, name=None, note=""):
     listed.write_text(json.dumps(rows))
     con.execute(f"""create table wells as select * from read_json('{listed}', columns = {{run: 'varchar', well: 'varchar', plate: 'varchar', place: 'varchar',
         kind: 'varchar', observation: 'varchar', sequences: 'varchar[]', reads: 'bigint', damaged: 'integer', files: 'struct(name varchar, size bigint, md5 varchar)[]',
-        reads_from: 'varchar', flanks: 'varchar', note: 'varchar'}})""")
+        reads_from: 'varchar', flanks: 'varchar', note: 'varchar', more: 'varchar'}})""")
     write_table(con, "(from wells order by run)", str(last))
     size = sum(p.stat().st_size for p in out.glob(f"{name}.*.parquet"))
     print(f"{name}: {len(rows)} wells, {sum(r['reads'] for r in rows)} reads, {size / 1e6:.0f} MB. Every read is as in its file")
