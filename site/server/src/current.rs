@@ -45,11 +45,12 @@ impl Current {
     }
 
     /// `about` for a search as `Edition::whole` gives it: the records that its page would ask for (`web/assets/live.js`), the closest ones first.
-    pub fn about_search(&self, search: &Value) -> Value {
+    /// `merged` are the records of matches past those it lists, if any.
+    pub fn about_search(&self, search: &Value, merged: &Value) -> Value {
         let mut matches: Vec<&Value> = search["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().into_iter().flatten()).collect();
         matches.sort_by_key(|m| m["differences"].as_u64());
         let (mut seen, mut asked) = (BTreeSet::new(), Vec::new());
-        for r in matches.iter().flat_map(|m| m["vouchers"].as_array().into_iter().flatten()) {
+        for r in matches.iter().flat_map(|m| m["vouchers"].as_array().into_iter().flatten()).chain(merged.as_array().into_iter().flatten()) {
             let Some(id) = r["id"].as_str().filter(|id| is_sequence(id)) else { continue };
             let key = asked_as(id, r["observation"].as_str().unwrap_or(""));
             if seen.insert(key) {

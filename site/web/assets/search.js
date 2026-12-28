@@ -422,17 +422,22 @@ const citePath = ({ id, difference }) => pathOf({ id, cited: true, base: { ...PL
 const citation = x => `MycoMap DataMine (${new Date(x.made * 1000).getFullYear()}). Search result of ${dayOf(x.made)}, data edition ${x.edition}. ${location.origin}${citePath(x)}`;
 const citeBox = x => `<div class="share cite"><label for="citation">Cite this result</label><textarea id="citation" rows="2" readonly>${E(citation(x))}</textarea><button type="button" class="b" data-copy-cite>Copy citation</button><span class="soft">Kept for good, as it was on ${dayOf(x.made)}. Anyone with the link can open it without signing in.</span></div>`;
 /** What a result is searched with, besides the sequence. One that was cited with other choices is another result. */
-const askedWith = () => JSON.stringify([searched, moreToSearch()]);
+const askedWith = one => JSON.stringify([searched, moreToSearch(), mergedPast(one)]);
+/** What is merged on the page past the matches it lists, which a cited result has to hold as well. */
+function mergedPast(one) {
+  const { p, inside } = piecesOf(one.result);
+  return p && merged(inside).group.length ? pastList(one.result, p) : null;
+}
 function citeTools(one) {
   if (!one.result?.pieces?.some(p => p.total)) return '';
-  if (one.cite?.asked === askedWith()) return citeBox(one.cite);
+  if (one.cite?.asked === askedWith(one)) return citeBox(one.cite);
   return `<div class="share cite"><button type="button" class="b" data-cite ${one.citing ? 'disabled' : ''}>${one.citing ? 'Saving the result…' : 'Cite this result'}</button><span class="soft" role="status">${one.citing ? 'This can take up to a minute.' : `${one.notCited ? `It could not be saved. ${E(one.notCited)} ` : ''}Keeps DataMine’s matches for ${results.length > 1 ? 'the sequence shown' : 'this sequence'} for good, as they are today, at a link that anyone can open without signing in. The tree, GenBank and MycoBLAST are not part of it.`}</span></div>`;
 }
 /** Has the server search again and keep what it finds, so that nothing in a cited result comes from this browser but the sequence. */
 async function cite(one) {
-  const mine = job, asked = askedWith();
+  const mine = job, asked = askedWith(one), past = mergedPast(one);
   one.citing = true; one.notCited = ''; redraw();
-  try { one.cite = { ...await askServer('saved-results', { sequence: one.bases, difference: searched, ...moreToSearch(), cite: true }), asked }; } catch (e) { one.notCited = e.message; }
+  try { one.cite = { ...await askServer('saved-results', { sequence: one.bases, difference: searched, ...moreToSearch(), cite: true, ...(past && { merged: past }) }), asked }; } catch (e) { one.notCited = e.message; }
   one.citing = false;
   if (mine === job) redraw(one.cite?.asked === asked ? '[data-copy-cite]' : '[data-cite]');
 }
@@ -762,14 +767,21 @@ function addedUp(group, p, checked = false) {
   return sums.get(what);
 }
 
+/** What to ask the server to merge, besides the sequence, where matches past the list are alike enough. Null where the list will do. */
+function pastList(r, p) {
+  if (!merge.on || view === 'classic' || cut !== null || !goesPast(p.beyond, p.bases.length, merge.at)) return null;
+  return { region: p.region, identity: merge.at, likely_errors: hideErrors || r.errorsLeftOut ? 'hide' : 'show', non_fungi: hideOthers || r.othersLeftOut ? 'hide' : 'show', ...(onlySpecimens && { specimens: 'only' }) };
+}
 const wholes = new Map(); // what was asked → every match that is merged, added up by the server, or why it could not
 /**
  * What is merged where a search lists only the closest matches and more of them are alike enough: all of them, added up by the server. Null where
- * the list holds them all, and undefined while the server adds them up. A saved result has only its list, and the classic view shows what is listed.
+ * the list holds them all, and undefined while the server adds them up. A saved result has only its list, unless it was cited with the same
+ * options, and the classic view shows what is listed.
  */
 function wholeOf(one, r, p) {
-  if (!merge.on || saved || view === 'classic' || cut !== null || !goesPast(p.beyond, p.bases.length, merge.at)) return null;
-  const question = JSON.stringify({ sequence: one.bases, region: p.region, difference: searched, identity: merge.at, likely_errors: hideErrors || r.errorsLeftOut ? 'hide' : 'show', non_fungi: hideOthers || r.othersLeftOut ? 'hide' : 'show', ...(onlySpecimens && { specimens: 'only' }) });
+  const options = pastList(r, p);
+  if (!options || saved && !saved.hasMerged(options)) return null;
+  const question = JSON.stringify({ sequence: one.bases, difference: searched, ...options });
   if (!wholes.has(question)) {
     if (wholes.size > 20) wholes.delete(wholes.keys().next().value);
     wholes.set(question, undefined);
@@ -1052,7 +1064,7 @@ function datamine(one, r) {
   const whole = group.length ? wholeOf(one, r, p) : null;
   if (whole?.counts) taking.forEach((_, i) => { taking[i] = whole.counts[i] || 0; });
   const taken = merge.on ? inside.filter(h => alike(h) >= merge.at) : [], line = whole?.counts ? whole.counts.length - 1 : whole === undefined ? -2 : Math.max(-1, ...taken.map(h => h.edits));
-  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors: hideErrors || r.errorsLeftOut, hideOthers: r.othersLeftOut, bins, best, merged: group.length && whole !== undefined && !whole?.error ? taking : null, upTo, length: p.bases.length, line, at: merge.at, isSaved: !!saved, reach: reachOf(p.hits.map(h => h.edits), p.total, widest, !!saved), cutShort: p.total > p.hits.length && [p.hits.length, p.total], leftOut: !!p.lost?.length }) : '';
+  const bars = widest > 1 && !classic ? chart.draw({ bases: one.bases, region: p.region, difference: limit, hideErrors: hideErrors || r.errorsLeftOut, hideOthers: r.othersLeftOut, bins, best, merged: group.length && whole !== undefined && !whole?.error ? taking : null, upTo, length: p.bases.length, line, at: merge.at, isSaved: !!saved, isWhole: !!whole?.counts, reach: reachOf(p.hits.map(h => h.edits), p.total, widest, !!saved), cutShort: p.total > p.hits.length && [p.hits.length, p.total], leftOut: !!p.lost?.length }) : '';
   const foot = `${moreOf(rest.length)}
 <div class="wrap fine"><span>${p.region === 'both' ? 'A line with two sequences is what the same specimens have, and is compared over both. A read from a public sample holds only one region, so samples are counted for each sequence, and one that no listed specimen ties to the other region has a line of its own. ' : ''}${checked ? `Samples are the ${F(checked.samples)} public samples with ${named(p).replace('and', 'or')} reads, from ${F(checked.studies)} studies searched so far. ` : ''}${`Every sequence read twice or more in them is searched${r.errorsLeftOut || withoutOthers ? `, except ${[r.errorsLeftOut && 'likely one-base machine errors', withoutOthers && 'what is likely a plant, an animal or other life that isn’t a fungus'].filter(Boolean).join(' and ')}. Any that a specimen has are listed anyway` : ''}.`}${isITS(p) ? ' So is what MycoMap’s curators set aside, unless it was read only once. It counts as no specimen.' : ''} None is left out as a possible chimera or contaminant. “One sample” means that all its reads are from the same sample. A sequence’s own page shows its checks. ${isITS(p) ? `Specimens counts MycoMap specimens and GenBank types.${liveNote(one)}` : `Primers for ${LOCI.of(p.region)} also pick up animals, plants and protists, so each sequence says whether its closest named reference is a fungus. MycoMap’s specimens are sequenced for ITS, so none are here, and different species often share the same ${LOCI.region(p.region)}.`}${p.hits.some(h => h.likelyError) ? ' “Likely error” means a sequence one base away has at least 200 times as many reads over all samples. Some are real close relatives.' : ''}</span>
 ${p.total > p.hits.length ? `<span>Only the closest ${F(p.hits.length)} of ${F(p.total)} are listed.</span>` : ''}</div>`;

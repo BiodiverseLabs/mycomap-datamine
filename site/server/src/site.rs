@@ -774,7 +774,8 @@ fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
 }
 
 /// Searches, saves the result with all that its page can ask for later, and answers with its ID. Everything in it comes from this server and
-/// MycoMap.org's, and nothing but the sequence and the limit from whoever asks, so that it can be cited. `"cite": true` keeps it for good.
+/// MycoMap.org's, and nothing but the sequence and the limit from whoever asks, so that it can be cited. `"cite": true` keeps it for good. `merged`
+/// goes with that: the options of /merged, for what the page adds up past the matches that a search lists.
 async fn save_result(State(site): State<Shared>, Extension(who): Extension<Caller>, body: Bytes) -> Response {
     let mut fields: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     let (cite, body) = match fields.as_object_mut().and_then(|f| f.remove("cite")) {
@@ -782,20 +783,22 @@ async fn save_result(State(site): State<Shared>, Extension(who): Extension<Calle
         Some(serde_json::Value::Bool(cite)) => (cite, Bytes::from(fields.to_string())),
         Some(_) => return error(StatusCode::BAD_REQUEST, "bad_request", "cite is true or false"),
     };
+    let merging = fields.as_object_mut().filter(|_| cite).and_then(|f| f.remove("merged")).filter(|m| !m.is_null());
+    let body = if merging.is_some() { Bytes::from(fields.to_string()) } else { body };
     if let Err(why) = site.results.may_save(who.owner(), cite, now()) {
         return refused(why);
     }
     let made = Arc::new(std::sync::Mutex::new(None));
     let keep = made.clone();
     let response = answer_in(Line::Search, site.clone(), move |s| {
-        *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body)?);
+        *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body, merging)?);
         Ok(Answer::Json(json!({})))
     }).await;
     let result = made.lock().expect("no thread stops while holding it").take();
     let Some(mut result) = result else { return response };
     // MycoMap.org is asked, and the file packed, without holding a turn.
     saved(site, move |s| {
-        result["names"] = s.current.about_search(&result["search"]);
+        result["names"] = s.current.about_search(&result["search"], &result["merged"]["answer"]["records"]);
         s.results.save(who.owner(), result, cite, now())
     }).await
 }

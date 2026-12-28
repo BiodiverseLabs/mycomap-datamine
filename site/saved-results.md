@@ -60,4 +60,6 @@ counts the closest ones, which are listed. The first results saved don't have `m
 One person, or one key, can save 500 a day.
 
 **Cited on DataMine itself.** `"cite": true` in the same request keeps the result for good, in a file of its own that the daily copies hold too, and
-`https://datamine.mycomap.org/cited/<id>` shows it to anyone. The search page's "Cite this result" does this, 50 a day for one person. mycomap.org doesn't need it for its versions.
+`https://datamine.mycomap.org/cited/<id>` shows it to anyone. The search page's "Cite this result" does this, 50 a day for one person. `"merged"` can go with it: the
+options of `/api/v1/merged` (region, identity, likely_errors, non_fungi, specimens), for a sequence with more matches than a search lists. Its answer is then kept in the file as
+`merged`, so that the page shows the same merged result as on that day. mycomap.org doesn't need it for its versions.

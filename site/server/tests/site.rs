@@ -1281,6 +1281,19 @@ async fn a_cited_result_opens_for_every_reader_on_a_page_of_its_own() {
     assert_eq!(ask(&app, "POST", "/api/v1/saved-results", &ask_for(json!(true))).await.0, 401, "citing needs a sign-in");
     assert_eq!(ask(&app, "GET", "/search", "").await.0, 302, "and so does the search page");
     assert_eq!(as_person(&app, &ada, "POST", "/api/v1/saved-results", ask_for(json!("yes"))).await.0, 400);
+
+    // What the page adds up past its list is kept as the page got it.
+    let options = json!({"region": "ITS2", "identity": 99.2});
+    let with = |cite: bool, merged: Value| json!({"sequence": sequences().shared, "cite": cite, "merged": merged}).to_string();
+    let (status, made) = as_person(&app, &ada, "POST", "/api/v1/saved-results", with(true, options.clone())).await;
+    assert_eq!(status, 200, "{made}");
+    let file = json_of(&app, &format!("/api/v1/saved-results/{}", made["id"].as_str().unwrap())).await.1;
+    let now = as_person(&app, &ada, "POST", "/api/v1/merged", json!({"sequence": sequences().shared, "region": "ITS2", "identity": 99.2}).to_string()).await.1;
+    assert_eq!(file["merged"], json!({"options": options, "answer": now}));
+    assert!(now["matches"].as_u64() > Some(0));
+    for wrong in [with(true, json!("all")), with(true, json!({"region": "ITS2", "identity": 20})), with(false, options)] {
+        assert_eq!(as_person(&app, &ada, "POST", "/api/v1/saved-results", wrong.clone()).await.0, 400, "{wrong}");
+    }
 }
 
 #[test]
