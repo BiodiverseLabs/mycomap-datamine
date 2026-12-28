@@ -478,13 +478,15 @@ function asideBand() {
 
 /** 18S and 28S: MycoMap's specimens are ITS only, so there is no specimen to compare, and other organisms have these genes too. */
 const isITS = () => LOCI.of(s.region) === 'ITS';
+// GenBank's records here are all filed under fungi, but its bulk sets are lists from soil, roots and the like.
+const ONLY_GENBANK = s => s.genbank.records ? 'Filed as a fungus on GenBank' : 'Only in GenBank’s bulk sets, not checked for being a fungus';
 const FUNGAL = {
   fungal: ['Likely a fungus', 'Its closest named reference is a fungus, clearly closer than any other organism.'],
   unclear: ['May not be a fungus', 'Fungi and other organisms are about equally close, or nothing named is close.'],
   'not fungal': ['Likely not a fungus', 'Its closest named reference is an animal, plant, alga or another organism, clearly closer than any fungus.'],
 };
 function kindBand() {
-  const [title, why] = FUNGAL[s.fungal] || (s.only_genbank ? ['Filed as a fungus on GenBank', 'That is what the submitters said. DataMine compares only the sequences of public samples with named references.'] : null) || ['Not checked against named references', 'This edition doesn’t say whether it is a fungus.'];
+  const [title, why] = FUNGAL[s.fungal] || (s.only_genbank ? [ONLY_GENBANK(s), `${s.genbank.records ? 'That is what the submitters said.' : 'A bulk set can hold plants, bacteria and other organisms beside fungi.'} DataMine compares only the sequences of public samples with named references.`] : null) || ['Not checked against named references', 'This edition doesn’t say whether it is a fungus.'];
   return `<section id="specimens"><div class="in"><h2 style="margin-bottom:22px;font-size:22px">Is it a fungus?</h2><div class="lead"><div><p class="how">${title}</p><p class="m">${why}${s.fungal ? ' This is a prediction from public reference sequences, not a name.' : ''}</p></div></div>
 <p class="note">Primers for ${LOCI.of(s.region)} also pick up animals, plants and protists. The specimens on MycoMap are sequenced for ITS, which can’t be compared with ${LOCI.of(s.region)}, so no specimen is shown. ${LOCI.of(s.region)} changes slowly, and different species often share exactly the same ${LOCI.region(s.region)}.</p></div></section>`;
 }
@@ -497,7 +499,7 @@ function hero() {
   const c = s.counts, region = LOCI.region(s.region), near = s.nearest_vouchers[0], one = c.studies === 1, part = s.complete ? region : `partial ${region}`;
   const places = unique(s.samples.map(r => r.state)).length, lost = s.samples.filter(r => !r.map).length, mapped = listed.filter(v => v.map).length;
   const alike = names.filter(x => !others.has(x[0])), strange = named.length - alike.reduce((n, x) => n + x[1], 0), hidden = [lost && many(lost, 'sample'), listed.length > mapped && many(listed.length - mapped, 'specimen')].filter(Boolean);
-  const say = !isITS() ? `${FUNGAL[s.fungal]?.[0] || (s.only_genbank ? 'Filed as a fungus on GenBank' : 'Not yet checked for being a fungus')}${s.fungal ? ', by its closest named references' : ''}. ${LOCI.of(s.region)} often can’t tell close species apart.${s.also_in?.length ? ` The same bases are also a whole ${and(s.also_in.map(x => `<a href="/sequences/${s.id}?region=${x}">${LOCI.region(x)}</a>`))}, counted apart.` : ''}`
+  const say = !isITS() ? `${FUNGAL[s.fungal]?.[0] || (s.only_genbank ? ONLY_GENBANK(s) : 'Not yet checked for being a fungus')}${s.fungal ? ', by its closest named references' : ''}. ${LOCI.of(s.region)} often can’t tell close species apart.${s.also_in?.length ? ` The same bases are also a whole ${and(s.also_in.map(x => `<a href="/sequences/${s.id}?region=${x}">${LOCI.region(x)}</a>`))}, counted apart.` : ''}`
     : strange && alike.length === 1 ? `The specimens with exactly this ${part} are ${styled(names[0][0])}, apart from ${many(strange, 'record')} of another kind of fungus.` : names.length > 1 ? `Specimens with exactly this ${part} go by ${names.length === 2 ? 'two names' : many(names.length, 'name')}, mostly ${styled(names[0][0])}.`
     : names.length ? `${named.length === 1 ? 'The one specimen' : 'Every named specimen'} with exactly this ${part} is ${styled(names[0][0])}.`
       : `No named specimen has exactly this ${part}.${near ? ` The nearest is ${styled(near.name)}, a neighbor and not a name for this sequence.` : ''}`;
