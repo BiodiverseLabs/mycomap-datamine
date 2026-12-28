@@ -17,7 +17,7 @@ def plant(name, identity, **more):
 
 def specimens(name, identity, *which, **more):
     """A sequence that these validated specimens share."""
-    return match(name, identity, mark="specimen", specimens=list(which), records=len(which), **more)
+    return match(name, identity, mark="specimen", specimens=list(which), records=len(which), **more) | {"source": names.SOURCES["M"]}
 
 
 def called(*matches):
@@ -49,6 +49,17 @@ def test_one_validated_specimen_goes_before_the_databases():
     # A specimen named to genus keeps the databases to that genus.
     genus = specimens("Amanita", 99.6, 1, 2, named=False)
     assert called(genus, match(alba, 99.8))[0] == alba and called(genus, match("Russula alba", 99.8))[0] == "(Amanita)"
+
+
+def test_one_exact_specimen_does_not_outvote_several_near_ones():
+    alba, rosea = "Amanita alba", "Amanita rosea"
+    assert called(specimens(alba, 100, 1), specimens(rosea, 99.8, 2, 3, 4))[0] == rosea
+    assert called(specimens(alba, 100, 1), specimens(rosea, 99.8, 2))[0] == "(Amanita)"
+
+
+def test_plants_and_animals_neither_pass_over_a_specimen_nor_are_listed_beside_it():
+    lone, plant_ = specimens("Exidia crenata", 100, 1), plant("Rosa alba", 100) | {"source": "GenBank"}
+    assert names.fungus([lone, plant_])[0] == "Exidia crenata" and names.as_close("Exidia crenata", [lone, plant_]) == []
 
 
 def test_the_settings_of_the_rule(monkeypatch):
