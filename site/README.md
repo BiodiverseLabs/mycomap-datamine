@@ -69,7 +69,9 @@ up a whole server in a container and uses it.
   of them. The data, `leads.json` and `lead-studies.json`, comes in with `edition/place_data.py`; the scripts that make it are not in this repository yet. MycoMap's specimens in
   it are those of the date the page gives: the daily update of specimens does not change it.
 - **The catalog refreshes itself.** Once a day the server looks for a newer
-  [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. The
+  [weekly catalog](https://github.com/BiodiverseLabs/mycomap-datamine/releases). If there is one, `edition/refresh.py` makes a new edition with it. It
+  takes only a release called `catalog-DATE`, and refuses one that lacks over 1% of the ready studies the site lists. The weekly workflow makes none so far: its two are
+  `north-america-DATE` and `world-DATE`, and neither has all of the site's studies (NEON, other sources, the rest of the Americas). The
   public sequences change only when `build.py` is run again.
 - **The specimens are renewed every day** from [MycoMap.org's nightly files](https://mycomap.org/data-downloads), so new ones can be found
   (`edition/update_specimens.py`, about 2 minutes on 4 cores). They go in `specimens.sqlite`, which the program reads in place of the specimens in `datamine.sqlite`;

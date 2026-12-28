@@ -25,7 +25,9 @@ jobs:
       max-parallel: 1  # one after the other, to be polite to ENA
       matrix:
         include:
-          - {name: Catalog, tag: catalog, copy: catalog-ena-copy, scope: north-america, seed: seed}
+          # Not "catalog": the live site takes the newest catalog-DATE release for its studies (site/edition/refresh.py), and since December 25, 2026 it lists
+          # more than this one has: all of the Americas, NEON and other sources. Give a release that name only when it has every study of the site.
+          - {name: North America catalog, tag: north-america, copy: catalog-ena-copy, scope: north-america, seed: seed}
           - {name: World catalog, tag: world, copy: world-ena-copy, scope: world, seed: seed/world}
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -133,7 +135,7 @@ jobs:
           gh release upload $COPY ena.tar --clobber
           gh release delete "$TAG-$today" --yes --cleanup-tag 2> /dev/null || true
           gh release create "$TAG-$today" state/*.parquet state/*.csv state/*.json state/changes.md state/papers/* state/recovery/* DATA_LICENSE.md \
-            --title "$NAME, $today" --notes-file state/changes.md --latest="$([ "$TAG" = catalog ] && echo true || echo false)"
+            --title "$NAME, $today" --notes-file state/changes.md --latest="$([ "$TAG" = north-america ] && echo true || echo false)"
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity
         run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-catalog.yml/enable"
@@ -168,7 +170,7 @@ jobs:
         run: |
           mkdir state
           newest() { gh release list --exclude-drafts --limit 200 --json tagName --jq '[.[].tagName | select(test("^'"$1"'-[0-9]{4}-"))] | sort | last // ""'; }
-          for t in catalog world; do
+          for t in north-america world; do
             last=$(newest $t)
             [ -n "$last" ] || { echo "There is no $t release yet, and the other loci need it"; exit 1; }
             gh release download "$last" --dir "its-$t" --pattern runs.parquet --pattern unscreened.parquet
@@ -186,7 +188,7 @@ jobs:
           gh release download world-ena-copy --pattern ena.tar --output - | tar x -C state raw || rm -rf state/raw
       - name: Update
         run: >-
-          python3 catalog/update_loci.py --state state --work work --its-catalog its-catalog its-world
+          python3 catalog/update_loci.py --state state --work work --its-catalog its-north-america its-world
           --references loci.fa --fastq-dump "$FASTQ_DUMP" --vsearch "$VSEARCH"
       - name: Publish
         run: |

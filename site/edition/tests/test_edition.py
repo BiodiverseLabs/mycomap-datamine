@@ -531,3 +531,17 @@ def test_a_build_says_which_files_are_missing_before_it_starts(tmp_path, monkeyp
     with pytest.raises(SystemExit, match="preview/README.md.*places/genera.json.*terms/run_roles.parquet"):
         build.main(argparse.Namespace(name="2026-01-01", **given))
     assert not os.path.exists(given["out"]) and not os.path.exists(given["out"] + ".work"), "nothing was begun"
+
+
+def test_a_newer_catalog_that_lacks_studies_of_the_site_is_refused_however_large(live, tmp_path):
+    more = RUNS.replace("  ) t(", "".join(f""", ('SRR{n}', 'SRP2', 'PRJNA2', 'SAMN{n}', 'ready', 'USA east', 'ITS2', 'ILLUMINA', 'USA', 'Ohio', null, null, null, false, null, date '2023-01-01', 10.0, 9)"""
+                                          for n in range(20, 30)) + "\n  ) t(")
+    larger = releases(tmp_path, ("2026-12-29", tables(tmp_path / "second", more)))
+    pages = live / "pages/studies.json"
+    whole = json.loads(pages.read_text())
+    pages.write_text(json.dumps(whole + [{"id": i, "status": "ready"} for i in ("NEON-SOIL", "ERP9")] + [{"id": "SRP99", "status": "check"}]))
+    with pytest.raises(SystemExit, match="lacks 2 of the 3 ready studies .* ERP9, NEON-SOIL"):
+        refresh.refresh(live, tmp_path / "editions", larger)
+    assert os.listdir(tmp_path / "editions") == ["2026-12-22"], "nothing is left behind"
+    pages.write_text(json.dumps(whole))
+    assert refresh.refresh(live, tmp_path / "editions", larger), "without them the same catalog goes in"
