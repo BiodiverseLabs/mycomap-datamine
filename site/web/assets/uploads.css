@@ -5,3 +5,5 @@
 #pools{list-style:none;margin:14px 0 0;padding:0;max-width:980px}#pools li{border-top:1px solid var(--line);padding:16px 0}#pools h3{margin:0;overflow-wrap:anywhere}#pools p{margin:4px 0 0}
 .acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-top:10px}.acts:empty{display:none}
 .wrong{color:#8f2d17;white-space:pre-line;overflow-wrap:anywhere}progress{width:100%;max-width:640px;height:14px;accent-color:var(--deep)}
+#find{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:14px;max-width:980px}#find[hidden]{display:none}#find input,#find select{font:inherit;min-height:44px;padding:0 12px;border:1px solid #8b7565;border-radius:8px;background:#fff;color:var(--ink)}#q{flex:1 1 100%}#find select{flex:1 1 30%;min-width:min(100%,180px)}
+#pager{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:18px}#pager[hidden]{display:none}.plain:disabled{opacity:.45;cursor:default}
