@@ -263,6 +263,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 To let MycoMap.org show the reports of its sequencing runs: make a key with `openssl rand -hex 32`. It goes on MycoMap.org as `DATAMINE_REPORTS_KEY`, and its SHA-256 here under the
 same name. It opens `/api/v1/runs/` and nothing else. The reports are made with `DATAMINE_MYCOBLAST_KEY`. The names of other DNA in the wells, and cleaning all reads of a run,
 need the references of [`../uploads`](../uploads/README.md) in `/srv/datamine/references`.
+Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
 
 ### Afterwards
 

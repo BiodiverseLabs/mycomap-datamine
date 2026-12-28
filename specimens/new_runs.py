@@ -1,10 +1,11 @@
 """Clean all reads of the wells of MycoMap.org's new runs, one run at a time, as its list says that they are ready.
 
-    DATAMINE_KEY=... python new_runs.py EDITION REPORTS_DIR --flanks flanks.tsv --references FOLDER --near NEAR [--jobs 2] [--site SITE]
+    DATAMINE_KEY=... python new_runs.py EDITION REPORTS_DIR --flanks flanks.tsv --references FOLDER --near NEAR --only Run167 [--jobs 2] [--site SITE]
 
 REPORTS_DIR/reports.sqlite holds the list, which ../site/edition/run_reports.py keeps up. This takes the oldest run whose reads are ready and were not cleaned,
 or changed since, and leaves REPORTS_DIR/wells/ID with what the report and the site need of it: finds, links, wells and names as wells.py writes them, and
 reads.json without addresses or bases. Until then the report covers the run's saved sequences. Prints nothing if there is nothing to do.
+--only names the runs it may take, with commas between them, or is `all`.
 
 A well comes with reads only if a sequence made from it is public or in the Trash, and none is hidden. Those of eDNA and empty wells never come.
 """
@@ -34,12 +35,13 @@ def files_of(entry):
     return sorted(r["md5"] for w in entry["wells"] for r in w.get("reads") or ())
 
 
-def next_run(reports):
+def next_run(reports, only="all"):
+    allowed = {x.strip() for x in only.split(",")}
     db = sqlite3.connect(f"file:{reports}/reports.sqlite?mode=ro", uri=True)
     try:
         for run, entry in db.execute("select id, entry from run order by id"):
             entry = json.loads(entry)
-            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry):
+            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not {"all", entry["name"]} & allowed:
                 continue
             done = f"{reports}/wells/{run}/reads.json"
             if not os.path.exists(done) or json.loads(Path(done).read_text())["files"] != files_of(entry):
@@ -77,8 +79,8 @@ def to_read(entry, vouchers):
     return {"run": entry["name"], "id": entry["id"], "version": entry["version"], "reads_from": "whole wells", "files": files_of(entry), "sequences": sequences, "wells": listed}
 
 
-def main(edition, reports, flanks, references, near, jobs, site=SITE):
-    run = next_run(reports)
+def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"):
+    run = next_run(reports, only)
     entry = run and ask(site, run, os.environ.get("DATAMINE_KEY", ""))
     if not entry or entry.get("reads_status") != "ready":
         return None
@@ -110,7 +112,8 @@ if __name__ == "__main__":
     p.add_argument("reports")
     for x in ("flanks", "references", "near"):
         p.add_argument(f"--{x}", required=True)
+    p.add_argument("--only", required=True)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--site", default=SITE)
     a = p.parse_args()
-    main(os.path.realpath(a.edition), a.reports, a.flanks, a.references, a.near, a.jobs, a.site)
+    main(os.path.realpath(a.edition), a.reports, a.flanks, a.references, a.near, a.jobs, a.site, a.only)

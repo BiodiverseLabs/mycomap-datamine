@@ -80,6 +80,16 @@ def test_a_ready_run_is_cleaned_once_and_again_only_when_its_reads_changed(place
     assert clean(place, monkeypatch, entry(version=3, md5="new")) == 12
 
 
+def test_only_the_runs_that_may_be_read_are(place):
+    listed(place, entry())
+    reports = str(place / "reports")
+    assert new_runs.next_run(reports, "Run1,Run999") is None
+    run = new_runs.next_run(reports, "all")
+    db = sqlite3.connect(f"{reports}/reports.sqlite")
+    name = json.loads(db.execute("select entry from run where id = ?", (run,)).fetchone()[0])["name"]
+    assert new_runs.next_run(reports, f"Run999, {name}") == run
+
+
 def test_a_run_that_was_taken_back_or_is_not_ready_any_more_is_left(place, monkeypatch):
     listed(place, {"id": 12, "removed": True, "version": 2})
     assert clean(place, monkeypatch, entry()) is None

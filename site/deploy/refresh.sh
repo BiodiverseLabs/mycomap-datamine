@@ -23,10 +23,12 @@ case "${1:-}" in changes | runs | reads)
   case "$1" in
     changes) exec $as "$root/python/bin/python" -I "$root/release/edition/follow_changes.py" "$root/current" "$root/changes" ${DATAMINE_MYCOMAP:+"$DATAMINE_MYCOMAP"} ;;
     runs) exec $as "$root/python/bin/python" -I "$root/release/edition/run_reports.py" "$root/current" "$root/reports" --references "$root/references" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
-    # Nothing to read before the list of runs is there, or without the references to name what is found.
-    reads) [ -e "$root/reports/reports.sqlite" ] && [ -e "$root/references/u.tsv.gz" ] || exit 0
+    # Nothing to read unless some runs may be, before their list is there, or without the references to name what is found.
+    reads) only="$(sed -n "s/^DATAMINE_READ_RUNS=//p" /etc/datamine/datamine.env | tail -1 | tr -d "\"' ")"
+      [ -n "$only" ] || exit 0
+      [ -e "$root/reports/reports.sqlite" ] && [ -e "$root/references/u.tsv.gz" ] || exit 0
       exec $as "$root/python-reads/bin/python" -I "$root/release/specimens/new_runs.py" "$root/current" "$root/reports" --flanks "$root/release/sequences/flanks-2026-12-27.tsv" \
-        --references "$root/references" --near "$root/release/search/target/release/near" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
+        --only "$only" --references "$root/references" --near "$root/release/search/target/release/near" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
   esac ;;
 esac
 case "${1:-catalog}" in
