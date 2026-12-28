@@ -222,6 +222,9 @@ up a whole server in a container and uses it.
   `server/src/results.rs` keeps, in the file that `DATAMINE_RESULTS` names. [saved-results.md](saved-results.md) is the agreement with mycomap.org: ask that project before changing it. A saved result needs no edition, and `web/assets/saved.js`
   has to go on reading every `format` there ever was. When the search page asks the server something new, add the answer to the file and to `saved.js`, or it will be missing there. Saving
   one needs a sign-in; anyone who has its ID can open it, whatever `DATAMINE_ACCESS` says (Stephen, 2026-12-24). They are not in the daily copies, because they can be many gigabytes: mycomap.org keeps a copy of each.
+- **A search can be cited (Stephen, 2026-12-28).** "Cite this result" on the search page saves the matches of one sequence as above, but for good: they go to a file of their own beside `DATAMINE_RESULTS`,
+  `results-cited.sqlite`, which is in the daily copies, and `/cited/<id>` shows them to anyone without a sign-in. The name that was pasted is not part of it. A person can cite 50 a day, and there is room
+  for 2 GB in all. To remove one, delete its row from `citation`.
 - **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
   time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
@@ -288,8 +291,8 @@ Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
 | Make the reports of sequencing runs now | `sudo systemctl start datamine-runs`, and `datamine-reads` to clean the reads of the next run |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
-| Copy the saved searches, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |
-| Put a copy back (`searches`, `account` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
+| Copy the saved searches, cited results, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |
+| Put a copy back (`searches`, `cited`, `account` or `feedback`) | `sudo systemctl stop datamine`, `sudo /usr/local/lib/datamine/backup.py restore searches <date>`, `sudo systemctl start datamine` |
 | Open the pages to everyone, with search and files behind sign-in | `DATAMINE_ACCESS=browse`, then `sudo systemctl restart datamine`. Back: `signin` |
 
 A deploy or a new edition that does not start is taken back by itself. Going back to an older edition makes the daily refreshes fail with a
@@ -297,7 +300,7 @@ message, because the newer one is still there: remove that folder, or wait for t
 
 ### Copies
 
-Saved searches, keys, the list of background jobs and feedback exist only on this server. (Saved results are not copied: see Rules.) They are copied once a day to `/var/lib/datamine-backups` and kept
+Saved searches, cited results, keys, the list of background jobs and feedback exist only on this server. (Other saved results are not copied: see Rules.) They are copied once a day to `/var/lib/datamine-backups` and kept
 14 days, which the search page tells people. An hour later they are also sent to a private bucket on Amazon S3, which keeps them as long, for the day the
 server is lost. `offsite-setup.sh` makes the bucket and a key that can only add new files to it; how to run it is in its first lines. Try it with
 `sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in

@@ -823,7 +823,7 @@ pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
 const SAVED_LIMITS: [f64; 5] = [0.0, 0.01, 0.02, 0.03, 0.05];
 
 /// A search to save as a result: one sequence, and how far to look.
-pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
+pub fn to_save(e: &Edition, body: &[u8], merging: Option<Value>) -> Result<Value, Refusal> {
     let ask = Value::Object(object(body)?);
     if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors", "non_fungi"].contains(&k.as_str())) {
         return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors, non_fungi"));
@@ -836,7 +836,16 @@ pub fn to_save(e: &Edition, body: &[u8]) -> Result<Value, Refusal> {
     if !SAVED_LIMITS.contains(&difference) {
         return bad("the difference of a saved result is 0, 0.01, 0.02, 0.03 or 0.05");
     }
-    e.whole(&sequences.remove(0).1, difference, asked(&ask)?)
+    let mut whole = e.whole(&sequences.remove(0).1, difference, asked(&ask)?)?;
+    if let Some(options) = merging {
+        let mut question = options.clone();
+        let Some(fields) = question.as_object_mut() else { return bad("merged is an object with the options of /merged") };
+        fields.insert("sequence".into(), ask["sequence"].clone());
+        fields.insert("difference".into(), difference.into());
+        let Answer::Json(answer) = merged(e, question.to_string().as_bytes())? else { unreachable!("it answers with JSON") };
+        whole["merged"] = json!({"options": options, "answer": answer});
+    }
+    Ok(whole)
 }
 
 /// Whether to leave out likely errors and what is likely not a fungus, where the request says.

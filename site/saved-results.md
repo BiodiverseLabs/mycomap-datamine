@@ -58,3 +58,8 @@ counts the closest ones, which are listed. The first results saved don't have `m
 **A server can also start a search itself:** `POST /api/v1/saved-results` with `{"sequence": "ACGT…", "difference": 0.03}` and a DataMine API key as `Authorization: Bearer …`. The answer is what `result` holds in `saved`.
 `"likely_errors": "show"` also searches the sequences that are likely errors, which a search otherwise leaves out.
 One person, or one key, can save 500 a day.
+
+**Cited on DataMine itself.** `"cite": true` in the same request keeps the result for good, in a file of its own that the daily copies hold too, and
+`https://datamine.mycomap.org/cited/<id>` shows it to anyone. The search page's "Cite this result" does this, 50 a day for one person. `"merged"` can go with it: the
+options of `/api/v1/merged` (region, identity, likely_errors, non_fungi, specimens), for a sequence with more matches than a search lists. Its answer is then kept in the file as
+`merged`, so that the page shows the same merged result as on that day. mycomap.org doesn't need it for its versions.

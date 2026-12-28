@@ -365,7 +365,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
-        .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
+        .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/cited/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/methods/reading-a-search", page("reading-a-search")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
@@ -426,9 +426,9 @@ fn cookies(headers: &HeaderMap) -> &str {
 }
 
 /// What a person can open before signing in: the sign-in page and what it needs, feedback, as signing in may be what fails, the health check, and
-/// a saved result, for anyone who was given its ID (Stephen, 2026-12-24): a cited result has to open for every reader. Saving one is at another address.
+/// a saved result, for anyone who was given its ID (Stephen, 2026-12-24), with the page of a cited one: it has to open for every reader. Saving one is at another address.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || ["/auth/", "/assets/", "/api/v1/saved-results/"].iter().any(|p| path.starts_with(p))
+    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || ["/auth/", "/assets/", "/api/v1/saved-results/", "/cited/"].iter().any(|p| path.starts_with(p))
 }
 
 /// What opens without signing in while the access is "browse", besides `is_public`: the pages, and what they show without a search of all sequences.
@@ -510,7 +510,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
         headers.insert(header::LINK, HeaderValue::from_static("<https://creativecommons.org/licenses/by/4.0/>; rel=\"license\""));
         headers.extend(HeaderValue::from_str(site.edition().name()).ok().map(|name| (header::HeaderName::from_static("datamine-edition"), name)));
     }
-    if if open { path.starts_with("/search/") } else { !(browse && may_be_listed(&path)) } {
+    if if open { path.starts_with("/search/") || path.starts_with("/cited/") } else { !(browse && may_be_listed(&path)) } {
         headers.insert("x-robots-tag", HeaderValue::from_static("noindex, nofollow"));
     }
     if !headers.contains_key(header::CACHE_CONTROL) {
@@ -773,25 +773,33 @@ fn refused(trees::Refused(status, code, message): trees::Refused) -> Response {
     error(StatusCode::from_u16(status).expect("a status"), code, &message)
 }
 
-/// Saves a search for a link to it.
 /// Searches, saves the result with all that its page can ask for later, and answers with its ID. Everything in it comes from this server and
-/// MycoMap.org's, and nothing but the sequence and the limit from whoever asks, so that it can be cited.
+/// MycoMap.org's, and nothing but the sequence and the limit from whoever asks, so that it can be cited. `"cite": true` keeps it for good. `merged`
+/// goes with that: the options of /merged, for what the page adds up past the matches that a search lists.
 async fn save_result(State(site): State<Shared>, Extension(who): Extension<Caller>, body: Bytes) -> Response {
-    if let Err(why) = site.results.may_save(who.owner(), now()) {
+    let mut fields: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let (cite, body) = match fields.as_object_mut().and_then(|f| f.remove("cite")) {
+        None => (false, body), // what is wrong with it, if anything, is said below
+        Some(serde_json::Value::Bool(cite)) => (cite, Bytes::from(fields.to_string())),
+        Some(_) => return error(StatusCode::BAD_REQUEST, "bad_request", "cite is true or false"),
+    };
+    let merging = fields.as_object_mut().filter(|_| cite).and_then(|f| f.remove("merged")).filter(|m| !m.is_null());
+    let body = if merging.is_some() { Bytes::from(fields.to_string()) } else { body };
+    if let Err(why) = site.results.may_save(who.owner(), cite, now()) {
         return refused(why);
     }
     let made = Arc::new(std::sync::Mutex::new(None));
     let keep = made.clone();
     let response = answer_in(Line::Search, site.clone(), move |s| {
-        *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body)?);
+        *keep.lock().expect("no thread stops while holding it") = Some(api::to_save(&s.edition(), &body, merging)?);
         Ok(Answer::Json(json!({})))
     }).await;
     let result = made.lock().expect("no thread stops while holding it").take();
     let Some(mut result) = result else { return response };
     // MycoMap.org is asked, and the file packed, without holding a turn.
     saved(site, move |s| {
-        result["names"] = s.current.about_search(&result["search"]);
-        s.results.save(who.owner(), result, now())
+        result["names"] = s.current.about_search(&result["search"], &result["merged"]["answer"]["records"]);
+        s.results.save(who.owner(), result, cite, now())
     }).await
 }
 

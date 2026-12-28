@@ -6,6 +6,9 @@
 //!
 //! mycomap.org fetches each file it wants from here and keeps a copy of its own, outside its server. That is the lasting copy: these files are not in this
 //! server's daily copies. A result that nobody has opened is deleted after 90 days.
+//!
+//! A result that someone chose to cite on DataMine's own search page is never deleted. It is in a file of its own beside the others, which is in the
+//! daily copies (`deploy/backup.py`), and its page is /cited/<ID>.
 
 use crate::current::{asked_as, is_sequence};
 use crate::edition::distances::flagged;
@@ -25,6 +28,9 @@ use std::sync::{Mutex, MutexGuard};
 /// Most results saved for one person in a day, and most bytes kept in all.
 const MOST_A_DAY: i64 = 500;
 const MOST_BYTES: i64 = 10 << 30;
+/// The same for cited results. There are fewer, because each stays for good and is in every daily copy.
+const MOST_CITED_A_DAY: i64 = 50;
+const MOST_CITED_BYTES: i64 = 2 << 30;
 const DAY: i64 = 24 * 60 * 60;
 const UNOPENED: i64 = 90 * DAY;
 
@@ -116,6 +122,12 @@ impl Results {
             create table if not exists result (id text primary key, made integer not null, person text not null, opened integer not null default 0, sha256 text not null, file blob not null);
             create index if not exists result_by on result (person, made);
             create index if not exists result_unopened on result (made) where opened = 0;")?;
+        let name = file.file_stem().ok_or("the file for saved results has no name")?.to_string_lossy();
+        let cited = file.with_file_name(format!("{name}-cited.sqlite"));
+        db.execute("attach database ? as cited", [cited.to_str().ok_or("the path to the saved results is not text")?])?;
+        db.execute_batch("pragma cited.journal_mode = wal;
+            create table if not exists cited.citation (id text primary key, made integer not null, person text not null, sha256 text not null, file blob not null);
+            create index if not exists cited.citation_by on citation (person, made);")?;
         Ok(Results(Some(Mutex::new(db))))
     }
 
@@ -133,10 +145,21 @@ impl Results {
         Ok(db.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Refuses before the search is made. Answers with whose result it will be.
-    pub fn may_save<'a>(&self, person: Option<&'a str>, now: i64) -> Result<&'a str, Refused> {
+    /// Refuses before the search is made. Answers with whose result it will be. `cite` says that it is to be kept for good.
+    pub fn may_save<'a>(&self, person: Option<&'a str>, cite: bool, now: i64) -> Result<&'a str, Refused> {
         let db = self.db()?;
         let person = person.ok_or_else(|| Refused(403, "sign_in_needed", "Saving a result needs a MycoMap sign-in.".into()))?;
+        if cite {
+            let today: i64 = db.query_row("select count(*) from cited.citation where person = ? and made > ?", params![person, now - DAY], |r| r.get(0)).map_err(broken)?;
+            if today >= MOST_CITED_A_DAY {
+                return Err(Refused(429, "too_many", format!("You can cite {MOST_CITED_A_DAY} results in a day. Try again tomorrow.")));
+            }
+            let bytes: i64 = db.query_row("select coalesce(sum(length(file)), 0) from cited.citation", [], |r| r.get(0)).map_err(broken)?;
+            if bytes >= MOST_CITED_BYTES {
+                return Err(Refused(503, "full", "There is no room for more cited results right now.".into()));
+            }
+            return Ok(person);
+        }
         let today: i64 = db.query_row("select count(*) from result where person = ? and made > ?", params![person, now - DAY], |r| r.get(0)).map_err(broken)?;
         if today >= MOST_A_DAY {
             return Err(Refused(429, "too_many", format!("{MOST_A_DAY} results were saved for you in a day, which is the most. Try again tomorrow.")));
@@ -148,9 +171,9 @@ impl Results {
         Ok(person)
     }
 
-    /// Saves a result, with the time it was made, and answers with what there is to know about it.
-    pub fn save(&self, person: Option<&str>, mut result: Value, now: i64) -> Result<Value, Refused> {
-        let person = self.may_save(person, now)?;
+    /// Saves a result, with the time it was made, and answers with what there is to know about it. With `cite` it is never deleted.
+    pub fn save(&self, person: Option<&str>, mut result: Value, cite: bool, now: i64) -> Result<Value, Refused> {
+        let person = self.may_save(person, cite, now)?;
         result["made"] = now.into();
         result["matches"] = matches_shown(&result["search"], &result["names"]).into();
         let file = result.to_string();
@@ -162,14 +185,18 @@ impl Results {
         let id = URL_SAFE_NO_PAD.encode(random);
         let db = self.db()?;
         db.execute("delete from result where opened = 0 and made < ?", [now - UNOPENED]).map_err(broken)?;
-        db.execute("insert into result (id, made, person, sha256, file) values (?, ?, ?, ?, ?)", params![id, now, person, sha256, packed]).map_err(broken)?;
+        db.execute(if cite { "insert into cited.citation (id, made, person, sha256, file) values (?, ?, ?, ?, ?)" } else { "insert into result (id, made, person, sha256, file) values (?, ?, ?, ?, ?)" }, params![id, now, person, sha256, packed]).map_err(broken)?;
         Ok(json!({"id": id, "made": now, "edition": result["edition"], "difference": result["difference"], "matches": result["matches"], "sha256": sha256, "bytes": file.len(), "packed_bytes": packed.len()}))
     }
 
     /// The SHA-256 of a saved file and the file, packed with gzip. Once opened, it is kept for good.
     pub fn find(&self, id: &str) -> Result<(String, Vec<u8>), Refused> {
         let db = self.db()?;
-        let found = db.query_row("select sha256, file from result where id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken)?
+        let read = |from: &str| db.query_row(&format!("select sha256, file from {from} where id = ?"), [id], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken);
+        if let Some(cited) = read("cited.citation")? {
+            return Ok(cited);
+        }
+        let found = read("result")?
             .ok_or_else(|| Refused(404, "not_found", "No saved result has this ID.".into()))?;
         db.execute("update result set opened = 1 where id = ? and opened = 0", [id]).map_err(broken)?;
         Ok(found)

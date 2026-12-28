@@ -45,6 +45,7 @@ function savedResult(file) {
     if (where === 'current') return { complete: file.names.complete, found: Object.fromEntries(body.records.filter(r => r in file.names.found).map(r => [r, file.names.found[r]])) };
     if (where === 'sequences/together') return together(body);
     if (where === 'sequences/finds') return finds(body);
+    if (where === 'merged') return structuredClone(file.merged.answer);
     if (where === 'distances') {
       const { region, likely_errors: errors } = typeof body === 'string' ? JSON.parse(body) : body, counted = file.distances[`${region} ${errors}`];
       if (counted && !counted.error) return counted;
@@ -52,5 +53,8 @@ function savedResult(file) {
     }
     throw new Error('A saved result does not hold this.');
   }
-  return { answer, land: file.land, sequence: file.sequence, difference: file.difference, edition: file.edition, made: file.made, loci: file.loci };
+  /** Whether it has every match that these options merge, and not only the listed ones: a cited result has them for the options it was cited with. */
+  const inOrder = options => JSON.stringify(Object.entries(options).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+  const hasMerged = options => !!file.merged && inOrder(file.merged.options) === inOrder(options);
+  return { answer, hasMerged, land: file.land, sequence: file.sequence, difference: file.difference, edition: file.edition, made: file.made, loci: file.loci };
 }
