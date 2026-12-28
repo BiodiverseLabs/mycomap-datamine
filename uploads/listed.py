@@ -1,7 +1,7 @@
 """What DataMine already has of a pool's sequences.
 
   python listed.py make OUT --observations 'OBS/*.parquet' --runs runs.csv --likely-errors likely_errors.parquet     # once for each edition
-  python listed.py find POOL LISTED KNOWN [--to-name SEQUENCES] [--near SEQUENCES]                                   # once for each pool
+  python listed.py find POOL LISTED KNOWN [--to-name SEQUENCES] [--near SEQUENCES] [--others OTHERS]                                   # once for each pool
 
 `make` writes every complete ITS1 and ITS2 of DataMine, those read once included, as 256 files by the first two letters of the SHA-256 of the bases:
 region, key (half of the SHA-256), copies, samples, studies, and neighbour_copies where the sequence is a likely error. It holds no bases, so the
@@ -70,7 +70,7 @@ def make(out, observations, runs, errors, memory, jobs):
     shutil.rmtree(work)
 
 
-def find(pool, listed, known, to_name, near):
+def find(pool, listed, known, to_name, near, others=None):
     missing = [p for p in PARTS if not os.path.exists(f"{listed}/{p}.parquet")]
     if missing:
         raise SystemExit(f"{listed} lacks {len(missing)} of 256 files")
@@ -84,10 +84,11 @@ def find(pool, listed, known, to_name, near):
     for run in runs:
         con.execute(f"insert into kept select region::varchar, sequence from '{pool}/runs/{run}.consensus.parquet' where region::varchar in {process.REGIONS}")
     con.execute(f"create table have as select region, sequence from '{known}'")
-    # A sequence read once that DataMine doesn't have gets no DM number, so it needs no name.
+    con.execute(f"create table other as select region, sequence from '{others}' where not error" if others else "create table other (region varchar, sequence varchar)")
+    # A sequence read once that neither DataMine nor another private pool has gets no DM number, so it needs no name.
     if to_name:
         con.execute(f"""copy (select region, sequence from q where reads > 1 or (region, sequence) in (from have) or (region, sequence) in (from kept)
-            order by all) to '{to_name}' (format parquet)""")
+                or (region, sequence) in (from other) order by all) to '{to_name}' (format parquet)""")
     if near:
         con.execute(f"copy (select region, sequence from q where reads >= {NEAR_READS} or (region, sequence) in (from kept) order by all) to '{near}' (format parquet)")
     return con.execute(f"select count(*) from '{known}'").fetchone()[0], len(found)
@@ -107,11 +108,12 @@ def main():
         b.add_argument(x)
     b.add_argument("--to-name")
     b.add_argument("--near")
+    b.add_argument("--others", help="what other private pools hold of it, from pools.py")
     a = p.parse_args()
     if a.action == "make":
         make(a.out, a.observations, a.runs, a.likely_errors, a.memory, a.jobs)
     else:
-        n, of = find(a.pool, a.listed, a.known, a.to_name, a.near)
+        n, of = find(a.pool, a.listed, a.known, a.to_name, a.near, a.others)
         print(f"DataMine has {n} of {of} sequences")
 
 

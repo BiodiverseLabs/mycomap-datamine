@@ -3140,6 +3140,8 @@ async fn mycomap_sends_runs_with_its_own_key() {
     assert_eq!(upload(&app, &mycomap, "POST", "", changed).await.2["error"]["code"], "reference_used");
     let (status, _, started) = upload(&app, &mycomap, "POST", &format!("/{id}/start"), Value::Null).await;
     assert_eq!((status, &started["cost"]["checks"], &started["cost"]["dollars"]), (200, &json!(1), &Value::Null), "{started}");
+    let job: Value = serde_json::from_slice(&a.lock().unwrap().files[&format!("uploads/{id}/job.json")]).unwrap();
+    assert_eq!((&job["joins"], &job["replaces"]), (&json!(true), &Value::Null), "MycoMap.org's pools count before they are released");
     let again = upload(&app, &mycomap, "POST", "", a_run("7", "1")).await.2;
     assert_eq!((&again["state"], &again["to_send"], &again["existing"]), (&json!("waiting"), &json!([]), &json!(true)));
     machine_says(&a, &id, json!({"state": "done", "at": now() + 600, "summary": {"reads": 9}}));

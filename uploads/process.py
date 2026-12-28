@@ -1,7 +1,7 @@
 """Cut, clean and count the reads of a pool: every read gets one outcome.
 
   python process.py cut POOL SHEET FASTQ_DIR --flanks flanks.tsv [--jobs 8]     # makes POOL/runs, with a run of ../sequences for each well
-  python process.py count POOL [--known known.parquet]                          # after known.py, which looks the sequences up in DataMine
+  python process.py count POOL [--known known.parquet] [--others others.parquet]    # after known.py, which looks the sequences up in DataMine
 
 count writes, in POOL:
 
@@ -16,6 +16,7 @@ A piece is cut at both ends ("whole") or partial. The outcomes, best first:
     placed      a kept sequence with a few read errors
     flagged     exactly a sequence that DataMine lists as a likely error
     repeated    read twice or more in this pool, and not in DataMine
+    elsewhere   read once here, and also found in another private pool (pools.py)
     partial     part of one sequence of this well or pool
     shared      part of several, so it counts toward none
     singleton   whole, read once, and not in DataMine
@@ -26,7 +27,7 @@ A piece is cut at both ends ("whole") or partial. The outcomes, best first:
     joined      two ITS copies in one read
     no ITS      no boundary found. "tiny" when the read is under 150 bases
 
-The first seven count toward a sequence, except shared.
+The first eight count toward a sequence, except shared.
 """
 import argparse
 import json
@@ -51,9 +52,9 @@ import sheet  # noqa: E402
 import write_run  # noqa: E402
 from common import reverse_complement, sequence_id, write_table  # noqa: E402
 
-ORDER = ("kept", "matched", "placed", "flagged", "repeated", "partial", "shared", "singleton", "unmatched", "errors", "short", "edge", "joined",
+ORDER = ("kept", "matched", "placed", "flagged", "repeated", "elsewhere", "partial", "shared", "singleton", "unmatched", "errors", "short", "edge", "joined",
          "no ITS", "tiny")
-COUNTED = ("kept", "matched", "placed", "flagged", "repeated", "partial")
+COUNTED = ("kept", "matched", "placed", "flagged", "repeated", "elsewhere", "partial")
 REGIONS = ("ITS1", "ITS2")
 TINY = 150
 PARTIAL_LENGTH, PARTIAL_EDITS = 60, 0.03     # a partial piece must be this long, and may differ from the whole one by this share
@@ -175,14 +176,14 @@ def one_base(a, b):
 
 
 # What every well is compared with. Set before the processes start, so that they share it: sending it with each of 3,000 wells took longer than the work.
-POOL_WIDE = ({}, set(), {})
+POOL_WIDE = ({}, set(), {}, set())
 
 
 def count_well(task):
     """The outcome of every piece and read of a well. POOL_WIDE has listed: {(region, sequence): flagged}; repeated: {(region, sequence)} seen twice in the pool;
-    and everywhere: {region: sequences kept or matched in the pool}."""
+    everywhere: {region: sequences kept or matched in the pool}; and elsewhere: {(region, sequence)} that other private pools hold, not as a likely error."""
     pool, run, flanks_path = task
-    listed, repeated, everywhere = POOL_WIDE
+    listed, repeated, everywhere, elsewhere = POOL_WIDE
     flanks = derive.flank_list(flanks_path, os.stat(flanks_path).st_mtime_ns)[1]
     reads, pieces, kept = pieces_of_well(pool, run, flanks)
     names = {r: {s for s, _ in kept[r]} for r in REGIONS}
@@ -216,6 +217,8 @@ def count_well(task):
                 outcome, target = "placed", placed[region, no]
             elif listed.get((region, s)):
                 outcome, target = "flagged", s
+            elif (region, s) in elsewhere:
+                outcome, target = "elsewhere", s
             else:
                 outcome = "singleton"
         else:
@@ -240,7 +243,7 @@ def count_well(task):
     commonest = {r: Counter({s: copies[r, s] for s in names[r]}) for r in REGIONS}
     neighbour = {}
     for (r, s), n in copies.items():                          # may it be an error of a commoner sequence in the same well?
-        if (n > 1 or listed.get((r, s)) is False) and s not in names[r]:
+        if (n > 1 or listed.get((r, s)) is False or (r, s) in elsewhere) and s not in names[r]:
             for other, m in commonest[r].most_common():
                 if m < COMMONER * n:
                     break
@@ -253,7 +256,7 @@ def count_well(task):
         found = [(s, len(nos)) for s, nos in kept[r]]
         for i, c in nanopore.fused_calls(found).items() if len(found) > 2 else ():
             chimeras[r, found[i][0]] = f"{dm(found[c.left][0])}+{dm(found[c.right][0])}"
-    return [(run, *k, n, neighbour.get(k[:2], "") if k[4] in ("matched", "repeated") else "", chimeras.get((k[0], k[5]), "")) for k, n in rows.items()], outcomes
+    return [(run, *k, n, neighbour.get(k[:2], "") if k[4] in ("matched", "repeated", "elsewhere") else "", chimeras.get((k[0], k[5]), "")) for k, n in rows.items()], outcomes
 
 
 def sequences_to_look_up(pool, jobs=1):
@@ -273,7 +276,7 @@ def sequences_to_look_up(pool, jobs=1):
     return runs, info, out
 
 
-def count(pool, flanks, known, jobs):
+def count(pool, flanks, known, jobs, others=None):
     global POOL_WIDE
     runs, info, found = sequences_to_look_up(pool)
     if Path(flanks).stem != info["flanks"]:
@@ -284,12 +287,13 @@ def count(pool, flanks, known, jobs):
             if (region, s) in found:
                 listed[region, s] = flagged
     repeated = {k for k, n in found.items() if n > 1}
+    elsewhere = set(duckdb.execute(f"select region, sequence from '{others}' where not error").fetchall()) if others else set()
     everywhere = {r: set() for r in REGIONS}
     con = duckdb.connect()
     for run in runs:
         for region, s in con.execute(f"select region::varchar, sequence from '{pool}/runs/{run}.consensus.parquet' where region::varchar in {REGIONS}").fetchall():
             everywhere[region].add(s)
-    POOL_WIDE = listed, repeated, everywhere
+    POOL_WIDE = listed, repeated, everywhere, elsewhere
     tasks = [(str(pool), run, str(flanks)) for run in runs]
     pieces, reads = [], []
     with ProcessPoolExecutor(jobs, mp_context=get_context("fork")) as ex:
@@ -318,6 +322,7 @@ def main():
     b = sub.add_parser("count")
     b.add_argument("pool")
     b.add_argument("--known")
+    b.add_argument("--others", help="what other private pools hold of it, from pools.py")
     for x in (a, b):
         x.add_argument("--flanks", required=True)
         x.add_argument("--jobs", type=int, default=os.cpu_count())
@@ -329,7 +334,7 @@ def main():
     if a.action == "cut":
         cut(a.pool, a.sheet, a.fastqs, a.flanks, a.jobs)
     else:
-        print(json.dumps(count(a.pool, a.flanks, a.known, a.jobs)))
+        print(json.dumps(count(a.pool, a.flanks, a.known, a.jobs, a.others)))
 
 
 if __name__ == "__main__":

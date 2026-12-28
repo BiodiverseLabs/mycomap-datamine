@@ -11,6 +11,7 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `references.py` | Makes the reference files of plants, animals and other non-fungi from those records |
 | `names.py` | Gives each sequence a tentative name and a likely group, with the matches they rest on. Its first lines have the limits, and how often names were right |
 | `listed.py` | `make` lists every ITS sequence of DataMine once for each edition. `find` looks a pool's sequences up in it |
+| `pools.py` | `write` leaves a pool's counts in private storage. `gather` adds up what the other pools hold of its sequences |
 | `neighbours.py` | Finds the nearest other sequences in DataMine |
 | `report.py`, `report.html` | Write the report: a page, JSON and tables, with every read that was dropped |
 | `again.py` | Gives finished reports new names and groups, after a change to `names.py` or its references, without checking the pools again |
@@ -31,6 +32,13 @@ https://datamine.mycomap.org/downloads#uploads.
 MycoMap.org sends its own runs with the key that `DATAMINE_UPLOADS_SERVER` names. It sees only its own pools. It gives each a `reference`, the run and the version of its
 reads, so that a request sent twice makes one pool. A pool that `replaces` another marks that one as replaced once it is done. Only an administrator releases a pool:
 MycoMap.org may pass that on, with the account number and the name of who asked.
+
+## Pools count before they are released
+
+Only for pools that MycoMap.org sends (`joins` in `job.json`). Each leaves its counts for the others, and its report says what other private projects hold, never which
+ones. A read that is single here counts when another pool holds the same sequence and doesn't call it a likely error. A pool never supports itself: neither its own file nor that of a pool
+it replaces counts. Wells of one sample are one sample, blanks and mocks are left out, and removing a pool removes its counts. Other people's pools neither give nor get
+these counts. So far only the reports use them, not the public pages.
 
 ## Rules
 

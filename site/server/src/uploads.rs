@@ -520,7 +520,8 @@ impl Uploads {
             all.execute("insert into run (run, pool, owner, at) values (?, ?, ?, ?)", params![run, id, who, now]).map_err(broken)?;
             all.commit().map_err(broken)?;
         }
-        let job = json!({"id": id, "run": run, "title": pool.title});
+        // MycoMap.org's pools count before they are released (uploads/pools.py). Anyone else's stay by themselves.
+        let job = json!({"id": id, "run": run, "title": pool.title, "joins": self.is_server(&pool.owner), "replaces": pool.replaces});
         if let Err(e) = store.cloud.put(id, "job.json", &job.to_string(), now).and_then(|_| store.cloud.start(id, &run, now)) {
             // As if it had not been asked. An earlier report still counts.
             let db = self.db()?;
