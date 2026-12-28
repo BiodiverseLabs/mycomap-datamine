@@ -18,13 +18,16 @@ of these (Stephen, 2026-12-28), and not every one that carries the name.
 
 Writes to specimens.sqlite:
 
-  tag         for a saved sequence, by its MM number: its tag, and that of its ITS1 and of its ITS2
+  tag         for a saved sequence, by its MM number: its tag, and for its ITS1 and its ITS2 the tag, the DM number and in how many validated specimens it is: as
+              their own variant, or for a non-target in those of `species`
   variant     each dominant or verified secondary variant of each specimen, by its DM number
   other_dna   each DNA of something else that any specimen has, and in how many specimens and species it is
   other_find  the specimens that have it, with their runs and wells: [[run, [[plate, place], ...]], ...]. differs: from the validated sequence.
-              joined: a saved sequence of it also has the specimen's own ITS1 or ITS2
+              joined: a saved sequence of it also has the specimen's own ITS1 or ITS2. from_reads: the cleaned reads show it too
+  other_pair  an ITS1 and an ITS2 of something else that were read in one piece, and in how many specimens
 
-and downloads/mycomap-verified.tsv.gz and mycomap-non-targets.tsv.gz. A species here is the validated name of the day. The site counts anew for the sequences that MycoMap.org
+and downloads/mycomap-verified.tsv.gz and mycomap-non-targets.tsv.gz. A species here is the validated name of the day, with its varieties, forms and
+codes, as on MycoMap.org's species pages (species_of). The site counts anew for the sequences that MycoMap.org
 says a species has (site/server/src/edition/verified.rs), by the same rule.
 """
 import csv
@@ -52,12 +55,14 @@ MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT"
 SECOND = "second copy or relative"
 MADE = ("downloads/mycomap-verified.tsv.gz", "downloads/mycomap-non-targets.tsv.gz")
 SCHEMA = """
-create table tag (id text primary key, tag text, its1 text, its2 text) without rowid;
+create table tag (id text primary key, specimen text, species text, tag text, its1 text, id1 blob, specimens1 int, its2 text, id2 blob, specimens2 int) without rowid;
 create table variant (region int, id blob, specimen text, tag text, reads int, share real, from_reads int, other_specimens int, other_runs int, primary key (region, id, specimen)) without rowid;
 create index variant_specimen on variant (specimen);
 create table other_dna (region int, id blob, specimens int, species int, name text, name_from text, primary key (region, id)) without rowid;
-create table other_find (region int, id blob, specimen text, runs text, mm_ids text, differs real, joined int, primary key (region, id, specimen)) without rowid;
+create table other_find (region int, id blob, specimen text, runs text, mm_ids text, differs real, joined int, from_reads int, primary key (region, id, specimen)) without rowid;
 create index other_find_specimen on other_find (specimen);
+create table other_pair (its1 blob, its2 blob, specimens int, primary key (its1, its2)) without rowid;
+create index other_pair_its2 on other_pair (its2);
 create table looked_at (specimens int);
 """
 
@@ -65,6 +70,12 @@ create table looked_at (specimens int);
 def is_species(name):
     """Whether a name is a species or a provisional one, such as Mycena sp. 'IN10', and no genus or 'sp.' alone."""
     return bool(re.match(r"[A-Z][a-z-]+ (?!(?:sp|cf|aff|spp)\b)[a-z][a-z-]+", name or "") or re.match(r"[A-Z].*'[^']+'", name or ""))
+
+
+def species_of(name):
+    """The species whose page on MycoMap.org a name belongs to: 'Genus species' takes in varieties, forms, the name with its author, and codes built on its epithet."""
+    coded = re.match(r"([A-Z][a-z-]+) (?:sp\. )?'([a-z][a-z-]+)[- ][A-Z]+\d+'", name)
+    return " ".join(coded.groups()) if coded else name if "'" in name else " ".join(name.split()[:2])
 
 
 def distance(a, b):
@@ -187,7 +198,7 @@ def main(con, own, edition, work):
     saved(con, edition, work)
     run = runs_of(con.execute("select distinct run, plate, place, specimen from saved").fetchall())
     carried = {i for i, in own.execute("select id from carryover")}
-    held, finds, told, names, places = defaultdict(list), defaultdict(set), {}, {}, defaultdict(set)
+    held, finds, told, names, exact, places, read = defaultdict(list), defaultdict(set), {}, {}, {}, defaultdict(set), set()
 
     def found_in(region, i, specimen, where, differs, joined=False):
         finds[region, i].add((specimen, where))
@@ -207,8 +218,8 @@ def main(con, own, edition, work):
             continue
         right.add(specimen)
         if is_species(name := main_ones[0][8] or main_ones[0][9]):
-            names[specimen] = name
-            sequenced[name] += 1
+            exact[specimen], names[specimen] = name, species_of(name)
+            sequenced[names[specimen]] += 1
         for mm, _, _, _, _, flags, _, reads, _, its_name, region, i, bases in group:
             i, where, flagged, mixed = bytes(i), specimen_of[mm][1], "contaminant" in flags, bool(re.search("[^ACGT]", bases))
             differs = min((distance(bases, r[12]) for r in main_ones if r[10] == region), default=None)
@@ -220,7 +231,7 @@ def main(con, own, edition, work):
             elif not mixed and (flagged and (differs is None or differs > OWN) or differs is not None and differs > OTHER):
                 found_in(region, i, specimen, where, differs)
                 pieces[mm][region] = "other", i
-                if flagged and is_species(its_name) and its_name != names.get(specimen):
+                if flagged and is_species(its_name) and species_of(its_name) != names.get(specimen):
                     lab[region, i][its_name] += 1
             else:
                 pieces[mm][region] = "", i
@@ -228,6 +239,10 @@ def main(con, own, edition, work):
             if {kind for kind, _ in pieces[mm].values()} == {"own", "other"}:
                 region, i = next((r, i) for r, (kind, i) in pieces[mm].items() if kind == "other")
                 found_in(region, i, *specimen_of[mm], None, True)
+    pairs = defaultdict(set)
+    for mm, parts in pieces.items():
+        if len(parts) == 2 and parts[1][0] == parts[2][0] == "other":
+            pairs[parts[1][1], parts[2][1]].add(specimen_of[mm][0])
     tentative = {}
     if os.path.exists(f"{edition}/reads.sqlite"):
         db, about = sqlite3.connect(f"file:{edition}/reads.sqlite?immutable=1", uri=True), {}
@@ -245,23 +260,34 @@ def main(con, own, edition, work):
             # The commonest DNA of a neighbor, whatever it is, may have come from there
             elif not near(specimen, places[where, specimen], {o: places.get((where, o), ()) for o in stray.split(",") if o}):
                 found_in(region, i, specimen, where, differs)
+                read.add((region, i, specimen))
+        for well, a, b in db.execute("select p.well, a.id, b.id from pair p join sequence a on a.region = 1 and a.number = p.its1 join sequence b on b.region = 2 and b.number = p.its2"):
+            specimen = about.get(well, ("",))[0]
+            if (1, a, specimen) in told and (2, b, specimen) in told:
+                pairs[a, b].add(specimen)
         tentative = {(r, i): n for r, i, n in db.execute("select n.region, s.id, n.name from name n join sequence s on s.region = n.region and s.number = n.number where n.name <> ''")}
         db.close()
     variants = secondary(held, places)
-    dna_of = defaultdict(Counter)
+    dna_of, named = defaultdict(set), defaultdict(Counter)
     for region, i, specimen, *_ in variants:
         if specimen in names:
-            dna_of[region, i][names[specimen]] += 1
+            dna_of[region, i].add(names[specimen])
+            named[region, i][exact[specimen]] += 1
     called = {}
     for key in finds:
-        called[key] = next(((min(c.items(), key=lambda x: (-x[1], x[0]))[0], by) for c, by in ((dna_of.get(key), "validated specimen"), (lab.get(key), "MycoMap")) if c), None) or \
+        called[key] = next(((min(c.items(), key=lambda x: (-x[1], x[0]))[0], by) for c, by in ((named.get(key), "validated specimen"), (lab.get(key), "MycoMap")) if c), None) or \
             ((tentative[key], "tentative") if key in tentative else ("", ""))
     found = non_targets(finds, told, names, places, sequenced, dna_of, called)
-    return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called)
+    carriers = defaultdict(set)
+    for (specimen, region), of in held.items():
+        for i, *_ in of:
+            carriers[region, i].add(specimen)
+    return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read)
 
 
-def write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called):
+def write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read):
     own.executescript(SCHEMA)
+    own.executemany("insert into other_pair values (?, ?, ?)", ((a, b, len(of)) for (a, b), of in pairs.items()))
     own.executemany("insert into variant values (?, ?, ?, ?, ?, ?, ?, ?, ?)", variants)
     looked_at = sum(sequenced.values())
     own.execute("insert into looked_at values (?)", (looked_at,))
@@ -278,20 +304,25 @@ def write(own, edition, variants, finds, told, found, places, names, sequenced, 
             specimens[o].add(r)
         known[region, i] = len(specimens), len({names[o] for o in specimens if o in names}), *called[region, i]
         own.execute("insert into other_dna values (?, ?, ?, ?, ?, ?)", (region, i, *known[region, i]))
-        own.executemany("insert into other_find values (?, ?, ?, ?, ?, ?, ?)", ((region, i, o, json.dumps([[r, sorted(places.get((r, o), ()))] for r in sorted(rs)]), json.dumps(sorted(mm_of[region, i, o])), *told[region, i, o]) for o, rs in specimens.items()))
-    lines = []
+        own.executemany("insert into other_find values (?, ?, ?, ?, ?, ?, ?, ?)", ((region, i, o, json.dumps([[r, sorted(places.get((r, o), ()))] for r in sorted(rs)]), json.dumps(sorted(mm_of[region, i, o])), *told[region, i, o], (region, i, o) in read) for o, rs in specimens.items()))
+    lines, within = [], {}
     for species, region, i, specimens, runs, general, own_dna in found:
         everywhere, all_species, name, source = known[region, i]
         for o in specimens:
             said[region, i, o] = SECOND if own_dna else "verified non-target"
+            within[region, i, o] = len(specimens)
         lines.append((species, f"DM{i.hex()[:12]}", f"ITS{region}", name, source, len(specimens), sequenced[species], runs, all_species - 1, everywhere, looked_at, "yes" if general else "no", "yes" if own_dna else "no", " ".join(specimens)))
     tags = []
     for mm, parts in sorted(pieces.items(), key=lambda x: int(re.sub(r"\D", "", x[0]))):
-        each = {region: said.get((region, i, specimen_of[mm][0])) if kind else None for region, (kind, i) in parts.items()}
+        specimen = specimen_of[mm][0]
+        each = {region: said.get((region, i, specimen)) if kind else None for region, (kind, i) in parts.items()}
         if any(each.values()):
-            tags.append((mm, tag_of(list(each.values())), each.get(1), each.get(2)))
-    own.executemany("insert into tag values (?, ?, ?, ?)", tags)
-    lists = {MADE[0]: (("mm_id", "tag", "ITS1", "ITS2"), tags),
+            of = {region: (each[region], i, within.get((region, i, specimen)) or len(carriers.get((region, i), ())) if each[region] else None) for region, (_, i) in parts.items()}
+            other = any(within.get((region, i, specimen)) for region, (_, i) in parts.items())
+            tags.append((mm, specimen, names.get(specimen) if other else None, tag_of(list(each.values())), *of.get(1, (None,) * 3), *of.get(2, (None,) * 3)))
+    own.executemany("insert into tag values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tags)
+    shown = [[f"DM{x.hex()[:12]}" if isinstance(x, bytes) else x for x in t] for t in tags]
+    lists = {MADE[0]: (("mm_id", "specimen", "non_target_of", "tag", "ITS1", "ITS1_DM", "ITS1_specimens", "ITS2", "ITS2_DM", "ITS2_specimens"), shown),
              MADE[1]: (("species", "DM", "region", "name", "name_from", "specimens", "of_specimens", "runs", "other_species", "specimens_of_all_species", "of_all_specimens", "general", "may_be_its_own", "found_in"), lines)}
     os.makedirs(f"{edition}/downloads", exist_ok=True)
     for path, (columns, rows) in lists.items():
@@ -303,4 +334,4 @@ def write(own, edition, variants, finds, told, found, places, names, sequenced, 
             out.writerows([re.sub(r"[\t\r\n]+", " ", str("" if x is None else x)) for x in row] for row in rows)
     count = Counter(v[3] for v in variants)
     return {"dominant": count["dominant"], "verified_secondary": count["verified secondary"], "verified_non_targets": len({x[1:3] for x in found if not x[6]}),
-            "species_with_non_targets": len({x[0] for x in found if not x[6]}), "second_copies_or_relatives": len({x[1:3] for x in found if x[6]}), "tagged_sequences": Counter(t[1] for t in tags if t[1])}
+            "species_with_non_targets": len({x[0] for x in found if not x[6]}), "second_copies_or_relatives": len({x[1:3] for x in found if x[6]}), "tagged_sequences": Counter(t[3] for t in tags if t[3])}

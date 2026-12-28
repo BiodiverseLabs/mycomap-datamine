@@ -42,18 +42,31 @@ fn may_be_its_own(of: &[Other], name: Option<&str>, named_by: &str, genera: &Has
         || 2 * of.iter().filter(|o| o.joined).count() > of.len()
 }
 
+/// Whether a sequence is still of the specimen that it was of when the edition was made.
+fn stays(facts: &str, specimen: &str) -> bool {
+    let facts: Value = serde_json::from_str(facts).expect("facts are JSON");
+    specimen_of(&facts) == specimen && !facts["flags"].as_str().unwrap_or("").to_lowercase().contains("wrong")
+}
+
 impl Edition {
     fn has_verified(&self) -> Result<bool, Refusal> {
         Ok(self.folder.join("specimens.sqlite").exists() && self.with(|db| db.prepare("select 1 from own.sqlite_master where name = 'other_find'")?.exists([]))?)
     }
 
-    /// The tags of MycoMap sequences, by MM number. One without any is left out.
+    /// The tags of MycoMap sequences, by MM number. One without any is left out, and so is one that is no longer public or was moved to another specimen today.
     pub fn tags_of(&self, ids: &[&str]) -> Result<Value, Refusal> {
         if !self.has_verified()? {
             return Err(Refusal::Missing("this edition can't say which variants are verified".into()));
         }
-        let tags: Map<String, Value> = self.with(|db| db.prepare_cached("select id, tag, its1, its2 from own.tag where id in (select value from json_each(?))")?
-            .query_map([json!(ids).to_string()], |r| Ok((r.get(0)?, json!({"tag": r.get::<_, Option<String>>(1)?, "ITS1": r.get::<_, Option<String>>(2)?, "ITS2": r.get::<_, Option<String>>(3)?}))))?.collect())?;
+        type Row = (String, String, Value, String);
+        let rows: Vec<Row> = self.with(|db| {
+            let region = |r: &rusqlite::Row, at: usize| -> rusqlite::Result<Value> {
+                Ok(r.get::<_, Option<Vec<u8>>>(at + 1)?.map(|id| Ok::<_, rusqlite::Error>(json!({"tag": r.get::<_, Option<String>>(at)?, "id": hex(&id), "specimens": r.get::<_, Option<i64>>(at + 2)?}))).transpose()?.into())
+            };
+            db.prepare_cached("select t.id, t.specimen, t.species, t.tag, t.its1, t.id1, t.specimens1, t.its2, t.id2, t.specimens2, r.facts from json_each(?) j join own.tag t on t.id = j.value join record r on r.id = t.id")?
+                .query_map([json!(ids).to_string()], |r| Ok((r.get(0)?, r.get(1)?, json!({"tag": r.get::<_, Option<String>>(3)?, "non_target_of": r.get::<_, Option<String>>(2)?, "ITS1": region(r, 4)?, "ITS2": region(r, 7)?}), r.get(10)?)))?.collect()
+        })?;
+        let tags: Map<String, Value> = rows.into_iter().filter(|(_, specimen, _, facts)| stays(facts, specimen)).map(|(id, _, tag, _)| (id, tag)).collect();
         Ok(json!({"edition": self.name(), "tags": tags}))
     }
 
@@ -86,11 +99,23 @@ impl Edition {
         let looked_at: usize = self.with(|db| db.query_row("select specimens from own.looked_at", [], |r| r.get(0)))?;
         let mut finds: BTreeMap<(usize, Vec<u8>), Vec<Other>> = BTreeMap::new();
         self.with(|db| {
-            let mut asked = db.prepare_cached("select f.region, f.id, f.specimen, f.runs, f.mm_ids, f.differs, f.joined from json_each(?) j join own.other_find f on f.specimen = j.value order by f.specimen")?;
+            let mut asked = db.prepare_cached("select f.region, f.id, f.specimen, f.runs, f.mm_ids, f.differs, f.joined, f.from_reads from json_each(?) j join own.other_find f on f.specimen = j.value order by f.specimen")?;
+            let mut now = db.prepare_cached("select facts from record where id = ?")?;
             let mut rows = asked.query([&list])?;
             while let Some(r) = rows.next()? {
+                let (specimen, before): (String, Vec<String>) = (r.get(2)?, serde_json::from_str(&r.get::<_, String>(4)?).expect("MM numbers"));
+                let mut ids = Vec::new();
+                for id in &before {
+                    if now.query_row([id], |x| x.get::<_, String>(0)).optional()?.is_some_and(|facts| stays(&facts, &specimen)) {
+                        ids.push(id);
+                    }
+                }
+                // Without its sequences, only the reads of the well can still show it
+                if ids.is_empty() && !r.get::<_, bool>(7)? {
+                    continue;
+                }
                 finds.entry((r.get(0)?, r.get(1)?)).or_default().push(Other {
-                    specimen: r.get(2)?, wells: serde_json::from_str(&r.get::<_, String>(3)?).expect("runs and wells"), ids: serde_json::from_str(&r.get::<_, String>(4)?).expect("MM numbers"), differs: r.get(5)?, joined: r.get(6)?,
+                    ids: json!(ids), specimen, wells: serde_json::from_str(&r.get::<_, String>(3)?).expect("runs and wells"), differs: r.get(5)?, joined: r.get(6)?,
                 });
             }
             Ok(())
@@ -109,6 +134,16 @@ impl Edition {
                 "id": hex(id), "region": REGIONS[region - 1], "name": name, "name_from": Some(named_by).filter(|n| !n.is_empty()), "specimens": of.len(), "runs": runs, "species": species,
                 "specimens_of_all_species": everywhere, "general": general, "found_in": of.iter().map(|o| json!({"specimen": o.specimen, "mm_ids": o.ids})).collect::<Vec<_>>()})));
         }
+        // The ITS1 and the ITS2 of one organism, where both are listed and one sequence or read holds both
+        let listed: HashSet<String> = others.iter().map(|o| o.3["id"].as_str().expect("an ID").to_owned()).collect();
+        self.with(|db| {
+            for (n, (region, id)) in finds.iter().filter(|((_, id), _)| listed.contains(&hex(id))).map(|(k, _)| k).enumerate() {
+                let (this, that) = if *region == 1 { ("its1", "its2") } else { ("its2", "its1") };
+                let with: Vec<Vec<u8>> = db.prepare_cached(&format!("select {that} from own.other_pair where {this} = ? order by specimens desc, {that}"))?.query_map([id], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                others[n].3["read_with"] = with.iter().map(|i| hex(i)).filter(|i| listed.contains(i)).collect();
+            }
+            Ok(())
+        })?;
         others.sort_by_key(|o| (o.1, std::cmp::Reverse(o.2)));
         let part = |own: bool| others.iter().filter(|o| o.0 == own).map(|o| &o.3).collect::<Vec<_>>();
         Ok(json!({"specimens": validated, "of_all_specimens": looked_at, "dominant_variants": list_of(0), "secondary_variants": list_of(1), "non_targets": part(false), "second_copies_or_relatives": part(true)}))
