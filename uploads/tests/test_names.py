@@ -1,6 +1,10 @@
 """What a sequence is called, given its closest references."""
+import gzip
+import json
 import sys
 from pathlib import Path
+
+import duckdb
 
 sys.path[:0] = [str(Path(__file__).parent.parent)]
 import names  # noqa: E402
@@ -191,3 +195,24 @@ def test_records_with_a_doubtful_organism_are_left_out():
 def test_only_real_species_names_count_as_species():
     named = {x: references.species_of(x, {"species": x}) for x in ("Rosa alba", "Rosa sp. ABC-1", "Rosa cf. alba", "Rosa x hybrida", "uncultured plant", "Rosa", "Rosa alba var. nana")}
     assert {k for k, v in named.items() if v} == {"Rosa alba", "Rosa alba var. nana"} and named["Rosa alba var. nana"] == "Rosa alba"
+
+
+def test_older_names_are_replaced_before_the_vote(tmp_path):
+    near = tmp_path / "near"
+    near.write_text("#!/bin/sh\ncase $1 in *U.ITS2.seg|*M.ITS2.seg) for n in 0 1 2; do printf 'a\\t%s\\t0\\t200\\tACGT\\n' $n; done;; esac\n")
+    near.chmod(0o755)
+    with gzip.open(tmp_path / "u.tsv.gz", "wt") as f:
+        f.write("x\tFungi\tBasidiomycota\tC\tO\tOld family\tPhellinus\tx\n")
+    for source in "MGTUPE":
+        (tmp_path / f"{source}.ITS2.names.tsv").write_text("")
+    duckdb.execute(f"copy (select 0 number, '' accession, '' mark, '' name, false named, '' genus, '' family, '' phylum, '' kingdom limit 0) to '{tmp_path}/P.ITS2.names.parquet' (format parquet)")
+    (tmp_path / "U.ITS2.names.tsv").write_text("0\tPhellinus gilvus\tPhellinus\t1\tA\n1\tFuscoporia gilva\tFuscoporia\t1\tB\n2\tPhellinus rosea\tPhellinus\t1\tC\n")
+
+    def named():
+        return {m["record"]: (m["name"], m["genus"], m["family"]) for m in names.References(tmp_path, near).matches({"a": "ACGT"}, "ITS2")["a"]}
+    assert named()["A"] == ("Phellinus gilvus", "Phellinus", "Old family")
+    (tmp_path / "taxonomy.json").write_text(json.dumps({"taxonomy_of": "2026-12-28", "genera": {"Fuscoporia": {"family": "Hymenochaetaceae", "phylum": "Basidiomycota"}},
+        "names": [["phellinus Gilvus", "Fuscoporia gilva"], ["Phellinus rosea", "Rosea alba var. rosea"]]}))
+    assert named()["A"] == ("Fuscoporia gilva", "Fuscoporia", "Hymenochaetaceae")
+    assert named()["C"] == ("Rosea alba var. rosea", "Rosea", "Old family"), "as MycoMap.org writes it"
+    assert names.References(tmp_path, near).taxonomy_of == "2026-12-28"

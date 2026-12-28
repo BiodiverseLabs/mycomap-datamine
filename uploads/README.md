@@ -55,6 +55,8 @@ these counts. So far only the reports use them, not the public pages.
   70% of their records have to agree. Plants, animals and algae get their species from GenBank in the same way. A plant's name that rests on one sequence is marked, with
   `one_sequence` in report.json, because plants often share their ITS. How many
   specimens have to agree, and whether MycoMap goes first, are settings at the top of `names.py`.
+- Older names in GenBank and UNITE are replaced with those MycoMap.org uses before anything is counted. The site's server asks for its list when a pool
+  starts, and leaves it beside the pool; `taxonomy_of` in report.json is its date. MycoMap's specimens come with their current names.
 - A finished report can get new names. `report_version` of a pool then changes, and `named_with`, there and in report.json, says which rule gave the names.
   A pool without `named_with` was named by the older rule.
 - A name is tentative, and says what it rests on, and `cannot_tell_from` lists the species with a

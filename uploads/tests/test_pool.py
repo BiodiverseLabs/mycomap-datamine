@@ -20,6 +20,7 @@ AWS = """#!/bin/bash
 # aws s3 cp/sync between a folder and s3://b
 [ "$1" = s3 ] || exit 0
 shift; what=$1; shift; a=()
+[ "$what" != ls ] || { [ -e "${1/s3:\\/\\//$STORE/}" ]; exit; }
 while [ $# -gt 0 ]; do case "$1" in --quiet|--recursive) ;; --content-type|--exclude|--include) shift ;; *) a+=("${1/s3:\\/\\//$STORE/}") ;; esac; shift; done
 if [ -d "${a[0]}" ]; then mkdir -p "${a[1]}" && cp -r "${a[0]}/." "${a[1]}"; else mkdir -p "$(dirname "${a[1]}")" && cp "${a[0]}" "${a[1]}"; fi
 """
@@ -113,10 +114,18 @@ def test_a_pool_from_storage_to_report(tmp_path, pool, lists):  # noqa: F811
     assert sorted(x.name for x in (mine / "report").iterdir()) == ["dm_numbers.tsv", "dropped.tsv.gz", "reads.tsv", "report.html", "report.json", "wells.tsv"]
     data = json.loads((mine / "report" / "report.json").read_text())
     assert data["data"]["edition"] == "2026-01-02"
+    assert data["taxonomy_of"] is None
     assert data["title"] == 'Oaks <b> "and" $elms'
     kept = next(d for d in data["dm_numbers"] if d["sequence"] == pool[2])
     assert (kept["neighbours"][0]["differences"], kept["neighbours"][0]["samples"], kept["neighbours"][0]["studies"]) == (2, 1, 1)
     assert next(d for d in data["dm_numbers"] if d["sequence"] == LISTED)["datamine"] == {"reads": 5, "samples": 2, "studies": 1}
+
+
+def test_the_current_names_that_came_with_a_pool_are_used(tmp_path, pool, lists):  # noqa: F811
+    status, mine, log = run(tmp_path, pool, lists, lambda mine: (mine / "taxonomy.json").write_text('{"taxonomy_of": "2026-12-28T06:16:53Z", "names": [], "genera": {}}'))
+    assert status["state"] == "done", log
+    data = json.loads((mine / "report" / "report.json").read_text())
+    assert data["taxonomy_of"] == "2026-12-28T06:16:53Z" and data["notes"][-1].endswith("as of 2026-12-28.")
 
 
 def counts(folder, name, rows, replaces=""):

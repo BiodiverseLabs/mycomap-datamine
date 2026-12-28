@@ -16,7 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -61,12 +61,57 @@ struct Cloud {
     agent: ureq::Agent,
 }
 
+/// MycoMap.org's list of the names it uses today: {"taxonomy_of": when, "names": [[older, current]], "genera": {genus: ranks}}. uploads/names.py names a pool with it.
+struct Taxonomy {
+    address: String,
+    key: Option<String>,
+    /// The last good list, for when there is no answer.
+    kept: PathBuf,
+}
+
+impl Taxonomy {
+    /// Asked for each pool, so that its report has the newest names. Without an answer that can be used it is the last good list, with that one's date.
+    fn latest(&self) -> Option<String> {
+        let before = std::fs::read_to_string(&self.kept).ok();
+        let had = before.as_deref().and_then(|text| Self::names(text).ok()).unwrap_or(1);
+        match self.ask().and_then(|text| Self::names(&text).map(|n| (text, n))) {
+            // A list that lost a tenth of its names is a failed export.
+            Ok((text, n)) if n * 10 >= had * 9 => {
+                let new = self.kept.with_extension("new");
+                if let Err(e) = std::fs::write(&new, &text).and_then(|_| std::fs::rename(&new, &self.kept)) {
+                    eprintln!("uploads: the list of names could not be kept: {e}");
+                }
+                Some(text)
+            }
+            other => {
+                eprintln!("uploads: MycoMap.org's list of names is not used, so the last one is: {}", other.map_or_else(|e| e, |(_, n)| format!("it has {n} names, down from {had}")));
+                before
+            }
+        }
+    }
+
+    fn ask(&self) -> Result<String, String> {
+        let key = self.key.as_deref().ok_or("DATAMINE_MYCOBLAST_KEY is not set")?;
+        // The key goes to mycomap.org and nowhere else.
+        let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).timeout_global(Some(Duration::from_secs(20))).user_agent("datamine-server").build().into();
+        agent.get(&self.address).header("X-DataMine-Key", key).call().and_then(|mut r| r.body_mut().read_to_string()).map_err(|e| e.to_string())
+    }
+
+    /// How many names a list has, or why it is none.
+    fn names(text: &str) -> Result<usize, String> {
+        let list: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let names = list["names"].as_array().filter(|n| !n.is_empty() && list["taxonomy_of"].is_string() && list["genera"].is_object());
+        names.filter(|all| all.iter().all(|n| n.as_array().is_some_and(|n| n.len() == 2 && n.iter().all(|x| x.as_str().is_some_and(|x| !x.is_empty()))))).map(Vec::len).ok_or_else(|| "it is not a list of names".into())
+    }
+}
+
 struct Store {
     db: Mutex<Connection>,
     cloud: Cloud,
     /// Account numbers on mycomap.org of who may release a pool, and of who may upload. Nobody in `people` means everyone.
     administrators: HashSet<String>,
     people: Option<HashSet<String>>,
+    taxonomy: Taxonomy,
     /// How MycoMap.org's key is called here as a caller: "server:" and its name in DATAMINE_API_KEYS.
     server: Option<String>,
 }
@@ -235,7 +280,7 @@ fn short(value: &Value, what: &str) -> Result<String, Refused> {
 }
 
 impl Uploads {
-    fn open(folder: &Path, cloud: Cloud, administrators: HashSet<String>, people: Option<HashSet<String>>, server: Option<String>) -> Result<Uploads, Failure> {
+    fn open(folder: &Path, cloud: Cloud, administrators: HashSet<String>, people: Option<HashSet<String>>, server: Option<String>, taxonomy: Taxonomy) -> Result<Uploads, Failure> {
         std::fs::create_dir_all(folder)?;
         let db = Connection::open(folder.join("uploads.sqlite"))?;
         db.execute_batch("pragma journal_mode = wal; pragma foreign_keys = on;
@@ -253,7 +298,7 @@ impl Uploads {
             create index if not exists run_owner on run (owner, at);
             create index if not exists run_pool on run (pool);
             insert or ignore into run (run, pool, owner, at) select run, id, owner, started from pool where run <> '' and started is not null;")?;
-        Ok(Uploads(Some(Store { db: Mutex::new(db), cloud, administrators, people, server })))
+        Ok(Uploads(Some(Store { db: Mutex::new(db), cloud, administrators, taxonomy, people, server })))
     }
 
     /// Needs DATAMINE_ACCOUNT, the folder for what this server keeps, and the DATAMINE_UPLOADS_ settings. Without them there are no uploads, and the rest of the site works.
@@ -277,7 +322,12 @@ impl Uploads {
             other => Some(list(other.map(str::to_owned)).union(&administrators).cloned().collect()),
         };
         let server = of("DATAMINE_UPLOADS_SERVER").map(|name| format!("server:{name}"));
-        match Self::open(Path::new(&folder), cloud, administrators, people, server) {
+        let taxonomy = Taxonomy {
+            address: format!("{}/api/taxonomy/names", of("DATAMINE_MYCOBLAST_SITE").unwrap_or_else(|| "https://mycomap.org".into()).trim_end_matches('/')),
+            key: of("DATAMINE_MYCOBLAST_KEY"),
+            kept: Path::new(&folder).join("taxonomy.json"),
+        };
+        match Self::open(Path::new(&folder), cloud, administrators, people, server, taxonomy) {
             Ok(open) => (open, None),
             Err(e) => (Uploads::default(), Some(format!("DATAMINE_ACCOUNT: {folder} can't be used, so there are no uploads: {e}"))),
         }
@@ -523,7 +573,8 @@ impl Uploads {
         }
         // MycoMap.org's pools count before they are released (uploads/pools.py). Anyone else's stay by themselves.
         let job = json!({"id": id, "run": run, "title": pool.title, "joins": self.is_server(&pool.owner), "replaces": pool.replaces});
-        if let Err(e) = store.cloud.put(id, "job.json", &job.to_string(), now).and_then(|_| store.cloud.start(id, &run, now)) {
+        let sent = store.taxonomy.latest().map_or(Ok(()), |text| store.cloud.put(id, "taxonomy.json", &text, now));
+        if let Err(e) = sent.and_then(|_| store.cloud.put(id, "job.json", &job.to_string(), now)).and_then(|_| store.cloud.start(id, &run, now)) {
             // As if it had not been asked. An earlier report still counts.
             let db = self.db()?;
             db.execute("update pool set state = ?, started = ?, run = ?, said = ? where id = ? and run = ?", params![state, pool.started, pool.run, pool.said, id, run]).map_err(broken)?;

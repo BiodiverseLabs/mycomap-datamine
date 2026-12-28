@@ -9,7 +9,9 @@ REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
     G  MycoMap's other specimens, named only to genus   T  GenBank's fungal types   U  UNITE   (X.REGION.names.tsv: number, name, genus, records, one record)
     P  plants, animals, algae and other non-fungi from GenBank (P.REGION.names.parquet, from references.py)
     E  GenBank's environmental records of these, such as "uncultured Chlorophyta" (E.REGION.names.parquet, from references.py)
-and u.tsv.gz, UNITE's ranks for each fungal genus.
+u.tsv.gz, UNITE's ranks for each fungal genus, and taxonomy.json when there is one: MycoMap.org's list of older names and those it uses instead
+({"taxonomy_of": when, "names": [[older, current]], "genera": {genus: {"family", "phylum", ...}}}). The names of GenBank and UNITE are replaced before anything else
+looks at them, so that records of one species under two names count together.
 
 A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each step is only for what the one before leaves without a name:
     1. MycoMap's validated specimens vote, one vote for each specimen: two or more match exactly and all of those agree, or 70% of those
@@ -91,6 +93,15 @@ def same(name):
     return f"{m[1]} sp. '{re.sub(r'-(?=[0-9]+$)', '', re.sub(r'[ ]+', '-', m[2].strip()))}'" if m else name
 
 
+def taxonomy(path):
+    """(when, {older name in small letters: the one MycoMap.org uses}, {genus: ranks}) of its list, or nothing where there is no list."""
+    if not os.path.exists(path):
+        return None, {}, {}
+    with open(path, encoding="utf-8") as f:
+        said = json.load(f)
+    return said["taxonomy_of"], {old.lower(): new for old, new in said["names"]}, said["genera"]
+
+
 class References:
     def __init__(self, folder, near):
         self.folder, self.near, ranks = folder, near, defaultdict(Counter)
@@ -99,6 +110,7 @@ class References:
                 ranks[genus][family, order, class_, phylum, kingdom] += 1
         self.ranks = {g: c.most_common(1)[0][0] for g, c in ranks.items()}
         self.names = {}
+        self.taxonomy_of, self.current, self.genera = taxonomy(f"{folder}/taxonomy.json")
 
     def of(self, source, region):
         """{number: [(name, is it a species, genus, family, phylum, kingdom, record, mark, records, specimens that vote)]}"""
@@ -121,6 +133,15 @@ class References:
                         out[int(number)].append((name, source != "G", genus, family, phylum, "Fungi", record, mark, int(records), ()))
             self.names[source, region] = out
         return self.names[source, region]
+
+    def today(self, name, genus, family, phylum):
+        """The name MycoMap.org uses for this one, with its genus, family and phylum."""
+        name = self.current[name.lower()]
+        new = name.split()[0]
+        if new != genus:
+            of_unite, ranks = self.ranks.get(new, ("",) * 5), self.genera.get(new, {})
+            family, phylum = ranks.get("family") or of_unite[0] or family, ranks.get("phylum") or of_unite[3] or phylum
+        return name, new, family, phylum
 
     def matches(self, sequences, region):
         """{key: [match]}, closest first. sequences: {key: bases}"""
@@ -149,6 +170,8 @@ class References:
                 key, number, edits, scored, bases = line.split("\t")
                 for name, named, genus, family, phylum, kingdom, record, mark, records, specimens in names.get(int(number), ()):
                     name = name.rstrip(" ,")
+                    if source in "TUP" and name.lower() in self.current:
+                        name, genus, family, phylum = self.today(name, genus, family, phylum)
                     found[key].append(dict(identity=100 * (1 - int(edits) / int(scored)), differences=int(edits), compared=int(scored), source=SOURCES[source], mark=mark,
                         record=record, name=name, named=bool(named) and "/" not in name and (source != "M" or is_species(name)), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
                         records=records, specimens=specimens, whole=whole))
