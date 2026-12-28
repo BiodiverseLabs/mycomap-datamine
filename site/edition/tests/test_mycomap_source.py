@@ -16,6 +16,7 @@ import pytest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import blastdb  # noqa: E402
+import from_genbank  # noqa: E402
 import mycomap_source  # noqa: E402
 import set_aside  # noqa: E402
 import update_specimens  # noqa: E402
@@ -175,3 +176,17 @@ def test_the_next_day_only_new_sequences_are_looked_up_among_the_samples_and_all
     assert not mycomap_source.same_samples(first, second)
     update_specimens.update(second, str(live.parent), night(tmp_path / "c", "2026-12-25", NEXT[1:]))
     assert len(looked) == 0, "the edition after it holds the same samples as it"
+
+
+def test_what_genbank_has_is_not_found_nowhere_else(live, tmp_path):  # noqa: F811
+    before = update_specimens.update(str(live), str(live.parent), night(tmp_path / "a", "2026-12-23", NEXT))
+    ours = sqlite3.connect(f"{before}/specimens.sqlite").execute("select id, region from in_samples where region = 2 and not found order by id").fetchall()
+    db = from_genbank.database(f"{before}/genbank.sqlite")
+    db.execute("insert into sequence values (?, ?, 0, 0)", ours[0])
+    db.execute("insert into sequence values (?, ?, 1, 2)", ours[1])
+    db.commit()
+    db.close()
+    after = update_specimens.update(before, str(live.parent), night(tmp_path / "b", "2026-12-24", NEXT))
+    was, now = (json.load(open(f"{name}/pages/mycomap.json")) for name in (before, after))
+    assert was["regions"]["ITS2"]["nowhere_else"] - now["regions"]["ITS2"]["nowhere_else"] == 1, "one that stops inside the region there doesn't count"
+    assert "all_of_genbank" not in was and now["all_of_genbank"]

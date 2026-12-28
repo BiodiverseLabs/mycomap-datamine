@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for newer GenBank files once a day
+
+[Timer]
+# They are published on Wednesdays. The daily specimens run about 12:45 and the catalog about 18:00.
+OnCalendar=*-*-* 21:00:00 UTC
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

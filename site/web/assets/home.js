@@ -369,9 +369,38 @@ json('/data/mycomap.json').then(m => {
   const { ITS1, ITS2 } = m.regions, share = r => `${F(r.nowhere_else)} <span class="small">(${Math.round(100 * r.nowhere_else / r.sequences)}%)</span>`;
   const row = (what, a, b) => `<tr><td>${what}</td><td class="r" data-l="ITS1">${a}</td><td class="r" data-l="ITS2">${b}</td></tr>`;
   $('mm').innerHTML = row('Different whole sequences, each with a DM number', F(ITS1.sequences), F(ITS2.sequences)) + row('Of those, found nowhere else', share(ITS1), share(ITS2));
-  $('mn').textContent = `From ${F(m.sequences)} sequences of ${F(m.specimens)} specimens, ${F(m.validated_specimens)} of them validated. Nowhere else means not among the sequences read at least twice in the public samples searched so far, and on no GenBank type record. Some of them were read a single time, which isn’t counted here. ${F(m.links.specimens)} validated specimens have a whole ITS1 and a whole ITS2 read together, which links ${F(m.links.pairs)} different pairs, ${F(m.links.unmixed_pairs)} of them without mixed letters such as R or Y. Each sequence’s page lists its links.`;
+  $('mn').textContent = `From ${F(m.sequences)} sequences of ${F(m.specimens)} specimens, ${F(m.validated_specimens)} of them validated. Nowhere else means not among the sequences read at least twice in the public samples searched so far, and on no GenBank ${m.all_of_genbank ? '' : 'type '}record. Some of them were read a single time, which isn’t counted here. ${F(m.links.specimens)} validated specimens have a whole ITS1 and a whole ITS2 read together, which links ${F(m.links.pairs)} different pairs, ${F(m.links.unmixed_pairs)} of them without mixed letters such as R or Y. Each sequence’s page lists its links.`;
   $('mycomap').hidden = false;
 }).catch(() => {});
+/** GenBank's records and bulk sets, counted apart from everything else. */
+json('/data/genbank.json').then(({ records: g, sets }) => {
+  const share = (n, of) => `${F(n)} <span class="small">(${Math.round(100 * n / of)}%)</span>`, row = (what, get) => `<tr><td>${what}</td><td class="r" data-l="ITS1">${get('ITS1')}</td><td class="r" data-l="ITS2">${get('ITS2')}</td></tr>`;
+  const of = (x, what) => row(`Different whole sequences in ${what}`, r => F(x.sequences[r])) + (x.not_in_samples ? row('Of those, in none of the public samples searched', r => share(x.not_in_samples[r], x.sequences[r])) : '');
+  $('gt').innerHTML = of(g, 'records') + (sets ? of(sets, 'bulk sets') : '');
+  $('gn').textContent = `From ${F(g.records)} records, ${F(g.kinds.environmental || 0)} of them environmental, such as those of uncultured fungi${sets ? `, and ${F(sets.sets)} bulk amplicon sets with ${F(sets.listed)} sequences` : ''}. ${F(g.with_both)} records hold a whole ITS1 and a whole ITS2 together, which links ${F(g.links)} different pairs, ${F(g.links_without_mixed_letters)} of them without mixed letters. ${F(g.also_on_mycomap.records)} records are of ${F(g.also_on_mycomap.specimens)} specimens that MycoMap has too. The rows can share sequences, so they don’t add up.${g.as_of ? ` As GenBank was on ${new Date(`${g.as_of.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}.` : ''}`;
+  $('genbank').hidden = false;
+}).catch(() => {});
+{
+  const of = r => ['ITS1', 'ITS2'].flatMap(x => (r[x] || []).map(id => `<a href="/sequences/${id}?region=${x}#genbank">${x}</a>`)).join(', ') || 'No ITS1 or ITS2 found';
+  const row = r => `<tr><td><a href="${E(r.url)}">${E(r.id)}</a></td><td>${styled(r.name)}${r.current ? `<br><span class="small">Current name on MycoMap: ${r.current.names.map(styled).join(' or ')}</span>` : ''}</td><td>${E([r.kind === 'environmental' ? 'Environmental' : r.voucher || r.culture || r.strain || r.isolate, r.country].filter(Boolean).join(', '))}</td><td>${of(r)}</td></tr>`;
+  let mine = 0;
+  const find = async (name, offset = 0) => {
+    const me = ++mine;
+    try {
+      const answer = await fetch(`/api/v1/genbank?${new URLSearchParams({ name, offset, limit: 25 })}`);
+      if (answer.status === 401) throw new Error('Sign in to look up names.');
+      if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || 'The names could not be looked up. Try again.');
+      const g = await answer.json(), to = offset + g.records.length;
+      if (me !== mine) return;
+      if (!offset) $('gr').innerHTML = !g.total ? `<p>No GenBank record of fungal ITS is filed under ${styled(name)}, or under another name that MycoMap has for it.</p>` : `<p><b>${F(g.total)}</b> ${g.total === 1 ? 'record' : 'records'}${g.environmental ? `, ${F(g.environmental)} of them environmental` : ''}, under ${g.names.length === 1 ? 'one name' : `${F(g.names.length)}${g.names.length === 200 ? ' or more' : ''} names`}.</p><table class="stack"><thead><tr><th>Record</th><th>Name on the record</th><th>Specimen or strain, and place</th><th>Its sequences</th></tr></thead><tbody></tbody></table><p class="after"><button type="button" class="btn"></button></p>`;
+      if (!g.total) return;
+      $('gr').querySelector('tbody').insertAdjacentHTML('beforeend', g.records.map(row).join(''));
+      const more = $('gr').querySelector('button');
+      more.hidden = to >= g.total; more.textContent = `Show ${F(Math.min(25, g.total - to))} more`; more.onclick = () => find(name, to);
+    } catch (e) { if (me === mine) $('gr').textContent = e.message; }
+  };
+  $('gf').onsubmit = e => { e.preventDefault(); find($('gq').value.trim()); };
+}
 facts.then(catalog).catch(() => { $('pn').textContent = 'The catalog figures did not load. Reload the page to try again.'; });
 json('/data/names.json').then(n => {
   names = n;

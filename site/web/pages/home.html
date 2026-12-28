@@ -52,6 +52,12 @@ js: loci.js map.js samples.js genus.js home.js fungai.js
 <table class="stack"><thead><tr><th></th><th class="r">ITS1</th><th class="r">ITS2</th></tr></thead><tbody id="mm"></tbody></table>
 <p class="small" id="mn"></p><p class="after"><a class="btn" href="/downloads#mycomap">Download the lists</a></p></div></section>
 
+<section class="cream" id="genbank" hidden><div class="in"><h2>GenBank</h2><p class="sub">The fungal ITS records that researchers sent to GenBank. They are a source of their own too, never added to the public samples or to MycoMap’s specimens. Each record keeps its accession number, and its name is only what the submitter wrote.</p>
+<table class="stack"><thead><tr><th></th><th class="r">ITS1</th><th class="r">ITS2</th></tr></thead><tbody id="gt"></tbody></table>
+<p class="small" id="gn"></p>
+<form id="gf" class="gf"><label for="gq">Find GenBank records by name</label><div><input id="gq" name="name" placeholder="A genus or a species" autocomplete="off" spellcheck="false" required minlength="3"><button class="btn">Find</button></div><p class="small">An old name also finds the records under its current name on MycoMap, and the other way round.</p></form>
+<div id="gr" aria-live="polite"></div><p class="after"><a class="btn" href="/downloads#genbank">Download the lists</a></p></div></section>
+
 <section id="downloads"><div class="in two"><div><h2>Downloads and API</h2><p>DataMine is open. Its data is free to download under CC BY 4.0, and an API answers the same questions the pages do. Files need a free MycoMap account, and scripts need a free key. The code is open source.</p><p>Raw reads stay in the public archives, and every record links back to its original run.</p><p><a class="btn" href="/downloads">Downloads and API</a></p></div>
 <ul class="dl"><li><h3>Study catalog</h3><span class="st y">Ready</span><p>Every screened study and its samples, with place, date, ITS region and platform.</p></li>
 <li><h3>API</h3><span class="st y">Beta</span><p>Look up a sequence, a place or a study from a script, or search with your own sequences. It covers everything the site searches.</p></li>

@@ -237,6 +237,9 @@ main .big{margin-top:8px}
 .pt details ul{margin:8px 0;padding-inline-start:18px;font-size:14px}
 .vt.set .v{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.6fr) minmax(0,1.6fr)}.vt.set .v>:last-child{text-align:start;overflow-wrap:anywhere}
 @media(max-width:600px){.vt.set .v{grid-template-columns:minmax(0,1fr)}.vt.set .v>*{grid-row:auto!important}}
+#gb-records{margin-top:24px}.vt.gb .v{grid-template-columns:minmax(0,.8fr) minmax(0,1.6fr) minmax(0,1.2fr) minmax(0,1.6fr)}.vt.gb .v>*{overflow-wrap:anywhere}.vt.gb .v>:last-child{text-align:start}
+@media(max-width:600px){.vt.gb .v{grid-template-columns:minmax(0,1fr)}.vt.gb .v>*{grid-row:auto!important}}
+.pt b~b{margin-top:6px;display:inline-block}
 .every{margin-top:30px}.every summary{font-size:16px;font-weight:600}.every ul{margin-top:12px}
 @media(max-width:760px){.pt{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.pt>:first-child{grid-column:1/-1}}
 #reads h3{margin:34px 0 8px}#reads .every{margin-top:14px}

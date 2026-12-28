@@ -80,7 +80,7 @@ echo "== scripts, units and checks"
 for script in lib.sh deploy.sh edition.sh refresh.sh alert.sh uptime.sh backup.py offsite.py; do
   install -m 755 "$here/$script" "/usr/local/lib/datamine/$script"
 done
-for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer \
+for unit in datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-genbank.service datamine-genbank.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer \
   datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@.service; do
   install -m 644 "$here/systemd/$unit" "/etc/systemd/system/$unit"
 done
@@ -88,7 +88,7 @@ printf '#!/bin/sh\nexec /usr/local/lib/datamine/alert.sh --summary\n' > /etc/upd
 chmod 755 /etc/update-motd.d/90-datamine-health
 systemctl daemon-reload
 systemctl enable datamine.service >/dev/null
-systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-changes.timer datamine-runs.timer datamine-reads.timer datamine-library.timer datamine-uptime.timer datamine-backup.timer datamine-offsite.timer >/dev/null
+systemctl enable --now datamine-refresh.timer datamine-specimens.timer datamine-genbank.timer datamine-changes.timer datamine-runs.timer datamine-reads.timer datamine-library.timer datamine-uptime.timer datamine-backup.timer datamine-offsite.timer >/dev/null
 
 if [ -n "$CLAUDE_KEY" ]; then
   echo "== login for Claude, logs only"

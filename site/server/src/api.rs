@@ -237,6 +237,29 @@ pub fn samples(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
         "collected_precision", "material", "material_group", "habitat", "setting", "host", "host_relation", "ecoregion", "instrument"])
 }
 
+/// GenBank's records under a name, old or current.
+pub fn genbank(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
+    known(q, &["name", "limit", "offset", "format"])?;
+    let Some(name) = q.get("name") else { return bad("give a name: a genus or a species") };
+    let (offset, limit) = page(q)?;
+    let limit = limit.min(1000);
+    let mut found = e.genbank_named(name, offset, limit)?;
+    let mut rows = match found["records"].take() { Value::Array(list) => list, _ => Vec::new() };
+    if q.get("format").is_some_and(|f| f == "tsv") {
+        for r in &mut rows {
+            r["accession"] = r["id"].clone();
+            r["current_name_on_mycomap"] = r["current"]["names"].clone();
+        }
+    }
+    let total = found["total"].as_u64().unwrap_or(0) as usize;
+    let mut answer = one_page(e, "records", &rows, total, offset, q, &["accession", "name", "current_name_on_mycomap", "kind", "voucher", "isolate", "strain", "country", "collected", "flags", "ITS1", "ITS2", "url"])?;
+    if let Answer::Json(out) = &mut answer {
+        out["environmental"] = found["environmental"].take();
+        out["names"] = found["names"].take();
+    }
+    Ok(answer)
+}
+
 pub fn studies(e: &Edition, q: &Query) -> Result<Answer, Refusal> {
     known(q, &["q", "status", "country", "state", "region", "platform", "sampled", "habitat", "host", "searched", "limit", "offset", "format"])?;
     let searched = match q.get("searched").map(String::as_str) {
@@ -517,7 +540,7 @@ pub fn is_for_one(body: &[u8]) -> bool {
 /// Searches each sequence.
 pub fn search(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     let fields = object(body)?;
-    options(&fields, &["sequences", "difference", "format", "set_aside"])?;
+    options(&fields, &["sequences", "difference", "format", "set_aside", "genbank"])?;
     let ask = Value::Object(fields);
     let (difference, narrow) = (share(&ask["difference"], 0.03)?, narrow(&ask)?);
     let format = ask["format"].as_str().unwrap_or(if ask["format"].is_null() { "json" } else { "" });
@@ -822,13 +845,13 @@ fn asked(ask: &Value) -> Result<Omit, Refusal> {
         Some("hide") => Ok(Some(true)),
         _ => bad(format!("{name} is show or hide")),
     };
-    let set_aside = match &ask["set_aside"] {
-        Value::Null => false,
-        v if v == "hide" => false,
-        v if v == "show" => true,
-        _ => return bad("set_aside is show or hide"),
+    let show = |name: &str| match &ask[name] {
+        Value::Null => Ok(false),
+        v if v == "hide" => Ok(false),
+        v if v == "show" => Ok(true),
+        _ => bad(format!("{name} is show or hide")),
     };
-    Ok(Omit { errors: hide("likely_errors")?, others: hide("non_fungi")?, set_aside })
+    Ok(Omit { errors: hide("likely_errors")?, others: hide("non_fungi")?, set_aside: show("set_aside")?, genbank: show("genbank")? })
 }
 
 /// How many sequences lie at each distance from one sequence, out to 10%, and where the next cluster starts.

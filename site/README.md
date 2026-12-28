@@ -85,6 +85,9 @@ up a whole server in a container and uses it.
   shown as weak, not hidden.
 - **What MycoMap set aside stays apart.** `edition/set_aside.py` gives its Trash DM numbers, in files of an edition's own (`aside.*`). None of it is in a count, name, map or link.
   A search finds what was read more than once (`read_again` in `server/src/edition/linked.rs`), marked as set aside, and single reads only when asked (`set_aside=show`). DNA on the wrong specimen never gets that specimen's name, place or date. A day without a usable Trash keeps the one before.
+- **GenBank is a source of its own.** `edition/from_genbank.py` puts its records and bulk amplicon sets in files of their own (`genbank.*`, `genbank-sets.*`). They are never added to samples,
+  studies, reads or specimens, and a search has a list of its own for them (`genbank=show`). A record's name is its submitter's: it names no sequence. MycoMap's current name stands beside it, from the
+  specimen if MycoMap has it, or else from MycoMap.org's list of earlier names (`edition/synonymy.py`, read again every day). A link that only one record or specimen has is weak, and bulk sets make none.
 - **What raw reads hold is shown apart.** `edition/specimen_reads.py` puts the runs that `../specimens/wells.py` finished into an edition (`reads.*`): each specimen's own variants, the
   other organisms found with it, and likely errors, flagged. What was read only once or twice stays in the run's files. A DM page shows them in a section of their own, and
   `/api/v1/vouchers/{id}/reads` lists all of a well. They are in no other count, name, map, link or search. A well has no name or place of its own: it lists its MycoMap sequences, and shows
@@ -274,6 +277,7 @@ Only the runs named in `DATAMINE_READ_RUNS` have their reads cleaned, or `all`.
 | Change scripts, units or nginx | `git pull` in the checkout, then `setup-box.sh` again |
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
+| Look for newer GenBank files now | `sudo systemctl start datamine-genbank` |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
 | Make the reports of sequencing runs now | `sudo systemctl start datamine-runs`, and `datamine-reads` to clean the reads of the next run |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |

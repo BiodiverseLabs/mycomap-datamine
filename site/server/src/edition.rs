@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod distances;
 pub mod institutions;
+mod genbank;
 mod linked;
 mod reads;
 pub mod lists;
@@ -61,6 +62,9 @@ const SAMPLES: usize = 1;
 const SET_ASIDE: usize = 2;
 /// What the raw reads of specimens hold (site/edition/specimen_reads.py), in tables of its own too.
 const FROM_READS: usize = 3;
+/// GenBank's records, and its bulk amplicon sets (site/edition/from_genbank.py), each in files of their own too.
+const GENBANK: usize = 4;
+const GENBANK_SETS: usize = 5;
 /// Every region an edition can hold, as site/edition/regions.py numbers them from 1. The windows of 18S and 28S are only in editions made with them.
 pub const REGIONS: [&str; 11] = ["ITS1", "ITS2", "18S_V2", "18S_V4", "18S_V5", "18S_V5S", "18S_V7V8", "18S_V9", "28S_D1", "28S_D2", "28S_AGF"];
 const ALL: usize = REGIONS.len();
@@ -144,6 +148,11 @@ pub struct Base {
     has_one_sample: bool,
     /// The sequences that MycoMap's curators set aside, by region, if the edition holds them.
     set_aside: Option<[Parts<Mmap>; ITS]>,
+    /// The sequences of GenBank's records and of its bulk amplicon sets, by region, if the edition holds them.
+    genbank: Option<[Parts<Mmap>; ITS]>,
+    genbank_sets: Option<[Parts<Mmap>; ITS]>,
+    /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
+    synonymy: genbank::Synonymy,
     /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
     reads: Option<[Parts<Mmap>; ITS]>,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
@@ -354,6 +363,8 @@ pub struct Omit {
     pub others: Option<bool>,
     /// Whether to list what MycoMap's curators set aside and isn't among the matches too, such as what was read only once.
     pub set_aside: bool,
+    /// Whether to look on GenBank too, in the same way.
+    pub genbank: bool,
 }
 
 impl Edition {
@@ -413,16 +424,17 @@ impl Edition {
         let mut studies = studies;
         let has_one_sample = holds(ONE_SAMPLE.into());
         let (has_ecology, has_chimeras) = (has_extra(&folder, "ecology.sqlite", &ECOLOGY), has_extra(&folder, "chimeras.sqlite", &CHIMERAS));
-        let aside_file = |r: usize| format!("aside.{}.seg", REGIONS[r]);
-        let set_aside = if (0..ITS).all(|r| holds(aside_file(r))) && has_extra(&folder, "aside.sqlite", &linked::ASIDE) {
-            let [one, two] = [open(aside_file(0))?, open(aside_file(1))?];
-            Some([Parts(vec![one]), Parts(vec![two])])
-        } else { None };
-        let reads_file = |r: usize| format!("reads.{}.seg", REGIONS[r]);
-        let reads = if (0..ITS).all(|r| holds(reads_file(r))) && has_extra(&folder, "reads.sqlite", &reads::READS) {
-            let [one, two] = [open(reads_file(0))?, open(reads_file(1))?];
-            Some([Parts(vec![one]), Parts(vec![two])])
-        } else { None };
+        // A source with files of its own: its search files and what they are of.
+        let apart = |stem: &str, questions: &[&str]| -> Result<Option<[Parts<Mmap>; ITS]>, Failure> {
+            let file = |r: usize| format!("{stem}.{}.seg", REGIONS[r]);
+            if !(0..ITS).all(|r| holds(file(r))) || !has_extra(&folder, &format!("{stem}.sqlite"), questions) {
+                return Ok(None);
+            }
+            Ok(Some([Parts(vec![open(file(0))?]), Parts(vec![open(file(1))?])]))
+        };
+        let set_aside = apart("aside", &linked::ASIDE)?;
+        let reads = apart("reads", &reads::READS)?;
+        let (genbank, genbank_sets) = (apart("genbank", &genbank::RECORDS)?, apart("genbank-sets", &linked::ASIDE)?);
         // The lists are an extra too: without them a study's sequences can only be filtered by region and likely errors.
         let lists = folder.join("studied").exists().then(|| lists::Lists::open(&folder.join("studied"), manifest["files"]["datamine.sqlite"]["sha256"].as_str().unwrap_or(""))).and_then(|l| {
             l.inspect_err(|e| eprintln!("studied/ is left out: {e}")).ok()
@@ -430,13 +442,15 @@ impl Edition {
         let neon = folder.join("neon").exists().then(|| neon::Neon::open(&folder.join("neon"))).and_then(|n| n.inspect_err(|e| eprintln!("neon/ is left out: {e}")).ok());
         let not_searched = folder.join("pages/not-searched.json");
         let not_searched = if not_searched.exists() { read_json(not_searched)? } else { Value::Null };
+        let synonymy = folder.join(genbank::SYNONYMY);
+        let synonymy = if synonymy.exists() { genbank::Synonymy::read(&read_json(synonymy)?) } else { Default::default() };
         // Editions of 2026-12-26 to 28 have the names in groups.json, where the study catalog keeps something else.
         let named = ["pages/likely-groups.json", "pages/groups.json"].into_iter().filter(|n| holds((*n).into())).map(|n| read_json(folder.join(n))).collect::<Result<Vec<_>, _>>()?.into_iter().find(|n| n["names"].is_array());
         let kinds = named.map(|n| kinds(n, &folder, &samples)).transpose()?;
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());
@@ -627,6 +641,11 @@ impl Edition {
                 if self.set_aside.is_some() {
                     db.execute("attach ? as aside", [format!("file:{}?immutable=1", self.folder.join("aside.sqlite").display())])?;
                 }
+                for (name, file, held) in [("gb", "genbank.sqlite", &self.genbank), ("gbs", "genbank-sets.sqlite", &self.genbank_sets)] {
+                    if held.is_some() {
+                        db.execute(&format!("attach ? as {name}"), [format!("file:{}?immutable=1", self.folder.join(file).display())])?;
+                    }
+                }
                 if self.reads.is_some() {
                     db.execute("attach ? as reads", [format!("file:{}?immutable=1", self.folder.join("reads.sqlite").display())])?;
                 }
@@ -711,7 +730,7 @@ impl Edition {
                 return Err(format!("sequence {id} has counts {}, not {q}", page["counts"]).into());
             }
             let bases = page["bases"].as_str().unwrap_or("");
-            let answer = self.find_fitting(bases, 0.03, EVERY, None, false).map_err(|e| format!("searching {id}: {e:?}"))?;
+            let answer = self.find_fitting(bases, 0.03, EVERY, None, Omit::default()).map_err(|e| format!("searching {id}: {e:?}"))?;
             let hit = answer["pieces"].as_array().into_iter().flatten().flat_map(|p| p["matches"].as_array().unwrap()).any(|h| h["id"] == page["id"] && h["differences"] == 0);
             if !hit {
                 return Err(format!("searching for the bases of {id} does not find it").into());
@@ -826,15 +845,15 @@ impl Edition {
 
     /// Reads a sequence of either collection into `out`.
     fn read(&self, region: usize, collection: usize, number: usize, out: &mut Vec<u8>) {
-        if collection == SET_ASIDE {
-            self.set_aside.as_ref().expect("the edition holds them")[region].read(number, out);
-        } else if collection == FROM_READS {
-            self.reads.as_ref().expect("the edition holds them")[region].read(number, out);
-        } else if collection == VOUCHERS {
-            self.vouchers[region].read(number, out);
-        } else {
-            self.samples[region].read(number, out);
-        }
+        let apart = match collection {
+            VOUCHERS => return self.vouchers[region].read(number, out),
+            SET_ASIDE => &self.set_aside,
+            FROM_READS => &self.reads,
+            GENBANK => &self.genbank,
+            GENBANK_SETS => &self.genbank_sets,
+            _ => return self.samples[region].read(number, out),
+        };
+        apart.as_ref().expect("the edition holds them")[region].read(number, out);
     }
 
     /// The public sequences near this one, and those too far down the list to be lined up, as differences and number.
@@ -909,11 +928,11 @@ impl Edition {
 
     /// Cuts a sequence into ITS1 and ITS2 and finds every sequence within `limit` of each, by adjusted identity.
     pub fn find(&self, bases: &str, limit: f64, asked: Omit) -> Result<Value, Refusal> {
-        self.find_fitting(bases, limit, self.wanted(self.leaves(asked)), None, asked.set_aside)
+        self.find_fitting(bases, limit, self.wanted(self.leaves(asked)), None, asked)
     }
 
     /// The same, with only the regions, samples and specimens that fit, when some are asked for.
-    fn find_fitting(&self, bases: &str, limit: f64, wanted: Wanted, only: Option<&narrow::Fits>, set_aside: bool) -> Result<Value, Refusal> {
+    fn find_fitting(&self, bases: &str, limit: f64, wanted: Wanted, only: Option<&narrow::Fits>, asked: Omit) -> Result<Value, Refusal> {
         let looked_at = |region: usize| only.is_none_or(|o| o.looks_at(region));
         let s = Self::parse(bases)?;
         let placed = self.placed(&s);
@@ -926,9 +945,7 @@ impl Edition {
                 let (one, two) = (self.find_all(region, wanted, &s, ends, limit, only)?, self.find_all(region, wanted, &turned, ends, limit, only)?);
                 let (q, found) = if two.found.len() + two.rest.len() > one.found.len() + one.rest.len() { (&turned, two) } else { (&s, one) };
                 let mut piece = self.piece(region, q, 0, ["open", "open"], found, only)?;
-                if set_aside {
-                    piece["set_aside"] = self.aside_near(region, q, ends, limit, only)?;
-                }
+                self.add_apart(&mut piece, region, q, ends, limit, only, asked)?;
                 pieces.push(piece);
             }
         } else {
@@ -940,9 +957,7 @@ impl Edition {
                 }
                 let found = self.find_all(region, wanted, q, open_ends(p.left, p.right), limit, only)?;
                 let mut piece = self.piece(region, q, p.start, [edge(p.left), edge(p.right)], found, only)?;
-                if set_aside {
-                    piece["set_aside"] = self.aside_near(region, q, open_ends(p.left, p.right), limit, only)?;
-                }
+                self.add_apart(&mut piece, region, q, open_ends(p.left, p.right), limit, only, asked)?;
                 pieces.push(piece);
             }
         }
@@ -950,6 +965,17 @@ impl Edition {
         let hidden = only.map_or(self.flags_errors && !self.looks_at_shelf(wanted, LIKELY_ERRORS), |o| o.leave().errors);
         let no_others = only.map_or(!self.looks_at_shelf(wanted, OTHER), |o| o.leave().others);
         Ok(json!({"length": s.len(), "status": placed.status, "reversed": placed.reversed, "likely_errors": if hidden { "hide" } else { "show" }, "non_fungi": if no_others { "hide" } else { "show" }, "pieces": pieces}))
+    }
+
+    /// The lists of their own that a search asked for: what MycoMap's curators set aside, and GenBank.
+    fn add_apart(&self, piece: &mut Value, region: usize, q: &[u8], ends: u8, limit: f64, only: Option<&narrow::Fits>, asked: Omit) -> Result<(), Refusal> {
+        if asked.set_aside {
+            piece["set_aside"] = self.aside_near(region, q, ends, limit, only)?;
+        }
+        if asked.genbank {
+            piece["genbank"] = self.genbank_near(region, q, ends, limit)?;
+        }
+        Ok(())
     }
 
     /// The matches of one region. A sequence held by both collections is one match.
@@ -1114,6 +1140,9 @@ impl Edition {
         })?;
         let mut rows: Vec<Row> = rows.into_iter().filter(|r| region.is_none_or(|x| x == r.1)).collect();
         if rows.is_empty() {
+            rows = self.find_genbank(&low, &high, region)?;
+        }
+        if rows.is_empty() {
             rows = self.find_reads(&low, &high, region)?.into_iter().map(|(id, region, number, open)| (id, region, FROM_READS, number, open)).collect();
         }
         if rows.is_empty() {
@@ -1175,6 +1204,7 @@ impl Edition {
         let exact = vouchers.iter().filter(|r| marks(r) & NAMED != 0).filter_map(|r| r["name"].as_str().map(str::to_owned)).collect();
         let near = self.near(region, &bases, open, &exact)?;
         let (linked, set_aside) = (self.linked(region, &id, &bases, open)?, self.aside_with(region, &id, &vouchers)?);
+        let genbank = self.genbank_with(region, &id, genbank::MOST_RECORDS)?;
         let similar = relatives.then(|| self.similar(region, &bases, open, &id, &samples)).transpose()?.map_or((Value::Null, Value::Null), |(list, errors)| (list, errors.into()));
         let studies = self.studies_of(&samples)?;
         let (institutions, not_stated) = self.count_institutions(&samples);
@@ -1202,6 +1232,7 @@ impl Edition {
                 Ok(told)
             }).collect::<rusqlite::Result<Vec<_>>>())?,
             "linked": linked, "set_aside": set_aside, "only_set_aside": collection == SET_ASIDE,
+            "genbank": genbank, "only_genbank": matches!(collection, GENBANK | GENBANK_SETS),
             "specimen_reads": self.reads_with(region, &id)?, "only_specimen_reads": collection == FROM_READS,
             "nearest_vouchers": near.0, "nearest_type": near.1, "similar": similar.0,
         }))

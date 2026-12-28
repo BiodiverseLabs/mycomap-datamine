@@ -60,7 +60,7 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-genbank.service datamine-genbank.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -95,6 +95,7 @@ PY
 mkdir -p /run/systemd/system/datamine-refresh.service.d; printf '[Service]\nEnvironment=DATAMINE_RELEASES=file:///test/none.json\n' > /run/systemd/system/datamine-refresh.service.d/test.conf; systemctl daemon-reload"
 check "nothing happens without a newer catalog" "systemctl start datamine-refresh && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 run "sed -i 's/none.json/releases.json/' /run/systemd/system/datamine-refresh.service.d/test.conf; systemctl daemon-reload"
+check "an edition without GenBank stays without" "systemctl start datamine-genbank && journalctl -u datamine-genbank | grep 'is up to date'"
 check "a newer catalog becomes a new edition" "systemctl start datamine-refresh && curl -fsS http://127.0.0.1:5200/healthz | grep -qF 2099-01-05"
 check "the edition before it is kept, and sharing files takes little room" "[ -d /srv/datamine/editions/$name ] && [ \"\$(stat -c %h /srv/datamine/editions/$name/datamine.sqlite)\" = 2 ]"
 check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
