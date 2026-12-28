@@ -33,9 +33,10 @@ import duckdb
 import edlib
 
 import process
-from names import RULE, UNSURE
+from names import RULE, UNSURE, one_sequence, taxonomy
 from process import COUNTED, ORDER, dm
 
+OLDER_NAMES = "Older names are replaced with those that MycoMap.org uses"
 REASONS = {
     "kept": "Exactly a sequence that cleaning kept in the well",
     "matched": "Exactly a sequence that DataMine lists without a likely-error flag",
@@ -65,7 +66,7 @@ def rows(query):
     return [dict(zip(names, x)) for x in r.fetchall()]
 
 
-def build(pool, known, names, neighbours, title, about=None, others=None):
+def build(pool, known, names, neighbours, title, about=None, others=None, taxonomy_of=None):
     info = json.loads((Path(pool) / "wells.json").read_text())
     wells = {w["run"]: w for w in info["wells"]}
     totals = json.loads((Path(pool) / "outcomes.json").read_text())
@@ -107,7 +108,7 @@ def build(pool, known, names, neighbours, title, about=None, others=None):
             page=bool(have) and have["copies"] > 1,  # DataMine's search and pages hold all but what was read once
             likely_error_of=f["errors"].most_common(1)[0][0] if f["errors"] else "", chimera_of=f["chimeras"].most_common(1)[0][0] if f["chimeras"] else "",
             name=call.get("name") or "", level=call.get("level") or "", group=call.get("group_") or "unclear", why=call.get("why") or "",
-            names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"), cannot_tell_from=json.loads(call.get("alike") or "[]"),
+            names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"), cannot_tell_from=json.loads(call.get("alike") or "[]"), **one_sequence(call.get("why")),
             repeat_of=dm(near[region, s][0]["neighbour"]) if status in ("new", "repeated") and near[region, s] and not near[region, s][0]["edits"] else "",
             neighbours=[dict(dm=dm(x["neighbour"]), differences=x["edits"], bases_apart=x["apart"], identity=round(100 * (1 - x["edits"] / x["scored"]), 2), samples=x["samples"], studies=x["studies"])
                         for x in near[region, s][:3]]))
@@ -119,9 +120,13 @@ def build(pool, known, names, neighbours, title, about=None, others=None):
     listed = [dict(run=r, id=w["id"], plate=w["plate"], well=w["well"], sample=w["sample"], role=w["role"], assumed=w["assumed"], replicate=w["replicate"], kind=w["kind"],
                    reads=sum(by_well[r].values()), counted=sum(by_well[r][o] for o in COUNTED), outcomes=dict(by_well[r])) for r, w in wells.items()]
     about = {k: (about or {}).get(k) for k in ("edition", "references")}
-    notes = info["notes"] + ([f"Compared with DataMine's data {about['edition']}, and named with the references of {about['references']}."] if about["edition"] else [])
-    return dict(title=title, format=1, joins=others is not None, data=about, cut_with=info["flanks"], named_with=RULE, notes=notes, reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
+    notes = info["notes"] + ([f"Compared with DataMine's data {about['edition']}, and named with the references of {about['references']}."] if about["edition"] else []) + ([current_names(taxonomy_of)] if taxonomy_of else [])
+    return dict(title=title, format=1, joins=others is not None, data=about, cut_with=info["flanks"], named_with=RULE, taxonomy_of=taxonomy_of, notes=notes, reads=sum(totals.values()), counted=sum(totals[o] for o in COUNTED),
                 outcomes=[dict(outcome=o, reads=totals[o], counted=o in COUNTED, meaning=REASONS[o]) for o in ORDER], wells=listed, dm_numbers=out)
+
+
+def current_names(taxonomy_of):
+    return f"{OLDER_NAMES}, as of {taxonomy_of[:10]}."
 
 
 def close_variants(listed):
@@ -203,11 +208,12 @@ def main():
         p.add_argument(x)
     p.add_argument("--title", required=True)
     p.add_argument("--about", help="a JSON file that says which data the pool was compared with")
+    p.add_argument("--taxonomy", help="the list of current names that names.py used, for its date")
     p.add_argument("--others", help="what other private pools hold of it, from pools.py")
     a = p.parse_args()
     folder = Path(a.pool) / "report"
     folder.mkdir(exist_ok=True)
-    data = build(a.pool, a.known, a.names, a.neighbours, a.title, json.loads(Path(a.about).read_text()) if a.about else None, a.others)
+    data = build(a.pool, a.known, a.names, a.neighbours, a.title, json.loads(Path(a.about).read_text()) if a.about else None, a.others, taxonomy(a.taxonomy)[0] if a.taxonomy else None)
     dropped = write_dropped(a.pool, folder / "dropped.tsv.gz", {w["run"]: w for w in data["wells"]})
     if dropped != data["reads"] - data["counted"]:
         raise SystemExit(f"{dropped} reads are listed as dropped, but {data['reads'] - data['counted']} were not counted")

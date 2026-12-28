@@ -5,6 +5,7 @@
 #
 # The site's server starts the machine (site/server/src/uploads.rs) and reads uploads/ID/status.json, which this writes:
 #   {"run", "at", "state": "running" | "done" | "failed", "step", "message", "summary"}
+# taxonomy.json, beside it, has the names MycoMap.org uses today (names.py).
 # job.json is {"id", "run", "title", "joins", "replaces"}. A pool that joins leaves its counts at uploads/ID/report/counts.parquet, and is compared with those of the
 # other pools that did (pools.py), before it is released. Any other pool stays by itself.
 # worker/ in the same storage holds this file, uploads.tgz (this folder, sequences/ and chimeras/), near (search/src/bin/near.rs, built for the machine), references/
@@ -67,6 +68,8 @@ others=()
 now_at "Looking up every sequence in DataMine"
 wait "$fetch"; [ -f have.done ] || { echo "the references did not come"; exit 1; }
 chmod +x have/near
+# The names MycoMap.org uses today, which the site's server left beside the pool. Without them, those that came with the references.
+if aws s3 ls "$mine/taxonomy.json" > /dev/null; then must aws s3 cp --quiet "$mine/taxonomy.json" have/references/taxonomy.json; fi
 if [ -n "$joins" ]; then gather; others=(--others others.parquet); fi
 must "$python" program/uploads/listed.py find pool have/listed known.parquet --to-name to_name.parquet --near to_near.parquet ${others[@]+"${others[@]}"}
 now_at "Counting every read"
@@ -82,6 +85,7 @@ must wait "$naming"
 now_at "Writing the report"
 [ -z "$joins" ] || gather                # a pool that was checked meanwhile may have come
 about=(); [ ! -f have/about.json ] || about=(--about have/about.json)
+[ ! -f have/references/taxonomy.json ] || about+=(--taxonomy have/references/taxonomy.json)
 must "$python" program/uploads/report.py pool known.parquet names.parquet neighbours.parquet --title "$title" ${about[@]+"${about[@]}"} ${others[@]+"${others[@]}"}
 for f in report.json:application/json report.html:text/html dm_numbers.tsv:text/tab-separated-values wells.tsv:text/tab-separated-values reads.tsv:text/tab-separated-values dropped.tsv.gz:application/gzip; do
   must aws s3 cp --quiet "pool/report/${f%%:*}" "$mine/report/${f%%:*}" --content-type "${f#*:}"

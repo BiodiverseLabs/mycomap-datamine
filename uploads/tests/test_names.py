@@ -1,6 +1,10 @@
 """What a sequence is called, given its closest references."""
+import gzip
+import json
 import sys
 from pathlib import Path
+
+import duckdb
 
 sys.path[:0] = [str(Path(__file__).parent.parent)]
 import names  # noqa: E402
@@ -17,7 +21,7 @@ def plant(name, identity, **more):
 
 def specimens(name, identity, *which, **more):
     """A sequence that these validated specimens share."""
-    return match(name, identity, mark="specimen", specimens=list(which), records=len(which), **more)
+    return match(name, identity, mark="specimen", specimens=list(which), records=len(which), **more) | {"source": names.SOURCES["M"]}
 
 
 def called(*matches):
@@ -51,6 +55,17 @@ def test_one_validated_specimen_goes_before_the_databases():
     assert called(genus, match(alba, 99.8))[0] == alba and called(genus, match("Russula alba", 99.8))[0] == "(Amanita)"
 
 
+def test_one_exact_specimen_does_not_outvote_several_near_ones():
+    alba, rosea = "Amanita alba", "Amanita rosea"
+    assert called(specimens(alba, 100, 1), specimens(rosea, 99.8, 2, 3, 4))[0] == rosea
+    assert called(specimens(alba, 100, 1), specimens(rosea, 99.8, 2))[0] == "(Amanita)"
+
+
+def test_plants_and_animals_neither_pass_over_a_specimen_nor_are_listed_beside_it():
+    lone, plant_ = specimens("Exidia crenata", 100, 1), plant("Rosa alba", 100) | {"source": "GenBank"}
+    assert names.fungus([lone, plant_])[0] == "Exidia crenata" and names.as_close("Exidia crenata", [lone, plant_]) == []
+
+
 def test_the_settings_of_the_rule(monkeypatch):
     lone, other = specimens("Amanita alba", 100, 1), match("Amanita rosea", 100)
     assert called(lone, other)[0] == "Amanita alba"
@@ -80,9 +95,25 @@ def test_a_lone_specimen_that_holds_another_fungus_is_passed_over():
     assert called(specimens("Exidia crenata", 100, 1, 2), mould)[0] == "Exidia crenata", "two specimens"
 
 
-def test_the_databases_need_nine_in_ten():
+def test_specimens_of_a_genus_only_count_when_a_lone_one_is_looked_for():
+    ramaria = specimens("Ramaria violacea", 100, 1, 2)
+    clavaria = [specimens("Clavaria fennica", 100, 3), match("Ramaria fennica", 99.6, source="UNITE")]
+    assert names.as_close("Ramaria violacea", [ramaria, *clavaria]) == []
+    assert names.as_close("Ramaria violacea", [ramaria, *clavaria, specimens("Clavaria", 100, 4, named=False)]) == ["Clavaria fennica"]
+
+
+def test_a_lone_specimen_below_the_first_limit_can_stop_a_name_but_not_give_one():
+    lone, same_, other = specimens("Russula alba", 99.3, 1), match("Russula alba", 99.3), match("Russula flava", 99.3, records=10)
+    assert names.fungus([lone]) is None
+    assert names.fungus([lone, same_])[0] == "Russula alba"
+    assert names.fungus([other])[0] == "Russula flava"
+    assert names.fungus([lone, other])[0] == ""
+    assert names.fungus([lone, dict(other, identity=99.6)])[0] == "Russula flava", "closer than the specimen"
+
+
+def test_the_databases_need_seven_in_ten():
     alba, rosea = "Amanita alba", "Amanita rosea"
-    assert called(*[match(alba, 99.6)] * 9, match(rosea, 100))[0] == alba and called(*[match(alba, 99.6)] * 8, match(rosea, 100))[0] == "(Amanita)"
+    assert called(*[match(alba, 99.6)] * 7, *[match(rosea, 100)] * 3)[0] == alba and called(*[match(alba, 99.6)] * 6, *[match(rosea, 100)] * 3)[0] == "(Amanita)"
     assert called(match(alba, 100), match(rosea, 99.3))[0] == alba, "the closer ones are asked first"
     assert called(match(alba, 99.3))[0] == alba and called(match(alba, 99.1))[0] == "(Amanita)"
     assert called(match(alba, 100, whole=False))[0] == "(Amanita)", "part of the region is not enough"
@@ -90,12 +121,34 @@ def test_the_databases_need_nine_in_ten():
 
 def test_ways_to_write_one_code():
     assert len({names.same(x) for x in ("Russula sp. 'IN 12'", "Russula sp. 'IN12'", "Russula \u201cIN-12\u201d", "Russula sp. 'IN-12'", "Russula IN12")}) == 1
-    assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba")] == [True, True, False, False, False]
+    assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba", "Russula sect. Alba", "Russula subsect. Alba", "Russula subg. Alba")] == [True, True] + [False] * 6
 
 
-def test_a_plant_species_needs_two_reference_sequences():
-    assert names.name([plant("Rosa alba", 100), plant("Rosa alba", 100)])[:3] == ("Rosa", "genus", "plant")
-    assert names.name([plant("Rosa alba", 100), plant("Rosa alba", 99.5, bases="C")])[:2] == ("Rosa alba", "species")
+def test_a_plant_name_that_rests_on_one_sequence_is_marked():
+    one, two = names.name([plant("Rosa alba", 100), plant("Rosa alba", 100)]), names.name([plant("Rosa alba", 100), plant("Rosa alba", 99.5, bases="C")])
+    assert one[:3] == two[:3] == ("Rosa alba", "species", "plant")
+    assert names.one_sequence(one[3]) == {"one_sequence": True} and names.one_sequence(two[3]) == names.one_sequence(None) == {}
+    assert names.one_sequence(names.name([match("Mus alba", 100, kingdom="Metazoa")])[3]) == {}, "an animal"
+
+
+def test_plants_and_animals_get_their_species_by_the_vote_of_the_records():
+    alba, rosea = "Rosa alba", "Rosa rosea"
+    assert names.name([plant(alba, 100), plant(rosea, 99.3)])[:2] == (alba, "species"), "the closer ones are asked first"
+    assert names.name([*[plant(alba, 100)] * 7, *[plant(rosea, 100)] * 3])[:2] == (alba, "species")
+    assert names.name([*[plant(alba, 100)] * 6, *[plant(rosea, 100)] * 3])[:3] == ("Rosa", "genus", "plant")
+    of_genbank = [plant(n, 100) | {"source": names.SOURCES["P"]} for n in (alba, alba, alba, rosea)]
+    assert names.as_close(alba, of_genbank, every=True) == [rosea] and names.as_close(alba, of_genbank) == []
+    assert names.name([plant(alba, 99.3)])[0] == alba and names.name([plant(alba, 99.1)])[:2] == ("Rosa", "genus")
+
+
+def test_a_species_can_be_named_where_the_closest_records_disagree_on_the_group():
+    algae = [dict(plant("Bathycoccus prasinos", 99.4), phylum="Chlorophyta")] * 7
+    assert names.name([*algae, match("Cladococcus viminalis", 99.4, kingdom="")])[:3] == ("Bathycoccus prasinos", "species", "unclear")
+    assert names.name([plant("Rosa alba", 100), match("Mucor albus", 99.6), match("Mucor albus", 100)])[1] != "species"
+
+
+def test_specimens_that_are_close_enough_give_the_genus():
+    assert names.name([match("Mucor sp.", 100, named=False), specimens("Russula", 99.6, 1, 2, named=False)])[:2] == ("Russula", "genus")
 
 
 def test_further_matches_give_higher_levels():
@@ -142,3 +195,26 @@ def test_records_with_a_doubtful_organism_are_left_out():
 def test_only_real_species_names_count_as_species():
     named = {x: references.species_of(x, {"species": x}) for x in ("Rosa alba", "Rosa sp. ABC-1", "Rosa cf. alba", "Rosa x hybrida", "uncultured plant", "Rosa", "Rosa alba var. nana")}
     assert {k for k, v in named.items() if v} == {"Rosa alba", "Rosa alba var. nana"} and named["Rosa alba var. nana"] == "Rosa alba"
+
+
+def test_older_names_are_replaced_before_the_vote(tmp_path):
+    near = tmp_path / "near"
+    near.write_text("#!/bin/sh\ncase $1 in *U.ITS2.seg|*M.ITS2.seg) for n in 0 1 2; do printf 'a\\t%s\\t0\\t200\\tACGT\\n' $n; done;; esac\n")
+    near.chmod(0o755)
+    with gzip.open(tmp_path / "u.tsv.gz", "wt") as f:
+        f.write("x\tFungi\tBasidiomycota\tC\tO\tOld family\tPhellinus\tx\n")
+    for source in "MGTUPE":
+        (tmp_path / f"{source}.ITS2.names.tsv").write_text("")
+    duckdb.execute(f"copy (select 0 number, '' accession, '' mark, '' name, false named, '' genus, '' family, '' phylum, '' kingdom limit 0) to '{tmp_path}/P.ITS2.names.parquet' (format parquet)")
+    (tmp_path / "U.ITS2.names.tsv").write_text("0\tPhellinus gilvus\tPhellinus\t1\tA\n1\tFuscoporia gilva\tFuscoporia\t1\tB\n2\tPhellinus rosea\tPhellinus\t1\tC\n")
+    (tmp_path / "M.ITS2.names.tsv").write_text("0\tClavulina sp. 'IN04'\tClavulina\t1\tMM1\n1\tClavulina sp. 'IN-04'\tClavulina\t1\tMM2\n")
+
+    def named():
+        return {m["record"]: (m["name"], m["genus"], m["family"]) for m in names.References(tmp_path, near).matches({"a": "ACGT"}, "ITS2")["a"]}
+    assert named()["A"] == ("Phellinus gilvus", "Phellinus", "Old family")
+    (tmp_path / "taxonomy.json").write_text(json.dumps({"taxonomy_of": "2026-12-28", "genera": {"Fuscoporia": {"family": "Hymenochaetaceae", "phylum": "Basidiomycota"}},
+        "names": [["phellinus Gilvus", "Fuscoporia gilva"], ["Clavulina sp. 'IN04'", "Clavulina decolorans"], ["Phellinus rosea", "Rosea alba var. rosea"]]}))
+    assert named()["A"] == ("Fuscoporia gilva", "Fuscoporia", "Hymenochaetaceae")
+    assert named()["C"] == ("Rosea alba var. rosea", "Rosea", "Old family"), "as MycoMap.org writes it"
+    assert (named()["MM1"][0], named()["MM2"][0]) == ("Clavulina decolorans", "Clavulina sp. 'IN-04'"), "a specimen's name too, but only one that is on the list as written"
+    assert names.References(tmp_path, near).taxonomy_of == "2026-12-28"

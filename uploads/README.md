@@ -51,8 +51,12 @@ these counts. So far only the reports use them, not the public pages.
   group. Records that GenBank marks as filed under a doubtful organism are left out, and so is one large submission from soil (`references.py`).
 - Sequences get a DM number whether or not they are fungal. The number depends only on the bases, so names and groups can change and it can't.
 
-- MycoMap's validated specimens name a fungus first: at 99.5%, then at 99.2%. GenBank and UNITE are asked only where no validated specimen is that close. How many
+- MycoMap's validated specimens name a fungus first: at 99.5%, then at 99.2%. GenBank and UNITE are asked only where no validated specimen is that close, and
+  70% of their records have to agree. Plants, animals and algae get their species from GenBank in the same way. A plant's name that rests on one sequence is marked, with
+  `one_sequence` in report.json, because plants often share their ITS. How many
   specimens have to agree, and whether MycoMap goes first, are settings at the top of `names.py`.
+- Older names, of MycoMap's specimens too, are replaced with those MycoMap.org uses before anything is counted. They are looked up as written, apart from capitals. The site's server asks for its list when a pool
+  starts, and leaves it beside the pool; `taxonomy_of` in report.json is its date.
 - A finished report can get new names. `report_version` of a pool then changes, and `named_with`, there and in report.json, says which rule gave the names.
   A pool without `named_with` was named by the older rule.
 - A name is tentative, and says what it rests on, and `cannot_tell_from` lists the species with a

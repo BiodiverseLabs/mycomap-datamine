@@ -58,15 +58,16 @@ def test_a_finished_report_gets_new_names_and_groups_and_nothing_else(tmp_path, 
     fungus = dict(name="Cercophora trotae", named=True, record="T1", identity=97.4, compared=170, differences=4, source="GenBank type", mark="type", genus="Cercophora",
         family="Podosporaceae", phylum="Ascomycota", kingdom="Fungi", bases="A")
     rose = dict(fungus, name="Rosa alba", genus="Rosa", family="Rosaceae", phylum="Streptophyta", kingdom="Viridiplantae", source="GenBank", identity=98.5)
-    monkeypatch.setattr(names.References, "__init__", lambda self, *_: None)
+    monkeypatch.setattr(names.References, "__init__", lambda self, *_: setattr(self, "taxonomy_of", "2026-12-28T06:16:53Z"))
     monkeypatch.setattr(names.References, "matches", lambda self, sequences, region: {k: [fungus] if s == "ACGT" else [rose] for k, s in sequences.items()})
     monkeypatch.setattr(sys, "argv", ["again.py", str(tmp_path / "old"), "refs", "near", str(tmp_path / "new"), "--references-of", "2026-12-28"])
     again.main()
     new = json.loads((tmp_path / "new" / "p1" / "report.json").read_text())
     assert [(d["name"], d["group"]) for d in new["dm_numbers"]] == [("Podosporaceae", "fungus"), ("Rosa", "plant")]
+    assert new["taxonomy_of"] == "2026-12-28T06:16:53Z" and len(new["notes"]) == 2
     assert new["notes"][0].endswith("references of 2026-12-28.") and new["data"] == dict(edition="2026-01-02", references="2026-12-28")
     assert (tmp_path / "new" / "p1" / "changed.tsv").read_text().splitlines()[1:] == ["DM1\tITS2\t5\t\t\tother animal\tPodosporaceae\tfamily\tfungus"]
     early = json.loads((tmp_path / "new" / "p0" / "report.json").read_text())
-    assert (early["data"], early["notes"]) == ({"references": "2026-12-28"}, []) and [d["group"] for d in early["dm_numbers"]] == ["fungus", "plant"]
+    assert (early["data"], len(early["notes"])) == ({"references": "2026-12-28"}, 1) and [d["group"] for d in early["dm_numbers"]] == ["fungus", "plant"]
     for d, before in zip(new["dm_numbers"], data["dm_numbers"]):
         assert all(d[k] == before[k] for k in before if k not in ("name", "level", "group", "why", "names_close", "matches"))

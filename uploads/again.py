@@ -19,13 +19,15 @@ import report
 NAMED = "named with the references of "
 
 
-def rename(data, called, date):
+def rename(data, called, date, taxonomy_of=None):
     """Changes the report, and returns the rows (dm, region, reads, name, level and group before, and after) of what is different."""
     changed = []
     for d in data["dm_numbers"]:
         call = called[d["region"], d["sequence"]]
         old = d["name"], d["level"], d["group"]
         d.update(name=call["name"], level=call["level"], group=call["group_"], why=call["why"], names_close=call["close"], cannot_tell_from=json.loads(call["alike"]), matches=json.loads(call["matches"]))
+        d.pop("one_sequence", None)
+        d.update(names.one_sequence(call["why"]))
         new = d["name"], d["level"], d["group"]
         if new != old:
             changed.append((d["dm"], d["region"], d["reads"], *old, *new))
@@ -33,6 +35,8 @@ def rename(data, called, date):
     before = about.get("references")
     data["data"], data["named_with"] = {**about, "references": date}, names.RULE
     data["notes"] = [n.replace(NAMED + str(before), NAMED + date) for n in data["notes"]]
+    data["taxonomy_of"] = taxonomy_of
+    data["notes"] = [n for n in data["notes"] if not n.startswith(report.OLDER_NAMES)] + ([report.current_names(taxonomy_of)] if taxonomy_of else [])
     return changed
 
 
@@ -50,7 +54,7 @@ def main():
     for name, data in reports.items():
         folder = Path(a.out) / name
         folder.mkdir(parents=True)
-        changed = rename(data, called, a.references_of)
+        changed = rename(data, called, a.references_of, references.taxonomy_of)
         report.write(data, folder)
         with open(folder / "changed.tsv", "w", encoding="utf-8", newline="") as f:
             out = csv.writer(f, delimiter="\t", lineterminator="\n")
