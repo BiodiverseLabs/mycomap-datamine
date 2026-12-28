@@ -35,6 +35,9 @@ if [ ! -d "$release" ]; then
   # What the daily update of the specimens makes their search files with.
   install -D -m 755 "$source/search/target/release/its-search" "$release.next/search/target/release/its-search"
   install -m 644 "$source/search/prepare_vouchers.py" "$release.next/search/"
+  # What cleans the reads of MycoMap.org's sequencing runs and makes their reports.
+  install -m 755 "$source/search/target/release/near" "$release.next/search/target/release/near"
+  cp -r "$source/specimens" "$source/uploads" "$source/sequences" "$source/chimeras" "$release.next/"
   chown -R root:root "$release.next"
   chmod -R u=rwX,go=rX "$release.next"
   mv "$release.next" "$release"

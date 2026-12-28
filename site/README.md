@@ -260,6 +260,10 @@ so use a password made for DataMine alone, which can be taken back by itself. If
 To let another server read the API: make a key with `openssl rand -hex 32`, give it to them, put its SHA-256
 (`printf %s KEY | sha256sum`) in `DATAMINE_API_KEYS` as `name:hash`, and restart. To take it back, remove the entry and restart.
 
+To let MycoMap.org show the reports of its sequencing runs: make a key with `openssl rand -hex 32`. It goes on MycoMap.org as `DATAMINE_REPORTS_KEY`, and its SHA-256 here under the
+same name. It opens `/api/v1/runs/` and nothing else. The reports are made with `DATAMINE_MYCOBLAST_KEY`. The names of other DNA in the wells, and cleaning all reads of a run,
+need the references of [`../uploads`](../uploads/README.md) in `/srv/datamine/references`.
+
 ### Afterwards
 
 | To | Run |
@@ -270,6 +274,7 @@ To let another server read the API: make a key with `openssl rand -hex 32`, give
 | Refresh the catalog now | `sudo systemctl start datamine-refresh` |
 | Renew the specimens now | `sudo systemctl start datamine-specimens` |
 | Ask for changed specimens now | `sudo systemctl start datamine-changes` |
+| Make the reports of sequencing runs now | `sudo systemctl start datamine-runs`, and `datamine-reads` to clean the reads of the next run |
 | Ask Library about the papers now | `sudo systemctl start datamine-library` |
 | Read the feedback on the server | `sudo /srv/datamine/python/bin/python -c "import sqlite3; print(*sqlite3.connect('/var/lib/datamine-feedback/feedback.sqlite').execute('select * from message'), sep='\n')"` |
 | Copy the saved searches, keys and feedback now, or see the copies | `sudo systemctl start datamine-backup`, `sudo /usr/local/lib/datamine/backup.py list` |

@@ -2,7 +2,7 @@
 
 use axum::{body::Body, http::Request, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, narrow::Narrow, Edition}, feedback::Feedback, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, results::Results, searches::Searches, site::{self, Services}, species::Species, trees::Trees, uploads::Uploads};
+use datamine_server::{account::Account, auth::{now, Access}, current::Current, edition::{identify, narrow::Narrow, Edition}, feedback::Feedback, keys::Keys, library::Library, members::{Members, Times}, mycoblast::MycoBlast, reports::Reports, results::Results, searches::Searches, site::{self, Services}, species::Species, trees::Trees, uploads::Uploads};
 use ed25519_dalek::{pkcs8::{spki::der::pem::LineEnding, EncodePublicKey}, Signer, SigningKey};
 use http_body_util::BodyExt;
 use its_search::{dna, segment};
@@ -184,7 +184,7 @@ fn nowhere() -> Species {
 
 /// Nothing outside the edition.
 fn alone() -> Services {
-    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), results: Results::default(), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default(), uploads: Uploads::default() }
+    Services { library: Library::default(), mycoblast: no_mycoblast(), species: nowhere(), current: Current::new("http://127.0.0.1:9"), trees: Trees::from_env(|_| None).0, keys: Keys::default(), searches: Searches::default(), results: Results::default(), news: None, account: Account::default(), members: Members::new("http://127.0.0.1:9", None, Times::default()), feedback: Feedback::default(), uploads: Uploads::default(), reports: Reports::default() }
 }
 
 fn no_mycoblast() -> MycoBlast {
@@ -2364,7 +2364,7 @@ async fn likely_errors_stay_out_of_a_search_and_a_job_when_asked() {
     db.execute_batch("create table if not exists likely_error (region int, number int, copies int, neighbour blob, neighbour_copies int, primary key (region, number)) without rowid").unwrap();
     db.execute("insert into likely_error select region, number, 2, id, 400 from sequence where id = ? and collection = 1", [identify(&sequences().neighbour).to_vec()]).unwrap();
     drop(db);
-    let keys = Keys::from_env(|_| Some(format!("server:{}", hex(&Sha256::digest("a-key"))))).0;
+    let keys = Keys::from_env(|k| (k == "DATAMINE_API_KEYS").then(|| format!("server:{}", hex(&Sha256::digest("a-key"))))).0;
     let access = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned())).0;
     let app = site::router(Edition::open(&folder).unwrap(), Services { keys, ..account("errors-hidden") }, access, Path::new(WEB)).unwrap();
     assert_eq!(counts(&narrowed(&app, json!({"likely_errors": "hide"})).await.1), [(3, 2, 3)]);
@@ -2412,8 +2412,8 @@ async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
     assert_eq!(as_person(&app, &ada, "GET", "/api/v1/releases", "").await.0, 200);
 }
 
-/// The addresses that are for the site's own pages, and may change with them.
-const PAGES_OWN: [&str; 13] = ["/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+/// The addresses that are for the site's own pages or for MycoMap.org alone, and may change with them.
+const PAGES_OWN: [&str; 17] = ["/runs/reports", "/runs/{id}/report", "/runs/{id}/report.html", "/runs/{id}/finds.csv", "/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {
@@ -3357,4 +3357,51 @@ async fn what_most_likely_came_from_another_well_is_not_listed_with_the_specimen
     assert_eq!(said(&of), (json!(1), vec![json!("MM22")]), "a sequence that is not non-target any more is the specimen's own");
     assert_eq!(of["set_aside"]["records"][0]["id"], "MM32");
     assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&b))).await.0, 404, "nothing else has it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_mycomap_reads_the_reports_of_runs_and_its_key_opens_nothing_else() {
+    let file = std::env::temp_dir().join(format!("datamine-run-reports-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let schema = include_str!("../../edition/run_reports.py").split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap();
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch(schema).unwrap();
+    for run in 1..=7 {
+        let report = json!({"format": 1, "run": {"id": run, "name": format!("Run{run} \"x\"\r\n")}});
+        db.execute("insert into report (run, version, made, report, page, finds) values (?, 1, '2026-12-28T00:00:00Z', ?, '<p>page', 'plate,well')", rusqlite::params![run, report.to_string()]).unwrap();
+    }
+    // Run 2 was made again, and nothing of run 3 is public any more.
+    db.execute_batch(r#"update sqlite_sequence set seq = 9; update report set place = 8 where run = 2; update report set place = 9, report = '{"removed": true}', page = null, finds = null where run = 3"#).unwrap();
+    let hash = |key: &str| hex(&Sha256::digest(key));
+    let keys = Keys::from_env(|k| match k { "DATAMINE_REPORTS_KEY" => Some(hash("reports-key")), "DATAMINE_API_KEYS" => Some(format!("server:{}", hash("a-key"))), _ => None }).0;
+    let (app, [ada, ..]) = signed_in_to("run-reports", Services { keys, reports: Reports(Some(file)), ..account("run-reports") });
+    let get = async |key: &str, path: &str| script(&app, key, "GET", path, Value::Null).await;
+    let (status, first) = get("reports-key", "/api/v1/runs/reports?after=0").await;
+    let ids = |page: &Value| page["reports"].as_array().unwrap().iter().map(|r| r["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!((status, ids(&first), &first["more"]), (200, vec![1, 4, 5, 6, 7], &json!(true)));
+    let (_, last) = get("reports-key", &format!("/api/v1/runs/reports?after={}", first["next"].as_str().unwrap())).await;
+    assert_eq!((ids(&last), &last["more"]), (vec![2, 3], &json!(false)));
+    assert_eq!(last["reports"][1], json!({"id": 3, "version": 1, "made": "2026-12-28T00:00:00Z", "removed": true}));
+    let (_, none) = get("reports-key", &format!("/api/v1/runs/reports?after={}", last["next"].as_str().unwrap())).await;
+    assert_eq!((ids(&none), &none["next"]), (vec![], &last["next"]), "the place stays when there is nothing newer");
+    assert_eq!(get("reports-key", "/api/v1/runs/reports?after=x").await.0, 400);
+    assert_eq!(get("reports-key", "/api/v1/runs/reports?after=10").await.0, 410, "a place of another list");
+
+    for (path, kind, name, text) in [("report", "application/json", "Run1--x----datamine-report.json", "{\"format\""), ("report.html", "text/html; charset=utf-8", "Run1--x----datamine-report.html", "<p>page"), ("finds.csv", "text/csv; charset=utf-8", "Run1--x----datamine-finds.csv", "plate,well")] {
+        let ask = Request::get(format!("/api/v1/runs/1/{path}")).header("authorization", "Bearer reports-key").body(Body::empty()).unwrap();
+        let answer = app.clone().oneshot(ask).await.unwrap();
+        assert_eq!((answer.status().as_u16(), answer.headers()["content-type"].to_str().unwrap()), (200, kind));
+        assert_eq!(answer.headers()["content-disposition"].to_str().unwrap(), format!("attachment; filename=\"{name}\""), "saved, not opened");
+        assert!(String::from_utf8(answer.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap().starts_with(text));
+    }
+    for gone in ["3/report", "3/report.html", "99/report", "x/finds.csv"] {
+        assert_eq!(get("reports-key", &format!("/api/v1/runs/{gone}")).await.0, 404, "{gone}");
+    }
+    assert_eq!(get("reports-key", "/api/v1/samples").await.0, 401, "the key opens nothing else");
+    assert_eq!(get("a-key", "/api/v1/samples").await.0, 200);
+    for path in ["/api/v1/runs/reports", "/api/v1/runs/1/report", "/api/v1/runs/1/report.html", "/api/v1/runs/1/finds.csv"] {
+        assert_eq!(get("a-key", path).await.0, 403, "{path}");
+        let by = async |cookie: &str| app.clone().oneshot(Request::get(path).header("cookie", cookie).body(Body::empty()).unwrap()).await.unwrap().status().as_u16();
+        assert_eq!((by(&ada).await, by("").await), (403, 401), "{path}");
+    }
 }

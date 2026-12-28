@@ -1,0 +1,211 @@
+"""The report of a sequencing run: what it added, what else is in its wells, and when it is made again."""
+import csv
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+
+import duckdb
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.dirname(HERE), HERE]
+import build  # noqa: E402
+import run_reports  # noqa: E402
+import update_specimens  # noqa: E402
+from layout import checksum  # noqa: E402
+from test_mycomap_source import TRASH, halves, part, with_trash  # noqa: E402, F401
+from test_specimens_update import NEXT, its, live, night, some  # noqa: E402, F401
+
+MAIN = {2: "Psathyrella duo", 4: "Coprinopsis quattuor", 5: "Amanita quinque", 6: "Psathyrella sex", 700: "Mycena septem"}
+
+
+def well(plate, place, observation, *sequences, trashed=()):
+    return {"plate": plate, "well": place, "number": 1, "kind": "specimen", "observation": observation, "sequences": list(sequences), "trashed": list(trashed)}
+
+
+def entry(version=1, wells=None, **more):
+    return {"id": 9, "name": "Run162", "removed": False, "version": version, "changed_at": "2026-12-20T00:00:00Z", "reads_status": "none", "unplaced_sequences": [], "wells": wells or [
+        well(1, "A01", "inat:2", 2, 1011), well(1, "A02", "inat:4", 4), well(2, "A01", "inat:6", 6), well(3, "D05", "inat:700", 700), well(3, "H12", "inat:5", 5, trashed=[901, 902]),
+        {"plate": 4, "well": "A01", "number": 1, "kind": "empty"}], **more}
+
+
+@pytest.fixture
+def edition(halves, tmp_path):  # noqa: F811
+    """MM2 is in public samples, and MM4 on a specimen of another run. MM1011 is another organism on MM2's specimen, and MM902, in the Trash, has MM700's sequence."""
+    with open(tmp_path / "tool") as f:
+        tool = f.read()
+    with open(tmp_path / "tool", "w") as f:
+        f.write(tool.replace('import sys\n', 'import sys\nif sys.argv[1] == "list":\n    for n, x in enumerate(open(sys.argv[2]).read().split("\\n")):\n        print(n, 0, x, sep="\\t")\n    sys.exit()\n', 1))
+    db = sqlite3.connect(halves / "datamine.sqlite")
+    for region, r in build.REGIONS.items():
+        db.execute("insert into sequence values (?, ?, 1, 50, 0)", (hashlib.sha256(part(its(2), region).encode()).digest(), r))
+        db.execute("insert into summary values (?, 50, 12, 3, 90, 0, 0)", (r,))
+    db.commit()
+    db.close()
+    listed = {n: (n, b, MAIN.get(n, name), seen, good or n in MAIN) for n, b, name, seen, good in NEXT}
+    listed |= {700: (700, TRASH["MM902"], MAIN[700], "inat:700", True), 1010: (1010, its(4), "Coprinopsis quattuor", "inat:1010", True), 1011: (1011, its(900), "Cladosporium", "inat:2", False)}
+    folder = tmp_path / "next"
+    url = with_trash(folder, night(folder, "2026-12-23", list(listed.values())))
+    names, page = folder / "mycomap-sequences.gz", json.loads((folder / "list.json").read_text())
+    rows = gzip.decompress(names.read_bytes()).decode().rstrip("\n").split("\n")
+    more = lambda n, r: ("record_read", "reads_in_consensus") if n == 0 else ("main" if "\tyes\tyes\t" in r else "", "30")
+    names.write_bytes(gzip.compress("".join("\t".join((r, *more(n, r))) + "\n" for n, r in enumerate(rows)).encode()))
+    next(f for f in page["latest"]["files"] if f["id"] == names.stem)["sha256"] = checksum(names)
+    (folder / "list.json").write_text(json.dumps(page))
+    return update_specimens.update(str(halves), str(halves.parent), url)
+
+
+def dm(bases, region):
+    return "DM" + hashlib.sha256(part(bases, region).encode()).hexdigest()[:12].upper()
+
+
+def nobody(asked):
+    return {}
+
+
+def make(edition, run, folder=None):
+    return run_reports.make(run, run_reports.Edition(edition), nobody, folder)
+
+
+def test_a_run_counts_what_it_added_by_what_public_samples_and_other_specimens_have(edition):
+    report = make(edition, entry())
+    t = report["totals"]
+    assert {k: t[k] for k in ("specimens", "variants", "variants_new", "variants_first_specimen", "variants_specimens_only", "variants_known", "specimens_with_new", "links", "links_new", "raw_variants")} == {
+        "specimens": 5, "variants": 12, "variants_new": 8, "variants_first_specimen": 2, "variants_specimens_only": 2, "variants_known": 0, "specimens_with_new": 4, "links": 6, "links_new": 5, "raw_variants": None}
+    assert t["by_region"]["ITS1"] == {"variants": 6, "variants_new": 4} and report["covers"] == "saved_sequences"
+    assert report["genera_new"] == [{"genus": g, "variants_new": 2, "variants": n} for g, n in (("Amanita", 2), ("Mycena", 2), ("Psathyrella", 4))], "only validated ones, without a genus that adds nothing"
+    assert {(f["name"], f["dm"], f["studies"], f["samples"]) for f in report["first_specimen"]} == {("Psathyrella duo", dm(its(2), r), 3, 12) for r in build.REGIONS}
+    assert all(f["observations"] == ["inat:2"] and f["has_page"] for f in report["first_specimen"])
+
+
+def test_other_dna_is_told_apart_from_what_most_likely_came_from_another_well(edition):
+    report = make(edition, entry())
+    assert [(f["mm"], f["group"], f["in_trash"], f["plate"], f["well"], f["specimen_name"]) for f in report["finds"]] == [
+        ("MM1011", "found_with", False, 1, "A01", "Psathyrella duo"), ("MM902", "likely_carryover", True, 3, "H12", "Amanita quinque")], "one on the wrong specimen says nothing about it"
+    found, carried = report["finds"]
+    assert "came_from" not in found and carried["came_from"] == [{"plate": 3, "well": "D05", "name": "Mycena septem", "observation": "inat:700", "mm": "MM700"}]
+    assert {v["dm"]: v["has_page"] for v in found["variants"]} == {dm(its(900), r): True for r in build.REGIONS} and all(v["percent_different"] > 10 for v in found["variants"])
+    assert report["likely_carryover"] == {"finds": 1, "specimens": 1} and report["other_dna"]["found_with"] == {"finds": 1, "specimens": 1}
+    assert report["plates"][2] == {"plate": 3, "found_with": 0, "in_many_wells": 0, "possible_stray": 0, "likely_carryover": 1} and len(report["plates"]) == 4
+
+
+def test_the_same_dna_on_another_plate_and_place_is_a_possible_stray(edition):
+    wells = [w if w["well"] != "D05" else {**w, "plate": 7} for w in entry()["wells"]]
+    assert {f["mm"]: f["group"] for f in make(edition, entry(wells=wells))["finds"]}["MM902"] == "possible_stray"
+
+
+def test_what_became_private_since_the_edition_is_left_out(edition):
+    wells = [w for w in entry()["wells"] if w["well"] != "H12"] + [{"plate": 3, "well": "H12", "number": 1, "kind": "specimen"}]
+    report = make(edition, entry(wells=wells))
+    assert report["totals"]["specimens"] == 4 and "MM902" not in json.dumps(report) and "inat:5" not in json.dumps(report)
+
+
+@pytest.fixture
+def cleaned(tmp_path):
+    """What specimens/wells.py leaves of the wells: MM2's has a variant of its own, a fungus with both regions on a read, and one without. Well H12 has MM700's DNA."""
+    d = tmp_path / "wells" / "9"
+    d.mkdir(parents=True)
+    con = duckdb.connect()
+    con.execute("create table wells (well varchar, plate varchar, position varchar)")
+    con.executemany("insert into wells values (?, ?, ?)", [("W1", "1", "A01"), ("W2", "3", "H12"), ("W3", "4", "A01")])
+    con.execute("create table finds (well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, in_consensus bool)")
+    own = part(its(2), "ITS2")
+    variant = own[:50] + ("A" if own[50] != "A" else "C") + own[51:]
+    con.executemany("insert into finds values (?, ?, ?, ?, ?, ?, ?)", [
+        ("W1", "ITS2", own, 90, "own", "kept", True), ("W1", "ITS2", variant, 30, "own", "kept", False), ("W1", "ITS2", own[:-1], 5, "own", "error", False),
+        ("W1", "ITS1", some(7001, 150), 20, "other", "kept", False), ("W1", "ITS2", some(7002, 160), 18, "other", "kept", False), ("W1", "ITS2", some(7003, 160), 9, "other", "kept", False),
+        ("W1", "ITS1", part(its(900), "ITS1"), 40, "other", "kept", True), ("W1", "ITS2", part(its(900), "ITS2"), 41, "other", "kept", True),
+        ("W2", "ITS2", part(its(5), "ITS2"), 80, "own", "kept", True), ("W2", "ITS2", part(TRASH["MM902"], "ITS2"), 12, "other", "kept", False), ("W3", "ITS2", some(7004, 160), 50, "other", "kept", False)])
+    con.execute("create table links (well varchar, its1 varchar, its2 varchar, reads bigint)")
+    con.executemany("insert into links values (?, ?, ?, ?)", [("W1", some(7001, 150), some(7002, 160), 17), ("W1", some(7001, 150), some(7003, 160), 1)])
+    for name in ("wells", "finds", "links"):
+        con.execute(f"copy {name} to '{d}/{name}.parquet'")
+    return str(d)
+
+
+def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_has(edition, cleaned):
+    report = make(edition, entry(), cleaned)
+    assert report["covers"] == "whole_wells" and (report["totals"]["raw_variants"], report["totals"]["raw_variants_new"]) == (1, 1), "likely errors are not counted"
+    assert report["totals"]["variants"] == 12, "and what the reads add is kept apart"
+    finds = [(f["mm"], f["well"], f["reads"], f["group"], len(f["variants"])) for f in report["finds"]]
+    assert finds == [("MM1011", "A01", 41, "found_with", 2), (None, "A01", 20, "found_with", 2), (None, "A01", 9, "found_with", 1), ("MM902", "H12", 12, "likely_carryover", 2)], "an open well only, and each find once"
+    assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
+
+
+def test_the_files_hold_the_report_as_text(edition):
+    report = {**make(edition, entry()), "made": "2026-12-28T00:00:00Z"}
+    report["finds"][0]["specimen_name"], report["run"]["name"] = "=1+1</script>", "Run<b>162"
+    rows = list(csv.DictReader(io.StringIO(run_reports.table(report))))
+    assert [(r["mm"], r["region"], r["kind"], r["came_from"]) for r in rows[1:3]] == [("MM1011", "ITS2", "found with", ""), ("MM902", "ITS1", "likely carryover", "plate 3 D05 Mycena septem")]
+    assert rows[0]["validated_name"] == "'=1+1</script>", "a spreadsheet does not run it"
+    page = run_reports.page(report)
+    assert page.count("</script>") == 2 and "<b>162" not in page
+    assert json.loads(re.search(r'id="data">(.*?)</script>', page)[1]) == report
+
+
+def lists(monkeypatch, *pages):
+    """MycoMap.org's list, one answer after another."""
+    asked, left = [], list(pages)
+
+    def ask(site, key, after):
+        asked.append(after)
+        answer = left.pop(0) if left else ([], after)
+        return (answer, None) if isinstance(answer, str) else (None, "away") if answer is None else ({"runs": answer[0], "next": answer[1], "more": bool(left)}, None)
+    monkeypatch.setattr(run_reports, "ask", ask)
+    return asked
+
+
+def written(folder):
+    return sqlite3.connect(folder / "reports.sqlite").execute("select place, run, version, page is null, report from report order by place").fetchall()
+
+
+def test_a_report_is_made_once_and_again_only_when_it_says_something_new(edition, tmp_path, monkeypatch, cleaned):
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    asked = lists(monkeypatch, ([entry()], "1"), ([{**entry(), "id": 10, "name": "Run163", "wells": [well(1, "A01", "inat:8", 8)]}], "2"))
+    run_reports.main(edition, str(reports))
+    assert asked == ["0", "1"] and [r[:4] for r in written(reports)] == [(1, 9, 1, 0), (2, 10, 1, 0)]
+    first = json.loads(written(reports)[0][4])
+    assert list(first)[:3] == ["format", "run", "made"]
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(reports))
+    lists(monkeypatch, "start over", ([entry()], "1"))
+    run_reports.main(edition, str(reports))
+    assert [r[0] for r in written(reports)] == [1, 2], "the list from its start again changes nothing"
+    (reports / "wells").mkdir()
+    os.rename(cleaned, reports / "wells/9")
+    run_reports.main(edition, str(reports))
+    assert [r[:2] for r in written(reports)] == [(2, 10), (3, 9)] and json.loads(written(reports)[1][4])["covers"] == "whole_wells"
+    lists(monkeypatch, ([{"id": 9, "removed": True, "version": 2, "changed_at": "x"}], "3"))
+    run_reports.main(edition, str(reports))
+    (_, run, version, no_page, report) = written(reports)[-1]
+    assert (run, version, no_page) == (9, 2, 1) and "inat:" not in report and json.loads(report)["removed"]
+    assert not (reports / "wells/9").exists(), "nothing of it is kept"
+
+
+def test_a_run_with_nothing_public_left_is_taken_back(edition, tmp_path, monkeypatch):
+    private = entry(2, [{"plate": 1, "well": "A01", "number": 1, "kind": "specimen"}])
+    lists(monkeypatch, ([private], "1"))
+    run_reports.main(edition, str(tmp_path))
+    assert written(tmp_path) == [], "nobody was told of it"
+    lists(monkeypatch, ([entry(3)], "2"))
+    run_reports.main(edition, str(tmp_path))
+    lists(monkeypatch, ([{**private, "version": 4}], "3"))
+    run_reports.main(edition, str(tmp_path))
+    ((_, run, version, no_page, report),) = written(tmp_path)
+    assert (run, version, no_page) == (9, 4, 1) and json.loads(report)["removed"]
+
+
+def test_a_run_waits_until_the_edition_has_its_sequences(edition, tmp_path, monkeypatch):
+    late = entry(changed_at="2026-12-23T10:00:00Z", wells=[well(1, "A01", "inat:2", 2, *range(5000, 5010))])
+    lists(monkeypatch, ([late], "1"))
+    run_reports.main(edition, str(tmp_path))
+    assert written(tmp_path) == []
+    lists(monkeypatch, ([{**late, "changed_at": "2026-12-22T23:00:00Z"}], "2"))
+    run_reports.main(edition, str(tmp_path))
+    assert len(written(tmp_path)) == 1, "files of a later day have all that is public"
