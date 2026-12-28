@@ -38,7 +38,7 @@ MycoMap.org may pass that on, with the account number and the name of who asked.
 
 Only for pools that MycoMap.org sends (`joins` in `job.json`). Each leaves its counts for the others, and its report says what other private projects hold, never which
 ones. A read that is single here counts when another pool holds the same sequence and doesn't call it a likely error. A pool never supports itself: neither its own file nor that of a pool
-it replaces counts. Wells of one sample are one sample, blanks and mocks are left out, and removing a pool removes its counts. Other people's pools neither give nor get
+it replaces counts, nor do samples of the same name in another pool, which are the same DNA sequenced again. Wells of one sample are one sample, blanks and mocks are left out, and removing a pool removes its counts. Other people's pools neither give nor get
 these counts. So far only the reports use them, not the public pages.
 
 ## Rules
