@@ -123,7 +123,7 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .share input { flex: 0 1 440px; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
 .share .soft { font-size: 13px; }
 .cite textarea { flex: 1 1 440px; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; font: inherit; font-size: 13px; line-height: 1.45; color: var(--ink); background: #fff; resize: vertical; }
-.from .lk { color: var(--link, #3f5a10); }
+.from .lk { color: #3f5a10; }
 .cite .soft { flex: 1 1 320px; }
 .band .share + .share { border-top: 0; margin-top: 0; padding-top: 10px; }
 .top .from { padding: 9px 13px; border-left: 3px solid var(--chosen); background: var(--lead); font-size: 14px; }
