@@ -77,7 +77,6 @@ def made(tmp_path, monkeypatch):
     vouchers.mkdir()
     duckdb.sql(f"""copy (select *, 'verified' as validation, 'yes' as on_validated_record from (values ('MM1', 'AA1.1', 'inat:11111111', '', 'Russula', 'Russula renamed', true),
         ('MM2', '', 'inat:22222222', '', 'Russula', 'Russula two', true), ('MM3', '', 'mo:123456', '', 'Amanita', 'Amanita wrong', false)) t(mm_id, genbank_accession, observation, record_number, genus, name, pilot_core)) to '{vouchers}/voucher_sequences.parquet'""")
-    duckdb.sql(f"copy (select 'AA9' as accession) to '{vouchers}/type_sequences.parquet'")
     (vouchers / "linked_observations.csv").write_text("inat,mo,from_inat\n99,98,true\n")
     (tmp_path / "pages").mkdir()
     (tmp_path / "pages/synonymy.json").write_text(json.dumps({"as_of": "", "names": {"russula one": ["Russula older list"], "amanita four": ["Amanita iv", "Amanita 4"]}}))

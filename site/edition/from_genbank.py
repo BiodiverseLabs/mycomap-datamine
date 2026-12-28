@@ -218,7 +218,7 @@ def records(con, path, vouchers, work, out, listed_in):
     cut(con, work, build.FLANKS)
     db = database(f"{out}/genbank.sqlite")
     numbered(con, db, work, out, "genbank")
-    specimens(con, vouchers)
+    specimens(con, vouchers, types=False)  # GitHub makes these files every week without the types, and every type is a record here anyway
     ours = {a: s for a, *s in con.execute(f"""select split_part(trim(genbank_accession), '.', 1), min_by(specimen, mm_id), min(mm_id) from '{vouchers}/voucher_sequences.parquet' join specimens on id = mm_id
         where genbank_accession <> '' group by 1""").fetchall()}
     genera, number_of = {}, {}

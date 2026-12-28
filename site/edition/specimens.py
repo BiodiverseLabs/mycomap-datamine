@@ -13,8 +13,8 @@ NAMED = r"""coalesce('inat:' || nullif(regexp_extract(record_number, '(?i).*iNat
     'mo:' || nullif(regexp_extract(record_number, '(?i).*MO-?([1-9]\d{2,6})(?:\D|$)', 1), ''))"""
 
 
-def specimens(con, vouchers):
-    """Makes the table `specimens`: id, specimen and validated, for every record in the voucher files."""
+def specimens(con, vouchers, types=True):
+    """Makes the table `specimens`: id, specimen and validated, for every record in the voucher files. Without `types`, only for MycoMap's own."""
     links = f"{vouchers}/linked_observations.csv"  # from linked_observations.py
     if not os.path.exists(links):
         raise SystemExit(f"{links} is missing. Without it, a specimen posted on two sites would count twice.")
@@ -27,6 +27,6 @@ def specimens(con, vouchers):
             select 'mo:' || mo as key, 'inat:' || min(inat) as twin from read_csv('{links}') where 'inat:' || inat in (select key from own) group by mo),
         joined as (select id, accession, good, coalesce(twin, key) as specimen from own left join twins using (key)),
         copies as (select split_part(accession, '.', 1) as id, min(specimen) as specimen from joined where accession <> '' group by all)
-        select id, specimen, coalesce(bool_or(good) over (partition by specimen), false) as validated from joined
+        select id, specimen, coalesce(bool_or(good) over (partition by specimen), false) as validated from joined""" + (f"""
         union all
-        select accession, coalesce(specimen, accession), false from (select distinct accession from '{vouchers}/type_sequences.parquet') t left join copies c on c.id = t.accession""")
+        select accession, coalesce(specimen, accession), false from (select distinct accession from '{vouchers}/type_sequences.parquet') t left join copies c on c.id = t.accession""" if types else ""))
