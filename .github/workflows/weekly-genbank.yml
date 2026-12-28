@@ -4,6 +4,9 @@ name: Weekly GenBank
 on:
   schedule:
     - cron: "23 4 * * 3"  # night in the United States, when NCBI wants large jobs
+    # GitHub sometimes skips a start. These try again, and do nothing if this week's update is out (genbank/update_due.py).
+    - cron: "43 8 * * 3"
+    - cron: "23 4 * * 4"
   workflow_dispatch:
 concurrency: weekly-genbank
 permissions:
@@ -18,36 +21,39 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
-      - name: Is there a copy to start from
+      - name: Is there a copy to start from, and is an update due
         id: copy
         run: |
-          if gh release view genbank-copy > /dev/null 2>&1; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "There is no release genbank-copy yet" >> "$GITHUB_STEP_SUMMARY"; fi
+          gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' > tags.txt
+          if ! grep -qx genbank-copy tags.txt; then echo "There is no release genbank-copy yet" >> "$GITHUB_STEP_SUMMARY"; exit; fi
+          due=${{ github.event_name == 'workflow_dispatch' && 'yes' || '$(python3 genbank/update_due.py tags.txt)' }}  # a start by hand always updates
+          if [ "$due" ]; then echo "due=yes" >> "$GITHUB_OUTPUT"; else echo "This week's update is already out" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Make room on the disk
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
       - name: Install tools
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           pip install --user --break-system-packages -r site/edition/requirements.txt
           cargo build --release --locked --manifest-path search/Cargo.toml
       - name: Get the copy
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           mkdir work && cd work
           gh release download genbank-copy
           zstd -dq --rm *.sqlite.zst
           tar xf sets.tar && rm sets.tar
       - name: Fetch what is new
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           cd work
           python3 -u ../genbank/fetch.py records.sqlite
           if [ -f genes.sqlite ]; then python3 -u ../genbank/fetch.py genes.sqlite --of genes; fi  # 18S and 28S, from the first copy that has them
           python3 -u ../genbank/fetch_sets.py sets --again
       - name: Make the site's files
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           cd work
           mkdir -p out now
@@ -55,7 +61,7 @@ jobs:
           python3 ../site/edition/from_genbank.py records records.sqlite now/vouchers out $([ -f genes.sqlite ] && echo --genes genes.sqlite) --memory 9GB | tee about.json
           python3 ../site/edition/from_genbank.py sets sets out --memory 9GB | tee about-sets.json
       - name: Publish
-        if: steps.copy.outputs.there
+        if: steps.copy.outputs.due
         run: |
           cd work
           date=$(python3 -c 'import json; print(json.load(open("about.json"))["as_of"])')

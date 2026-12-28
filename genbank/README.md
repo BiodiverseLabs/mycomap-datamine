@@ -6,12 +6,13 @@ DataMine's copy of what GenBank holds of fungal ITS, 18S (SSU) and 28S (LSU). It
 | --- | --- |
 | `fetch.py` | Keeps `records.sqlite`, one row for each record with everything it says about its specimen and paper. The first run takes hours, because NCBI is slow with old records; later ones fetch what is new or changed and take out what was withdrawn. With `--of genes` it keeps another copy, of the LSU and SSU records that don't mention ITS |
 | `fetch_sets.py` | Fetches the bulk amplicon sets (Targeted Locus Studies) of ITS and of fungal 18S and 28S, which a search of GenBank does not find. Sets of the 18S of all eukaryotes are left out. With `--again` it looks for new, changed and withdrawn sets |
+| `update_due.py` | Tells the weekly job whether this week's update is already out |
 
 `../site/edition/from_genbank.py` cuts all of it into ITS1, ITS2 and the windows of 18S and 28S that the reads are cut into (`../sequences/windows.py`), gives the pieces their DM numbers and makes the files that the site reads.
 
 ## Every week
 
-`.github/workflows/weekly-genbank.yml` brings the copy up to date on Wednesdays, joins it with MycoMap's specimens of that day and publishes the site's files as a release `genbank-YEAR-MONTH-DAY`.
+`.github/workflows/weekly-genbank.yml` brings the copy up to date on Wednesdays (with two later starts that do nothing if the first one worked), joins it with MycoMap's specimens of that day and publishes the site's files as a release `genbank-YEAR-MONTH-DAY`.
 The copy itself is in the release `genbank-copy`. The server looks once a day for a newer release (`site/deploy/refresh.sh genbank`), makes a new edition with it, checks that and switches. A release
 that lost more than 5% of the records or of the sets' sequences is not used.
 
