@@ -36,7 +36,7 @@ import process
 from names import RULE, UNSURE, one_sequence, taxonomy
 from process import COUNTED, ORDER, dm
 
-OLDER_NAMES = "Older names in GenBank and UNITE are replaced with those that MycoMap.org uses"
+OLDER_NAMES = "Older names are replaced with those that MycoMap.org uses"
 REASONS = {
     "kept": "Exactly a sequence that cleaning kept in the well",
     "matched": "Exactly a sequence that DataMine lists without a likely-error flag",
