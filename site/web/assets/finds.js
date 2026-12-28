@@ -82,13 +82,16 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
 
   const kept = new Map(); // what was asked for → the finds, or a promise of them, or why they could not be loaded
   let ground = null; // the land, which every map shares
-  /** The finds of some sequences by region and of the specimens' records. The page is drawn again when they are here. */
+  /**
+   * The finds of some sequences by region and of the specimens' records. The page is drawn again when they are here. Where the server added up
+   * more sequences than are listed, `ids` is what it was asked, `question`, and the `finds` it answered with.
+   */
   function load(ids, records) {
-    const what = JSON.stringify([ids, records.map(x => x.record)]);
+    const what = ids.question || JSON.stringify([ids, records.map(x => x.record)]);
     if (kept.has(what)) return kept.get(what);
     if (kept.size > 20) kept.delete(kept.keys().next().value);
     ground ||= readLand().catch(e => { ground = null; throw e; });
-    const coming = Promise.all([ask('sequences/finds', { ...ids, records: records.map(x => x.record) }), ground]).then(([found, land]) => {
+    const coming = Promise.all([ids.question ? ids.finds : ask('sequences/finds', { ...ids, records: records.map(x => x.record) }), ground]).then(([found, land]) => {
       return { land, studies: found.studies, samples: samplesOf(found).map(x => ({ ...x, place: placeOf(x.state, x.country) })), found: found.records };
     }).catch(e => ({ error: e.message })).then(x => { kept.set(what, x); return x; });
     kept.set(what, coming);

@@ -917,7 +917,7 @@ impl Edition {
         });
         let (mut samples, far) = samples;
         if region < ITS {
-            self.recent.keep(region, wanted, q, ends, limit, || samples.iter().map(|c| (c.score.edits, c.hit.id)).collect());
+            self.recent.keep(region, wanted, q, ends, limit, || samples.iter().map(|c| distances::Seen::new(c.score.edits, c.score.scored, c.hit.id)).collect());
         }
         self.add_unseen(region, wanted, q, &vouchers, &mut samples)?;
         if let Some(only) = only {
@@ -1096,15 +1096,32 @@ impl Edition {
 
     /// The samples that hold any of some sequences, by number, with all their reads of them.
     fn holding(&self, sequences: &[(usize, String)]) -> Result<BTreeMap<usize, i64>, Refusal> {
-        let mut found = BTreeMap::new();
+        let mut numbers = Vec::new();
         for (region, id) in sequences {
             let whole = parse_id(id).filter(|i| i.len() == 64).ok_or_else(|| Refusal::Bad("ids are whole sequence IDs of 64 characters".into()))?;
             // The same bases can be there whole and cut short. A search counts the whole one, and so does this.
             let number: Option<usize> = self.with(|db| db.prepare_cached("select number from sequence where id = ? and region = ? and collection = ? order by open_ends limit 1")?
                 .query_row(params![unhex(&whole), region + 1, SAMPLES], |r| r.get(0)).optional())?;
-            for (n, reads) in number.map_or(Ok(Vec::new()), |n| self.samples_with(*region, n))? {
-                *found.entry(n).or_default() += reads;
+            numbers.extend(number.map(|n| (*region, n)));
+        }
+        self.holding_numbers(&numbers)
+    }
+
+    /// The same for public sequences by region and number.
+    fn holding_numbers(&self, sequences: &[(usize, usize)]) -> Result<BTreeMap<usize, i64>, Refusal> {
+        // A common species has tens of thousands of sequences.
+        let parts = in_parts(sequences, 500, |part| {
+            let mut found: HashMap<usize, i64> = HashMap::new();
+            for &(region, number) in part {
+                for (n, reads) in self.samples_with(region, number)? {
+                    *found.entry(n).or_default() += reads;
+                }
             }
+            Ok(found)
+        }).into_iter().collect::<Result<Vec<_>, Refusal>>()?;
+        let mut found = BTreeMap::new();
+        for (n, reads) in parts.into_iter().flatten() {
+            *found.entry(n).or_default() += reads;
         }
         Ok(found)
     }
@@ -1112,7 +1129,10 @@ impl Edition {
     /// Each find of some sequences, for a map: the samples that hold any of them, by column, and the spots of the given records.
     /// A record's spot is the one its source shows the public, rounded; `approximate` marks those whose true one is private.
     pub fn finds(&self, sequences: &[(usize, String)], records: &[&str]) -> Result<Value, Refusal> {
-        let found = self.holding(sequences)?;
+        self.told(&self.holding(sequences)?, records)
+    }
+
+    fn told(&self, found: &BTreeMap<usize, i64>, records: &[&str]) -> Result<Value, Refusal> {
         let samples: Vec<&Sample> = found.keys().map(|n| &self.sampled[*n]).collect();
         let mut columns = self.columns(&samples);
         columns.insert("id".into(), json!({"values": samples.iter().map(|s| &s.id).collect::<Vec<_>>(), "at": (0..samples.len()).collect::<Vec<_>>()}));
