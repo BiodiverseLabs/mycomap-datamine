@@ -40,6 +40,7 @@ fetch('/data/mycomap.json').then(r => r.ok && r.json()).then(m => {
   $('mycomap').hidden = false;
   $('set-aside').hidden = !m.set_aside;
   $('read-finds').hidden = !m.reads;
+  for (const row of document.querySelectorAll('[data-verified]')) row.hidden = !m.verified;
   if (location.hash === '#mycomap') $('mycomap').scrollIntoView();
 }).catch(() => {});
 // The same for GenBank.

@@ -1030,6 +1030,47 @@
     }
    }
   },
+  "/vouchers/tags": {
+   "post": {
+    "operationId": "voucherTags",
+    "summary": "What repeats: for each MycoMap sequence, whether it is its specimen's dominant variant, a verified secondary variant or a verified non-target. ITS1 and ITS2 each have their tag, their whole ID and the number of validated specimens with them: as their own variant, or for a non-target those of the species in non_target_of. One without a tag is left out. Needs a sign-in or a key.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "ids": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+           "type": "string"
+          },
+          "description": "MM numbers, such as MM104234."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The tags by MM number.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/vouchers/{id}/reads": {
    "get": {
     "operationId": "voucherReads",
