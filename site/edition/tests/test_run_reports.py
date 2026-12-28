@@ -99,6 +99,38 @@ def test_a_copy_on_the_observation_of_a_specimen_of_the_run_is_no_other_specimen
     assert counts() == [8, 2, 5], "an earlier run had it"
 
 
+def test_the_second_sequence_of_a_validated_specimen_counts_for_its_genus(edition):
+    records = f"{edition}/vouchers/voucher_sequences.parquet"
+    report = lambda: make(edition, entry())
+    before = report()
+
+    def read(what):
+        duckdb.execute(f"copy (select * replace (case when mm_id in ('MM2', 'MM5') then '{what}' else record_read end as record_read) from '{records}') to '{records}.next' (format parquet)")
+        os.replace(f"{records}.next", records)
+        return report()
+    second, other = read("second"), read("other")
+    assert (second["genera_new"], second["first_specimen"]) == (before["genera_new"], before["first_specimen"]) and before["first_specimen"]
+    assert "Amanita" not in {g["genus"] for g in other["genera_new"]} and not other["first_specimen"], "a sequence that nobody validated has no say"
+
+
+def test_a_genus_gets_all_that_is_near_its_specimens_validated_sequence(edition):
+    records = f"{edition}/vouchers/voucher_sequences.parquet"
+
+    def genus(flags="", bases="MM4"):
+        """MM4 (or MM1011) becomes an unvalidated read of the specimen of MM1010, which has the bases of MM4."""
+        duckdb.execute(f"""copy (select * replace (case when mm_id = 'MM1010' then 'mushroom_observer' else method end as method, case mm_id when '{bases}' then 'other' when 'MM1010' then 'main' else record_read end as record_read,
+            case when mm_id = '{bases}' then 'inat:1010' else observation end as observation, case when mm_id = '{bases}' then '{flags}' else flags end as flags) from '{records}') to '{records}.{flags}{bases}' (format parquet)""")
+        kept = f"{records}.kept"
+        os.rename(records, kept)
+        os.rename(f"{records}.{flags}{bases}", records)
+        report = make(edition, entry())
+        os.replace(kept, records)
+        return {g["genus"]: (g["variants_new"], g["variants"]) for g in report["genera_new"]}
+    assert genus()["Coprinopsis"] == (2, 2)
+    assert "Coprinopsis" not in genus(flags="contaminant") and "Cladosporium" not in genus(bases="MM1011")
+    assert genus(bases="MM1011").get("Coprinopsis", (0, 0))[1] <= 2, "another organism's DNA is not the genus's"
+
+
 def test_other_dna_is_told_apart_from_what_most_likely_came_from_another_well(edition):
     report = make(edition, entry())
     assert [(f["mm"], f["group"], f["in_trash"], f["plate"], f["well"], f["specimen_name"]) for f in report["finds"]] == [
