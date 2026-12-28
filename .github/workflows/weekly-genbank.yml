@@ -1,4 +1,4 @@
-# Every Wednesday: bring the copy of GenBank's fungal ITS up to date, join it with MycoMap's specimens and publish the site's files (genbank/README.md).
+# Every Wednesday: bring the copy of GenBank's fungal ITS, 18S and 28S up to date, join it with MycoMap's specimens and publish the site's files (genbank/README.md).
 # It starts from the release genbank-copy, which holds what was fetched before. Without that release it does nothing.
 name: Weekly GenBank
 on:
@@ -37,13 +37,14 @@ jobs:
         run: |
           mkdir work && cd work
           gh release download genbank-copy
-          zstd -dq --rm records.sqlite.zst
+          zstd -dq --rm *.sqlite.zst
           tar xf sets.tar && rm sets.tar
       - name: Fetch what is new
         if: steps.copy.outputs.there
         run: |
           cd work
           python3 -u ../genbank/fetch.py records.sqlite
+          if [ -f genes.sqlite ]; then python3 -u ../genbank/fetch.py genes.sqlite --of genes; fi  # 18S and 28S, from the first copy that has them
           python3 -u ../genbank/fetch_sets.py sets --again
       - name: Make the site's files
         if: steps.copy.outputs.there
@@ -51,22 +52,22 @@ jobs:
           cd work
           mkdir -p out now
           python3 ../site/edition/genbank_release.py vouchers now "$PWD/voucher_sequences.parquet"
-          python3 ../site/edition/from_genbank.py records records.sqlite now/vouchers out --memory 9GB | tee about.json
+          python3 ../site/edition/from_genbank.py records records.sqlite now/vouchers out $([ -f genes.sqlite ] && echo --genes genes.sqlite) --memory 9GB | tee about.json
           python3 ../site/edition/from_genbank.py sets sets out --memory 9GB | tee about-sets.json
       - name: Publish
         if: steps.copy.outputs.there
         run: |
           cd work
           date=$(python3 -c 'import json; print(json.load(open("about.json"))["as_of"])')
-          { echo "GenBank's fungal ITS records and bulk amplicon sets, as MycoMap DataMine's site reads them. Names are the submitters'."
+          { echo "GenBank's fungal records of ITS, 18S and 28S, and bulk amplicon sets, as MycoMap DataMine's site reads them. Names are the submitters'."
             echo; echo '```json'; cat about.json about-sets.json; echo '```'; } > notes.md
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
           mkdir site-files; mv out/*.tsv.gz site-files/
           for f in out/genbank*.sqlite out/genbank*.seg; do gzip -c "$f" > "site-files/$(basename "$f").gz"; rm "$f"; done
-          zstd -q -T0 records.sqlite && tar cf sets.tar sets && mv now/vouchers/voucher_sequences.parquet .
+          zstd -q -T0 *.sqlite && tar cf sets.tar sets && mv now/vouchers/voucher_sequences.parquet .
           gh release delete "genbank-$date" --yes --cleanup-tag 2> /dev/null || true
           gh release create "genbank-$date" site-files/* --title "GenBank, $date" --notes-file notes.md --latest=false
-          gh release upload genbank-copy records.sqlite.zst sets.tar voucher_sequences.parquet --clobber
+          gh release upload genbank-copy *.sqlite.zst sets.tar voucher_sequences.parquet --clobber
       - name: Keep the schedule on
         if: always()  # GitHub switches schedules off after 60 days without other activity
         run: gh api -X PUT "repos/$GH_REPO/actions/workflows/weekly-genbank.yml/enable"

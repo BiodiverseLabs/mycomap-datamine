@@ -1,13 +1,13 @@
 # GenBank
 
-DataMine's copy of what GenBank holds of fungal ITS. It is a source of its own beside the public samples: a record is never counted as a sample, a study or reads.
+DataMine's copy of what GenBank holds of fungal ITS, 18S (SSU) and 28S (LSU). It is a source of its own beside the public samples: a record is never counted as a sample, a study or reads.
 
 | File | What it does |
 | --- | --- |
 | `fetch.py` | Keeps `records.sqlite`, one row for each record with everything it says about its specimen and paper. The first run takes hours, because NCBI is slow with old records; later ones fetch what is new or changed and take out what was withdrawn. With `--of genes` it keeps another copy, of the LSU and SSU records that don't mention ITS |
-| `fetch_sets.py` | Fetches the bulk amplicon sets (Targeted Locus Studies), which a search of GenBank does not find. With `--again` it looks for new, changed and withdrawn sets |
+| `fetch_sets.py` | Fetches the bulk amplicon sets (Targeted Locus Studies) of ITS and of fungal 18S and 28S, which a search of GenBank does not find. Sets of the 18S of all eukaryotes are left out. With `--again` it looks for new, changed and withdrawn sets |
 
-`../site/edition/from_genbank.py` cuts both into ITS1 and ITS2, gives the pieces their DM numbers and makes the files that the site reads.
+`../site/edition/from_genbank.py` cuts all of it into ITS1, ITS2 and the windows of 18S and 28S that the reads are cut into (`../sequences/windows.py`), gives the pieces their DM numbers and makes the files that the site reads.
 
 ## Every week
 
@@ -20,6 +20,7 @@ that lost more than 5% of the records or of the sets' sequences is not used.
 - **Names are the submitter's.** They are shown as such. They name no DM number and change no name. Beside one stands what MycoMap calls it today, if that differs, and a search by either name finds the record.
 - **One specimen counts once.** A record goes with a specimen of MycoMap if it has the same accession, or names the same iNaturalist or Mushroom Observer observation.
 - **Uncultured and environmental records are marked,** and kept apart from specimens and cultures.
+- **18S and 28S are counted apart from ITS,** and each window apart from the others. A record in both copies counts once.
 - **Only whole pieces make links** between ITS1 and ITS2. Many records stop inside one of them.
 - **Sets are counted apart from records.** A set lists the different sequences that a study reports, without samples or reads.
 - **Coordinates stay out of what the site shows,** because a place may be private where the specimen was first posted.

@@ -331,14 +331,15 @@ async function toggleGenBank(one) {
 }
 /** What GenBank has nearby: a list of its own, because its records are neither samples nor MycoMap's specimens, and its names are only what was written there. */
 function genbankPart(one, p) {
-  if (saved || shownBy || !isITS(p)) return '';
+  if (saved || shownBy) return '';
   const waiting = one.genbank === 'waiting';
   if (!Array.isArray(one.genbank)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-genbank ${waiting ? 'disabled' : ''}>${waiting ? 'Searching GenBank…' : 'Search GenBank too'}</button></div>`;
-  if (!one.genbank.length) return '';
-  const lists = one.genbank.filter(x => p.region === 'both' || x.region === p.region), total = lists.reduce((n, x) => n + x.total, 0);
+  const lists = one.genbank.filter(x => p.region === 'both' ? isITS(x) : x.region === p.region);
+  if (!lists.length) return '';
+  const total = lists.reduce((n, x) => n + x.total, 0);
   const row = (x, m) => { const names = [...new Map(m.records.map(r => [r.name, r])).values()], held = [m.record_count && many(m.record_count, 'record'), m.environmental && many(m.environmental, 'environmental record'), m.sets && many(m.sets, 'bulk set')].filter(Boolean);
-    return `<li><a href="/sequences/${m.id}?region=${x.region}#genbank">${short(m.id)}</a> ${x.region}${m.complete ? '' : ' (partial)'}, ${m.differences ? many(m.differences, 'difference') : 'no difference counted'}. ${names.length ? `Submitted as ${names.slice(0, 3).map(r => styled(r.name) + (r.current ? ` (now ${r.current.names.map(styled).join(' or ')} on MycoMap)` : '')).join(', ')}${names.length > 3 ? ' and others' : ''}. ` : ''}<span class="soft">${held.join(', ')}${m.in_samples ? '' : '. Not in the public samples searched'}</span></li>`; };
-  const part = x => !x.matches.length ? '' : `<ul>${x.matches.slice(0, 10).map(m => row(x, m)).join('')}</ul>${x.matches.length > 10 ? `<details><summary>${F(x.matches.length - 10)} more ${x.region}</summary><ul>${x.matches.slice(10).map(m => row(x, m)).join('')}</ul></details>` : ''}${x.total > x.matches.length ? `<p class="soft">The closest ${F(x.matches.length)} of ${F(x.total)} ${x.region} are listed.</p>` : ''}`;
+    return `<li><a href="/sequences/${m.id}?region=${x.region}#genbank">${short(m.id)}</a> ${LOCI.region(x.region)}${m.complete ? '' : ' (partial)'}, ${m.differences ? many(m.differences, 'difference') : 'no difference counted'}. ${names.length ? `Submitted as ${names.slice(0, 3).map(r => styled(r.name) + (r.current ? ` (now ${r.current.names.map(styled).join(' or ')} on MycoMap)` : '')).join(', ')}${names.length > 3 ? ' and others' : ''}. ` : ''}<span class="soft">${held.join(', ')}${m.in_samples ? '' : '. Not in the public samples searched'}</span></li>`; };
+  const part = x => !x.matches.length ? '' : `<ul>${x.matches.slice(0, 10).map(m => row(x, m)).join('')}</ul>${x.matches.length > 10 ? `<details><summary>${F(x.matches.length - 10)} more ${LOCI.region(x.region)}</summary><ul>${x.matches.slice(10).map(m => row(x, m)).join('')}</ul></details>` : ''}${x.total > x.matches.length ? `<p class="soft">The closest ${F(x.matches.length)} of ${F(x.total)} ${LOCI.region(x.region)} are listed.</p>` : ''}`;
   return `<div class="wrap aside" data-genbank tabindex="-1"><h3>On GenBank</h3> <span class="soft">${total ? `${many(total, 'different sequence')} within ${searched * 100}%. They are in no list or count above, and each name is only what the submitter wrote.` : `Nothing within ${searched * 100}%.`} <button type="button" class="lk" data-genbank>Leave GenBank out</button></span>${lists.map(part).join('')}</div>`;
 }
 function asidePart(one, p) {

@@ -3582,6 +3582,65 @@ async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
     assert_eq!(search(json!({"genbank": "yes"})).await.0, 400);
 }
 
+/// Gives GenBank's files, made by `with_genbank`, whole sequences of 28S D1 too: the number of the record, and its bases.
+fn with_window(folder: &Path, stem: &str, held: &[(usize, &str)]) {
+    let mut list: Vec<&str> = held.iter().map(|h| h.1).collect();
+    list.sort();
+    list.dedup();
+    let (made, numbers) = segment::build(&list.iter().map(|b| (dna::parse(b.as_bytes()).unwrap(), 0)).collect::<Vec<_>>(), true).unwrap();
+    std::fs::write(folder.join(format!("{stem}.28S_D1.seg")), made).unwrap();
+    let db = rusqlite::Connection::open(folder.join(format!("{stem}.sqlite"))).unwrap();
+    for (b, number) in list.iter().zip(&numbers) {
+        db.execute("insert into sequence values (?, 9, ?, 0)", rusqlite::params![identify(b).to_vec(), number]).unwrap();
+        let of: Vec<usize> = held.iter().filter(|h| h.1 == *b).map(|h| h.0).collect();
+        for record in &of {
+            db.execute("insert into link values (9, ?, ?)", rusqlite::params![number, record]).unwrap();
+        }
+        db.execute("insert into held select 9, ?1, sum(facts not like '%environmental%'), sum(facts like '%environmental%'), 0, 0 from record join link on record = record.number where region = 9 and link.number = ?1", [number]).unwrap();
+    }
+    drop(db);
+    list_again(folder, &[&format!("{stem}.sqlite"), &format!("{stem}.28S_D1.seg")], &[]);
+}
+
+#[tokio::test]
+async fn genbanks_28s_is_shown_and_searched_apart_from_its() {
+    let (a, a1, d1, near, in_set) = (bases(61, 150), bases(71, 180), bases(81, 190), change(&bases(81, 190), 40), bases(82, 190));
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("genbank-28s");
+    // The public samples have one sequence of 28S D1.
+    let (made, numbers) = segment::build(&[(dna::parse(d1.as_bytes()).unwrap(), 0)], true).unwrap();
+    std::fs::write(folder.join("samples.28S_D1.seg"), made).unwrap();
+    let db = rusqlite::Connection::open(folder.join("datamine.sqlite")).unwrap();
+    db.execute("insert into sequence values (?, 9, 1, ?, 0)", rusqlite::params![identify(&d1).to_vec(), numbers[0]]).unwrap();
+    db.execute("insert into found values (9, ?, 0, 7)", [numbers[0]]).unwrap();
+    db.execute("insert into summary values (9, ?, 1, 1, 7, 0, 0)", [numbers[0]]).unwrap();
+    drop(db);
+    list_again(&folder, &["samples.28S_D1.seg", "datamine.sqlite"], &[("sequence", 5), ("found", 5)]);
+    with_genbank(&folder, "genbank", &[("AA1", "specimen", "", whole(&a), whole(&a1)), ("BB1", "culture", "", None, None), ("BB2", "environmental", "", None, None)]);
+    with_genbank(&folder, "genbank-sets", &[("KAAA00000000", "set", "", None, None)]);
+    let of = |b: &str| format!("/api/v1/sequences/{}?region=28S_D1", short(b));
+    assert!(json_of(&site_at(&folder, "open"), &of(&d1)).await.1["genbank"].is_null(), "GenBank's files can lack 28S");
+    with_window(&folder, "genbank", &[(0, &d1), (1, &d1), (2, &near)]);
+    with_window(&folder, "genbank-sets", &[(0, &in_set), (0, &d1)]);
+    let app = site_at(&folder, "open");
+
+    let ids = |list: &Value| list.as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let page = async |b: &str| json_of(&app, &of(b)).await.1;
+    let (both, only, set) = (page(&d1).await, page(&near).await, page(&in_set).await);
+    assert_eq!((ids(&both["genbank"]["listed"]), &both["genbank"]["sets"]["total"], &both["counts"]["samples"], &both["only_genbank"]), (vec!["AA1".into(), "BB1".into()], &json!(1), &json!(1), &json!(false)));
+    assert_eq!((&only["region"], &only["genbank"]["environmental"], &only["counts"]["samples"], &only["only_genbank"], &only["linked"]), (&json!("28S_D1"), &json!(1), &json!(0), &json!(true), &Value::Null));
+    assert_eq!((&set["only_genbank"], &set["genbank"]["sets"]["total"]), (&json!(true), &json!(1)));
+    let table = ask(&app, "GET", "/api/v1/genbank?name=psathyrella&format=tsv", "").await.2;
+    assert!(table.lines().next().unwrap().contains("\tITS1\tITS2\t18S_V2\t") && table.lines().nth(1).unwrap().contains(&hex(&identify(&d1))), "{table}");
+
+    // The closest are listed, and what is in the records and in a set is one sequence.
+    let found = ask_json(&app, "/api/v1/search", &json!({"sequences": d1, "genbank": "show"})).await.2;
+    let piece = found["results"][0]["pieces"].as_array().unwrap().iter().find(|p| p["region"] == "28S_D1").unwrap().clone();
+    let g = &piece["genbank"];
+    assert_eq!((&g["total"], ids(&g["matches"])), (&json!(2), vec![hex(&identify(&d1)), hex(&identify(&near))]));
+    assert_eq!((&g["matches"][0]["in_samples"], &g["matches"][0]["sets"], &g["matches"][1]["differences"], &piece["total"]), (&json!(true), &json!(1), &json!(1), &json!(1)), "GenBank adds nothing to the matches");
+}
+
 /// The raw reads of specimens, the way site/edition/specimen_reads.py writes them. A find: region, bases, well, reads, belongs, standing, stray of.
 /// A well: run, its MycoMap sequences.
 fn with_reads(folder: &Path, wells: &[(i64, &[&str])], finds: &[(usize, &str, i64, i64, &str, &str, &str)], pairs: &[(&str, &str, i64, i64)]) {

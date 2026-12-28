@@ -1008,7 +1008,7 @@
   "/genbank": {
    "get": {
     "operationId": "genbank",
-    "summary": "GenBank's fungal ITS records under a genus or a species, old or current name.",
+    "summary": "GenBank's fungal records of ITS, 18S and 28S under a genus or a species, old or current name.",
     "parameters": [
      {
       "name": "name",
@@ -1057,7 +1057,7 @@
     ],
     "responses": {
      "200": {
-      "description": "GenBank's fungal ITS records under a genus or a species, old or current name. name is what the submitter wrote. current says what MycoMap calls it now, where that is another name: by the specimen, if MycoMap has it, or by its list of earlier names. Neither names a sequence.",
+      "description": "GenBank's fungal records of ITS, 18S and 28S under a genus or a species, old or current name. name is what the submitter wrote. current says what MycoMap calls it now, where that is another name: by the specimen, if MycoMap has it, or by its list of earlier names. Neither names a sequence.",
       "content": {
        "application/json": {
         "schema": {
@@ -2333,7 +2333,7 @@
        "show",
        "hide"
       ],
-      "description": "show adds to each ITS1 and ITS2 a list, genbank, of close sequences among GenBank's fungal ITS records and bulk amplicon sets. They are never among the matches, nor in a table or FASTA. Names there are what the submitters wrote. The usual is hide."
+      "description": "show adds to each region a list, genbank, of close sequences among GenBank's fungal records and bulk amplicon sets, null for a region of 18S or 28S that they don't have. Of 18S and 28S only the closest 200 are compared in full. They are never among the matches, nor in a table or FASTA. Names there are what the submitters wrote. The usual is hide."
      },
      "format": {
       "type": "string",

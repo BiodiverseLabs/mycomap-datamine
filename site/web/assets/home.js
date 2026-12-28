@@ -378,10 +378,17 @@ json('/data/genbank.json').then(({ records: g, sets }) => {
   const of = (x, what) => row(`Different whole sequences in ${what}`, r => F(x.sequences[r])) + (x.not_in_samples ? row('Of those, in none of the public samples searched', r => share(x.not_in_samples[r], x.sequences[r])) : '');
   $('gt').innerHTML = of(g, 'records') + (sets ? of(sets, 'bulk sets') : '');
   $('gn').textContent = `From ${F(g.records)} records, ${F(g.kinds.environmental || 0)} of them environmental, such as those of uncultured fungi${sets ? `, and ${F(sets.sets)} bulk amplicon sets with ${F(sets.listed)} sequences` : ''}. ${F(g.with_both)} records hold a whole ITS1 and a whole ITS2 together, which links ${F(g.links)} different pairs, ${F(g.links_without_mixed_letters)} of them without mixed letters. ${F(g.also_on_mycomap.records)} records are of ${F(g.also_on_mycomap.specimens)} specimens that MycoMap has too. The rows can share sequences, so they don’t add up.${g.as_of ? ` As GenBank was on ${new Date(`${g.as_of.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })}.` : ''}`;
+  if (g.genes) {
+    const held = LOCI.windows.filter(w => g.genes.sequences[w] || sets?.genes?.sequences[w]);
+    $('gs').textContent = 'The fungal records of ITS, 18S (SSU) and 28S (LSU) that researchers sent to GenBank.';
+    $('gwt').innerHTML = held.map(w => `<tr><td class="t">${LOCI.region(w)}</td><td class="r" data-l="Records">${F(g.genes.sequences[w] || 0)}</td><td class="r" data-l="Bulk sets">${F(sets?.genes?.sequences[w] || 0)}</td></tr>`).join('');
+    $('gwn').textContent = `${F(g.genes.records)} more records are of 18S or 28S and don’t mention ITS, ${F(g.genes.kinds.environmental || 0)} of them environmental. With the ITS records that reach into these genes, ${F(g.genes.placed['18S'])} records hold one of these regions of 18S and ${F(g.genes.placed['28S'])} one of 28S.${sets?.genes ? ` ${F(sets.genes.sets)} fungal bulk sets have ${F(sets.genes.listed)} sequences.` : ''} Different species often share exactly the same bases here, so there are fewer different sequences than in ITS. The regions overlap or lie side by side in the same records, so the rows don’t add up.`;
+    $('gw').hidden = false;
+  }
   $('genbank').hidden = false;
 }).catch(() => {});
 {
-  const of = r => ['ITS1', 'ITS2'].flatMap(x => (r[x] || []).map(id => `<a href="/sequences/${id}?region=${x}#genbank">${x}</a>`)).join(', ') || 'No ITS1 or ITS2 found';
+  const of = r => ['ITS1', 'ITS2', ...LOCI.windows].flatMap(x => (r[x] || []).map(id => `<a href="/sequences/${id}?region=${x}#genbank">${LOCI.region(x)}</a>`)).join(', ') || 'None of the regions searched here';
   const row = r => `<tr><td><a href="${E(r.url)}">${E(r.id)}</a></td><td>${styled(r.name)}${r.current ? `<br><span class="small">Current name on MycoMap: ${r.current.names.map(styled).join(' or ')}</span>` : ''}</td><td>${E([r.kind === 'environmental' ? 'Environmental' : r.voucher || r.culture || r.strain || r.isolate, r.country].filter(Boolean).join(', '))}</td><td>${of(r)}</td></tr>`;
   let mine = 0;
   const find = async (name, offset = 0) => {
@@ -392,7 +399,7 @@ json('/data/genbank.json').then(({ records: g, sets }) => {
       if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || 'The names could not be looked up. Try again.');
       const g = await answer.json(), to = offset + g.records.length;
       if (me !== mine) return;
-      if (!offset) $('gr').innerHTML = !g.total ? `<p>No GenBank record of fungal ITS is filed under ${styled(name)}, or under another name that MycoMap has for it.</p>` : `<p><b>${F(g.total)}</b> ${g.total === 1 ? 'record' : 'records'}${g.environmental ? `, ${F(g.environmental)} of them environmental` : ''}, under ${g.names.length === 1 ? 'one name' : `${F(g.names.length)}${g.names.length === 200 ? ' or more' : ''} names`}.</p><table class="stack"><thead><tr><th>Record</th><th>Name on the record</th><th>Specimen or strain, and place</th><th>Its sequences</th></tr></thead><tbody></tbody></table><p class="after"><button type="button" class="btn"></button></p>`;
+      if (!offset) $('gr').innerHTML = !g.total ? `<p>No fungal GenBank record here is filed under ${styled(name)}, or under another name that MycoMap has for it.</p>` : `<p><b>${F(g.total)}</b> ${g.total === 1 ? 'record' : 'records'}${g.environmental ? `, ${F(g.environmental)} of them environmental` : ''}, under ${g.names.length === 1 ? 'one name' : `${F(g.names.length)}${g.names.length === 200 ? ' or more' : ''} names`}.</p><table class="stack"><thead><tr><th>Record</th><th>Name on the record</th><th>Specimen or strain, and place</th><th>Its sequences</th></tr></thead><tbody></tbody></table><p class="after"><button type="button" class="btn"></button></p>`;
       if (!g.total) return;
       $('gr').querySelector('tbody').insertAdjacentHTML('beforeend', g.records.map(row).join(''));
       const more = $('gr').querySelector('button');

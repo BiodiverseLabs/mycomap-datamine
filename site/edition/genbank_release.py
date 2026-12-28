@@ -27,6 +27,7 @@ import refresh  # noqa: E402
 SMALLEST_SHARE = 0.95
 PACKED = {n: f"{n}.gz" for n in from_genbank.FILES}
 NEEDED = (*PACKED.values(), *from_genbank.LISTS)
+WINDOWS = {n: f"{n}.gz" for n in from_genbank.WINDOW_FILES}  # of 18S and 28S, which a release can lack
 
 
 def vouchers(folder, earlier=None, downloads_url=None):
@@ -75,15 +76,17 @@ def update(old, editions, releases_url=refresh.RELEASES):
     with tempfile.TemporaryDirectory(dir=editions, prefix=".genbank-") as work:
         for name in from_genbank.LISTS:
             refresh.download(assets[name], f"{work}/{name}")
-        for name, packed in PACKED.items():
+        for name, packed in (PACKED | {n: p for n, p in WINDOWS.items() if p in assets}).items():
             refresh.download(assets[packed], f"{work}/{packed}")
             with gzip.open(f"{work}/{packed}") as f, open(f"{work}/{name}", "wb") as g:
                 shutil.copyfileobj(f, g, 1 << 20)
             os.remove(f"{work}/{packed}")
         for part, file, count in ("records", "genbank.sqlite", "records"), ("sets", "genbank-sets.sqlite", "listed"):
-            now, was = from_genbank.counts_in(f"{work}/{file}")[count], before.get(part, {}).get(count, 0)
-            if now < SMALLEST_SHARE * was:
-                sys.exit(f"the GenBank files of {date} have {now:,} {part}, down from {was:,}: look at them before using them")
+            made = from_genbank.counts_in(f"{work}/{file}")
+            for of, here, there in ("", made, before.get(part, {})), (" of 18S and 28S", made.get("genes", {}), before.get(part, {}).get("genes", {})):
+                now, was = here.get(count, 0), there.get(count, 0)
+                if now < SMALLEST_SHARE * was:
+                    sys.exit(f"the GenBank files of {date} have {now:,} {part}{of}, down from {was:,}: look at them before using them")
         from_genbank.add(work, old, target)
     return target
 

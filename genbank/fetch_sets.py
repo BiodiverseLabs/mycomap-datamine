@@ -1,4 +1,4 @@
-"""Fetch the sequences of GenBank's bulk amplicon sets of ITS, called Targeted Locus Studies.
+"""Fetch the sequences of GenBank's bulk amplicon sets, called Targeted Locus Studies: those of ITS, and those of fungal 18S and 28S.
 
   python fetch_sets.py DIR          # about 170 sets with 9 million sequences, several hours. Run again to go on after a stop
   python fetch_sets.py DIR --again  # later: looks for new, changed and withdrawn sets first
@@ -21,6 +21,7 @@ from fetch import ask, genbank, read
 
 SETS = '"tls master"[prop]'
 OF_ITS = re.compile(r"internal transcribed spacer|intergenic spacer|\bITS[12]?\b", re.I)
+OF_GENES = re.compile(r"\b(?:18|2[568])S\b|(?:small|large) subunit ribosomal|\b[SL]SU\b", re.I)  # many sets of 18S are of all eukaryotes, and are left out
 BATCH, AT_ONCE = 500, 6
 
 
@@ -30,9 +31,10 @@ def sets(pool):
     for part in pool.map(lambda i: ask("efetch.fcgi", **kept, retstart=i, retmax=200, rettype="gb", retmode="xml"), range(0, n, 200)):
         for entry in ET.fromstring(part).iterfind("GBSeq"):
             row = dict(zip(("accession", "version", "taxid", "organism", "lineage", "title", "created", "updated", "keywords", "project", "sample", "source", "paper", "submitter"), read(entry)))
-            if OF_ITS.search(row["title"]):
+            of = "its" if OF_ITS.search(row["title"]) else "genes" if OF_GENES.search(row["title"]) and "Fungi" in row["lineage"].split("; ") else None
+            if of:
                 ranges = [(i.findtext("GBAltSeqItem_first-accn"), i.findtext("GBAltSeqItem_last-accn")) for i in entry.iter("GBAltSeqItem")]
-                found[row["accession"]] = row | {"source": json.loads(row["source"]), "paper": json.loads(row["paper"] or "null"),
+                found[row["accession"]] = row | {"of": of, "source": json.loads(row["source"]), "paper": json.loads(row["paper"] or "null"),
                                                  "sequences": int(entry.findtext("GBSeq_length")), "ranges": ranges}
     return found
 

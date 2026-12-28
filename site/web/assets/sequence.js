@@ -414,7 +414,7 @@ function genbankBand() {
   if (!g || !(g.records + g.environmental + sets)) return '';
   const own = g.listed.filter(r => r.kind !== 'environmental'), mixed = g.listed.filter(r => r.kind === 'environmental'), all = [g.records && many(g.records, 'record'), g.environmental && many(g.environmental, 'environmental record'), sets && many(sets, 'bulk amplicon set')].filter(Boolean);
   const rest = (n, shown) => n > shown ? `<p class="note">The first ${F(shown)} are here. All are in the <a href="/downloads#genbank">list of GenBank records</a>.</p>` : '';
-  return `<section id="genbank"><div class="in"><h2>On GenBank</h2><p class="sub">${capital(and(all))} ${g.records + g.environmental + sets === 1 ? 'has' : 'have'} exactly this ${s.region}. ${g.records + g.environmental ? 'Each name is what the submitter wrote, with MycoMap’s current name beside it where that differs. Neither names this sequence, and GenBank records' : 'Bulk sets'} are never added to the counts of public samples.</p>
+  return `<section id="genbank"><div class="in"><h2>On GenBank</h2><p class="sub">${capital(and(all))} ${g.records + g.environmental + sets === 1 ? 'has' : 'have'} exactly this ${LOCI.region(s.region)}. ${g.records + g.environmental ? 'Each name is what the submitter wrote, with MycoMap’s current name beside it where that differs. Neither names this sequence, and GenBank records' : 'Bulk sets'} are never added to the counts of public samples.</p>
 ${own.length ? `<ul class="vt gb" id="gb-records"></ul><button type="button" class="btn more" id="more-genbank"></button>${rest(g.records, own.length)}` : ''}
 ${g.environmental ? `<details class="every"><summary>${capital(many(g.environmental, 'environmental record'))}</summary><p class="note">DNA from soil, roots, air or another mixture, not from a specimen or a culture. Their names were often given by a computer, from the closest match at the time, and can be wrong.</p>${mixed.length ? `<ul class="vt gb">${mixed.map(gbRecord).join('')}</ul>` : ''}${rest(g.environmental, mixed.length)}</details>` : ''}
 ${sets ? `<details class="every"><summary>${capital(many(sets, 'bulk amplicon set'))}</summary><p class="note">A set lists the different sequences that one study reported, without samples or read counts. So it shows that a sequence was found, but not where in the study or how often. Some of these studies may also be among the public samples.</p><ul class="vt gb">${g.sets.listed.map(gbRecord).join('')}</ul></details>` : ''}</div></section>`;
@@ -609,7 +609,7 @@ function draw() {
   listed = names.length ? named = exact.filter(v => v.name_counted) : exact;
   document.title = `${short(s.id)} | MycoMap DataMine`;
   const some = s.counts.samples > 0;
-  $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + (isITS() ? specimenBand() + linkedBand() + readsBand() + genbankBand() : kindBand()) + (some ? studiesBand() + samplesBand() : '') + lastBand() + asideBand();
+  $('top').innerHTML = hero() + jump() + (some ? (s.ecology ? ecologyBand() : whereBand()) + evidenceBand() : '') + (isITS() ? specimenBand() + linkedBand() + readsBand() + genbankBand() : kindBand() + genbankBand()) + (some ? studiesBand() + samplesBand() : '') + lastBand() + asideBand();
   zoomMap($('map')).frame(land.view);
   if (exact.length) { drawVouchers(); $('more-vouchers').onclick = () => { vouchersShown += 25; drawVouchers(); }; }
   drawPartners(); drawGenBank();

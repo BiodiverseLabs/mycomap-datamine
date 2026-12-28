@@ -14,17 +14,19 @@ from layout import checksum  # noqa: E402
 from test_edition import live  # noqa: E402, F401
 
 
-def files(folder, date, records=100, listed=100):
+def files(folder, date, records=100, listed=100, genes=None):
     folder.mkdir()
     for name in from_genbank.FILES:
         if name.endswith(".seg"):
             (folder / name).write_bytes(date.encode())
-    for stem, about in ("genbank", {"records": records, "as_of": date}), ("genbank-sets", {"listed": listed}):
+    for stem, about in ("genbank", {"records": records, "as_of": date} | ({"genes": {"records": genes}} if genes else {})), ("genbank-sets", {"listed": listed}):
         db = sqlite3.connect(folder / f"{stem}.sqlite")
         db.execute("create table about (facts text)")
         db.execute("insert into about values (?)", [json.dumps(about)])
         db.commit()
         db.close()
+    if genes:
+        (folder / "genbank.28S_D1.seg").write_bytes(date.encode())
     for name in from_genbank.LISTS:
         (folder / name).write_bytes(gzip.compress(date.encode()))
     return folder
@@ -33,10 +35,11 @@ def files(folder, date, records=100, listed=100):
 def releases(folder, *dated):
     page = [{"tag_name": "catalog-2099-01-05", "draft": False, "assets": []}]
     for date, source in dated:
-        for name, packed in genbank_release.PACKED.items():
+        there = {n: p for n, p in (genbank_release.PACKED | genbank_release.WINDOWS).items() if (source / n).exists()}
+        for name, packed in there.items():
             (source / packed).write_bytes(gzip.compress((source / name).read_bytes()))
         page.append({"tag_name": f"genbank-{date}", "draft": False, "assets": [
-            {"name": n, "browser_download_url": f"file://{source}/{n}", "digest": f"sha256:{checksum(source / n)}"} for n in genbank_release.NEEDED]})
+            {"name": n, "browser_download_url": f"file://{source}/{n}", "digest": f"sha256:{checksum(source / n)}"} for n in (*there.values(), *from_genbank.LISTS)]})
     (folder / "releases.json").write_text(json.dumps(page))
     return f"file://{folder}/releases.json"
 
@@ -68,11 +71,20 @@ def test_a_release_that_lost_much_is_not_used(with_genbank, tmp_path, fewer):
         genbank_release.update(str(with_genbank), str(with_genbank.parent), url)
 
 
+def test_18s_and_28s_come_with_a_release_that_has_them_and_are_not_lost_again(with_genbank, tmp_path):
+    genes = ("2027-01-13", files(tmp_path / "gb2", "2027-01-13", genes=50))
+    made = genbank_release.update(str(with_genbank), str(with_genbank.parent), releases(tmp_path, genes))
+    assert open(f"{made}/genbank.28S_D1.seg").read() == "2027-01-13" and "genbank.28S_D1.seg" in json.load(open(f"{made}/manifest.json"))["files"]
+    without = releases(tmp_path, ("2027-01-20", files(tmp_path / "gb3", "2027-01-20")))
+    with pytest.raises(SystemExit, match="of 18S and 28S, down from 50"):
+        genbank_release.update(made, str(with_genbank.parent), without)
+
+
 def test_an_edition_without_genbank_and_an_unfinished_release_change_nothing(live, with_genbank, tmp_path):  # noqa: F811
     url = releases(tmp_path, ("2027-01-13", files(tmp_path / "gb2", "2027-01-13")))
     assert genbank_release.update(str(live), str(live.parent), url) is None
     page = json.loads((tmp_path / "releases.json").read_text())
-    page[1]["assets"].pop()
+    page[1]["assets"].pop()  # one of the lists
     (tmp_path / "releases.json").write_text(json.dumps(page))
     assert genbank_release.update(str(with_genbank), str(live.parent), url) is None
 
