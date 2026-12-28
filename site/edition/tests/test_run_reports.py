@@ -364,6 +364,34 @@ def test_a_run_whose_report_fails_does_not_stop_the_others(edition, tmp_path, mo
     assert {(run, bool(no_page)) for _, run, _, no_page, _ in written(tmp_path)} == {(9, False), (10, False)}, "it is tried again"
 
 
+def test_a_round_ends_after_a_while_and_new_and_changed_runs_come_first(edition, tmp_path, monkeypatch):
+    runs = [{**entry(), "id": n, "name": f"Run{n}"} for n in (9, 10, 11)]
+    lists(monkeypatch, (runs, "1"))
+    run_reports.main(edition, str(tmp_path))
+    db = sqlite3.connect(tmp_path / "reports.sqlite")
+    db.execute("update run set made_from = 'older ' || substr(made_from, instr(made_from, ' ') + 1)")  # a newer edition than they were made from
+    db.commit()
+    made, good = [], run_reports.make
+    monkeypatch.setattr(run_reports, "make", lambda e, *more: made.append(e["id"]) or good(e, *more))
+    monkeypatch.setattr(run_reports, "ROUND", -1)
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path))
+    assert made == [], "no time at all"
+    clock = iter(range(0, 10_000, 400))
+    monkeypatch.setattr(run_reports, "ROUND", 600)
+    monkeypatch.setattr(run_reports.time, "monotonic", lambda: next(clock))
+    lists(monkeypatch, ([{**runs[2], "version": 2}, {**runs[0], "id": 12, "name": "Run12"}], "2"))
+    run_reports.main(edition, str(tmp_path))
+    assert made == [11], "400 seconds a run"
+    for _ in range(3):
+        lists(monkeypatch, None)
+        run_reports.main(edition, str(tmp_path))
+    assert made == [11, 12, 9, 10]
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path))
+    assert len(made) == 4, "nothing is left"
+
+
 def test_a_run_with_nothing_public_left_is_taken_back(edition, tmp_path, monkeypatch):
     private = entry(2, [{"plate": 1, "well": "A01", "number": 1, "kind": "specimen"}])
     lists(monkeypatch, ([private], "1"))
