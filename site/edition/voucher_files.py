@@ -77,6 +77,12 @@ def main(downloads, out, earlier=None, con=None):
     # A sequence listed on two records goes with the first.
     con.execute(f"""create table records as select mm_id, other, {', '.join(PLACE)}, scientific_name as record_name from ({ids}) where mm_id <> ''
         qualify row_number() over (partition by mm_id order by other, place) = 1""")
+    # A validated record can hold a site's copy of a sequence in place of the lab's own read with the same bases. The copy isn't in the FASTA file, so the read stands
+    # in for it where both are of one observation and the read has the record's name.
+    has_copies = con.execute(f"select count(*) from (describe select * from {read('specimen-links', tabs)}) where column_name = 'copy_of_sequence_id'").fetchone()[0]
+    con.execute(f"""create table stands_in as select distinct 'MM' || l.copy_of_sequence_id as mm_id, l.observation, r.scientific_name as name from ({ids}) r
+        join {read('specimen-links', tabs)} l on l.sequence_id = ltrim(r.mm_id, 'M') where r.other = 0 and l.copy_of_sequence_id <> '' and l.observation <> ''"""
+                if has_copies else "create table stands_in (mm_id varchar, observation varchar, name varchar)")
     site = " ".join(f"when '{source}' then '{start}:'" for source, start in SITES.items())
     con.execute(f"""create table observations as select * from (select case source {site} end || source_id as observation, place, {', '.join(PLACE)} from validated) where observation is not null
         qualify row_number() over (partition by observation order by place) = 1""")
@@ -90,7 +96,8 @@ def main(downloads, out, earlier=None, con=None):
                r.record_name, {', '.join(f"({x}){'::double' if c in ('latitude', 'longitude') else ''} as {c}" for c, x in own.items())},
                split_part(trim(coalesce(s.genbank_accession, '')), '.', 1) in (select accession from types) as type_by_accession,
                coalesce(s.observation like 'mp:%' and substr(s.observation, 4) in (select occid from types where occid <> ''), false) as type_by_mycoportal,
-               s.in_reference_set = 'yes' and l.region not in {NOT_ITS} as pilot_core
+               s.in_reference_set = 'yes' and l.region not in {NOT_ITS} as pilot_core,
+               s.on_validated_record <> 'yes' and (f.mm_id, s.observation, s.name) in (select (mm_id, observation, name) from stands_in) as validated_by_copy
           from fasta f join located l using (mm_id) join {read('mycomap-sequences', tabs)} s using (mm_id) left join numbers n using (mm_id) left join records r on r.mm_id = f.mm_id and not (r.other = 1 and {not_its})
                left join observations o on o.observation = s.observation and not {not_its}
         ) order by substr(mm_id, 3)::bigint) to '{out}' (format parquet, compression zstd)""")

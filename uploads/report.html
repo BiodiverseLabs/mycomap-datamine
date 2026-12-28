@@ -46,6 +46,7 @@ button{font:inherit;font-size:15px;min-height:40px;padding:0 14px;border:1px sol
 <label>Region<select id="region"><option value="">ITS1 and ITS2</option><option>ITS1</option><option>ITS2</option></select></label>
 <label>Reads, at least<input id="least" type="number" min="1" value="1" style="width:110px"></label>
 </div>
+<p id="about-weak" hidden><label><input type="checkbox" id="weak"> Show weak finds</label> <small id="weak-says"></small></p>
 <p id="shown" role="status"></p>
 <div class="scroll"><table><thead><tr><th>DM number</th><th>Tentative name</th><th>Likely group</th><th>Closest reference</th><th>In DataMine</th><th class="n">Reads</th><th class="n">Samples</th><th class="n">Reads in blanks</th></tr></thead><tbody id="list"></tbody></table></div>
 <div class="pages"><button id="back">Previous</button><span id="page"></span><button id="next">Next</button></div>
@@ -81,7 +82,8 @@ for (const [g, n] of Object.entries(groups).sort((a, b) => b[1] - a[1])) $("grou
 const alike = d => { const x = d.cannot_tell_from ?? [], more = x.length - 3;
   return x.length ? [el("br"), el("small", {textContent: `ITS can't tell it from ${x.slice(0, 3).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, title: x.join(", ")})] : []; };
 const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative${d.one_record ? ", one GenBank record" : d.one_sequence ? (d.group === "plant" ? ", one GenBank sequence" : ", one database record") : ""}`}), ...alike(d)] : [el("span", {className: "dim", textContent: "Not named"})];
-const text = d => (d._t ??= [d.dm, d.name, ...d.in_wells.map(([r]) => well[r].id)].join(" ").toLowerCase());
+const showWeak = () => $("weak").checked, weakOf = d => showWeak() ? d.weak_wells ?? [] : [];
+const text = d => ((d._t ??= {})[showWeak()] ??= [d.dm, d.name, ...[...d.in_wells, ...weakOf(d)].map(([r]) => well[r].id)].join(" ").toLowerCase());
 let page = 0, found = [];
 
 function details(d) {
@@ -98,10 +100,12 @@ function details(d) {
   if (d.neighbours.length) box.append(table(["Nearest other DM numbers", "Adjusted identity", "Bases that differ", "Samples", "Studies"], d.neighbours.map(x => el("tr", {}, td(x.dm), td(x.identity.toFixed(2) + "%"), td(N(x.bases_apart)),
     td(x.samples == null ? "" : N(x.samples)), td(x.studies == null ? "" : N(x.studies))))),
     el("p", {className: "dim", textContent: "Adjusted identity doesn't count how often one base or a pair repeats, or bases past the end of the shorter sequence, and counts any other gap once. Sequencing often gets those wrong. The bases that differ are all of them."}));
+  const wells = [...d.in_wells, ...weakOf(d)];
   const how = Object.entries(d.outcomes).map(([o, n]) => `${N(n)} ${o}`).join(", ");
   box.append(el("h3", {textContent: "Reads in this pool"}), el("p", {textContent: how + (d.partial ? ". Partial reads cover only part of the sequence." : ".")}),
-    table(["Well", "Sample", "Role", "Reads"], d.in_wells.slice(0, 40).map(([r, n]) => el("tr", {}, td(well[r].plate + " " + well[r].well), td(well[r].sample), td(well[r].role), td(N(n))))));
-  if (d.in_wells.length > 40) box.append(el("p", {className: "dim", textContent: `${d.in_wells.length - 40} more wells are in wells.tsv.`}));
+    table(["Well", "Sample", "Role", "Reads"], wells.slice(0, 40).map(([r, n, weak]) => el("tr", {}, td(well[r].plate + " " + well[r].well), td(well[r].sample), td(well[r].role + (weak ? `, weak find: ${D.weak.why[weak].meaning}` : "")), td(N(n))))));
+  if (wells.length > 40) box.append(el("p", {className: "dim", textContent: `${wells.length - 40} more wells are in wells.tsv.`}));
+  if (d.weak_samples && !showWeak()) box.append(el("p", {className: "dim", textContent: `Weak finds in ${N(d.weak_samples)} more ${d.weak_samples === 1 ? "sample" : "samples"}, with ${N(d.weak_reads)} reads, are not shown.`}));
   box.append(el("h3", {textContent: `Sequence, ${N(d.length)} bases of ${d.region}`}), el("p", {className: "seq", textContent: d.sequence, style: "max-width:none"}));
   return el("tr", {className: "more"}, box);
 }
@@ -114,7 +118,7 @@ function row(d) {
   if (d.kept && !d.matches.length) flags.push(el("span", {className: "flag", textContent: "No reference is 80% alike, so this may not be ITS"}));
   if (d.partial) flags.push(el("span", {className: "flag", textContent: `${N(d.partial)} partial reads`}));
   const tr = el("tr", {}, td([open, el("small", {textContent: " " + d.region}), ...flags]), td(named(d)), td(d.group), td(m ? [m.name, el("small", {textContent: ` ${m.identity.toFixed(1)}%, ${m.kind}`})] : ""),
-    td([STATUS[d.status], d.datamine ? el("small", {textContent: ` ${N(d.datamine.samples)} samples, ${N(d.datamine.studies)} studies`}) : ""]), td(N(d.reads), 1), td(N(d.samples), 1), td(d.blank_reads ? N(d.blank_reads) : "", 1));
+    td([STATUS[d.status], d.datamine ? el("small", {textContent: ` ${N(d.datamine.samples)} samples, ${N(d.datamine.studies)} studies`}) : ""]), td(N(d.reads), 1), td([N(d.samples), showWeak() && d.weak_samples ? el("small", {textContent: ` + ${N(d.weak_samples)} weak`}) : ""], 1), td(d.blank_reads ? N(d.blank_reads) : "", 1));
   open.onclick = () => { const was = open.ariaExpanded === "true"; open.ariaExpanded = String(!was); was ? tr.nextSibling.remove() : tr.after(details(d)); };
   return tr;
 }
@@ -127,11 +131,15 @@ function show() {
 
 function filter() {
   const [q, s, g, r, n] = [$("find").value.trim().toLowerCase(), $("status").value, $("group").value, $("region").value, +$("least").value || 1];
-  found = D.dm_numbers.filter(d => (!s || (s === "kept" ? d.kept : d.status === s)) && (!g || d.group === g) && (!r || d.region === r) && d.reads >= n && (!q || text(d).includes(q)));
+  found = D.dm_numbers.filter(d => (!s || (s === "kept" ? d.kept : d.status === s)) && (!g || d.group === g) && (!r || d.region === r) && (showWeak() || d.samples || !d.weak_samples) && d.reads >= n && (!q || text(d).includes(q)));
   $("shown").textContent = `${N(found.length)} of ${N(D.dm_numbers.length)} DM numbers, most reads first`;
   page = 0; show();
 }
-for (const id of ["find", "status", "group", "region", "least"]) $(id).oninput = filter;
+for (const id of ["find", "status", "group", "region", "least", "weak"]) $(id).oninput = filter;
+if (D.weak) {
+  $("about-weak").hidden = false;
+  $("weak-says").textContent = `Likely contamination: ${N(D.weak.finds)} finds, nearly all under ${D.weak.below_percent}% of the DM number's strongest sample. They don't count as samples. ${N(D.weak.only_weak)} DM numbers have no other finds.`;
+}
 $("back").onclick = () => { page--; show(); };
 $("next").onclick = () => { page++; show(); };
 filter();

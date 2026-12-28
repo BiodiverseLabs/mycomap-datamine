@@ -19,5 +19,5 @@ while [ $# -gt 1 ]; do
   shift 2
 done
 aws s3 cp --quiet "$here/search/target/release/near" "$to/near"
-aws s3 cp --quiet "$work/uploads.tgz" "$to/uploads.tgz"; aws s3 cp --quiet "$here/uploads/pool.sh" "$to/pool.sh"
+aws s3 cp --quiet "$work/uploads.tgz" "$to/uploads.tgz"; aws s3 cp --quiet "$here/uploads/pool.sh" "$to/pool.sh"; aws s3 cp --quiet "$here/uploads/names.sh" "$to/names.sh"
 echo "worker/ is up to date"

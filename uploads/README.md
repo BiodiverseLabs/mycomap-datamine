@@ -17,6 +17,10 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `neighbours.py` | Finds the nearest other sequences in DataMine |
 | `report.py`, `report.html` | Write the report: a page, JSON and tables, with every read that was dropped |
 | `again.py` | Gives finished reports new names and groups, after a change to `names.py` or its references, without checking the pools again |
+| `renew.py` | Makes the references of `voucher_references.py` and `ordinary.py` again when their data is newer, and checks each new set before it is used |
+| `weak.py` | Sets finds that are probably contamination in the lab apart in finished reports, in a category that is hidden until someone asks for it |
+| `names.sh` | Runs `again.py` for all finished reports, on a machine that the site's server starts once a month, and changes none of them |
+| `get_references.sh` | Gets the newest references, on the machine |
 | `pool.sh` | Runs all of this for one pool, on the machine that the site's server starts |
 | `worker.sh` | Puts the programs and the data they need where that machine finds them |
 
@@ -41,6 +45,22 @@ Only for pools that MycoMap.org sends (`joins` in `job.json`). Each leaves its c
 ones. A read that is single here counts when another pool holds the same sequence and doesn't call it a likely error. A pool never supports itself: neither its own file nor that of a pool
 it replaces counts, nor do samples of the same name in another pool, which are the same DNA sequenced again. Wells of one sample are one sample, blanks and mocks are left out, and removing a pool removes its counts. Other people's pools neither give nor get
 these counts. So far only the reports use them, not the public pages.
+
+## References that renew themselves
+
+`renew.py` runs on the site's server every day (`../site/deploy/refresh.sh naming`): with last night's specimens, and with GenBank's records when a new release of them came. It keeps the last 14
+sets. A set that is much smaller than the one before, or names known sequences worse, is not used, and the site emails why. The server sends each new set to `references/` in the private storage, where the
+machines find it. The other references (plants, animals, UNITE and GenBank's types) are renewed by hand.
+
+A finished report keeps its names. Once a month a machine works out what each would say with the references in use, and `new_names` of a pool tells how many names would change.
+Its owner can look at the list and take them (`POST /api/v1/uploads/ID/names`); the report as it was stays in the storage, in `report/before/`. Released pools are left alone.
+
+All names are tentative. A later way of naming can take the place of `names.py` without touching anything else: DM numbers, reads and counts don't depend on names.
+
+## Weak finds
+
+In two pools that were handled together, one strong sample often left thin traces of its DNA in others. `weak.py` sets such finds apart, for the pools it is asked to. The mark is on a DM number in one
+sample, never on the DM number itself. `samples`, `wells` and `in_wells` leave weak finds out; `weak_samples`, `weak_reads` and `weak_wells` hold them, with the reason, and `reads` holds both. Its first lines have the rule.
 
 ## Rules
 

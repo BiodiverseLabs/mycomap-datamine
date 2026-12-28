@@ -25,6 +25,7 @@ const MOST_EMAILS: i64 = 50;
 const DAY: i64 = 24 * 60 * 60;
 /// How long to wait before an email that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(10 * 60);
+const TOLD_AGAIN: i64 = 3 * DAY;
 const TO: &str = "info@mycomap.org";
 const SERVER: &str = "smtps://smtp.gmail.com:465";
 
@@ -180,6 +181,20 @@ impl Feedback {
             let _ = waker.send(());
         }
         Ok(json!({"saved": true}))
+    }
+
+    /// Emails something the site itself noticed. The same words are not sent again for some days.
+    pub fn tell(&self, text: &str, page: &str, edition: &str, now: i64) {
+        let Ok(db) = self.db() else { return };
+        let text: String = text.trim().chars().take(LONGEST_MESSAGE).collect();
+        let added = db.execute("insert into message (made, kind, message, page, edition, spam) select ?1, 'problem', ?2, ?3, ?4, 0 where not exists (select 1 from message where message = ?2 and made > ?5)",
+            params![now, text, page, edition, now - TOLD_AGAIN]);
+        drop(db);
+        match added {
+            Ok(0) => {}
+            Ok(_) => if let Some(waker) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() { let _ = waker.send(()); },
+            Err(e) => eprintln!("feedback: {e}"),
+        }
     }
 
     /// The message to email next: the one that failed least often, then the oldest. None if there is none, or today's emails are used up.

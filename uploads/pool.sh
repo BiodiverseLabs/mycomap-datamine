@@ -9,7 +9,7 @@
 # job.json is {"id", "run", "title", "joins", "replaces"}. A pool that joins leaves its counts at uploads/ID/report/counts.parquet, and is compared with those of the
 # other pools that did (pools.py), before it is released. Any other pool stays by itself.
 # worker/ in the same storage holds this file, uploads.tgz (this folder, sequences/ and chimeras/), near (search/src/bin/near.rs, built for the machine), references/
-# (names.py), listed/, edition/ and counted/ (listed.py and neighbours.py), and about.json, which says what data they are (report.py).
+# (names.py; get_references.sh takes newer ones when there are any), listed/, edition/ and counted/ (listed.py and neighbours.py), and about.json, which says what data they are (report.py).
 set -uo pipefail
 export HOME="${HOME:-/root}" AWS_REGION="${AWS_REGION:-us-east-1}"
 bucket="$1"; id="$2"; store="s3://$bucket"; mine="$store/uploads/$id"; work="${POOL_WORK:-/w}"; python="${POOL_PYTHON:-/opt/py/bin/python}"
@@ -51,7 +51,8 @@ must aws s3 cp --quiet "$store/worker/uploads.tgz" uploads.tgz; mkdir -p program
 [ -n "${POOL_PYTHON:-}" ] || must /opt/py/bin/pip install -q -r program/uploads/requirements.txt
 aws configure set default.s3.max_concurrent_requests 40
 # The large files come while the reads are cut.
-( aws s3 sync --quiet "$store/worker/" have/ --exclude "*" --include "near" --include "about.json" --include "references/*" --include "listed/*" --include "edition/*" --include "counted/*" && touch have.done ) & fetch=$!
+( aws s3 sync --quiet "$store/worker/" have/ --exclude "*" --include "near" --include "about.json" --include "listed/*" --include "edition/*" --include "counted/*" &&
+  bash program/uploads/get_references.sh "$store" have && touch have.done ) & fetch=$!
 
 now_at "Reading your files"
 must aws s3 cp --quiet "$mine/sheet.tsv" sheet.tsv; mkdir -p fastq pool; must aws s3 cp --quiet --recursive "$mine/fastq/" fastq/

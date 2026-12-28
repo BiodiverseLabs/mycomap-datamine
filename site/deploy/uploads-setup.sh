@@ -34,7 +34,7 @@ aws iam get-role --role-name "$role" >/dev/null 2>&1 || aws iam create-role --ro
   --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >&2
 aws iam put-role-policy --role-name "$role" --policy-name pools --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
   {\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::$bucket\"},
-  {\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":[\"arn:aws:s3:::$bucket/uploads/*\",\"arn:aws:s3:::$bucket/worker/*\"]},
+  {\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":[\"arn:aws:s3:::$bucket/uploads/*\",\"arn:aws:s3:::$bucket/worker/*\",\"arn:aws:s3:::$bucket/references/*\"]},
   {\"Effect\":\"Allow\",\"Action\":\"s3:PutObject\",\"Resource\":[\"arn:aws:s3:::$bucket/uploads/*/status.json\",\"arn:aws:s3:::$bucket/uploads/*/report/*\",\"arn:aws:s3:::$bucket/logs/*\"]}]}" >&2
 if ! aws iam get-instance-profile --instance-profile-name "$role" >/dev/null 2>&1; then
   aws iam create-instance-profile --instance-profile-name "$role" >&2
@@ -63,10 +63,11 @@ else
 fi
 template_id=$(aws ec2 describe-launch-templates --launch-template-names "$template" --query 'LaunchTemplates[0].LaunchTemplateId' --output text | tr -d '\r')
 
-# The server's key: its own part of the storage, and one kind of machine as the description above has it.
+# The server's key: the pools, and the references that name them (it can't change the programs in worker/), and one kind of machine as the description above has it.
 aws iam get-user --user-name "$user" >/dev/null 2>&1 || aws iam create-user --user-name "$user" --tags "$tag" >/dev/null
 aws iam put-user-policy --user-name "$user" --policy-name pools --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[
   {\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:DeleteObject\"],\"Resource\":\"arn:aws:s3:::$bucket/uploads/*\"},
+  {\"Effect\":\"Allow\",\"Action\":[\"s3:PutObject\",\"s3:DeleteObject\"],\"Resource\":\"arn:aws:s3:::$bucket/references/*\"},
   {\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::$bucket\",\"Condition\":{\"StringLike\":{\"s3:prefix\":\"uploads/*\"}}},
   {\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"arn:aws:ec2:$region:$account:instance/*\",\"Condition\":{\"StringEquals\":{\"ec2:InstanceType\":\"$type\"},\"ArnEquals\":{\"ec2:LaunchTemplate\":\"arn:aws:ec2:$region:$account:launch-template/$template_id\"}}},
   {\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"NotResource\":\"arn:aws:ec2:$region:$account:instance/*\",\"Condition\":{\"Bool\":{\"ec2:IsLaunchTemplateResource\":\"true\"},\"ArnEquals\":{\"ec2:LaunchTemplate\":\"arn:aws:ec2:$region:$account:launch-template/$template_id\"}}},

@@ -13,6 +13,7 @@ Many records in GenBank have a wrong name, so not all of them vote:
 - a record of something nobody saw, one that GenBank marks as unverified, and one without the name of a species
 - a clone without a specimen or culture, and an OTU: a program or a comparison with other records gave the name
 - a record of a specimen that votes already as MycoMap's, and one that is a GenBank type or in UNITE
+- GenBank's own copy of a type record (NR_ and a number) where its name has another record: the original votes already
 - a record that contradicts all others of its name: more than APART percent from every whole reference that has the name. One that is the only
   record of its name can't be checked in this way; names.py marks the names that rest on one record.
 """
@@ -20,19 +21,24 @@ import argparse
 import csv
 import gzip
 import json
+import os
 import re
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from collections import Counter, defaultdict
 
 import duckdb
 
-import names
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__))]  # python -I leaves it out
+import names  # noqa: E402
+from voucher_references import validated  # noqa: E402
 
 APART = 3
 OTU = re.compile(r"\b[A-Za-z_.]*(OTU|ASV|MOTU)[_ .-]?\d*", re.I)
 NO_NAME = re.compile(r"\b(fungus|fungi|endophyte|associated|isolate|yeast|mycorrhizal?|symbiont|basidiomycete|ascomycete)\b", re.I)
+COPY = "NR_"
 KEPT = "votes"
 
 
@@ -65,6 +71,24 @@ def judged(record, current, of_mycomap, elsewhere):
 def contradicts(name, whole, near):
     """Whether other references have the name with a whole region (whole: names), and none of them is close (near: names of those that are)."""
     return name in whole and name not in near
+
+
+def without_copies(kept, others, now):
+    """Leaves out GenBank's own copies of type records, except of a name that has no other record. kept: {bases: {name: accessions}}. others: names that the types and
+    UNITE have. Returns how many were left out."""
+    have, out = set(others), 0
+    have |= {now(name) for of in kept.values() for name, ids in of.items() if any(not i.startswith(COPY) for i in ids)}
+    for s, of in list(kept.items()):
+        for name, ids in list(of.items()):
+            copies = {i for i in ids if i.startswith(COPY)}
+            if copies and now(name) in have:
+                out += len(copies)
+                of[name] = ids - copies
+                if not of[name]:
+                    del of[name]
+        if not of:
+            del kept[s]
+    return out
 
 
 def whole_sequences(its_search, segment):
@@ -123,7 +147,8 @@ def main():
         elsewhere = {r[0].split(".")[0] for r in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE)}
     for region in ("ITS1", "ITS2"):
         elsewhere |= {r[4].split(".")[0] for r in table(f"{a.references}/T.{region}.names.tsv")}
-    of_mycomap = {r[0] for r in duckdb.execute(f"select mm_id from '{a.vouchers}/voucher_sequences.parquet' where on_validated_record = 'yes'").fetchall()}
+    con = duckdb.connect()
+    of_mycomap = {r[0] for r in con.execute(f"select mm_id from '{a.vouchers}/voucher_sequences.parquet' v where {validated(con, a.vouchers)}").fetchall()}
     db = sqlite3.connect(f"file:{a.genbank}/genbank.sqlite?mode=ro", uri=True)
     counts, votes = Counter(), {}
     for number, facts in db.execute("select number, facts from record"):
@@ -147,13 +172,14 @@ def main():
             out += sum(len(ids) for name, ids in of.items() if name not in good)
             if good:
                 kept[s] = good
+        copies = without_copies(kept, {name for source in "TU" for of in others(a.references, source, region, now).values() for name in of}, now)
         order = sorted(kept)
         done = subprocess.run([a.its_search, "build", f"{a.references}/N.{region}.seg"], input="".join(f"{i}\t0\t{s}\n" for i, s in enumerate(order)), capture_output=True, text=True, check=True).stdout
         with open(f"{a.references}/N.{region}.names.tsv", "w", encoding="utf-8") as f:
             for i, number in (x.split("\t") for x in done.splitlines()):
                 for name, ids in sorted(kept[order[int(i)]].items()):
                     f.write(f"{number}\t{name}\t{name.split()[0]}\t{len(ids)}\t{min(ids)}\n")
-        print(region, f"{sum(len(ids) for of in kept.values() for ids in of.values()):,} records vote, {len(kept):,} sequences; {out:,} contradict all others of their name", flush=True)
+        print(region, f"{sum(len(ids) for of in kept.values() for ids in of.values()):,} records vote, {len(kept):,} sequences; {out:,} contradict all others of their name, {copies:,} are copies of type records", flush=True)
 
 
 if __name__ == "__main__":

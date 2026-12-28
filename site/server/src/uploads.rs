@@ -4,6 +4,9 @@
 //! The files never pass through this server. It hands out signed addresses of private storage, each good for one file of one length and for a short time,
 //! starts the machine, and reads the state that the machine writes beside the files. What it keeps itself is who owns which pool.
 //!
+//! The names in a finished report rest on references that are renewed (`uploads/renew.py`). This server sends each new set to the storage, for the pools to come. Once a
+//! month a machine works out what the finished reports would say with them (`uploads/names.sh`), and nothing changes until someone asks for it.
+//!
 //! `uploads/pool.sh` is what the machine runs; it takes it from worker/ in the same storage. In storage, under uploads/ID/: sheet.tsv, fastq/NAME, job.json, status.json (from the machine) and report/NAME.
 
 use crate::account::Caller;
@@ -44,6 +47,15 @@ const TO_SEND: u32 = 6 * 60 * 60;
 const TO_READ: u32 = 5 * 60;
 /// A machine that has said nothing for this long has stopped.
 const SILENT: i64 = 90 * 60;
+/// Between two looks at the names of finished reports, and after a look that failed.
+const LOOK_EVERY: i64 = 30 * DAY;
+const LOOK_AGAIN: i64 = 7 * DAY;
+/// Sets of references that stay in storage, and how long sending one of their files may take.
+const MOST_SETS: usize = 14;
+const TO_SEND_REFERENCES: u32 = 15 * 60;
+/// The files of a report that hold names, which uploads/names.sh leaves in report/next/ too, and its list of what would change.
+const NAMED: [&str; 5] = ["report.json", "report.html", "dm_numbers.tsv", "wells.tsv", "reads.tsv"];
+const CHANGED: &str = "changed.tsv";
 /// What the machine writes in report/, and how a browser should take it.
 const REPORT: [(&str, &str); 6] = [("report.json", "application/json"), ("report.html", "text/html"), ("dm_numbers.tsv", "text/tab-separated-values"), ("wells.tsv", "text/tab-separated-values"),
     ("reads.tsv", "text/tab-separated-values"), ("dropped.tsv.gz", "application/gzip")];
@@ -112,6 +124,8 @@ struct Store {
     administrators: HashSet<String>,
     people: Option<HashSet<String>>,
     taxonomy: Taxonomy,
+    /// The set of references in use, which uploads/renew.py makes.
+    references: Option<PathBuf>,
     /// How MycoMap.org's key is called here as a caller: "server:" and its name in DATAMINE_API_KEYS.
     server: Option<String>,
 }
@@ -182,6 +196,29 @@ impl Cloud {
         }
     }
 
+    /// Copies a file of a pool inside the storage.
+    fn copy(&self, id: &str, from: &str, to: &str, now: i64) -> Result<(), String> {
+        let from = [("x-amz-copy-source", format!("/{}/uploads/{id}/{from}", self.bucket))];
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(50))).build().into();
+        let mut answer = agent.put(&self.address("PUT", id, to, &from, 60, now)).header(from[0].0, &from[0].1).send_empty().map_err(|e| said(&e))?;
+        // Amazon can say 200 before it is done, and then that it failed.
+        let text = answer.body_mut().read_to_string().map_err(|e| said(&e))?;
+        if text.contains("<CopyObjectResult") { Ok(()) } else { Err("Amazon did not copy a file".into()) }
+    }
+
+    /// Copies the files that hold names from one folder of a pool to another, all at once.
+    fn copy_named(&self, id: &str, from: &str, to: &str, now: i64) -> Result<(), String> {
+        std::thread::scope(|all| {
+            let parts: Vec<_> = NAMED.iter().map(|name| all.spawn(move || self.copy(id, &format!("{from}/{name}"), &format!("{to}/{name}"), now))).collect();
+            parts.into_iter().try_for_each(|part| part.join().unwrap_or_else(|_| Err("a file could not be copied".into())))
+        })
+    }
+
+    /// The address of something in references/, which only this server writes.
+    fn of_references(&self, method: &str, name: &str, now: i64) -> String {
+        self.signer.sign("s3", method, &self.storage, &format!("/references/{name}"), &[], &[], TO_SEND_REFERENCES, now)
+    }
+
     fn remove(&self, id: &str, now: i64) -> Result<(), String> {
         let names: Vec<String> = self.arrived(id, now)?.into_keys().collect();
         // Several at once: one by one, a pool of 3,000 files would take longer than a request may.
@@ -193,9 +230,9 @@ impl Cloud {
         })
     }
 
-    /// Starts one machine for this pool. The same `token` never starts a second one.
-    fn start(&self, id: &str, token: &str, now: i64) -> Result<(), String> {
-        let script = format!("#!/bin/bash\naws s3 cp s3://{0}/worker/pool.sh /root/pool.sh && exec bash /root/pool.sh {0} {id}\nshutdown -h now\n", self.bucket);
+    /// Starts one machine, which runs `program` of worker/ for this pool. The same `token` never starts a second one.
+    fn start(&self, program: &str, id: &str, token: &str, now: i64) -> Result<(), String> {
+        let script = format!("#!/bin/bash\naws s3 cp s3://{0}/worker/{program} /root/{program} && exec bash /root/{program} {0} {id}\nshutdown -h now\n", self.bucket);
         let query = [("Action", "RunInstances".to_owned()), ("Version", "2016-11-15".to_owned()), ("LaunchTemplate.LaunchTemplateName", self.template.clone()), ("MinCount", "1".to_owned()),
             ("MaxCount", "1".to_owned()), ("ClientToken", token.to_owned()), ("UserData", STANDARD.encode(script))];
         self.agent.get(&self.signer.sign("ec2", "GET", &self.machines, "/", &query, &[], 60, now)).call().map(|_| ()).map_err(|e| said(&e))
@@ -251,20 +288,31 @@ struct Pool {
     replaced_by: Option<String>,
     /// What the machine said last: step, message, problems, summary, and when it was done.
     said: Option<String>,
+    /// What its report would say with newer references, from the last look: {"of": the report it was made from, "references", "changed", ...}.
+    new_names: Option<String>,
     checks: i64,
     minutes: Option<f64>,
     dollars: Option<f64>,
     all_dollars: Option<f64>,
 }
 
+impl Pool {
+    /// The names it could get, if they were worked out for the report it has now. A released pool keeps its names.
+    fn new_names(&self) -> Option<Value> {
+        let of = |text: &Option<String>| text.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok());
+        let (new, said) = (of(&self.new_names)?, of(&self.said)?);
+        (self.state == "done" && self.released.is_none() && self.replaced_by.is_none() && new["of"].is_i64() && new["of"] == said["report_version"] && new["changed"].as_i64() > Some(0)).then_some(new)
+    }
+}
+
 const POOL: &str = "select owner, title, state, made, started, run, (select count(*) from file where pool = id), (select coalesce(sum(bytes), 0) from file where pool = id), released, released_name,
     ref_run, ref_version, replaces, replaced_by, said, (select count(*) from run where pool = pool.id), (select minutes from run where run.run = pool.run), (select dollars from run where run.run = pool.run),
-    (select sum(dollars) from run where pool = pool.id), id from pool";
+    (select sum(dollars) from run where pool = pool.id), id, new_names from pool";
 
 fn read(r: &rusqlite::Row) -> rusqlite::Result<(String, Pool)> {
     Ok((r.get(19)?, Pool {
         owner: r.get(0)?, title: r.get(1)?, state: r.get(2)?, made: r.get(3)?, started: r.get(4)?, run: r.get(5)?, files: r.get(6)?, bytes: r.get(7)?, released: r.get(8)?, released_name: r.get(9)?,
-        reference: r.get::<_, Option<String>>(10)?.zip(r.get(11)?), replaces: r.get(12)?, replaced_by: r.get(13)?, said: r.get(14)?, checks: r.get(15)?, minutes: r.get(16)?, dollars: r.get(17)?, all_dollars: r.get(18)?,
+        reference: r.get::<_, Option<String>>(10)?.zip(r.get(11)?), replaces: r.get(12)?, replaced_by: r.get(13)?, said: r.get(14)?, checks: r.get(15)?, minutes: r.get(16)?, dollars: r.get(17)?, all_dollars: r.get(18)?, new_names: r.get(20)?,
     }))
 }
 
@@ -280,7 +328,7 @@ fn short(value: &Value, what: &str) -> Result<String, Refused> {
 }
 
 impl Uploads {
-    fn open(folder: &Path, cloud: Cloud, administrators: HashSet<String>, people: Option<HashSet<String>>, server: Option<String>, taxonomy: Taxonomy) -> Result<Uploads, Failure> {
+    fn open(folder: &Path, cloud: Cloud, administrators: HashSet<String>, people: Option<HashSet<String>>, server: Option<String>, taxonomy: Taxonomy, references: Option<PathBuf>) -> Result<Uploads, Failure> {
         std::fs::create_dir_all(folder)?;
         let db = Connection::open(folder.join("uploads.sqlite"))?;
         db.execute_batch("pragma journal_mode = wal; pragma foreign_keys = on;
@@ -289,16 +337,18 @@ impl Uploads {
             create table if not exists file (pool text not null references pool on delete cascade, name text not null, bytes integer not null, primary key (pool, name)) without rowid;")?;
         // Columns that came later. A server that ran before them has pools already.
         let has: HashSet<String> = db.prepare("select name from pragma_table_info('pool')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-        for column in ["ref_run", "ref_version", "content", "replaces", "replaced_by", "released_name", "said"].iter().filter(|c| !has.contains(**c)) {
+        for column in ["ref_run", "ref_version", "content", "replaces", "replaced_by", "released_name", "said", "new_names"].iter().filter(|c| !has.contains(**c)) {
             db.execute_batch(&format!("alter table pool add column {column} text"))?;
         }
         // One line for each machine that was started. They outlive their pool, so that removing it does not give back a start.
         db.execute_batch("create unique index if not exists pool_reference on pool (owner, ref_run, ref_version) where ref_run is not null;
             create table if not exists run (run text primary key, pool text not null, owner text not null, at integer not null, minutes real, dollars real) without rowid;
+            create table if not exists reference_set (name text primary key, files text not null, at integer not null) without rowid;
+            create table if not exists look (id text primary key, at integer not null, state text not null, minutes real, dollars real) without rowid;
             create index if not exists run_owner on run (owner, at);
             create index if not exists run_pool on run (pool);
             insert or ignore into run (run, pool, owner, at) select run, id, owner, started from pool where run <> '' and started is not null;")?;
-        Ok(Uploads(Some(Store { db: Mutex::new(db), cloud, administrators, taxonomy, people, server })))
+        Ok(Uploads(Some(Store { db: Mutex::new(db), cloud, administrators, taxonomy, people, server, references })))
     }
 
     /// Needs DATAMINE_ACCOUNT, the folder for what this server keeps, and the DATAMINE_UPLOADS_ settings. Without them there are no uploads, and the rest of the site works.
@@ -327,7 +377,8 @@ impl Uploads {
             key: of("DATAMINE_MYCOBLAST_KEY"),
             kept: Path::new(&folder).join("taxonomy.json"),
         };
-        match Self::open(Path::new(&folder), cloud, administrators, people, server, taxonomy) {
+        let references = of("DATAMINE_NAMING").map(PathBuf::from);
+        match Self::open(Path::new(&folder), cloud, administrators, people, server, taxonomy, references) {
             Ok(open) => (open, None),
             Err(e) => (Uploads::default(), Some(format!("DATAMINE_ACCOUNT: {folder} can't be used, so there are no uploads: {e}"))),
         }
@@ -390,6 +441,9 @@ impl Uploads {
         if pool.state == "done" {
             out["named_with"] = said["summary"]["named_with"].clone();
             out["report"] = format!("/api/v1/uploads/{id}/report").into();
+            if let Some(new) = pool.new_names() {
+                out["new_names"] = json!({"references": new["references"], "changed": new["changed"], "reads": new["reads"], "gained": new["gained"], "lost": new["lost"], "list": format!("/api/v1/uploads/{id}/files/{CHANGED}")});
+            }
             out["report_files"] = REPORT.iter().map(|(n, _)| format!("/api/v1/uploads/{id}/files/{n}")).collect::<Vec<_>>().into();
         }
         out
@@ -574,7 +628,7 @@ impl Uploads {
         // MycoMap.org's pools count before they are released (uploads/pools.py). Anyone else's stay by themselves.
         let job = json!({"id": id, "run": run, "title": pool.title, "joins": self.is_server(&pool.owner), "replaces": pool.replaces});
         let sent = store.taxonomy.latest().map_or(Ok(()), |text| store.cloud.put(id, "taxonomy.json", &text, now));
-        if let Err(e) = sent.and_then(|_| store.cloud.put(id, "job.json", &job.to_string(), now)).and_then(|_| store.cloud.start(id, &run, now)) {
+        if let Err(e) = sent.and_then(|_| store.cloud.put(id, "job.json", &job.to_string(), now)).and_then(|_| store.cloud.start("pool.sh", id, &run, now)) {
             // As if it had not been asked. An earlier report still counts.
             let db = self.db()?;
             db.execute("update pool set state = ?, started = ?, run = ?, said = ? where id = ? and run = ?", params![state, pool.started, pool.run, pool.said, id, run]).map_err(broken)?;
@@ -656,14 +710,18 @@ impl Uploads {
 
     /// Where a file of the report can be read for the next minutes.
     pub fn file(&self, caller: &Caller, id: &str, name: &str, now: i64) -> Result<String, Refused> {
-        let (_, kind) = REPORT.iter().find(|r| r.0 == name).ok_or_else(|| Refused(404, "not_found", "A report has no such file.".into()))?;
+        let (_, kind) = REPORT.iter().chain(&[(CHANGED, "text/tab-separated-values")]).find(|r| r.0 == name).ok_or_else(|| Refused(404, "not_found", "A report has no such file.".into()))?;
         let state = self.look(caller, id, now)?;
+        if name == CHANGED && state["new_names"].is_null() {
+            return Err(Refused(404, "not_found", "There are no new names for this report.".into()));
+        }
         if state["state"] != "done" {
             return Err(Refused(409, "not_done", format!("There is no report yet: the state of this pool is {}.", state["state"].as_str().unwrap_or("unknown"))));
         }
         let cloud = &self.store()?.cloud;
         let query = [("response-content-disposition", format!("{}; filename=\"datamine-{id}-{name}\"", if name == "report.html" { "inline" } else { "attachment" })), ("response-content-type", (*kind).to_owned())];
-        Ok(cloud.signer.sign("s3", "GET", &cloud.storage, &format!("/uploads/{id}/report/{name}"), &query, &[], TO_READ, now))
+        let folder = if name == CHANGED { "report/next" } else { "report" };
+        Ok(cloud.signer.sign("s3", "GET", &cloud.storage, &format!("/uploads/{id}/{folder}/{name}"), &query, &[], TO_READ, now))
     }
 
     /// Marks a finished pool for the public data. It gets there with the next edition, not before.
@@ -692,6 +750,135 @@ impl Uploads {
         }
         self.db()?.execute("update pool set released = ?, released_by = ?, released_name = ? where id = ? and released is null", params![now, by, name, id]).map_err(broken)?;
         self.look(caller, id, now)
+    }
+
+    /// Gives a finished report the names of newer references. Reads and DM numbers stay as they are, and the report as it was is kept in storage.
+    pub fn take_names(&self, caller: &Caller, id: &str, now: i64) -> Result<Value, Refused> {
+        let who = self.person(caller)?;
+        self.look(caller, id, now)?;
+        let (cloud, pool) = (&self.store()?.cloud, self.pool(who, id)?);
+        let Some(mut new) = pool.new_names() else {
+            return Err(Refused(409, "no_new_names", "There are no new names for this report.".into()));
+        };
+        // Taken in one step, so that two requests at once don't copy over each other.
+        if self.db()?.execute("update pool set new_names = null where id = ? and new_names = ? and state = 'done'", params![id, pool.new_names]).map_err(broken)? == 0 {
+            return Err(Refused(409, "running", "This report is being changed already.".into()));
+        }
+        let mut change = || -> Result<(), String> {
+            let version = new["of"].clone();
+            // Once only: a second try would keep a report that is half new.
+            if new["kept"] != true {
+                cloud.copy_named(id, "report", &format!("report/before/{version}"), now)?;
+                new["kept"] = true.into();
+            }
+            cloud.copy_named(id, "report/next", "report", now)?;
+            let text = cloud.get(id, "status.json", now)?.ok_or("the pool has no state")?;
+            let mut status: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            // Two reports never have one version.
+            status["at"] = now.max(version.as_i64().unwrap_or(0) + 1).into();
+            status["summary"]["named_with"] = new["named_with"].clone();
+            cloud.put(id, "status.json", &status.to_string(), now)
+        };
+        if let Err(e) = change() {
+            self.db()?.execute("update pool set new_names = ? where id = ? and new_names is null", params![new.to_string(), id]).map_err(broken)?;
+            return Err(cloud_is_away(e));
+        }
+        self.look(caller, id, now)
+    }
+
+    pub fn has_references(&self) -> bool {
+        self.0.as_ref().is_some_and(|s| s.references.is_some())
+    }
+
+    /// What this server does by itself every few minutes: sends a new set of references to the storage, and looks once a month at what finished reports would say with
+    /// them. Returns what a person should know.
+    pub fn keep_names(&self, now: i64) -> Vec<String> {
+        let Some(Store { references: Some(current), .. }) = &self.0 else { return Vec::new() };
+        let mut tell: Vec<String> = current.parent().and_then(|sets| std::fs::read_to_string(sets.join("problem.txt")).ok()).into_iter().collect();
+        let failed = |what: &str, e: Refused| format!("{what}: {}", e.2);
+        tell.extend(self.send_references(current, now).err().map(|e| failed("The new references that name eDNA pools could not be sent to the storage, so the ones before are still used", e)));
+        match self.look_at_names(now) {
+            Ok(said) => tell.extend(said),
+            Err(e) => tell.push(failed("The monthly look at the names of finished eDNA reports did not start", e)),
+        }
+        tell
+    }
+
+    /// references/now.json in the storage names the files of the set in use: {"references": the set, "files": {name: SHA-256}}. A file lies under its SHA-256, so what two sets share
+    /// is there once. now.json comes last, so a machine never finds half a set.
+    fn send_references(&self, current: &Path, now: i64) -> Result<(), Refused> {
+        let away = |e: std::io::Error| { eprintln!("uploads: references: {e}"); Refused(500, "failed", e.to_string()) };
+        let cloud = &self.store()?.cloud;
+        // The link may be moved meanwhile.
+        let folder = current.canonicalize().map_err(away)?;
+        let about: Value = serde_json::from_slice(&std::fs::read(folder.join("about.json")).map_err(away)?).unwrap_or_default();
+        let name = about["references"].as_str().ok_or_else(|| Refused(500, "failed", "about.json of the references has no name".into()))?;
+        let sets: Vec<(String, HashMap<String, String>)> = self.db()?.prepare("select name, files from reference_set order by at desc, name desc")
+            .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<(String, String)>, _>>()).map_err(broken)?
+            .into_iter().map(|(n, files)| (n, serde_json::from_str(&files).unwrap_or_default())).collect();
+        if sets.first().is_some_and(|s| s.0 == name) {
+            return Ok(());
+        }
+        let there: HashSet<&String> = sets.iter().flat_map(|s| s.1.values()).collect();
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(TO_SEND_REFERENCES.into()))).build().into();
+        let put = |to: &str, bytes: &[u8]| agent.put(&cloud.of_references("PUT", to, now)).send(bytes).map(|_| ()).map_err(|e| cloud_is_away(said(&e)));
+        let mut files = HashMap::new();
+        for file in std::fs::read_dir(&folder).map_err(away)? {
+            let file = file.map_err(away)?;
+            let bytes = std::fs::read(file.path()).map_err(away)?;
+            let sha: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            if !there.contains(&sha) {
+                put(&format!("files/{sha}"), &bytes)?;
+            }
+            files.insert(file.file_name().to_string_lossy().into_owned(), sha);
+        }
+        put("now.json", json!({"references": name, "files": files}).to_string().as_bytes())?;
+        self.db()?.execute("insert or replace into reference_set (name, files, at) values (?, ?, ?)", params![name, json!(files).to_string(), now]).map_err(broken)?;
+        // The oldest sets go, with the files that no other set has. A machine that started with one of them is long done.
+        let old = sets.get(MOST_SETS - 1..).unwrap_or_default();
+        let kept: HashSet<&String> = sets.iter().take(MOST_SETS - 1).flat_map(|s| s.1.values()).chain(files.values()).collect();
+        for sha in old.iter().flat_map(|s| s.1.values()).filter(|sha| !kept.contains(sha)).collect::<HashSet<_>>() {
+            agent.delete(&cloud.of_references("DELETE", &format!("files/{sha}"), now)).call().map_err(|e| cloud_is_away(said(&e)))?;
+        }
+        for (name, _) in old {
+            self.db()?.execute("delete from reference_set where name = ?", [name]).map_err(broken)?;
+        }
+        Ok(())
+    }
+
+    /// Starts the monthly look when it is due, and takes over what one that is done found. Returns what a person should know.
+    fn look_at_names(&self, now: i64) -> Result<Option<String>, Refused> {
+        let store = self.store()?;
+        let last: Option<(String, i64, String)> = self.db()?.query_row("select id, at, state from look order by at desc limit 1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().map_err(broken)?;
+        if let Some((id, at, _)) = last.as_ref().filter(|l| l.2 == "running") {
+            let status: Value = store.cloud.get(id, "status.json", now).map_err(cloud_is_away)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let (heard, silent) = (status["at"].as_i64().unwrap_or(*at), now - status["at"].as_i64().unwrap_or(*at) > SILENT);
+            let state = match status["state"].as_str() { Some("done") => "done", Some("failed") => "failed", _ if silent => "failed", _ => return Ok(None) };
+            let hours = (if silent && state == "failed" { now.min(at + LONGEST_RUN) } else { heard } - at).max(0) as f64 / 3600.0;
+            let mut db = self.db()?;
+            let all = db.transaction().map_err(broken)?;
+            all.execute("update look set state = ?, minutes = ?, dollars = ? where id = ?", params![state, hours * 60.0, hours * DOLLARS_AN_HOUR, id]).map_err(broken)?;
+            for (pool, new) in status["summary"].as_object().filter(|_| state == "done").into_iter().flatten() {
+                all.execute("update pool set new_names = ? where id = ?", params![new.to_string(), pool]).map_err(broken)?;
+            }
+            all.commit().map_err(broken)?;
+            return Ok((state == "failed").then(|| format!("The monthly look at the names of finished eDNA reports ({id}) did not work. No report changed. It is tried again in a week.")));
+        }
+        if last.is_some_and(|(_, at, state)| now - at < if state == "failed" { LOOK_AGAIN } else { LOOK_EVERY }) {
+            return Ok(None);
+        }
+        let pools: serde_json::Map<String, Value> = self.db()?.prepare("select id, json_extract(said, '$.report_version') from pool where state = 'done' and released is null and replaced_by is null and json_extract(said, '$.report_version') is not null")
+            .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.into())))?.collect()).map_err(broken)?;
+        if pools.is_empty() {
+            return Ok(None);
+        }
+        let id = format!("names-{}", &crate::aws::stamp(now)[..8]);
+        // Written down first: a look that can't start is not asked for again every few minutes.
+        self.db()?.execute("insert or replace into look (id, at, state) values (?, ?, 'failed')", params![id, now]).map_err(broken)?;
+        store.taxonomy.latest().map_or(Ok(()), |text| store.cloud.put(&id, "taxonomy.json", &text, now))
+            .and_then(|_| store.cloud.put(&id, "job.json", &json!({"run": id, "pools": pools}).to_string(), now)).and_then(|_| store.cloud.start("names.sh", &id, &id, now)).map_err(cloud_is_away)?;
+        self.db()?.execute("update look set state = 'running' where id = ?", [&id]).map_err(broken)?;
+        Ok(None)
     }
 
     /// Removes a pool with all its files. One that was released stays, because the public data rests on it.

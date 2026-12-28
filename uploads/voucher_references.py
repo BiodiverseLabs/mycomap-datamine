@@ -11,7 +11,8 @@ specimen: number in the segment, name, whether it names a species, genus, family
 records it has.
 
 A sequence is used when its specimen is validated, MycoMap has it in its reference set, and it isn't rejected or flagged as a contaminant, the wrong specimen,
-from a mycotroph's host or of low quality. Names are MycoMap's current ones. Only pieces cut at both ends are used, as in references.py.
+from a mycotroph's host or of low quality. One that a validated record holds only as another site's copy of the same bases (validated_by_copy) is used too, if it is of a fungus
+with a genus: MycoMap's reference set has neither the copy nor the read. Names are MycoMap's current ones. Only pieces cut at both ends are used, as in references.py.
 """
 import argparse
 import os
@@ -24,7 +25,7 @@ import duckdb
 import pandas as pd
 
 HERE = Path(__file__).parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "sequences"), str(HERE.parent / "site" / "edition")]
+sys.path[:0] = [str(HERE), str(HERE.parent / "sequences"), str(HERE.parent / "site" / "edition"), str(HERE.parent / "edition")]  # the last on the site's server
 import boundaries  # noqa: E402
 import names  # noqa: E402
 from common import reverse_complement  # noqa: E402
@@ -49,13 +50,20 @@ def cut(task):
     return out
 
 
+def validated(con, vouchers):
+    """The rule, in SQL, for the sequences that are on a validated record. Voucher files made before 2026-12-29 don't say which are there only as a copy."""
+    columns = {c for c, *_ in con.execute(f"describe select * from '{vouchers}/voucher_sequences.parquet'").fetchall()}
+    return "v.on_validated_record = 'yes'" + (" or v.validated_by_copy" if "validated_by_copy" in columns else "")
+
+
 def used(con, vouchers):
     """Makes the table `used`: record, sequence, name, ranks and specimen (a number) of each sequence that votes."""
     specimens(con, vouchers)
+    rule = validated(con, vouchers)
     con.execute(f"""create table used as select v.mm_id as record, v.sequence, trim(v.name) as name, coalesce(v.genus, '') as genus, coalesce(v.family, '') as family,
             coalesce(v.phylum, '') as phylum, dense_rank() over (order by s.specimen) as specimen
         from '{vouchers}/voucher_sequences.parquet' v join specimens s on s.id = v.mm_id
-        where v.on_validated_record = 'yes' and v.in_reference_set = 'yes' and v.validation <> 'rejected' and not regexp_matches(lower(v.flags), '{BLOCKING}') and trim(v.name) <> ''
+        where ({rule}) and (v.in_reference_set = 'yes' or v.on_validated_record <> 'yes' and v.kingdom = 'Fungi' and v.genus <> '') and v.validation <> 'rejected' and not regexp_matches(lower(v.flags), '{BLOCKING}') and trim(v.name) <> ''
           and v.mm_id not in (select id from left_out)""")
 
 
