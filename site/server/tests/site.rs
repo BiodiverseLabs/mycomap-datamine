@@ -978,9 +978,15 @@ async fn the_dna_of_a_species_is_added_up_from_its_own_sequences_and_counts_each
     assert_eq!((&page["found"]["samples"], &page["found"]["samples_only_shared"], &page["sequences"]["list"][0]["shared"]), (&json!(1), &json!(0), &json!(false)), "one specimen of another species can be a mistake");
     let (_, page) = of(json!({"name": "Candolleomyces typhae", "names": ["Psathyrella candolleana"], "sequences": ["MM1", "MM7"]})).await;
     assert_eq!(page["records"]["counted"], 2, "a page can gather several names");
+    // What only shares its DNA with another species can be left out of every count, and is still counted.
+    let shared = |without: bool| of(json!({"name": "Psathyrella candolleana", "sequences": ["MM5"], "without_shared": without}));
+    let count = |page: &Value| json!([page["found"]["samples"], page["found"]["samples_only_shared"], page["found"]["without_shared"], page["found"]["months"][8], page["found"]["months_searched"][8]]);
+    assert_eq!((count(&shared(false).await.1), count(&shared(true).await.1)), (json!([1, 1, false, 1, 2]), json!([0, 1, true, 0, 2])));
+    let (_, own) = of(json!({"name": "Psathyrella candolleana", "sequences": ["MM1", "MM5"], "without_shared": true})).await;
+    assert_eq!(count(&own), json!([3, 0, true, 2, 2]), "a sample that also holds a sequence of its own stays");
     let (status, page) = of(json!({"name": "Nothing here", "sequences": ["MM99"]})).await;
     assert_eq!((status, &page["found"]["samples"], &page["sequences"]["total"]), (200, &json!(0), &json!(0)));
-    for wrong in [json!({"sequences": ["MM1"]}), json!({"name": "A b"}), json!({"name": "A b", "sequences": [1]}), json!({"name": "A b", "sequences": vec!["MM1"; 3001]}), json!({"name": "A b", "sequences": [], "limit": 1})] {
+    for wrong in [json!({"sequences": ["MM1"]}), json!({"name": "A b"}), json!({"name": "A b", "sequences": [1]}), json!({"name": "A b", "sequences": vec!["MM1"; 3001]}), json!({"name": "A b", "sequences": [], "limit": 1}), json!({"name": "A b", "sequences": [], "without_shared": "yes"})] {
         assert_eq!(of(wrong.clone()).await.0, 400, "{}", wrong.to_string().chars().take(60).collect::<String>());
     }
 }
@@ -4180,9 +4186,20 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     // The same inside the answer for a species page, from the sequences under its name.
     let asked = json!({"name": "Psathyrella candolleana", "sequences": ["MM41", "MM42", "MM43", "MM44"]});
     let (status, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
-    assert_eq!((status, &page["specimens_dna"]), (200, &three));
+    let mut with_samples = three.clone();
+    for row in with_samples["dominant_variants"].as_array_mut().unwrap() {
+        (row["samples"], row["studies"]) = (0.into(), 0.into());
+    }
+    assert_eq!((status, &page["specimens_dna"]), (200, &with_samples));
     let (_, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &json!({"name": "Psathyrella corrugis", "sequences": ["MM41", "MM44"]})).await;
     assert_eq!(page["specimens_dna"]["specimens"], 0, "another species' specimens");
+    // A variant known only from the raw reads is in none of the species' sequences, but can be in public samples.
+    let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
+    db.execute("insert into variant values (2, ?, 'inat:1', 'verified secondary', 9, 1, 0, 1, 0)", [identify(&sequences().shared).to_vec()]).unwrap();
+    drop(db);
+    list_again(&folder, &["specimens.sqlite"], &[]);
+    let (_, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
+    assert_eq!(page["specimens_dna"]["secondary_variants"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "specimens": 1, "samples": 3, "studies": 2}]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
