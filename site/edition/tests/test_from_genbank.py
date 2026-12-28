@@ -51,6 +51,22 @@ def test_what_a_record_is_of():
     assert genbank.kind("Fusarium sp.", "", {"isolate": ["y"]}) == "unsaid"
 
 
+def test_records_of_one_specimen_are_one_find():
+    of = lambda **r: genbank.one_of({"id": "AA1", "kind": "specimen", "name": "Russula one"} | r)
+    assert of(voucher="CBS H-5682") == of(voucher="CBS H 5682", id="AA2") != of(voucher="CBS H-5682", name="Amanita one")
+    assert of(kind="culture", culture="CBS:591.71") == of(kind="culture", strain="CBS 591.71") != of(kind="culture", strain="CBS 5917.1")
+    assert of(voucher="Lücking s.n.") == "AA1" and of(kind="unsaid", isolate="12") == "AA1" and of(kind="environmental", strain="12") == "AA1", "nothing says which one it is"
+    assert of(voucher="X1", specimen="inat:1") == "inat:1"
+
+
+def test_types_are_specimens_and_reference_strains_are_not_types():
+    facts = lambda said, organism="Russula one": genbank.facts("AA1", organism, "Fungi", "", None, None, json.dumps(said), None)[0]
+    assert genbank.names_specimen(facts({"strain": ["CBS 1"], "type_material": ["culture from holotype of Russula one"]})) == (True, True)
+    assert genbank.names_specimen(facts({"strain": ["CBS 1"], "type_material": ["reference material of Russula one"]})) == (False, False)
+    assert genbank.names_specimen(facts({"specimen_voucher": ["X"]})) == (True, False)
+    assert genbank.names_specimen(facts({"specimen_voucher": ["X"], "type_material": ["holotype"]}, "uncultured fungus")) == (False, False)
+
+
 def record(accession, name, bases, title="", **source):
     row = dict.fromkeys(fetch.COLUMNS) | {"accession": accession, "version": f"{accession}.1", "organism": name, "lineage": "Fungi", "title": title, "sequence": bases,
                                           "source": json.dumps({k: [v] for k, v in source.items()})}
@@ -188,6 +204,7 @@ def test_links_count_each_record_once_and_environmental_ones_apart(made):
     assert [i for i, in db.execute("select id from record order by number")] == ["AA1", "AA3", "AA4", "AA2", "AA6", "AA5"], "specimens, then what doesn't say, then environmental ones"
     assert sorted(db.execute("select records, environmental, on_mycomap from pair")) == [(1, 0, 1)] * 3
     by_id = {sid[:12]: n for sid, *n in db.execute("select lower(hex(id)), records, environmental, records_with_both, environmental_with_both from held join sequence using (region, number)")}
+    assert sorted(db.execute("select finds, specimens, types from pair")) == [(1, 1, 0)] * 3, "AA2 names an observation instead of a voucher"
     pairs, listed = rows(made / "genbank-its1-its2.tsv.gz"), {r["accession"]: r for r in rows(made / "genbank-records.tsv.gz")}
     assert {(p["accessions"], p["records"], p["records_with_ITS1"], p["records_with_ITS2"]) for p in pairs} == {("AA1", "1", "2", "2"), ("AA2", "1", "2", "1"), ("AA4", "1", "1", "2")}
     # AA3 stops inside its ITS1, so its whole ITS2 is linked to nothing. It still counts as a record with it.
