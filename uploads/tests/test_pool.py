@@ -127,7 +127,8 @@ def counts(folder, name, rows, replaces=""):
 
 def test_a_pool_that_joins_learns_from_the_others_and_leaves_its_counts(tmp_path, pool, lists):  # noqa: F811
     def others(mine):
-        counts(mine.parent, "p2", [("ITS2", ONCE, "a", 1, False), ("ITS2", ONCE, "b", 3, False), ("ITS2", TWICE, "a", 9, True)])
+        counts(mine.parent, "p2", [("ITS2", ONCE, "a", 1, False), ("ITS2", ONCE, "b", 3, False), ("ITS2", TWICE, "a", 9, True), ("ITS2", TWICE, "oak ", 40, False)])  # Oak was sequenced in both
+        counts(mine.parent, "p4", [("ITS2", ONCE, "A", 2, False), ("ITS2", LISTED, "Elm", 2, False)])  # p2's a again
         counts(mine.parent, "old", [("ITS2", ONCE, "z", 50, False)])                     # x1 replaces it
         counts(mine.parent, "gone", [("ITS2", ONCE, "z", 70, False)])                    # p3 replaced it
         counts(mine.parent, "p3", [("ITS1", ONCE, "z", 5, False)], replaces="gone")
@@ -136,7 +137,7 @@ def test_a_pool_that_joins_learns_from_the_others_and_leaves_its_counts(tmp_path
     assert status["state"] == "done", log
     data = json.loads((mine / "report" / "report.json").read_text())
     of = {d["sequence"]: d for d in data["dm_numbers"]}
-    assert of[ONCE]["status"] == "elsewhere" and of[ONCE]["private"] == {"reads": 4, "samples": 2} and of[ONCE]["outcomes"] == {"elsewhere": 1}
+    assert of[ONCE]["status"] == "elsewhere" and of[ONCE]["private"] == {"reads": 6, "samples": 2} and of[ONCE]["outcomes"] == {"elsewhere": 1}
     assert of[TWICE]["status"] == "repeated" and of[TWICE]["private"] == {"reads": 9, "samples": 1}
     assert of[LISTED]["private"] is None and data["joins"] is True and status["summary"]["counted"] + status["summary"]["dropped"] == pool[3]
     assert not any(x in json.dumps(data) for x in ("p2", "gone"))
