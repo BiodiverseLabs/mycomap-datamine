@@ -150,22 +150,46 @@ def wells_of(info):
     return out
 
 
+def records(path):
+    """(head, bases, quality) of each record of a FASTQ file, and None for each place where lines are missing or mixed up, as when two programs wrote to
+    it at once: Run162 has 3 such files of 1,920. Reading goes on at the next line from which a whole record follows."""
+    with (gzip.open if path.endswith(".gz") else open)(path, "rt") as f:
+        lines = [line.rstrip("\r\n") for line in f]
+
+    def fits(i):
+        return i + 3 < len(lines) and lines[i].startswith("@") and lines[i + 2].startswith("+") and len(lines[i + 1]) == len(lines[i + 3]) and re.fullmatch("[A-Za-z]*", lines[i + 1])
+    i, lost = 0, False
+    while i < len(lines):
+        if fits(i):
+            yield lines[i], lines[i + 1], lines[i + 3]
+            i, lost = i + 4, False
+        else:
+            if not lost and lines[i]:
+                yield None
+                lost = True
+            i += 1
+
+
 def together(paths, out):
-    """One FASTQ of several, each read once and without the marker. Returns the number of reads."""
-    seen = set()
+    """One FASTQ of several, each read once and without the marker. Returns the number of reads, and of damaged places."""
+    seen, damaged = set(), 0
     with open(out, "w") as o:
         for path in paths:
-            with (gzip.open if path.endswith(".gz") else open)(path, "rt") as f:
-                while head := f.readline():
-                    bases, plus, quality = (f.readline().rstrip("\r\n") for _ in range(3))
-                    if not head.startswith("@") or not plus.startswith("+") or len(bases) != len(quality):
-                        raise ValueError(f"{path} is not a whole FASTQ file")
-                    name = head[1:].split()[0] if head[1:].split() else ""
-                    if MARKER in head or not bases or name and name in seen:
-                        continue
-                    seen.add(name)
-                    o.write(f"@{name}\n{bases}\n+\n{quality}\n")
-    return len(seen)
+            before, broken = len(seen), 0
+            for found in records(path):
+                if not found:
+                    broken += 1
+                    continue
+                head, bases, quality = found
+                name = head[1:].split()[0] if head[1:].split() else ""
+                if MARKER in head or not bases or name and name in seen:
+                    continue
+                seen.add(name)
+                o.write(f"@{name}\n{bases}\n+\n{quality}\n")
+            if broken and len(seen) == before:
+                raise ValueError(f"{path} is not a FASTQ file")
+            damaged += broken
+    return len(seen), damaged
 
 
 def cut(run, flanks, jobs):
@@ -175,10 +199,12 @@ def cut(run, flanks, jobs):
         (run / folder).mkdir(exist_ok=True)
     tasks = []
     for w in wells:
-        w["reads"] = together([f"{run}/files/{local_name(f)}" for f in w["files"]], f"{run}/fastq/{w['well']}.fastq")
+        w["reads"], w["damaged"] = together([f"{run}/files/{local_name(f)}" for f in w["files"]], f"{run}/fastq/{w['well']}.fastq")
         w["files"] = len(w["files"])
         if w["reads"]:
             tasks.append((w["well"], f"{run}/fastq/{w['well']}.fastq", f"{run}/runs", str(flanks)))
+    if damaged := [w for w in wells if w["damaged"]]:
+        print(f"{len(damaged)} wells have damaged files, and are read around {sum(w['damaged'] for w in damaged)} places")
     (run / "wells.json").write_text(json.dumps({"flanks": Path(flanks).stem, "wells": wells}))
     tasks.sort(key=lambda t: -os.path.getsize(t[1]))
     with ProcessPoolExecutor(jobs, mp_context=get_context("spawn")) as ex:
