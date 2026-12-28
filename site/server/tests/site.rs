@@ -3276,8 +3276,10 @@ async fn a_finished_report_gets_new_names_only_when_someone_asks() {
     let names = format!("/{id}/names");
     assert_eq!(upload(&app, &ada, "POST", &names, Value::Null).await.2["error"]["code"], "no_new_names");
 
-    // The look: one machine, which runs its own program and is told which report is which.
+    // The look: one machine, which runs its own program and is told which report is which, also of one that was put there since anyone looked.
     let t = now();
+    let version = version + 5;
+    machine_says(&a, &id, json!({"state": "done", "at": version, "summary": {"reads": 9, "named_with": "rule 1"}}));
     assert_eq!((keep(t).await, a.lock().unwrap().started.len()), (vec![], 2));
     keep(t + 60).await;
     let look = {

@@ -867,6 +867,12 @@ impl Uploads {
         if last.is_some_and(|(_, at, state)| now - at < if state == "failed" { LOOK_AGAIN } else { LOOK_EVERY }) {
             return Ok(None);
         }
+        // A report can have been put there by hand since anyone opened its pool, or before this server kept versions. The look has to be of the report as it is.
+        let done: Vec<String> = self.db()?.prepare("select id from pool where state = 'done' and released is null and replaced_by is null")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect()).map_err(broken)?;
+        for id in done {
+            self.refresh(&id, now)?;
+        }
         let pools: serde_json::Map<String, Value> = self.db()?.prepare("select id, json_extract(said, '$.report_version') from pool where state = 'done' and released is null and replaced_by is null and json_extract(said, '$.report_version') is not null")
             .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.into())))?.collect()).map_err(broken)?;
         if pools.is_empty() {
