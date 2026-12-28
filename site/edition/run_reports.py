@@ -453,11 +453,12 @@ def main(folder, reports, references=None, site=SITE):
         db.commit()
     says = read_list(db, site, os.environ.get("DATAMINE_KEY", ""))
     edition_id = os.path.basename(os.path.realpath(folder))
-    whole = lambda run: f"{reports}/wells/{run}"
+    # A run that was read before MycoMap.org listed it has its name there (specimen_reads.cleaned).
+    whole = lambda run, entry: next((f for f in (f"{reports}/wells/{run}", f"{reports}/wells/{os.path.basename(entry.get('name') or str(run))}") if os.path.exists(f"{f}/finds.parquet")), "")
     waiting = []
     for run, entry, made_from in db.execute("select id, entry, made_from from run order by id").fetchall():
         entry = json.loads(entry)
-        done = f"{edition_id} {entry['version']} {os.path.exists(f'{whole(run)}/finds.parquet') and os.path.getmtime(f'{whole(run)}/finds.parquet')}"
+        done = f"{edition_id} {entry['version']} {whole(run, entry) and os.path.getmtime(whole(run, entry) + '/finds.parquet')}"
         if made_from != done:
             waiting.append((run, entry, done))
     if waiting:
@@ -465,12 +466,12 @@ def main(folder, reports, references=None, site=SITE):
         for run, entry, done in waiting:
             gone = entry.get("removed")
             if gone:
-                shutil.rmtree(whole(run), ignore_errors=True)
+                shutil.rmtree(f"{reports}/wells/{run}", ignore_errors=True)
             if gone or not any(public for *_, public, _ in wells_of(entry)):  # nothing of it is public any more
                 had = db.execute("select 1 from report where run = ?", (run,)).fetchone()
                 report = had and {"format": FORMAT, "run": {"id": run, "version": entry["version"]}, "removed": True}
             elif ready(entry, edition):
-                report = make(entry, edition, named, whole(run))
+                report = make(entry, edition, named, whole(run, entry))
             else:
                 continue
             with db:

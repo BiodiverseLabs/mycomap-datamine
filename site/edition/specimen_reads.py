@@ -43,6 +43,16 @@ create index pair_its2 on pair (its2);
 COLUMNS = ("DM", "region", "run", "plate", "well", "specimen", "mm_ids", "belongs", "evidence", "reads", "percent_different", "in_consensus", "same_as_main_sequence_of", "other_wells_of_run", "control_wells_of_run", "tentative_name", "name_level", "likely_group")
 
 
+def cleaned(folder):
+    """The runs in a folder that ../../specimens/new_runs.py fills. A run is called by its ID there, or by its name if it was read before MycoMap.org gave it one: then the ID counts."""
+    found = {}
+    for run in sorted(os.listdir(folder) if os.path.isdir(folder) else (), key=lambda n: (n.isdigit(), n)):
+        if not run.startswith(".") and os.path.exists(f"{folder}/{run}/reads.json"):
+            with open(f"{folder}/{run}/reads.json") as f:
+                found[json.load(f)["run"]] = f"{folder}/{run}"
+    return [found[name] for name in sorted(found)]
+
+
 def number_them(edition, region, sequences):
     """Writes the search file of a region. Returns {bases: number}."""
     with tempfile.TemporaryDirectory(dir=edition, prefix=".reads-") as d:

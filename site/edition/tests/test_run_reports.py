@@ -16,6 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import build  # noqa: E402
 import run_reports  # noqa: E402
+import specimen_reads  # noqa: E402
 import update_specimens  # noqa: E402
 from layout import checksum  # noqa: E402
 from test_mycomap_source import TRASH, halves, part, with_trash  # noqa: E402, F401
@@ -137,6 +138,14 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
 
 
+def test_the_daily_update_takes_in_the_cleaned_runs_once_each(tmp_path):
+    for folder, name in (("Run152", "Run152"), ("9", "Run162"), ("Run162", "Run162"), (".cleaning-x", "Run1")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "reads.json").write_text(json.dumps({"run": name}))
+    assert specimen_reads.cleaned(str(tmp_path)) == [f"{tmp_path}/Run152", f"{tmp_path}/9"], "by its ID where MycoMap.org gave one"
+    assert specimen_reads.cleaned(str(tmp_path / "none")) == []
+
+
 def test_the_files_hold_the_report_as_text(edition):
     report = {**make(edition, entry()), "made": "2026-12-28T00:00:00Z"}
     report["finds"][0]["specimen_name"], report["run"]["name"] = "=1+1</script>", "Run<b>162"
@@ -178,9 +187,10 @@ def test_a_report_is_made_once_and_again_only_when_it_says_something_new(edition
     run_reports.main(edition, str(reports))
     assert [r[0] for r in written(reports)] == [1, 2], "the list from its start again changes nothing"
     (reports / "wells").mkdir()
-    os.rename(cleaned, reports / "wells/9")
+    os.rename(cleaned, reports / "wells/Run162")
     run_reports.main(edition, str(reports))
     assert [r[:2] for r in written(reports)] == [(2, 10), (3, 9)] and json.loads(written(reports)[1][4])["covers"] == "whole_wells"
+    os.rename(reports / "wells/Run162", reports / "wells/9")
     lists(monkeypatch, ([{"id": 9, "removed": True, "version": 2, "changed_at": "x"}], "3"))
     run_reports.main(edition, str(reports))
     (_, run, version, no_page, report) = written(reports)[-1]

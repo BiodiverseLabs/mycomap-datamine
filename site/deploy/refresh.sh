@@ -36,6 +36,7 @@ case "${1:-catalog}" in
 esac
 one_at_a_time
 cd /
+export DATAMINE_WELLS="$root/reports/wells"  # the cleaned reads of sequencing runs, for the specimens
 made="$(runuser -u datamine-data -- "$root/python/bin/python" -I "$root/release/edition/$script" "$root/current" "$root/editions" ${list:+"$list"})"
 if [ -z "$made" ]; then echo "the ${1:-catalog} data is up to date"; exit 0; fi
 "$(dirname "$0")/edition.sh" use "$(basename "$made")"
