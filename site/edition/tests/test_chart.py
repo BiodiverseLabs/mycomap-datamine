@@ -44,3 +44,22 @@ def test_the_server_is_asked_only_when_matches_past_the_list_can_be_merged():
     program = CHART.read_text() + ";console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0)).map(x => goesPast(...x))))"
     answers = json.loads(subprocess.run(["node", "-e", program], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout)
     assert answers == [False, True, False, True, False, True, True]
+
+
+def test_the_dashed_line_follows_the_last_bar_that_is_meant_to_be_merged():
+    cases = [
+        ([3294, 9761, 6764, 5644], [3294, 9547, 55, 0], [100, 99.4, 98.9, 98.4], 99),
+        ([3294, 9761, 6764, 5644], [3294, 9670, 5675, 0], [100, 99.4, 98.9, 98.4], 98.9),
+        ([95, 449, 325, 475], [95, 449, 20, 6], [100, 99.7, 99.4, 99.1], 99.1),
+        ([5, 0, 4], [5, 0, 4], [100, 99.4, 98.9], 98.95),
+        ([5, 8, 4], None, [100, 99.4, 98.9], 99),
+        ([0, 0, 4], [0, 0, 1], [100, 99.4, 98.9], 99),
+    ]
+    program = CHART.read_text() + ";console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0)).map(x => lineOf(...x))))"
+    answers = json.loads(subprocess.run(["node", "-e", program], input=json.dumps(cases), capture_output=True, text=True, check=True).stdout)
+    assert answers[0] == 1, "a few matches of bar 2 are merged, and it keeps its gray line"
+    assert answers[1] == 2, "bar 2 was chosen"
+    assert answers[2] == 3, "bar 3 was chosen, though few of it are alike enough"
+    assert answers[3] == 2, "mostly merged"
+    assert answers[4] == 1, "before the server has answered"
+    assert answers[5] == -1, "no bar"
