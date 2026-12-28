@@ -25,6 +25,12 @@ def test_a_genus_alone_is_no_species(name, said):
     assert verified.is_species(name) == said
 
 
+@pytest.mark.parametrize("name, species", [("Amanita muscaria", "Amanita muscaria"), ("Amanita muscaria var. guessowii", "Amanita muscaria"), ("Amanita sp. 'muscaria-PNW03'", "Amanita muscaria"), ("Hygrophorus 'chrysodon PNW09'", "Hygrophorus chrysodon"),
+                                           ("Russula aosma Singer", "Russula aosma"), ("Mycena sp. 'IN10'", "Mycena sp. 'IN10'"), ("Russula sp. 'woo18'", "Russula sp. 'woo18'"), ("Russula sp. 'flavoxerampelina'", "Russula sp. 'flavoxerampelina'"), ("Rhodocybe sp. 'CA01 x CA03'", "Rhodocybe sp. 'CA01 x CA03'")])
+def test_varieties_and_codes_go_with_their_species_as_on_its_page(name, species):
+    assert verified.species_of(name) == species
+
+
 def test_a_runner_up_close_to_the_first_is_dominant_too():
     assert verified.dominant({"x": 100, "y": 80, "z": 79}) == ["x", "y"]
     assert verified.dominant({}) == verified.dominant({"x": 0}) == []
@@ -107,6 +113,9 @@ def test_the_daily_update_tags_the_sequences_and_lists_the_non_targets(live, tmp
     db = sqlite3.connect(f"{made}/specimens.sqlite")
     tags = dict(db.execute("select id, tag from tag"))
     assert {i: tags.get(i) for i in about} == {"MM701": "dominant", "MM704": "dominant", "MM702": "verified secondary", "MM705": "verified secondary", "MM703": "verified non-target", "MM706": "verified non-target", "MM707": None}
+    dm = lambda x: hashlib.sha256(x.encode()).digest()
+    assert db.execute("select specimen, species, its1, id1, specimens1, its2, id2, specimens2 from tag where id = 'MM703'").fetchall() == [("inat:701", "Amanita muscaria", None, None, None, "verified non-target", dm(yeast), 2)]
+    assert db.execute("select species, its2, id2, specimens2 from tag where id = 'MM701'").fetchall() == [(None, "dominant", dm(top), 2)]
     with gzip.open(f"{made}/{verified.MADE[1]}", "rt") as f:
         listed = list(csv.DictReader(f, delimiter="\t"))
     assert [(r["species"], r["DM"], r["name"], r["name_from"], r["specimens"], r["found_in"]) for r in listed] == [("Amanita muscaria", "DM" + hashlib.sha256(yeast.encode()).hexdigest()[:12], "Saitozyma podzolica", "MycoMap", "2", "inat:701 inat:704")]
