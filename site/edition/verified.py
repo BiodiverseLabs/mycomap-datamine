@@ -26,6 +26,8 @@ Writes to specimens.sqlite:
               joined: a saved sequence of it also has the specimen's own ITS1 or ITS2. from_reads: the cleaned reads show it too
   other_pair  an ITS1 and an ITS2 of something else that were read in one piece, and in how many specimens
 
+  specimen_name  each specimen that counts, with the name of its validated record. A sequence can still carry another
+
 and downloads/mycomap-verified.tsv.gz and mycomap-non-targets.tsv.gz. A species here is the validated name of the day, with its varieties, forms and
 codes, as on MycoMap.org's species pages (species_of). The site counts anew for the sequences that MycoMap.org
 says a species has (site/server/src/edition/verified.rs), by the same rule.
@@ -63,6 +65,7 @@ create table other_find (region int, id blob, specimen text, runs text, mm_ids t
 create index other_find_specimen on other_find (specimen);
 create table other_pair (its1 blob, its2 blob, specimens int, primary key (its1, its2)) without rowid;
 create index other_pair_its2 on other_pair (its2);
+create table specimen_name (specimen text primary key, name text) without rowid;
 create table looked_at (specimens int);
 """
 
@@ -217,8 +220,9 @@ def main(con, own, edition, work):
         if not main_ones:
             continue
         right.add(specimen)
-        if is_species(name := main_ones[0][8] or main_ones[0][9]):
-            exact[specimen], names[specimen] = name, species_of(name)
+        exact[specimen] = name = main_ones[0][8] or main_ones[0][9]
+        if is_species(name):
+            names[specimen] = species_of(name)
             sequenced[names[specimen]] += 1
         for mm, _, _, _, _, flags, _, reads, _, its_name, region, i, bases in group:
             i, where, flagged, mixed = bytes(i), specimen_of[mm][1], "contaminant" in flags, bool(re.search("[^ACGT]", bases))
@@ -282,11 +286,12 @@ def main(con, own, edition, work):
     for (specimen, region), of in held.items():
         for i, *_ in of:
             carriers[region, i].add(specimen)
-    return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read)
+    return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact)
 
 
-def write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read):
+def write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact):
     own.executescript(SCHEMA)
+    own.executemany("insert into specimen_name values (?, ?)", exact.items())
     own.executemany("insert into other_pair values (?, ?, ?)", ((a, b, len(of)) for (a, b), of in pairs.items()))
     own.executemany("insert into variant values (?, ?, ?, ?, ?, ?, ?, ?, ?)", variants)
     looked_at = sum(sequenced.values())

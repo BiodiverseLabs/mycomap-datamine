@@ -84,7 +84,6 @@ impl Edition {
         let mut other_names: HashMap<String, usize> = HashMap::new();
         let mut found: HashMap<(usize, usize), (HashSet<String>, usize)> = HashMap::new(); // by region and number among the specimens' sequences
         let (mut counted, mut specimens) = (0, HashSet::new());
-        let mut own_records: Vec<String> = Vec::new(); // validated, under one of the names
         let asked: std::collections::BTreeSet<String> = records.iter().map(|r| r.trim().to_ascii_uppercase()).collect();
         for id in &asked {
             let mut leave = |why| *left.entry(why).or_default() += 1;
@@ -108,7 +107,6 @@ impl Edition {
                 *other_names.entry(called.to_owned()).or_default() += 1;
                 continue;
             }
-            own_records.push(id.clone());
             let held: Vec<(usize, usize)> = self.with(|db| db.prepare_cached("select region - 1, number from link where record = ? and region <= 2")?.query_map([number], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
             let whole: Vec<_> = held.into_iter().filter(|(region, n)| self.is_whole(*region, *n)).collect();
             if whole.is_empty() {
@@ -212,7 +210,7 @@ impl Edition {
             "sequences": {"total": list.len(), "in_public_samples": kept.iter().filter(|k| !k.1.is_empty()).count(), "list": list, "unlike": unlike},
             "found": found,
             "ecology": self.ecology_of(&measured),
-            "specimens_dna": self.variants_found(self.specimens_dna(&own_records)?)?,
+            "specimens_dna": self.variants_found(self.specimens_dna(&asked.iter().cloned().collect::<Vec<_>>(), |n| names.contains(&key(n)))?)?,
         }))
     }
 
