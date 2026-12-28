@@ -29,6 +29,8 @@ pub enum Caller {
     Person(String),
     /// A key: whose it is. For one in DATAMINE_API_KEYS that is "server:" and its name.
     Key(String),
+    /// MycoMap.org, with the key that opens the reports of sequencing runs and nothing else.
+    Reports,
     Nobody,
 }
 
@@ -37,7 +39,7 @@ impl Caller {
     pub fn owner(&self) -> Option<&str> {
         match self {
             Caller::Person(id) | Caller::Key(id) => Some(id),
-            Caller::Nobody => None,
+            Caller::Reports | Caller::Nobody => None,
         }
     }
 }

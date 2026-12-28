@@ -71,7 +71,7 @@ import nanopore  # noqa: E402
 import process  # noqa: E402
 from common import reverse_complement, write_table  # noqa: E402
 
-sys.path.append(str(Path(__file__).parent.parent / "site/edition"))     # last, because it has a names.py too
+sys.path += [str(Path(__file__).parent.parent / folder) for folder in ("site/edition", "edition")]  # last, because it has a names.py too. A release has it as edition
 from carryover import near, wide  # noqa: E402
 
 OWN, OTHER = 0.03, 0.10

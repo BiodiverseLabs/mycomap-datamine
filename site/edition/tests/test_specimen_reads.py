@@ -102,6 +102,14 @@ def test_the_daily_update_carries_them_and_takes_out_specimens_that_are_no_longe
     assert set(specimen_reads.MADE) < set(json.load(open(f"{made}/manifest.json"))["files"])
 
 
+def test_the_daily_update_puts_in_the_runs_that_were_cleaned_since(live, old, run, tmp_path):  # noqa: F811
+    (tmp_path / "wells").mkdir()
+    run.rename(tmp_path / "wells/33")
+    made = update_specimens.update(old, str(live.parent), night(tmp_path / "next", "2026-12-24", NEXT), wells=str(tmp_path / "wells"))
+    assert set(listed(made)) == {("A1", dm(s)) for s in (FIRST_HALF, OWN, OTHER, ERROR)}
+    assert json.load(open(f"{made}/pages/mycomap.json"))["reads"]["runs"] == 1
+
+
 def test_an_edition_without_reads_says_nothing_of_them(live, tmp_path):  # noqa: F811
     made = update_specimens.update(str(live), str(live.parent), night(tmp_path / "next", "2026-12-23", NEXT))
     assert "reads" not in json.load(open(f"{made}/pages/mycomap.json")) and not os.path.exists(f"{made}/reads.sqlite")

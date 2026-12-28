@@ -26,7 +26,6 @@ import subprocess
 from collections import Counter, defaultdict
 
 import duckdb
-import pandas as pd
 
 SPECIES, GENUS, FAMILY, GROUP = 99.2, 98, 90, 80
 AGREE = 0.9                     # some GenBank records of plants hold the DNA of a mold on them, so one odd record must not undo a genus
@@ -148,6 +147,7 @@ def summary(matches):
 
 def table(called):
     """The file that report.py reads. called: {(region, sequence): matches}"""
+    import pandas as pd  # the site's server names sequences without it
     out = []
     for (region, sequence), matches in called.items():
         lines = summary(matches)

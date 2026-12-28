@@ -1,0 +1,22 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. The reports that are there stay.
+[Unit]
+Description=Report what MycoMap.org's sequencing runs added
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/datamine/release/edition/run_reports.py
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/refresh.sh runs
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=1h
+MemoryMax=4G
+Nice=10
+ProtectSystem=strict
+ReadWritePaths=/srv/datamine/reports -/var/lib/datamine/health
+ProtectHome=yes
+PrivateTmp=yes
+SyslogLevel=notice
+LogLevelMax=notice

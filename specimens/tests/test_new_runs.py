@@ -1,0 +1,106 @@
+"""A run of MycoMap.org's list whose wells are ready, from its reads to the files for the report and the site."""
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import duckdb
+import pytest
+
+HERE = Path(__file__).parent
+sys.path[:0] = [str(HERE.parent), str(HERE)]
+import new_runs  # noqa: E402
+import wells  # noqa: E402
+from test_wells import FLANKS, ITS1, MAIN, OTHER, OTHER1, VARIANT, record, whole  # noqa: E402
+
+READS = {"a": [record(f"m{i}", whole(MAIN)) for i in range(90)] + [record(f"v{i}", whole(VARIANT)) for i in range(25)] + [record(f"o{i}", whole(OTHER, OTHER1)) for i in range(9)],
+         "b": [record(f"b{i}", whole(OTHER, OTHER1)) for i in range(30)]}
+for _reads in READS.values():
+    _reads.append(record("noisy", whole(ITS1), "5"))     # reads that are all of one quality count as having none
+
+
+def entry(version=1, md5="", status="ready"):
+    def reads(name):
+        return [{"primer_pool": "ITS", "name": f"{name}.fastq", "url": f"https://storage.example/{name}?signed={version}", "md5": f"{name}{md5}"}]
+    well = lambda place, **more: {"plate": 1, "well": place, "number": 1, "kind": "specimen", **more}
+    return {"id": 12, "name": "Run170", "removed": False, "version": version, "reads_status": status, "unplaced_sequences": [], "wells": [
+        well("A01", observation="inat:1", sequences=[1, 2], trashed=[], reads=reads("a")), well("H12", observation="inat:2", sequences=[3], trashed=[], reads=reads("b")),
+        well("B01"), {**well("C01"), "kind": "empty"}]}
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch):
+    edition, reports = tmp_path / "edition", tmp_path / "reports"
+    (edition / "vouchers").mkdir(parents=True)
+    reports.mkdir()
+    con = duckdb.connect()
+    con.execute("create table v (mm_id varchar, observation varchar, record_read varchar, flags varchar, sequence varchar)")
+    con.executemany("insert into v values (?, ?, ?, ?, ?)", [("MM1", "inat:1", "main", "", whole(MAIN)), ("MM2", "inat:1", "other", "low, non-target", whole(OTHER, OTHER1)), ("MM3", "inat:2", "main", "", whole(OTHER, OTHER1)),
+                                                             ("MM9", "inat:9", "main", "", whole(ITS1))])
+    con.execute(f"copy v to '{edition}/vouchers/voucher_sequences.parquet'")
+    (tmp_path / "flanks-test.tsv").write_text("boundary\tflank\treach\tshift\tsupport\n" + "".join(f"{b}\t{f}\t0\t0\t9\n" for b, f in FLANKS.items()))
+
+    def fetch(folder, file):
+        path = f"{folder}/{wells.local_name(file)}"
+        Path(path).write_text("".join(READS[file["name"][0]]))
+        return path
+    monkeypatch.setattr(wells, "fetch_one", fetch)
+    monkeypatch.setattr(wells, "name", lambda run, *_: duckdb.execute(f"copy (select 'ITS2' region, '{OTHER}' sequence, 'Testus' as name) to '{run}/names.parquet'") and None)
+    return tmp_path
+
+
+def listed(place, run):
+    db = sqlite3.connect(place / "reports/reports.sqlite")
+    db.execute("create table if not exists run (id integer primary key, entry text, made_from text)")
+    db.execute("insert or replace into run values (?, ?, null)", (run["id"], json.dumps(run)))
+    db.commit()
+
+
+def clean(place, monkeypatch, now):
+    monkeypatch.setattr(new_runs, "ask", lambda *_: now)
+    return new_runs.main(str(place / "edition"), str(place / "reports"), str(place / "flanks-test.tsv"), "", "", 2)
+
+
+def test_a_ready_run_is_cleaned_once_and_again_only_when_its_reads_changed(place, monkeypatch):
+    listed(place, entry(status="copying"))
+    assert clean(place, monkeypatch, entry()) is None, "not before its reads are ready"
+    listed(place, entry())
+    assert clean(place, monkeypatch, entry()) == 12
+    done = place / "reports/wells/12"
+    assert sorted(p.name for p in done.iterdir()) == sorted([*new_runs.KEPT, "reads.json"]) and [p.name for p in done.parent.iterdir()] == ["12"], "the reads themselves are not kept"
+    text = (done / "reads.json").read_text()
+    assert "storage.example" not in text and MAIN not in text and json.loads(text)["version"] == 1
+    found = {(o, s): rest for o, s, *rest in duckdb.execute(f"select observation, sequence, reads, belongs, standing, carryover, in_consensus from '{done}/finds.parquet' where region = 'ITS2'").fetchall()}
+    assert found["inat:1", VARIANT] == [25, "own", "kept", False, False]
+    assert found["inat:1", OTHER] == [9, "other", "kept", True, True], "the validated sequence of a specimen on the plate"
+    assert duckdb.execute(f"select count(*) from '{done}/wells.parquet'").fetchone() == (2,), "wells without reads are not guessed at"
+    listed(place, entry(version=2))
+    assert clean(place, monkeypatch, entry(version=2)) is None, "the same reads under a new version"
+    listed(place, entry(version=3, md5="new"))
+    assert clean(place, monkeypatch, entry(version=3, md5="new")) == 12
+
+
+def test_only_the_runs_that_may_be_read_are(place):
+    listed(place, entry())
+    reports = str(place / "reports")
+    assert new_runs.next_run(reports, "Run1,Run999") is None
+    run = new_runs.next_run(reports, "all")
+    db = sqlite3.connect(f"{reports}/reports.sqlite")
+    name = json.loads(db.execute("select entry from run where id = ?", (run,)).fetchone()[0])["name"]
+    assert new_runs.next_run(reports, f"Run999, {name}") == run
+
+
+def test_a_run_that_was_taken_back_or_is_not_ready_any_more_is_left(place, monkeypatch):
+    listed(place, {"id": 12, "removed": True, "version": 2})
+    assert clean(place, monkeypatch, entry()) is None
+    listed(place, entry())
+    assert clean(place, monkeypatch, None) is None and clean(place, monkeypatch, entry(status="copying")) is None
+    assert not (place / "reports/wells").exists()
+
+
+def test_a_run_that_fails_leaves_nothing_behind(place, monkeypatch):
+    listed(place, entry())
+    monkeypatch.setattr(wells, "sort", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        clean(place, monkeypatch, entry())
+    assert list((place / "reports/wells").iterdir()) == []

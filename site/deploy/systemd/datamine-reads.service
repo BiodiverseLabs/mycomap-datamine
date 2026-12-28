@@ -1,0 +1,26 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. Until a run is done its report covers the saved sequences.
+[Unit]
+Description=Clean all reads of the next MycoMap.org sequencing run
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/srv/datamine/release/specimens/new_runs.py
+ConditionPathExists=/srv/datamine/current
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/datamine/refresh.sh reads
+ExecStartPost=/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=6h
+# About an hour of two processors for a run of 1,900 wells. The site always goes first.
+MemoryMax=5G
+Nice=19
+CPUWeight=10
+IOWeight=10
+Environment=NUMBA_CACHE_DIR=/tmp/numba
+ProtectSystem=strict
+ReadWritePaths=/srv/datamine/reports -/var/lib/datamine/health
+ProtectHome=yes
+PrivateTmp=yes
+SyslogLevel=notice
+LogLevelMax=notice

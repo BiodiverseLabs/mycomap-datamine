@@ -60,7 +60,7 @@ check "deploy.sh refuses a short commit" "! $tools/deploy.sh ${sha:0:7}"
 check "an edition waits for the program" "! $tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 run 'rm -rf /srv/datamine/editions/*'
 check "deploy.sh compiles and installs the commit" "DATAMINE_REPOSITORY=/test/repository.git $tools/deploy.sh $sha"
-check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@x.service'
+check "the units are valid" 'cd /etc/systemd/system && systemd-analyze verify datamine.service datamine-refresh.service datamine-refresh.timer datamine-specimens.service datamine-specimens.timer datamine-changes.service datamine-changes.timer datamine-runs.service datamine-runs.timer datamine-reads.service datamine-reads.timer datamine-library.service datamine-library.timer datamine-uptime.service datamine-uptime.timer datamine-backup.service datamine-backup.timer datamine-offsite.service datamine-offsite.timer datamine-alert@x.service'
 check "an edition with another checksum is refused" "! $tools/edition.sh install /test/edition.tar.gz $(printf '0%.0s' $(seq 64)) && [ ! -e /srv/datamine/editions/$name ]"
 check "edition.sh installs the edition and the site starts" "$tools/edition.sh install /test/edition.tar.gz \$(sha256sum /test/edition.tar.gz | cut -c1-64)"
 check "the site answers with it" "curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
@@ -122,19 +122,28 @@ class MycoMap(http.server.BaseHTTPRequestHandler):
              'observation': 'inat:1', 'record_number': None, 'validation': 'verified', 'on_validated_record': True, 'in_reference_set': True, 'in_blast_db': True, 'scientific_name': 'Testus novus', 'state': 'Ohio',
              'country': 'US', 'latitude': 40.0, 'longitude': -83.0, 'coordinates_obscured': False, 'observed_on': '2026-01-01', 'fungarium_specimen': False, 'bases': open('/test/bases').read().strip()}
         self.send_response(200 if known else 401); self.end_headers()
+        if '/api/runs/changes' in self.path:
+            well = {'plate': 1, 'well': 'A01', 'number': 1, 'kind': 'specimen', 'observation': 'inat:1', 'sequences': [int(open('/test/mm').read())]}
+            run = {'id': 9, 'name': 'Run999', 'removed': False, 'version': 1, 'changed_at': '2020-01-01T00:00:00Z', 'reads_status': 'none', 'wells': [well]}
+            return self.wfile.write(json.dumps({'runs': [run] if 'after=0' in self.path else [], 'next': '1', 'more': False}).encode())
         self.wfile.write(json.dumps({'changes': [x] if first else [], 'next': '6', 'more': False}).encode())
     def log_message(self, *a): pass
 http.server.HTTPServer(('127.0.0.1', 5298), MycoMap).serve_forever()
 PY
 /srv/datamine/python/bin/python -c \"import duckdb; print(duckdb.sql(\\\"select sequence from '/srv/datamine/editions/$name/vouchers/voucher_sequences.parquet' where region = 'full ITS' limit 1\\\").fetchall()[0][0])\" > /test/bases
-systemctl stop datamine-changes.timer; systemd-run --unit=test-changes python3 /test/changes.py; sleep 1
-mkdir -p /run/systemd/system/datamine-changes.service.d; printf '[Service]\nEnvironment=DATAMINE_MYCOMAP=http://127.0.0.1:5298\n' > /run/systemd/system/datamine-changes.service.d/test.conf; systemctl daemon-reload"
+/srv/datamine/python/bin/python -c \"import duckdb; print(duckdb.sql(\\\"select substr(mm_id, 3) from '/srv/datamine/editions/$name/vouchers/voucher_sequences.parquet' where mm_id like 'MM%' limit 1\\\").fetchall()[0][0])\" > /test/mm
+systemctl stop datamine-changes.timer datamine-runs.timer datamine-reads.timer; systemd-run --unit=test-changes python3 /test/changes.py; sleep 1
+mkdir -p /run/systemd/system/datamine-changes.service.d; printf '[Service]\nEnvironment=DATAMINE_MYCOMAP=http://127.0.0.1:5298\n' > /run/systemd/system/datamine-changes.service.d/test.conf
+mkdir -p /run/systemd/system/datamine-runs.service.d; cp /run/systemd/system/datamine-changes.service.d/test.conf /run/systemd/system/datamine-runs.service.d/; systemctl daemon-reload"
   check "without a key nothing is asked" 'systemctl start datamine-changes && [ ! -e /srv/datamine/changes/state.sqlite ]'
   run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=wrong/' /etc/datamine/datamine.env"
   check "a key that MycoMap.org refuses is in the login banner" '! systemctl start datamine-changes; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-changes failing"'
   run "sed -i 's/^DATAMINE_MYCOBLAST_KEY=.*/DATAMINE_MYCOBLAST_KEY=$(printf 'k%.0s' $(seq 40))/' /etc/datamine/datamine.env"
   check "a new specimen is on the site without a restart" 'pid=$(systemctl show -p MainPID --value datamine); systemctl start datamine-changes && sleep 12 && curl -fsS http://127.0.0.1:5200/healthz | grep -q "specimens_read\":\"20" && runuser -u datamine -- grep -qa "Testus novus" /srv/datamine/changes/current/news.sqlite && [ "$(systemctl show -p MainPID --value datamine)" = "$pid" ] && ! /usr/local/lib/datamine/alert.sh --summary | grep changes'
-  check "the key is in no log and no file of that account" '! journalctl | grep -qF kkkkkkkkkkkkkkkkkkkk && ! grep -rqF kkkkkkkkkkkkkkkkkkkk /srv/datamine/changes'
+  run "sed -i 's/^DATAMINE_REPORTS_KEY=.*/DATAMINE_REPORTS_KEY=$(printf reports | sha256sum | cut -c1-64)/' /etc/datamine/datamine.env; systemctl restart datamine; sleep 5"
+  check "a sequencing run gets its report, which only its key opens" 'systemctl start datamine-runs && curl -fsS -H "Authorization: Bearer reports" "http://127.0.0.1:5200/api/v1/runs/reports?after=0" | grep -qF Run999 && ! curl -fsS "http://127.0.0.1:5200/api/v1/runs/reports?after=0"'
+  check "there are no reads to clean, and that is no failure" 'echo DATAMINE_READ_RUNS=all >> /etc/datamine/datamine.env; touch /srv/datamine/references/u.tsv.gz && systemctl start datamine-reads && [ ! -e /srv/datamine/reports/wells ]; rm /srv/datamine/references/u.tsv.gz; ! /usr/local/lib/datamine/alert.sh --summary | grep -E "runs|reads"'
+  check "the key is in no log and no file of that account" '! journalctl | grep -qF kkkkkkkkkkkkkkkkkkkk && ! grep -rqF kkkkkkkkkkkkkkkkkkkk /srv/datamine/changes /srv/datamine/reports'
   check "going back is one command" "$tools/edition.sh use $name && curl -fsS http://127.0.0.1:5200/healthz | grep -qF '$name'"
 fi
 
@@ -162,7 +171,7 @@ check "signing in leads to MycoMap.org" "$web -o /dev/null -w '%{redirect_url}' 
 check "the data stays closed" "$web -o /dev/null -w '%{http_code}' https://datamine.mycomap.org/api/v1/studies | grep -qx 401"
 check "a request over 1 MB is refused" "head -c 1200000 /dev/zero | $web -o /dev/null -w '%{http_code}' --data-binary @- https://datamine.mycomap.org/api/v1/search | grep -qx 413"
 check "a crawler gets a few pages, then is told to wait" "for i in \$(seq 9); do $web -A 'Mozilla/5.0 (compatible; GPTBot/1.2)' -o /dev/null -w '%{http_code} ' https://datamine.mycomap.org/robots.txt; done | grep -q '200 200 .*429'"
-check "a rush from one visitor is slowed, then refused" "seq 60 | xargs -P 60 -I{} $web -o /dev/null -w '%{http_code}\n' https://datamine.mycomap.org/robots.txt | sort | uniq -c | tee /test/rush; grep -q 200 /test/rush && grep -q 429 /test/rush"
+check "a rush from one visitor is slowed, then refused" "seq 300 | xargs -P 100 -I{} $web -o /dev/null -w '%{http_code}\n' https://datamine.mycomap.org/robots.txt | sort | uniq -c | tee /test/rush; grep -q 200 /test/rush && grep -q 429 /test/rush"
 
 echo "== uptime"
 check "the uptime check passes" 'systemctl start datamine-uptime'

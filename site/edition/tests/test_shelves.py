@@ -66,7 +66,7 @@ def test_each_file_is_split_by_its_own_flags_and_the_rest_is_shared(old, tmp_pat
 
 def test_what_is_likely_not_a_fungus_gets_a_shelf_unless_it_is_a_likely_error(old, tmp_path):
     (old / "pages").mkdir()
-    (old / "pages/groups.json").write_text('{"names": ["unclear", "fungus", "nematode", "plant"]}')
+    (old / "pages/likely-groups.json").write_text('{"names": ["unclear", "fungus", "nematode", "plant"]}')
     for name, groups in (("ITS1", [2, 0, 3]), ("ITS2", [1, 2, 3, 0]), ("ITS2.1", [0, 1, 2, 3, 3])):
         (old / f"samples.{name}.seg.groups").write_bytes(bytes(groups))
     write_manifest(str(old), "old", {}, [])

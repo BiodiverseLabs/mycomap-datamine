@@ -3,7 +3,7 @@
 //!                                                hard links to those of DATAMINE_CHECKED, an edition that passed before, are not read again
 //! datamine-server lists EDITION OUT [NAMES]     writes each study's sequences in columns; site/edition/study_lists.py calls it
 
-use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, feedback::Feedback, keys::Keys, library::Library, members::Members, mycoblast::MycoBlast, results::Results, searches::Searches, site, species::Species, trees::Trees, uploads::Uploads};
+use datamine_server::{account::Account, auth::Access, current::Current, edition::{Edition, Failure}, feedback::Feedback, keys::Keys, library::Library, members::Members, mycoblast::MycoBlast, reports::Reports, results::Results, searches::Searches, site, species::Species, trees::Trees, uploads::Uploads};
 use std::{path::Path, time::Duration};
 
 #[tokio::main]
@@ -35,6 +35,7 @@ async fn main() -> Result<(), Failure> {
             }
             // The papers MycoMap Library holds: the file that site/edition/library.py writes.
             let library = Library::new(std::env::var_os("DATAMINE_LIBRARY").map(Into::into));
+            let reports = Reports(std::env::var_os("DATAMINE_REPORTS").map(Into::into));
             let mycoblast = MycoBlast::from_env(|name| std::env::var(name).ok());
             let species = Species::new("https://mycomap.org");
             let current = Current::new("https://mycomap.org");
@@ -42,7 +43,7 @@ async fn main() -> Result<(), Failure> {
             let address = rest.first().copied().unwrap_or("127.0.0.1:5200");
             let listener = tokio::net::TcpListener::bind(address).await?;
             println!("edition {} on http://{address}", edition.name());
-            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
+            axum::serve(listener, site::router(edition, site::Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads, reports }, access, Path::new(web))?).with_graceful_shutdown(stopped()).await?;
         }
         _ => {
             eprintln!("usage: datamine-server serve EDITION WEB [ADDRESS] | check EDITION | lists EDITION OUT [NAMES]");
