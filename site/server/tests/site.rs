@@ -4125,6 +4125,48 @@ async fn what_most_likely_came_from_another_well_is_not_listed_with_the_specimen
     assert_eq!(json_of(&app, &format!("/api/v1/sequences/{}", short(&b))).await.0, 404, "nothing else has it");
 }
 
+#[tokio::test]
+async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
+    let (a, b, yeast) = (bases(81, 150), bases(82, 180), bases(83, 170));
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    let folder = edition("verified");
+    with_halves(&folder, &[("MM41", "inat:1", GOOD, "", None, whole(&a)), ("MM42", "inat:2", GOOD, "", None, whole(&a)), ("MM43", "inat:2", 0, "contaminant", None, whole(&yeast)), ("MM44", "inat:3", GOOD, "", None, whole(&b)), ("MM45", "inat:4", GOOD, "", None, whole(&b)), ("MM46", "inat:3", 0, "", None, whole(&b))]);
+    let ask_tags = json!({"ids": ["MM41", "MM43", "MM44"]});
+    assert_eq!(ask_json(&site_at(&folder, "open"), "/api/v1/vouchers/tags", &ask_tags).await.0, 404, "an edition that can't say");
+    assert_eq!(Edition::open(&folder).unwrap().specimens_dna(&["MM41".into()]).unwrap(), Value::Null);
+
+    let db = rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap();
+    db.execute_batch(&format!("attach '{}' as old; create table sequence as select * from old.sequence where collection = 0; create table record as select * from old.record;
+        create table link as select * from old.link; create table marks as select * from old.marks;", folder.join("datamine.sqlite").display())).unwrap();
+    db.execute_batch(include_str!("../../edition/verified.py").split("SCHEMA = \"\"\"").nth(1).unwrap().split("\"\"\"").next().unwrap()).unwrap();
+    db.execute_batch("insert into looked_at values (100000); insert into tag values ('MM41', 'dominant', null, 'dominant'), ('MM43', 'verified non-target', null, 'verified non-target');").unwrap();
+    for (bases, specimen) in [(&a, "inat:1"), (&a, "inat:2"), (&b, "inat:3"), (&b, "inat:4")] {
+        db.execute("insert into variant values (2, ?, ?, 'dominant', 9, 1, 0, 1, 0)", rusqlite::params![identify(bases).to_vec(), specimen]).unwrap();
+    }
+    db.execute("insert into other_dna values (2, ?, 4, 2, 'Saitozyma', 'tentative')", [identify(&yeast).to_vec()]).unwrap();
+    // 1 and 2 share a plate, 3 is in another run, and 4 has something near its own.
+    for (specimen, runs, ids, differs) in [("inat:1", r#"[["run 1", [["1", "A1"]]]]"#, "[]", 0.5), ("inat:2", r#"[["run 1", [["1", "B1"]]]]"#, r#"["MM43"]"#, 0.5), ("inat:3", r#"[["run 2", [["1", "A1"]]]]"#, "[]", 0.5), ("inat:4", r#"[["run 3", []]]"#, "[]", 0.1)] {
+        db.execute("insert into other_find values (2, ?, ?, ?, ?, ?, 0)", rusqlite::params![identify(&yeast).to_vec(), specimen, runs, ids, differs]).unwrap();
+    }
+    drop(db);
+    list_again(&folder, &["specimens.sqlite"], &[]);
+    let (status, _, said) = ask_json(&site_at(&folder, "open"), "/api/v1/vouchers/tags", &ask_tags).await;
+    assert_eq!((status, &said["tags"]), (200, &json!({"MM41": {"tag": "dominant", "ITS1": null, "ITS2": "dominant"}, "MM43": {"tag": "verified non-target", "ITS1": null, "ITS2": "verified non-target"}})));
+    assert_eq!(ask_json(&site_at(&folder, "open"), "/api/v1/vouchers/tags", &json!({"ids": "MM41"})).await.0, 400);
+
+    let edition = Edition::open(&folder).unwrap();
+    let of = |ids: &[&str]| edition.specimens_dna(&ids.iter().map(|i| i.to_string()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(of(&["MM41", "MM42"])["non_targets"], json!([]), "one well may explain both");
+    let three = of(&["MM41", "MM42", "MM43", "MM44"]);
+    let found = &three["non_targets"][0];
+    assert_eq!((&found["id"], &found["name"], &found["specimens"], &found["runs"], &found["general"], &found["specimens_of_all_species"]), (&json!(hex(&identify(&yeast))), &json!("Saitozyma"), &json!(3), &json!(2), &json!(false), &json!(4)));
+    assert_eq!(found["found_in"][1], json!({"specimen": "inat:2", "mm_ids": ["MM43"]}));
+    assert_eq!(three["dominant_variants"], json!([{"id": hex(&identify(&a)), "region": "ITS2", "specimens": 2}, {"id": hex(&identify(&b)), "region": "ITS2", "specimens": 1}]));
+    assert_eq!(of(&["MM41", "MM43", "MM46"])["specimens"], json!(1), "a specimen counts only by a validated sequence of its own");
+    let near = of(&["MM41", "MM45"]);
+    assert_eq!((&near["non_targets"], near["second_copies_or_relatives"].as_array().unwrap().len()), (&json!([]), 1), "it may be the species' own");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_mycomap_reads_the_reports_of_runs_and_its_key_opens_nothing_else() {
     let file = std::env::temp_dir().join(format!("datamine-run-reports-{}.sqlite", std::process::id()));

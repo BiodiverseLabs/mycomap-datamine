@@ -94,6 +94,9 @@ up a whole server in a container and uses it.
   other organisms found with it, and likely errors, flagged. What was read only once or twice stays in the run's files. A DM page shows them in a section of their own, and
   `/api/v1/vouchers/{id}/reads` lists all of a well. They are in no other count, name, map, link or search. A well has no name or place of its own: it lists its MycoMap sequences, and shows
   the specimen as it is now, or nothing when none of them is public any more. The daily update carries the files on and writes the list to download anew.
+- **What repeats among specimens is verified.** `edition/verified.py` marks each specimen's dominant variant, its other variants that another specimen or run has too, and the DNA of other
+  organisms that is in two or more specimens of a species. Matches are exact, and wells that share a plate or place of a run don't confirm each other. `/api/v1/vouchers/tags` gives the tags by MM number.
+  What a species' specimens hold is counted for the sequences asked about (`server/src/edition/verified.rs`), because names change during the day. The marks are made again with the daily update only.
 - **New and changed specimens show within minutes.** Every minute `edition/follow_changes.py` asks MycoMap.org's list of changed sequences what came after the edition's
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
   front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly

@@ -30,6 +30,7 @@ pub mod narrow;
 pub mod questions;
 mod species_dna;
 pub mod tree;
+pub mod verified;
 pub mod whole;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;

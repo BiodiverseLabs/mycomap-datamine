@@ -966,6 +966,15 @@ pub fn finds(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     Ok(Answer::Json(e.finds(&listed(&fields)?.1, &ids)?))
 }
 
+/// The tags of some MycoMap sequences: dominant, verified secondary or verified non-target.
+pub fn tags(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
+    let most = crate::edition::verified::MOST_TAGS;
+    let fields = object(body)?;
+    let ids: Option<Vec<&str>> = fields.get("ids").and_then(Value::as_array).filter(|a| a.len() <= most).and_then(|a| a.iter().map(Value::as_str).collect());
+    let Some(ids) = ids else { return bad(format!("ids is a list of up to {most} MM numbers")) };
+    Ok(Answer::Json(e.tags_of(&ids)?))
+}
+
 /// Where the regions of the edition lie in one sequence, for the map under the search box.
 pub fn place(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
     match std::str::from_utf8(body) {
