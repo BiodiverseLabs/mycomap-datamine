@@ -283,7 +283,7 @@ a.lk { display: inline-flex; align-items: center; }
 .fine { margin-top: 18px; font-size: 13px; color: var(--soft); }
 .fine span { display: block; max-width: 105ch; }
 
-.learn { background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0; }
+.learn { background: var(--panel); border-top: 1px solid var(--line); padding: 8px 0; text-align: center; }
 .learn a { display: inline-block; padding: 10px 0; font-weight: 600; }
 .kept { margin: 10px 0 0; font-size: 13px; }
 
