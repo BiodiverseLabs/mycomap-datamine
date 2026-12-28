@@ -1,0 +1,66 @@
+title: How to read a DataMine search
+section: methods
+css: plain.css chimeras.css how-search-works.css reading-a-search.css
+js: with-loci.js
+---
+<main class="chim how read"><p class="up"><a href="/search">Search</a></p><h1>How to read a search</h1>
+<p class="lead">Seven pictures. Open “More” under any of them for the details.</p>
+<div class="cards">
+<section id="searched"><h2>What your sequence is compared with</h2>
+<div class="draw lanes"><div class="lane yes"><b>In your results</b><span>Public study samples</span><span>MycoMap specimens</span><span>GenBank types</span></div>
+<div class="lane own"><b>In a list of its own</b><span>Other GenBank records</span></div>
+<div class="lane ask"><b>Only if you ask</b><span>Likely machine errors</span><span>Likely plants and animals</span></div></div>
+<p>A public sequence read only once is left out.</p>
+<details><summary>More</summary>
+<div><h3>Public study samples</h3><p>ITS1 and ITS2 sequences read at least twice in the samples searched so far. Those found in one sample only are marked. Sequences with a single read are left out. Likely one-base machine errors, and what is likely a plant, an animal or other life that isn’t a fungus, are searched only when you ask.</p></div>
+<div><h3>MycoMap specimens and types</h3><p>Sequenced MycoMap specimens and GenBank type records. A record with only one of the two regions is searched the same way. “Only MycoMap specimens” hides everything that none of them has.</p></div>
+<div><h3>GenBank</h3><p>GenBank’s fungal ITS records, and the bulk amplicon sets that studies sent there, have a list of their own below the results. They are never added to the counts of samples, studies or specimens, and each name is only what the submitter wrote. “Leave GenBank out” turns this off until you turn it on again.</p></div>
+<div><h3>What MycoMap set aside</h3><p>Its curators take some sequences out of the collection, such as those on the wrong specimen. Those read more than once are among the matches, marked “Set aside”, and count as no specimen. Those read only once are searched when you ask, and listed apart.</p></div>
+<div><h3>Live from MycoMap.org</h3><p>The list shows at once with DataMine’s own copy of the specimens. A moment later, the names, validation, flags and places of up to 2,000 observations, the closest ones, are corrected to what MycoMap.org has now. Only their numbers are sent, never your sequence. The search itself, the chart, the tree and the marks on the map still use the copy, so a specimen added since then can’t be found yet.</p></div>
+</details></section>
+<section id="compared"><h2>From an ITS read, only ITS1 and ITS2 count</h2>
+<div class="draw"><div class="gene"><i style="flex:44">18S</i><i class="one" style="flex:184">ITS1</i><i style="flex:158">5.8S</i><i class="two" style="flex:190">ITS2</i><i style="flex:44">28S</i></div>
+<div class="twoup"><div><b class="counts">Counts</b><div class="pairrow"><span>Yours</span><code><i>G</i><i>C</i><i>T</i><i>A</i><i>G</i><i>C</i><i class="x">A</i><i>G</i><i>T</i><i>C</i></code></div><div class="pairrow"><span>Match</span><code><i>G</i><i>C</i><i>T</i><i>A</i><i>G</i><i>C</i><i class="x">T</i><i>G</i><i>T</i><i>C</i></code></div><small>A changed base</small></div>
+<div><b>Doesn’t count</b><div class="pairrow"><span>Yours</span><code><i>G</i><i>C</i><i>T</i><i>C</i><i>A</i><i>A</i><i>A</i><i class="u">-</i><i>T</i><i>C</i></code></div><div class="pairrow"><span>Match</span><code><i>G</i><i>C</i><i>T</i><i>C</i><i>A</i><i>A</i><i>A</i><i class="u">A</i><i>T</i><i>C</i></code></div><small>A longer run of one base</small></div></div></div>
+<p>Sequencing often gets the length of a repeat wrong, so those differences are ignored. That is why 100% can still hide a small difference.</p>
+<details><summary>More</summary>
+<div><h3>It isn’t BLAST</h3><p>Your sequence is cut into ITS1 and ITS2, looked up by short shared pieces, and lined up over the whole region. The percentage is MycoBLAST’s adjusted identity: longer or shorter repeats of one base or a pair don’t count, and a gap counts once. Sequences that differ at all still have their own lines and pages.</p></div>
+<div><h3>ITS1 and ITS2 together</h3><p>If your sequence holds both regions, the list starts with both combined: the ITS1 and ITS2 that the same specimens have make one line, compared over both. Most reads from public samples hold only one region, and DataMine counts the two apart, so their samples are counted for each sequence. Choose ITS1 or ITS2 to see one region alone.</p></div>
+<div data-loci hidden><h3>18S and 28S</h3><p>DataMine works out which gene a sequence is from, and compares fixed regions of it: V2, V4, V5, V7-V8 and V9 of 18S, and D1 and D2 of 28S. Each region has its own matches, because sequences of different regions can’t be compared. Which sequences are close enough is told by the plain number of differences. Those found in public samples are marked as likely fungal, unclear or likely not fungal, by their closest named reference.</p></div>
+</details></section>
+<section id="merged"><h2>Near-identical sequences become one result</h2>
+<div class="draw pile"><div class="one-result"><b>One result</b><span><i style="width:84%"></i>100%</span><span><i style="width:77%"></i>99.6%</span><span><i style="width:71%"></i>99.3%</span></div>
+<p class="cut"><span>99.2%, unless you change it</span></p>
+<div class="rest"><span><i style="width:54%"></i>98.4%</span><span><i style="width:38%"></i>97.8%</span></div></div>
+<p>Merging only changes the view. Every sequence keeps its own ID and page.</p>
+<details><summary>More</summary>
+<div><h3>Merging close sequences</h3><p>The “All fungal sequences” tab shows every sequence at least 99.2% identical to yours as one result. You can change the percentage, choose a bar of the chart to merge up to there, or turn merging off. All sequences that close are merged, also when the list below holds only the closest 1,000 of them. The classic view merges only what it lists. It only changes what you see: each sequence keeps its own ID and page. In the modern view, the merged result has a summary of its studies, samples, reads and specimens, what was sampled and where, and a full map of every find.</p></div>
+<div><h3>Modern and classic view</h3><p>The modern view leaves out MycoMap observations that are not validated, and reads flagged as non-targets or as from the wrong specimen. It says how many observations that takes away, and can list them. The classic view lists every match in a plain table. In the MycoBLAST tabs, that table is MycoMap.org’s own. In the “All fungal sequences” tab, a mushroom marks the sequences that specimens have, with the number of specimens. Linked records, such as two reads of one observation, count once. Select a column’s title to sort by it.</p></div>
+</details></section>
+<section id="gap"><h2>Look for the gap before the next cluster</h2>
+<div class="draw hist"><div class="cols"><i class="in" style="height:46%"></i><i class="in" style="height:100%"></i><i class="out" style="height:62%"></i><i class="out" style="height:30%"></i><i class="out" style="height:9%"></i><i class="out" style="height:3%"></i><i class="out" style="height:0%"></i><i class="out" style="height:2%"></i><i class="out" style="height:0%"></i><i class="next" style="height:5%"></i><i class="next" style="height:24%"></i><i class="next" style="height:52%"></i><i class="next" style="height:38%"></i><i class="next" style="height:17%"></i></div><div class="axis"><span>Yours</span><span>More differences</span></div><div class="tags"><span class="t-in">Merged</span><span class="t-gap">The gap</span><span class="t-next">Next cluster</span></div></div>
+<p>The gap helps you choose a cutoff. It is a guide, not a border between species.</p>
+<details><summary>More</summary>
+<div><h3>The next cluster</h3><p>The chart counts sequences by their number of differences from yours. It looks past the list, up to 10% away, until the next cluster shows: the bars must fall to a tenth of the tallest one, then rise to three times the lowest, with at least 3 sequences. This is a guide for choosing a cutoff, not a border between species. The farther out, the more sequences with long gaps can be missed, so the last bars can be a little low.</p></div>
+<div><h3>The tree</h3><p>Where trees are switched on, each search also gets a tree of your sequence with up to 200 matches, from specimens and public samples. ITS1 and ITS2 have a tree each, because most public reads hold only one of them. Dikarya, Alan Rockefeller’s tree builder, makes it.</p></div>
+</details></section>
+<section id="names"><h2>A name is the specimen’s label, not yours</h2>
+<div class="draw label"><div class="tag"><small>Specimen MM936804</small><i>Trametes versicolor</i></div><div class="like"><b>99.8%</b><small>alike</small></div><div class="mine"><small>Your sequence</small><b>?</b></div></div>
+<p>A close match is evidence for a name. Two species can also share the same ITS.</p>
+<details><summary>More</summary>
+<div><h3>Names are the specimens’ own</h3><p>Each name, temporary code names included, is the label on that specimen. It is not an identification of your sequence. Reads suspected of being chimeras, or of sitting on the wrong specimen, are left out until they are reviewed.</p></div>
+</details></section>
+<section id="mycoblast"><h2>Nothing close? Use the MycoBLAST tabs</h2>
+<div class="draw reach"><div><b>DataMine</b><span class="near">Close matches, up to 5% different</span></div><div><b>MycoBLAST</b><span class="far">Close matches and distant relatives</span></div><div class="axis"><span>Identical</span><span>Farther away</span></div></div>
+<p>No match in DataMine doesn’t mean the fungus is new.</p>
+<details><summary>More</summary>
+<div><h3>When to use MycoBLAST</h3><p>BLAST ranks the best-matching stretches of any gene, so it also finds distant relatives. The DataMine search only looks inside the limit you set. MycoBLAST runs only when you choose one of its tabs, for the sequence you are looking at.</p></div>
+</details></section>
+<section id="paste" class="full"><h2>What you paste is saved at its own link</h2>
+<ol class="draw steps"><li><b>You search</b>Your sequences and their names are saved on DataMine’s server.</li><li><b>You get a link</b>Anyone who signs in to DataMine with it can see them.</li><li><b>Nobody uses the link</b>The search is deleted after 90 days, and from backups two weeks later.</li></ol>
+<details><summary>More</summary>
+<div><h3>What you paste</h3><p>It is sent to DataMine’s server to be compared, and saved there under an address of its own, /search/ and a random ID, so that you can share it. That keeps your sequences and the names you gave them, and anyone who signs in to DataMine with the link can see them. A search whose link nobody copies or opens is deleted after 90 days, and from our backup copies two weeks later. Opening a link searches again in the current data, and says if the data has changed since. For the tree, its ITS1 or ITS2 goes to Dikarya with the matches, without the name you gave it or your account. If you choose a MycoBLAST tab, that sequence is also sent to MycoMap, which keeps the search, and for GenBank to NCBI. The search runs under your own MycoMap account and shows in your MycoBLAST history on mycomap.org. DataMine remembers the matches for two hours.</p></div>
+</details></section>
+</div>
+<p class="note">The drawings are examples, not real results. For the rules, tests and limits, see <a href="/methods/search">how DataMine’s search works</a>.</p>
+</main>

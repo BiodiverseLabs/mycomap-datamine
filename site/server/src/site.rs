@@ -243,7 +243,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let Services { library, mycoblast, species, current, trees, keys, searches, results, news, account, members, feedback, uploads, reports } = services;
     let assets = Assets::read(web)?;
     let pages = read_pages(web, &assets, edition.name(), &Numbers::of(&edition), access.issuer())?;
-    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "signin", "embed", "missing"] {
+    for name in ["home", "search", "sequence", "places", "studies", "study", "neon", "results", "above-and-below-ground", "downloads", "uploads", "methods", "chimeras", "how-search-works", "reading-a-search", "signin", "embed", "missing"] {
         if !pages.contains_key(name) {
             return Err(format!("web/pages has no {name}.html").into());
         }
@@ -366,7 +366,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
         .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
-        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/signin", page("signin")).route(EMBED, page("embed"))
+        .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/methods/reading-a-search", page("reading-a-search")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
                 Access::Open => "User-agent: *\nDisallow: /api/\n".to_owned(),
@@ -408,9 +408,10 @@ impl Site {
         let page = match (q.len(), q.get("page").map(String::as_str)) {
             (0, _) | (1, Some("methods")) => "methods",
             (1, Some("search")) => "how-search-works",
+            (1, Some("reading-a-search")) => "reading-a-search",
             (1, Some("chimeras")) => "chimeras",
             (1, Some("downloads")) => "downloads",
-            _ => return Err(Refusal::Bad("page is methods, search, chimeras or downloads".into())),
+            _ => return Err(Refusal::Bad("page is methods, search, reading-a-search, chimeras or downloads".into())),
         };
         Ok(Answer::Text(api::PLAIN, api::words_of(&self.pages[page])))
     }
