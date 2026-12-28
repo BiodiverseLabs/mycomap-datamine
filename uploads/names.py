@@ -12,7 +12,8 @@ REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
 and u.tsv.gz, UNITE's ranks for each fungal genus.
 
 A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each step is only for what the one before leaves without a name:
-    1. MycoMap's validated specimens vote, one vote for each specimen: all that match exactly agree, or 70% of those 99.5% alike or more. One specimen is enough
+    1. MycoMap's validated specimens vote, one vote for each specimen: two or more match exactly and all of those agree, or 70% of those
+       99.5% alike or more. One specimen is enough when it is the only one there
     2. they vote again, at least two and 70% of those 99.2% alike or more, unless a specimen or a type of another species is closer than the one that wins
     3. every validated specimen with a species name that is 99.5% alike or more is of one species. When they are of several, only their genus or family is given
     4. where no validated specimen with a species name is that close: 90% of the records with a species name, from any source, that are 99.5% alike or more, in the genus
@@ -31,8 +32,8 @@ Otherwise only the likely group is given, from a match of 80% or more, or nothin
 An environmental record never gives a name or a group, because nobody saw its organism: some of GenBank's soil "animals" are fungi. Where one is much closer
 than every other reference and says another group than they do, the group is unclear.
 
-The rule for fungi was tried on 6,000 specimens and 6,000 GenBank types, each with its own records left out: 5,317 specimens got their own name, 192 another and 491 none.
-Of the types, 3,069 got their own, 678 another, many of them synonyms or species that ITS can't tell apart, and 2,253 none.
+The rule for fungi was tried on 6,000 specimens and 6,000 GenBank types, each with its own records left out: 5,310 specimens got their own name, 186 another and 504 none.
+Of the types, 3,066 got their own, 676 another, many of them synonyms or species that ITS can't tell apart, and 2,258 none.
 For ITS2, the species was right for 1,354 of 1,449 animals and 281 of 316 plants, named the same way. With one agreeing sequence enough, plants would have been right for only 627 of 857.
 """
 import argparse
@@ -59,6 +60,7 @@ LINES = 8                       # lines of matches in a report
 # Percent by adjusted identity, percent by plain count, and matches kept for each source: all that count for a species, the closest few, and far ones.
 SEARCHES = ((100 - SPECIES, 4, 1000), (5, 8, SHOWN), (100 - GROUP, 25, SHOWN))
 SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank", "E": "GenBank environmental"}
+DATABASES = SOURCES["T"], SOURCES["U"]          # of fungi. GenBank's plants and animals neither pass over a specimen nor are listed beside a fungus
 GROUPS = {"Fungi": "fungus", "Viridiplantae": "plant", "Nematoda": "nematode", "Metazoa": "other animal", "Rhodophyta": "alga", "Chlorophyta": "alga"}
 
 
@@ -193,7 +195,7 @@ def votes(voters, limit):
         for specimen in m["specimens"] if m["percent"] >= limit else ():
             key = specimen, same(m["name"])
             best[key] = max((m["percent"], m["name"]), best.get(key, (0, "")))
-    if limit == FIRST and (won := often([(n, 1) for i, n in best.values() if i >= 100], 1, least)):
+    if limit == FIRST and (won := often([(n, 1) for i, n in best.values() if i >= 100], 1, 2)):   # one exact specimen doesn't outvote several near ones
         return won
     return often([(n, 1) for _, n in best.values()], SHARE, least)
 
@@ -201,7 +203,7 @@ def votes(voters, limit):
 def without_odd_ones(near):
     """The matches without a lone specimen whose genus none of the other references this close has: it probably holds the DNA of another fungus, such as a mold on it."""
     first = [m for m in near if m["percent"] >= FIRST]
-    others, specimens = {m["genus"] for m in first if m["named"] and not m.get("specimens")}, defaultdict(set)
+    others, specimens = {m["genus"] for m in first if m["named"] and m["source"] in DATABASES}, defaultdict(set)
     for m in first:
         specimens[m["genus"]] |= set(m.get("specimens", ()))
     odd = {genus for genus, those in specimens.items() if others and genus not in others and len(those) == 1}
@@ -241,7 +243,8 @@ def fungus(matches):
 
 def as_close(name, matches):
     """The other species that ITS can't tell this one from: those with a reference as close as its own closest, or closer. The closest first."""
-    near = without_odd_ones([dict(m, percent=p) for m in matches if m["named"] and counts(m) and m.get("whole", True) and (p := round(m["identity"], 2)) >= SPECIES])
+    of_fungi = [m for m in matches if m["named"] and (m.get("specimens") or m["source"] in DATABASES) and m.get("whole", True)]
+    near = without_odd_ones([dict(m, percent=p) for m in of_fungi if (p := round(m["identity"], 2)) >= SPECIES])
     own = max((m["percent"] for m in near if same(m["name"]) == same(name)), default=None)
     if own is None:
         return []
