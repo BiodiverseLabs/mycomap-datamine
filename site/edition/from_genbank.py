@@ -110,7 +110,7 @@ def facts(accession, organism, lineage, title, created, updated, source, said):
            "voucher": first(source, "specimen_voucher"), "isolate": first(source, "isolate"), "strain": first(source, "strain"), "clone": first(source, "clone"),
            "culture": first(source, "culture_collection"), "type": first(source, "type_material"), "country": first(source, "geo_loc_name") or first(source, "country"),
            "collected": first(source, "collection_date"), "host": first(source, "host"), "from": first(source, "isolation_source"),
-           "paper": paper(json.loads(said or "null")), "created": created, "updated": updated, "flags": "unverified" if title.startswith("UNVERIFIED") else None}
+           "paper": paper(json.loads(said or "null")), "created": created, "updated": updated, "flags": "organism unverified" if title.startswith("UNVERIFIED_ORG") else "unverified" if title.startswith("UNVERIFIED") else None}
     return {k: v for k, v in row.items() if v}, observation(source)
 
 

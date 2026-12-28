@@ -157,3 +157,9 @@ def test_an_edition_gets_it_without_changing_the_old_one(made, tmp_path):
     assert (page["records"]["records"], page["sets"]["sets"]) == (6, 2)
     with pytest.raises(SystemExit):
         genbank.add(str(made), str(old), str(tmp_path / "new"))
+
+
+def test_genbanks_doubt_about_a_name_is_kept():
+    def flags(title):
+        return from_genbank.facts("MF1", "uncultured Lamiales", "Eukaryota", title, None, None, "{}", None)[0].get("flags")
+    assert [flags(t) for t in ("UNVERIFIED_ORG: x", "UNVERIFIED: x", "x")] == ["organism unverified", "unverified", None]
