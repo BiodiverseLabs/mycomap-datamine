@@ -138,7 +138,7 @@ function filter() {
 for (const id of ["find", "status", "group", "region", "least", "weak"]) $(id).oninput = filter;
 if (D.weak) {
   $("about-weak").hidden = false;
-  $("weak-says").textContent = `Likely contamination: ${N(D.weak.finds)} finds, nearly all under ${D.weak.below_percent}% of the DM number's strongest sample. They don't count as samples. ${N(D.weak.only_weak)} DM numbers have no other finds.`;
+  $("weak-says").textContent = `${N(D.weak.finds)} finds, nearly all under ${D.weak.below_percent}% of what the DM number has in its strongest sample. They don't count as samples. ${N(D.weak.only_weak)} DM numbers have no other finds.`;
 }
 $("back").onclick = () => { page--; show(); };
 $("next").onclick = () => { page++; show(); };

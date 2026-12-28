@@ -108,7 +108,7 @@ def split(pool, most, others=None, by_reads=False, by_hand={}):  # noqa: B006
         finds, reads, emptied = finds + len(there), reads + d["weak_reads"], emptied + (bool(out) and len(out) == len(there))
     pool.data["weak"] = dict(below_percent=BELOW, of="the largest share of the same DM number in one sample of the pools compared", by_reads=by_reads, finds=len(weak), of_finds=finds, reads=reads, only_weak=emptied, why={k: dict(finds=whys[k], meaning=v) for k, v in WHY.items() if whys[k]})
     pool.data["notes"] = [n for n in pool.data["notes"] if not n.startswith(SAYS)] + [f"{SAYS}{len(weak):,} of {finds:,} finds are under {BELOW}% of the DM number's share{' or reads' if by_reads else ''} in its strongest sample, "
-        f"here or in a pool handled with this one{', or were judged so by a person' if whys['person'] else ''}. They are likely contamination in the lab. Their reads still count, and they can be shown."]
+        f"here or in a pool handled with this one{', or were judged so by a person' if whys['person'] else ''}. Their reads still count, and they can be shown."]
     return weak
 
 
