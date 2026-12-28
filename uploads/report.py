@@ -33,7 +33,7 @@ import duckdb
 import edlib
 
 import process
-from names import RULE, UNSURE
+from names import RULE, UNSURE, one_sequence
 from process import COUNTED, ORDER, dm
 
 REASONS = {
@@ -107,7 +107,7 @@ def build(pool, known, names, neighbours, title, about=None, others=None):
             page=bool(have) and have["copies"] > 1,  # DataMine's search and pages hold all but what was read once
             likely_error_of=f["errors"].most_common(1)[0][0] if f["errors"] else "", chimera_of=f["chimeras"].most_common(1)[0][0] if f["chimeras"] else "",
             name=call.get("name") or "", level=call.get("level") or "", group=call.get("group_") or "unclear", why=call.get("why") or "",
-            names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"), cannot_tell_from=json.loads(call.get("alike") or "[]"),
+            names_close=call.get("close") or 0, matches=json.loads(call.get("matches") or "[]"), cannot_tell_from=json.loads(call.get("alike") or "[]"), **one_sequence(call.get("why")),
             repeat_of=dm(near[region, s][0]["neighbour"]) if status in ("new", "repeated") and near[region, s] and not near[region, s][0]["edits"] else "",
             neighbours=[dict(dm=dm(x["neighbour"]), differences=x["edits"], bases_apart=x["apart"], identity=round(100 * (1 - x["edits"] / x["scored"]), 2), samples=x["samples"], studies=x["studies"])
                         for x in near[region, s][:3]]))

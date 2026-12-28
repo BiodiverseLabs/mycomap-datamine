@@ -80,7 +80,7 @@ for (const [g, n] of Object.entries(groups).sort((a, b) => b[1] - a[1])) $("grou
 
 const alike = d => { const x = d.cannot_tell_from ?? [], more = x.length - 3;
   return x.length ? [el("br"), el("small", {textContent: `ITS can't tell it from ${x.slice(0, 3).join(", ")}${more > 0 ? ` and ${more} more` : ""}`, title: x.join(", ")})] : []; };
-const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative`}), ...alike(d)] : [el("span", {className: "dim", textContent: "Not named"})];
+const named = d => d.name ? [el(d.level === "species" || d.level === "genus" ? "i" : "span", {textContent: d.name}), el("small", {textContent: ` ${d.level}, tentative${d.one_sequence ? ", one GenBank sequence" : ""}`}), ...alike(d)] : [el("span", {className: "dim", textContent: "Not named"})];
 const text = d => (d._t ??= [d.dm, d.name, ...d.in_wells.map(([r]) => well[r].id)].join(" ").toLowerCase());
 let page = 0, found = [];
 

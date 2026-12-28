@@ -107,9 +107,9 @@ def test_a_lone_specimen_below_the_first_limit_can_stop_a_name_but_not_give_one(
     assert names.fungus([lone, dict(other, identity=99.6)])[0] == "Russula flava", "closer than the specimen"
 
 
-def test_the_databases_need_nine_in_ten():
+def test_the_databases_need_seven_in_ten():
     alba, rosea = "Amanita alba", "Amanita rosea"
-    assert called(*[match(alba, 99.6)] * 9, match(rosea, 100))[0] == alba and called(*[match(alba, 99.6)] * 8, match(rosea, 100))[0] == "(Amanita)"
+    assert called(*[match(alba, 99.6)] * 7, *[match(rosea, 100)] * 3)[0] == alba and called(*[match(alba, 99.6)] * 6, *[match(rosea, 100)] * 3)[0] == "(Amanita)"
     assert called(match(alba, 100), match(rosea, 99.3))[0] == alba, "the closer ones are asked first"
     assert called(match(alba, 99.3))[0] == alba and called(match(alba, 99.1))[0] == "(Amanita)"
     assert called(match(alba, 100, whole=False))[0] == "(Amanita)", "part of the region is not enough"
@@ -120,9 +120,31 @@ def test_ways_to_write_one_code():
     assert [names.is_species(x) for x in ("Russula sp. 'IN12'", "Russula alba", "Russula sp.", "Russula", "Russula cf. alba", "Russula sect. Alba", "Russula subsect. Alba", "Russula subg. Alba")] == [True, True] + [False] * 6
 
 
-def test_a_plant_species_needs_two_reference_sequences():
-    assert names.name([plant("Rosa alba", 100), plant("Rosa alba", 100)])[:3] == ("Rosa", "genus", "plant")
-    assert names.name([plant("Rosa alba", 100), plant("Rosa alba", 99.5, bases="C")])[:2] == ("Rosa alba", "species")
+def test_a_plant_name_that_rests_on_one_sequence_is_marked():
+    one, two = names.name([plant("Rosa alba", 100), plant("Rosa alba", 100)]), names.name([plant("Rosa alba", 100), plant("Rosa alba", 99.5, bases="C")])
+    assert one[:3] == two[:3] == ("Rosa alba", "species", "plant")
+    assert names.one_sequence(one[3]) == {"one_sequence": True} and names.one_sequence(two[3]) == names.one_sequence(None) == {}
+    assert names.one_sequence(names.name([match("Mus alba", 100, kingdom="Metazoa")])[3]) == {}, "an animal"
+
+
+def test_plants_and_animals_get_their_species_by_the_vote_of_the_records():
+    alba, rosea = "Rosa alba", "Rosa rosea"
+    assert names.name([plant(alba, 100), plant(rosea, 99.3)])[:2] == (alba, "species"), "the closer ones are asked first"
+    assert names.name([*[plant(alba, 100)] * 7, *[plant(rosea, 100)] * 3])[:2] == (alba, "species")
+    assert names.name([*[plant(alba, 100)] * 6, *[plant(rosea, 100)] * 3])[:3] == ("Rosa", "genus", "plant")
+    of_genbank = [plant(n, 100) | {"source": names.SOURCES["P"]} for n in (alba, alba, alba, rosea)]
+    assert names.as_close(alba, of_genbank, every=True) == [rosea] and names.as_close(alba, of_genbank) == []
+    assert names.name([plant(alba, 99.3)])[0] == alba and names.name([plant(alba, 99.1)])[:2] == ("Rosa", "genus")
+
+
+def test_a_species_can_be_named_where_the_closest_records_disagree_on_the_group():
+    algae = [dict(plant("Bathycoccus prasinos", 99.4), phylum="Chlorophyta")] * 7
+    assert names.name([*algae, match("Cladococcus viminalis", 99.4, kingdom="")])[:3] == ("Bathycoccus prasinos", "species", "unclear")
+    assert names.name([plant("Rosa alba", 100), match("Mucor albus", 99.6), match("Mucor albus", 100)])[1] != "species"
+
+
+def test_specimens_that_are_close_enough_give_the_genus():
+    assert names.name([match("Mucor sp.", 100, named=False), specimens("Russula", 99.6, 1, 2, named=False)])[:2] == ("Russula", "genus")
 
 
 def test_further_matches_give_higher_levels():
