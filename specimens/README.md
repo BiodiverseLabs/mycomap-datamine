@@ -15,4 +15,7 @@ whole ITS1 and ITS2 whose it is and how good the evidence is. Its first lines ha
 - An ITS1 and an ITS2 are linked only when one read holds both. Two strands can still join during PCR, so a link with few reads is weak.
 - A run whose reads have more than 4% expected errors is not cleaned (`its1_status` and `its2_status` in `wells.parquet`).
 
+Two more programs are for the old runs, whose wells were sorted into one FASTQ file each. `sorted_wells.py` makes the run's list of wells from those files, with the
+specimens as MycoMap.org has them today. `counts.py` counts what a run adds, and how much of it comes back when a specimen was sequenced again.
+
 Run the tests with `python3 -m pytest specimens/tests`. The packages are those of [`../chimeras/requirements.txt`](../chimeras/requirements.txt).

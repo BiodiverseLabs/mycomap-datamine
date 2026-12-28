@@ -172,3 +172,14 @@ def test_a_file_that_does_not_match_its_checksum_is_refused(tmp_path, monkeypatc
     with pytest.raises(OSError, match="checksum"):
         wells.fetch_one(tmp_path, {"name": "s.fastq", "url": source.as_uri(), "md5": "0" * 32})
     assert Path(wells.fetch_one(tmp_path, {"name": "s.fastq", "url": source.as_uri(), "size": source.stat().st_size})).read_text() == source.read_text()
+
+
+def test_a_damaged_file_is_read_around_the_damage(tmp_path):
+    good = [record(f"r{i}", "ACGT" * 5) for i in range(4)]
+    torn = record("torn", "ACGT" * 5)
+    path = tmp_path / "a.fastq"
+    path.write_text(good[0] + good[1] + torn[:12] + "\n" + "@@@III\n" + good[2] + good[3] + torn[:30])
+    assert wells.together([str(path)], tmp_path / "out") == (4, 2)
+    path.write_text("<html>\n")
+    with pytest.raises(ValueError, match="not a FASTQ"):
+        wells.together([str(path)], tmp_path / "out")
