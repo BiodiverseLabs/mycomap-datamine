@@ -127,8 +127,26 @@ def test_ways_to_write_one_code():
 def test_a_plant_name_that_rests_on_one_sequence_is_marked():
     one, two = names.name([plant("Rosa alba", 100), plant("Rosa alba", 100)]), names.name([plant("Rosa alba", 100), plant("Rosa alba", 99.5, bases="C")])
     assert one[:3] == two[:3] == ("Rosa alba", "species", "plant")
-    assert names.one_sequence(one[3]) == {"one_sequence": True} and names.one_sequence(two[3]) == names.one_sequence(None) == {}
-    assert names.one_sequence(names.name([match("Mus alba", 100, kingdom="Metazoa")])[3]) == {}, "an animal"
+    assert names.marks(one[3]) == {"one_sequence": True} and names.marks(two[3]) == names.marks(None) == {}
+    assert names.marks(names.name([match("Mus alba", 100, kingdom="Metazoa", records=2)])[3]) == {}, "an animal"
+
+
+def test_a_name_from_one_ordinary_genbank_record_is_marked():
+    ordinary = lambda name, i, **more: match(name, i, **more) | {"source": names.SOURCES["N"]}
+    says = lambda *m: names.marks(names.name(list(m))[3])
+    unite = lambda i, **more: match("Russula alba", i, **more) | {"source": names.SOURCES["U"]}
+    both = {"one_sequence": True, "one_record": True}
+    assert says(ordinary("Russula alba", 100)) == says(ordinary("Russula alba", 99.3)) == says(ordinary("Mus alba", 100, kingdom="Metazoa")) == both
+    assert says(ordinary("Rosa alba", 100, kingdom="Viridiplantae")) == both
+    assert says(unite(100)) == says(ordinary("Russula alba", 100, mark="type")) == {"one_sequence": True}, "one record, but not an ordinary one"
+    assert says(ordinary("Russula alba", 100), unite(99.6)) == says(unite(100, records=2)) == says(specimens("Russula alba", 100, 1)) == {}
+
+
+def test_ordinary_genbank_records_vote_but_do_not_overrule_the_genus_of_specimens():
+    ordinary = lambda name, i, **more: match(name, i, **more) | {"source": names.SOURCES["N"]}
+    genus = specimens("Russula", 100, 3, named=False)
+    assert names.name([genus, ordinary("Russula alba", 100, records=8), ordinary("Mucor albus", 100)])[0] == "Russula alba", "one misnamed record stops nothing"
+    assert names.name([genus, ordinary("Mucor albus", 100)])[:2] == ("Russula", "genus")
 
 
 def test_plants_and_animals_get_their_species_by_the_vote_of_the_records():

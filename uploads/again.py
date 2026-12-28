@@ -26,8 +26,9 @@ def rename(data, called, date, taxonomy_of=None):
         call = called[d["region"], d["sequence"]]
         old = d["name"], d["level"], d["group"]
         d.update(name=call["name"], level=call["level"], group=call["group_"], why=call["why"], names_close=call["close"], cannot_tell_from=json.loads(call["alike"]), matches=json.loads(call["matches"]))
-        d.pop("one_sequence", None)
-        d.update(names.one_sequence(call["why"]))
+        for mark in names.MARKS:
+            d.pop(mark, None)
+        d.update(names.marks(call["why"]))
         new = d["name"], d["level"], d["group"]
         if new != old:
             changed.append((d["dm"], d["region"], d["reads"], *old, *new))
