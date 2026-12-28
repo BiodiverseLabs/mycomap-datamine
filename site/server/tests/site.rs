@@ -360,7 +360,7 @@ async fn every_page_says_that_the_site_is_in_beta_also_when_it_is_open_to_all() 
 async fn in_the_preview_nothing_but_the_sign_in_page_opens_without_signing_in() {
     let app = site("signin", "signin");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/no-such-page", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", "/no-such-page", &format!("/sequences/{id}")] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!((302..=303).contains(&status), "{page} answered {status}");
         assert!(headers["location"].to_str().unwrap().starts_with("/signin"), "{page}");
@@ -407,7 +407,7 @@ async fn a_shared_link_shows_its_picture_without_signing_in() {
 async fn every_page_opens_once_the_site_is_public() {
     let app = site("open", "open");
     let id = short(&sequences().shared);
-    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", &format!("/sequences/{id}")] {
+    for page in ["/", "/search", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", &format!("/sequences/{id}")] {
         let (status, headers, body) = ask(&app, "GET", page, "").await;
         assert_eq!(status, 200, "{page}");
         assert!(!body.contains("{{"), "{page} has an unfilled placeholder");
@@ -2628,7 +2628,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
             }
         }
     }
-    let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/sequences/{id}", "/no-such-page",
+    let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", "/sequences/{id}", "/no-such-page",
         "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches", "/api/v1/vouchers/{id}/reads",
         "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/saved-results/{id}"];
@@ -2674,7 +2674,7 @@ async fn search_engines_may_list_the_pages_but_never_a_saved_search() {
     let (app, people) = signed_in_at("browse-listed", "browse", alone());
     let id = short(&sequences().shared);
     let hidden = |headers: &axum::http::HeaderMap| headers.get("x-robots-tag").is_some_and(|v| v.to_str().unwrap().contains("noindex"));
-    for page in ["/", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/search"] {
+    for page in ["/", "/places", "/studies", "/studies/SRP1", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/search", "/methods/reading-a-search"] {
         let (status, headers, _) = ask(&app, "GET", page, "").await;
         assert!(status == 200 && !hidden(&headers), "{page}");
     }
