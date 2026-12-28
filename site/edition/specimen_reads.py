@@ -70,37 +70,39 @@ def main(edition, runs):
         if os.path.exists(f"{edition}/{name}"):
             os.remove(f"{edition}/{name}")  # it may be a hard link to another edition's
     os.makedirs(f"{edition}/downloads", exist_ok=True)
-    con = duckdb.connect()
-    con.execute("create table finds (run int, well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar, in_wells bigint, in_controls bigint)")
-    con.execute("create table links (run int, well varchar, its1 varchar, its2 varchar, reads bigint)")
-    con.execute("create table names (region varchar, sequence varchar, name varchar, level varchar, kind varchar, why varchar)")
     db = sqlite3.connect(f"{edition}/reads.sqlite")
     db.executescript("pragma journal_mode = off; pragma synchronous = off;" + SCHEMA)
-    wells = {}
+    # One run after another: all of them at once would need more memory than the server gives.
+    con, wells, held, names = duckdb.connect(), {}, {region: set() for region in build.REGIONS}, {}
+    con.execute("set memory_limit = '1GB'")
+    kept = lambda folder: f"from '{folder}/finds.parquet' where standing <> 'few' and not carryover"
     for r, folder in enumerate(runs, 1):
         with open(f"{folder}/wells.json") as f, open(f"{folder}/reads.json") as g:
             made, asked = json.load(f)["wells"], json.load(g)
-        run = asked["run"], asked["reads_from"]
-        db.execute("insert into run values (?, ?, ?, ?)", (r, *run, len(made)))
+        db.execute("insert into run values (?, ?, ?, ?)", (r, asked["run"], asked["reads_from"], len(made)))
         for w in made:
             n = wells[r, w["well"]] = len(wells) + 1
             db.execute("insert into well values (?, ?, ?, ?, ?, ?, ?)", (n, r, w["observation"], w["plate"], w["position"], w["kind"], json.dumps([f"MM{i}" for i in w["sequences"]])))
-        con.execute(f"insert into finds select {r}, well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls from '{folder}/finds.parquet' where standing <> 'few' and not carryover")
-        con.execute(f"insert into links select {r}, well, its1, its2, reads from '{folder}/links.parquet'")
-        con.execute(f"insert into names select region, sequence, name, level, group_, why from '{folder}/names.parquet'")
-    numbers, names = {}, {(r, s): rest for r, s, *rest in con.execute("select region, sequence, any_value(name), any_value(level), any_value(kind), any_value(why) from names group by all").fetchall()}
+        for region, s in con.execute(f"select distinct region, sequence {kept(folder)}").fetchall():
+            held[region].add(s)
+        for region, s, *rest in con.execute(f"select region, sequence, name, level, group_, why from '{folder}/names.parquet' semi join (select region, sequence {kept(folder)}) using (region, sequence)").fetchall():
+            names.setdefault((region, s), rest)
+    numbers = {}
     for region, r in build.REGIONS.items():
-        sequences = [s for s, in con.execute("select distinct sequence from finds where region = ? order by 1", [region]).fetchall()]
-        numbers[region] = number_them(edition, region, sequences)
+        numbers[region] = number_them(edition, region, sorted(held.pop(region)))
         db.executemany("insert into sequence values (?, ?, ?)", ((hashlib.sha256(s.encode()).digest(), r, n) for s, n in numbers[region].items()))
         db.executemany("insert into name values (?, ?, ?, ?, ?, ?)", ((r, n, *names[region, s]) for s, n in numbers[region].items() if (region, s) in names))
-    rows = con.execute("select * from finds order by run, well, region, reads desc, sequence").fetchall()
-    db.executemany("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ((build.REGIONS[region], numbers[region][s], wells[run, well], reads, belongs, standing, differs, seen, *stray)
-                                                                          for run, well, region, s, reads, belongs, standing, differs, seen, *stray in rows))
-    # An ITS1 and ITS2 of one read, where both are good enough to be here.
-    pairs = con.execute("""select l.run, l.well, l.its1, l.its2, l.reads from links l join finds a on a.run = l.run and a.well = l.well and a.region = 'ITS1' and a.sequence = l.its1
-        join finds b on b.run = l.run and b.well = l.well and b.region = 'ITS2' and b.sequence = l.its2""").fetchall()
-    db.executemany("insert into pair values (?, ?, ?, ?)", ((numbers["ITS1"][a], numbers["ITS2"][b], wells[run, well], n) for run, well, a, b, n in pairs))
+    for r, folder in enumerate(runs, 1):
+        good = set()                    # (well, region, number)
+        for well, region, s, *rest in con.execute(f"select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls {kept(folder)} order by well, region, reads desc, sequence").fetchall():
+            key = build.REGIONS[region], numbers[region][s], wells[r, well]
+            good.add(key)
+            db.execute("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (*key, *rest))
+        # An ITS1 and ITS2 of one read, where both are good enough to be here.
+        for well, one, two, reads in con.execute(f"select well, its1, its2, reads from '{folder}/links.parquet'").fetchall():
+            at, a, b = wells[r, well], numbers["ITS1"].get(one), numbers["ITS2"].get(two)
+            if (build.REGIONS["ITS1"], a, at) in good and (build.REGIONS["ITS2"], b, at) in good:
+                db.execute("insert into pair values (?, ?, ?, ?)", (a, b, at, reads))
     db.commit()
     db.execute("analyze")
     counts = {t: db.execute(f"select count(*) from {t}").fetchone()[0] for t in ("run", "well", "sequence", "find", "pair")}

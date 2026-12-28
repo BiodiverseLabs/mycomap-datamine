@@ -171,7 +171,7 @@ check "signing in leads to MycoMap.org" "$web -o /dev/null -w '%{redirect_url}' 
 check "the data stays closed" "$web -o /dev/null -w '%{http_code}' https://datamine.mycomap.org/api/v1/studies | grep -qx 401"
 check "a request over 1 MB is refused" "head -c 1200000 /dev/zero | $web -o /dev/null -w '%{http_code}' --data-binary @- https://datamine.mycomap.org/api/v1/search | grep -qx 413"
 check "a crawler gets a few pages, then is told to wait" "for i in \$(seq 9); do $web -A 'Mozilla/5.0 (compatible; GPTBot/1.2)' -o /dev/null -w '%{http_code} ' https://datamine.mycomap.org/robots.txt; done | grep -q '200 200 .*429'"
-check "a rush from one visitor is slowed, then refused" "seq 60 | xargs -P 60 -I{} $web -o /dev/null -w '%{http_code}\n' https://datamine.mycomap.org/robots.txt | sort | uniq -c | tee /test/rush; grep -q 200 /test/rush && grep -q 429 /test/rush"
+check "a rush from one visitor is slowed, then refused" "seq 300 | xargs -P 100 -I{} $web -o /dev/null -w '%{http_code}\n' https://datamine.mycomap.org/robots.txt | sort | uniq -c | tee /test/rush; grep -q 200 /test/rush && grep -q 429 /test/rush"
 
 echo "== uptime"
 check "the uptime check passes" 'systemctl start datamine-uptime'

@@ -71,7 +71,7 @@ bar("gain", GAINS.map(g => [T[g[0]], g[2]]), GAINS.map(g => `${N(T[g[0]])} ${g[1
 for (const [k, label, color, text] of GAINS) $("gains").append(el("div", {}, el("span", {className: "big", textContent: N(T[k])}), el("b", {}, el("span", {className: "key", style: `background:${color}`}), label), el("div", {className: "dim small", textContent: text})));
 const box = (n, label, text) => $("more").append(el("div", {className: "box"}, el("span", {className: "big", textContent: N(n)}), el("b", {textContent: label}), el("div", {className: "dim small", textContent: text})));
 box(T.links_new, "new ITS1 and ITS2 links", `Of ${N(T.links)} pairs read together, these are in no MycoMap specimen outside this run`);
-if (T.raw_variants != null) box(T.raw_variants, "more variants from the raw reads", `${N(T.raw_variants_new)} of them are new to DataMine. Not counted above`);
+if (T.raw_variants != null) box(T.raw_variants, "more variants from the raw reads", `${N(T.raw_variants_new)} of them are new to DataMine. Not counted above${T.raw_variants_unconfirmed ? `. ${N(T.raw_variants_unconfirmed)} more come from noisy reads, and count as new once another specimen or run has them` : ""}`);
 box(T.specimens_with_new, "specimens with a new variant", `Of the run's ${N(T.specimens)} specimens`);
 const most = Math.max(1, ...D.genera_new.map(g => g.variants_new));
 for (const g of D.genera_new) $("genera").append(el("div", {className: "genus"}, el("i", {textContent: g.genus}), el("span", {}, el("b", {style: `width:${100 * g.variants_new / most}%`})), el("span", {className: "n"}, N(g.variants_new), el("span", {className: "dim", textContent: ` of ${N(g.variants)}`}))));

@@ -50,6 +50,7 @@ from carryover import near, wide  # noqa: E402
 from update_specimens import samples_of  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
+NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
 OTHER = 0.10                            # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
@@ -133,11 +134,17 @@ class Edition:
         return any(db and db.execute("select 1 from sequence where id = ? and region = ? limit 1", key).fetchone() for db in (self.own, self.aside, self.reads, self.samples))
 
 
+    def in_other_reads(self, region, sid, run):
+        """Whether the reads of another run have it."""
+        return self.reads is not None and self.reads.execute("""select 1 from sequence s join find f on f.region = s.region and f.number = s.number join well w on w.number = f.well join run r on r.number = w.run
+            where s.id = ? and s.region = ? and r.name <> ? limit 1""", (bytes.fromhex(sid), build.REGIONS[region], run)).fetchone() is not None
+
+
 def closest_names(references):
     """A function that gives tentative names, {(region, bases): name}. Without the references nothing is named."""
     root = os.path.join(HERE, "..", "..")
     root = root if os.path.exists(f"{root}/uploads/names.py") else os.path.join(HERE, "..")  # a release has the folders side by side
-    if not references or not os.path.isdir(references):
+    if not references or not os.path.exists(f"{references}/u.tsv.gz"):
         return lambda asked: {}
     spec = importlib.util.spec_from_file_location("closest", f"{root}/uploads/names.py")  # this folder has another names.py
     module = importlib.util.module_from_spec(spec)
@@ -216,17 +223,20 @@ def places_in(folder, place_of, owner):
 
 
 def raw_finds(folder, place_of, owner):
-    """What all reads of the wells gave: the finds that cleaning kept, as (plate, well, region, bases, reads, whose, in the consensus), and {(plate, well): the links of its reads}.
+    """What all reads of the wells gave: the finds that cleaning kept, as (plate, well, region, bases, reads, whose, in the consensus), {(plate, well): the links of its reads},
+    and the (plate, well, region) with noisy reads.
     The run may have changed since. `make` leaves out the wells that are not open any more."""
     if not folder or not os.path.exists(f"{folder}/finds.parquet"):
-        return None, {}
+        return None, {}, set()
     at = places_in(folder, place_of, owner)
     finds = duckdb.execute(f"select well, region, sequence, reads, belongs, in_consensus from '{folder}/finds.parquet' where standing = 'kept' order by reads desc, sequence").fetchall()
     links = collections.defaultdict(list)
     for well, *pair in duckdb.execute(f"select well, its1, its2 from '{folder}/links.parquet' order by reads desc, its1, its2").fetchall():
         if well in at:
             links[at[well]].append(tuple(pair))
-    return [(*at[well], *rest) for well, *rest in finds if well in at], links
+    noisy = {(*at[well], region) for well, *errors in duckdb.execute(f"select well, its1_error, its2_error from '{folder}/wells.parquet'").fetchall() if well in at
+             for region, error in zip(build.REGIONS, errors) if (error or 0) > NOISY}
+    return [(*at[well], *rest) for well, *rest in finds if well in at], links, noisy
 
 
 def make(entry, edition, named, folder=None):
@@ -266,7 +276,7 @@ def make(entry, edition, named, folder=None):
     totals = {"specimens": len(specimens), "variants": len(counted), **{f"variants_{k}": len(of(k)) for k in ("new", "first_specimen", "specimens_only", "known")},
               "variants_new_in_2_specimens": sum(len(who(k)) > 1 for k in of("new")), "specimens_with_new": len({s for k in of("new") for s in who(k)}),
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
-              "links": len(links), "links_new": sum(not linked(p) for p in links), "raw_variants": None, "raw_variants_new": None}
+              "links": len(links), "links_new": sum(not linked(p) for p in links), "raw_variants": None, "raw_variants_new": None, "raw_variants_unconfirmed": None}
 
     good = lambda i: edition.about[i]["main"] and not edition.about[i]["flags"] and edition.about[i]["name"] not in ("", "Fungi")
     names = {k: {edition.about[i]["name"] for i in has[k] if good(i)} for k in counted}
@@ -308,11 +318,18 @@ def make(entry, edition, named, folder=None):
                 kinds.held[region, p.bases].add(specimen)
         if far:
             found.append((specimen, place_of[i], i, edition.about[i]["reads"] if i in run else said[i].get("reads"), far))
-    raw, links_of = raw_finds(folder, place_of, owner)
+    raw, links_of, noisy = raw_finds(folder, place_of, owner)
     if raw is not None:
         found = with_raw(found, raw, links_of, owner, kinds)
-        more = {(region, hashlib.sha256(s.encode()).hexdigest()) for plate, well, region, s, _, belongs, seen in raw if belongs == "own" and not seen and (plate, well) in owner} - counted.keys()
-        totals |= {"raw_variants": len(more), "raw_variants_new": sum(standing(*k) == "new" for k in more)}
+        more = collections.defaultdict(set)
+        for plate, well, region, s, _, belongs, seen in raw:
+            if belongs == "own" and not seen and (plate, well) in owner:
+                more[region, hashlib.sha256(s.encode()).hexdigest()].add((owner[plate, well], (plate, well, region) in noisy))
+        more = {k: v for k, v in more.items() if k not in counted}
+        fresh = [k for k in more if standing(*k) == "new"]
+        # Noisy reads make errors that look like variants, so one specimen of one run is not enough there.
+        unsure = [k for k in fresh if all(rough for _, rough in more[k]) and len({o for o, _ in more[k]}) == 1 and not edition.in_other_reads(*k, entry["name"])]
+        totals |= {"raw_variants": len(more), "raw_variants_new": len(fresh) - len(unsure), "raw_variants_unconfirmed": len(unsure)}
     else:
         # The saved sequence with the most reads stands for a specimen's main DNA, beside the validated one.
         for specimen in specimens:

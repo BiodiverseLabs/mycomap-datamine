@@ -126,7 +126,9 @@ def cleaned(tmp_path):
         ("W2", "ITS2", part(its(5), "ITS2"), 80, "own", "kept", True), ("W2", "ITS2", part(TRASH["MM902"], "ITS2"), 12, "other", "kept", False), ("W3", "ITS2", some(7004, 160), 50, "other", "kept", False)])
     con.execute("create table links (well varchar, its1 varchar, its2 varchar, reads bigint)")
     con.executemany("insert into links values (?, ?, ?, ?)", [("W1", some(7001, 150), some(7002, 160), 17), ("W1", some(7001, 150), some(7003, 160), 1)])
-    for name in ("finds", "links"):
+    con.execute("create table wells (well varchar, its1_error double, its2_error double)")
+    con.executemany("insert into wells values (?, ?, ?)", [("W1", 0.003, 0.004), ("W2", 0.002, None), ("W3", 0.03, 0.03)])
+    for name in ("finds", "links", "wells"):
         con.execute(f"copy {name} to '{d}/{name}.parquet'")
     return str(d)
 
@@ -138,6 +140,32 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     finds = [(f["mm"], f["well"], f["reads"], f["group"], len(f["variants"])) for f in report["finds"]]
     assert finds == [("MM1011", "A01", 41, "found_with", 2), (None, "A01", 20, "found_with", 2), (None, "A01", 9, "found_with", 1), ("MM902", "H12", 12, "likely_carryover", 2)], "an open well only, and each find once"
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
+
+
+def test_a_variant_of_noisy_reads_is_new_only_with_another_specimen_or_run(edition, cleaned):
+    count = lambda e=edition: [make(e, entry(), cleaned)["totals"][k] for k in ("raw_variants", "raw_variants_new", "raw_variants_unconfirmed")]
+    assert count() == [1, 1, 0]
+    duckdb.execute(f"copy (select * replace (0.03 as its2_error) from '{cleaned}/wells.parquet') to '{cleaned}/noisy' (format parquet)")
+    os.replace(f"{cleaned}/noisy", f"{cleaned}/wells.parquet")
+    assert count() == [1, 0, 1], "it is shown, and not counted as new"
+    finds = f"{cleaned}/finds.parquet"
+    db = sqlite3.connect(f"{edition}/reads.sqlite")
+    db.executescript(specimen_reads.SCHEMA)
+    ((variant,),) = duckdb.execute(f"select sequence from '{finds}' where standing = 'kept' and belongs = 'own' and not in_consensus").fetchall()
+    db.execute("insert into sequence values (?, ?, 1)", (hashlib.sha256(variant.encode()).digest(), build.REGIONS["ITS2"]))
+    db.executemany("insert into run values (?, ?, '', 1)", [(1, "Run162"), (2, "Run163")])
+    db.executemany("insert into well (number, run) values (?, ?)", [(1, 1), (2, 2)])
+    db.execute("insert into find (region, number, well) values (?, 1, 1)", (build.REGIONS["ITS2"],))
+    db.commit()
+    assert count() == [1, 0, 1], "its own reads are no second run"
+    db.execute("insert into find (region, number, well) values (?, 1, 2)", (build.REGIONS["ITS2"],))
+    db.commit()
+    db.close()
+    assert count() == [1, 1, 0]
+    os.remove(f"{edition}/reads.sqlite")
+    duckdb.execute(f"copy (select * from '{finds}' union all select * replace ('W2' as well) from '{finds}' where sequence = '{variant}') to '{cleaned}/more' (format parquet)")
+    os.replace(f"{cleaned}/more", finds)
+    assert count() == [1, 1, 0], "two specimens"
 
 
 def test_an_old_run_that_was_read_before_it_had_an_id_is_matched_by_its_sequences_and_specimens(edition, cleaned):
