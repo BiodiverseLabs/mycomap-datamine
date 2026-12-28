@@ -9,6 +9,7 @@ Every read gets one outcome, so the outcomes add up to the reads in the files. N
 | `process.py` | `cut` cuts and cleans each well with the code of `../sequences` and `../chimeras`. `count` gives every read its outcome. Its first lines list the outcomes |
 | `genbank.py` | Fetches the GenBank records of plants, animals and other non-fungi, used to learn cuts (`../sequences/learn_records.py`) and to name matches |
 | `references.py` | Makes the reference files of plants, animals and other non-fungi from those records |
+| `voucher_references.py` | Makes the reference files of MycoMap's validated specimens, whose votes name fungi |
 | `names.py` | Gives each sequence a tentative name and a likely group, with the matches they rest on. Its first lines have the limits, and how often names were right |
 | `listed.py` | `make` lists every ITS sequence of DataMine once for each edition. `find` looks a pool's sequences up in it |
 | `pools.py` | `write` leaves a pool's counts in private storage. `gather` adds up what the other pools hold of its sequences |
@@ -50,6 +51,11 @@ these counts. So far only the reports use them, not the public pages.
   group. Records that GenBank marks as filed under a doubtful organism are left out, and so is one large submission from soil (`references.py`).
 - Sequences get a DM number whether or not they are fungal. The number depends only on the bases, so names and groups can change and it can't.
 
-- A name is tentative, and says what it rests on. When the closest references disagree, the genus or family they agree on is given instead of a species.
+- MycoMap's validated specimens name a fungus first: at 99.5%, then at 99.2%. GenBank and UNITE are asked only where no validated specimen is that close. How many
+  specimens have to agree, and whether MycoMap goes first, are settings at the top of `names.py`.
+- A finished report can get new names. `report_version` of a pool then changes, and `named_with`, there and in report.json, says which rule gave the names.
+  A pool without `named_with` was named by the older rule.
+- A name is tentative, and says what it rests on, and `cannot_tell_from` lists the species with a
+  reference as close as its own, or closer, because ITS can't tell them apart. When the closest references disagree, the genus or family they agree on is given instead of a species.
 
 Tests: `python3 -m pytest -q uploads/tests`

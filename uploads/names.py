@@ -5,41 +5,83 @@
 A name can change when the references do. The DM number depends only on the bases and never changes.
 
 REFERENCES holds, for ITS1 and ITS2, X.REGION.seg and its names, where X is
-    M  MycoMap's specimens   G  specimens named only to genus   T  GenBank's fungal types   U  UNITE   (X.REGION.names.tsv: number, name, genus, records, one record)
+    M  MycoMap's validated specimens (M.REGION.names.parquet, from voucher_references.py)
+    G  MycoMap's other specimens, named only to genus   T  GenBank's fungal types   U  UNITE   (X.REGION.names.tsv: number, name, genus, records, one record)
     P  plants, animals, algae and other non-fungi from GenBank (P.REGION.names.parquet, from references.py)
     E  GenBank's environmental records of these, such as "uncultured Chlorophyta" (E.REGION.names.parquet, from references.py)
 and u.tsv.gz, UNITE's ranks for each fungal genus.
 
-The level of a name depends on the closest match by adjusted identity:
-    species  99.2% or more, and every reference that close names the same species. Plants need two different reference sequences that agree
+A fungus gets its species as MycoMap's Validation names a specimen (RULE). Each step is only for what the one before leaves without a name:
+    1. MycoMap's validated specimens vote, one vote for each specimen: all that match exactly agree, or 70% of those 99.5% alike or more. One specimen is enough
+    2. they vote again, at least two and 70% of those 99.2% alike or more, unless a specimen or a type of another species is closer than the one that wins
+    3. every validated specimen with a species name that is 99.5% alike or more is of one species. When they are of several, only their genus or family is given
+    4. where no validated specimen with a species name is that close: 90% of the records with a species name, from any source, that are 99.5% alike or more, in the genus
+       of the specimens when there are any
+    5. the same at 99.2%
+A genus with a single specimen at 99.5% or more is passed over when GenBank and UNITE have species that close and none of them is of that genus. Some validated specimens
+hold the DNA of a mold on them, and such a specimen would give its name to every read of that mold.
+MycoMap comes first because many records in GenBank and UNITE have a wrong name. A specimen that isn't validated decides nothing; it is only listed.
+Only references that the whole sequence is close to count for this, not those with a long piece missing.
+For anything else, all named references at 99.2% or more have to be of the same species, and a plant needs two different sequences that agree.
+
+Without a species, the closest match by adjusted identity gives
     genus    98% or more, and at least 90% of the closest references are of that genus
     family   90% or more, and at least 90% of the closest references are of that family
 Otherwise only the likely group is given, from a match of 80% or more, or nothing.
 An environmental record never gives a name or a group, because nobody saw its organism: some of GenBank's soil "animals" are fungi. Where one is much closer
 than every other reference and says another group than they do, the group is unclear.
 
-These limits were tested by naming references from the others, with each one's own sequence left out. For ITS2, the species was right for 291 of 301 fungi, 1,354 of
-1,449 animals and 281 of 316 plants. With one agreeing sequence enough, plants would have been right for only 627 of 857.
+The rule for fungi was tried on 6,000 specimens and 6,000 GenBank types, each with its own records left out: 5,317 specimens got their own name, 192 another and 491 none.
+Of the types, 3,069 got their own, 678 another, many of them synonyms or species that ITS can't tell apart, and 2,253 none.
+For ITS2, the species was right for 1,354 of 1,449 animals and 281 of 316 plants, named the same way. With one agreeing sequence enough, plants would have been right for only 627 of 857.
 """
 import argparse
 import csv
 import gzip
 import json
 import os
+import re
 import subprocess
 from collections import Counter, defaultdict
 
 import duckdb
 
-SPECIES, GENUS, FAMILY, GROUP = 99.2, 98, 90, 80
+FIRST, SPECIES, GENUS, FAMILY, GROUP = 99.5, 99.2, 98, 90, 80
+# Settings of the rule for fungi. Specimens that have to agree at each limit, which part of those that vote, and whether MycoMap goes before GenBank and UNITE.
+LEAST, SHARE, MYCOMAP_FIRST = {FIRST: 1, SPECIES: 2}, 0.7, True
+RULE = f"MycoMap specimens {FIRST}% then {SPECIES}%, 2026-12-28"      # says in a report which rule named it. Change the date with the rule
 MUCH = 5                        # percent closer that an environmental record has to be to cast doubt on a group
 AGREE = 0.9                     # some GenBank records of plants hold the DNA of a mold on them, so one odd record must not undo a genus
+UNSURE = "not validated"
+PART = 5000                     # sequences named at a time
 SHOWN = 5                       # matches kept for each source
 LINES = 8                       # lines of matches in a report
 # Percent by adjusted identity, percent by plain count, and matches kept for each source: all that count for a species, the closest few, and far ones.
-SEARCHES = ((100 - SPECIES, 4, 100), (5, 8, SHOWN), (100 - GROUP, 25, SHOWN))
+SEARCHES = ((100 - SPECIES, 4, 1000), (5, 8, SHOWN), (100 - GROUP, 25, SHOWN))
 SOURCES = {"M": "MycoMap specimen", "G": "MycoMap specimen", "T": "GenBank type", "U": "UNITE", "P": "GenBank", "E": "GenBank environmental"}
 GROUPS = {"Fungi": "fungus", "Viridiplantae": "plant", "Nematoda": "nematode", "Metazoa": "other animal", "Rhodophyta": "alga", "Chlorophyta": "alga"}
+
+
+PROVISIONAL = re.compile(r"\b(sp|cf|aff|nr|indet|gr|grp|complex|clade|nov|unidentified|uncultured)\b", re.I)
+QUOTES = "'\"\u201c\u201d\u2018\u2019"
+
+
+def is_species(name):
+    """Whether a name is a species: two words, or a code in quotes such as Russula sp. 'IN12'."""
+    if re.search(f"[{QUOTES}]", name):
+        return bool(re.match(r"[A-Z][a-z-]+ ", name))
+    return bool(re.match(r"[A-Z][a-z-]+ [a-z][a-z-]+", name)) and not PROVISIONAL.search(name)
+
+
+def same(name):
+    """One spelling for the ways a code is written: Russula sp. 'IN 12', Russula “IN-12”, Russula IN12. As normalizeSpeciesName of MycoMap's Validation."""
+    quoted, sp = re.search(f"[{QUOTES}]", name), re.search(r"\bsp[.-]\s*", name, re.I)
+    if sp and not quoted and (m := re.match(r"([A-Z][a-z]+)\s+sp[.-]\s*.", name)):
+        return f"{m[1]} sp."
+    if not quoted and not sp and not re.search("[0-9]", name):
+        return name
+    m = re.fullmatch(rf"([A-Z][a-z]+)\s+(?:sp[.-]\s*)?[{QUOTES}]*(?:sp-\s*)?([^{QUOTES}]+?)[{QUOTES}]*", name)
+    return f"{m[1]} sp. '{re.sub(r'-(?=[0-9]+$)', '', re.sub(r'[ ]+', '-', m[2].strip()))}'" if m else name
 
 
 class References:
@@ -52,27 +94,32 @@ class References:
         self.names = {}
 
     def of(self, source, region):
-        """{number: [(name, is it a species, genus, family, phylum, kingdom, record, mark)]}"""
+        """{number: [(name, is it a species, genus, family, phylum, kingdom, record, mark, records, specimens that vote)]}"""
         if (source, region) not in self.names:
             out = defaultdict(list)
             if source in "PE":
                 for row in duckdb.execute(f"""select number, name, named, genus, family, phylum, kingdom, accession, mark from '{self.folder}/{source}.{region}.names.parquet'
                         order by number, mark = 'type' desc, mark = 'voucher' desc, accession""").fetchall():
+                    out[row[0]].append((*row[1:], 1, ()))
+            elif source == "M" and os.path.exists(f"{self.folder}/M.{region}.names.parquet"):
+                for row in duckdb.execute(f"""select number, name, any_value(named), any_value(genus), any_value(family), any_value(phylum), any_value(kingdom),
+                        arg_min(record, substr(record, 3)::bigint), 'specimen', sum(records)::int, list(distinct specimen order by specimen)
+                        from '{self.folder}/M.{region}.names.parquet' group by number, name order by number, name""").fetchall():
                     out[row[0]].append(row[1:])
             else:
-                mark = {"T": "type", "U": ""}.get(source, "specimen")
+                mark = {"T": "type", "U": "", "G": UNSURE}.get(source, "specimen")
                 with open(f"{self.folder}/{source}.{region}.names.tsv") as f:
-                    for number, name, genus, _, record in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
+                    for number, name, genus, records, record in csv.reader(f, delimiter="\t", quoting=csv.QUOTE_NONE):
                         family, _, _, phylum, _ = self.ranks.get(genus, ("",) * 5)
-                        out[int(number)].append((name, source != "G", genus, family, phylum, "Fungi", record, mark))
+                        out[int(number)].append((name, source != "G", genus, family, phylum, "Fungi", record, mark, int(records), ()))
             self.names[source, region] = out
         return self.names[source, region]
 
     def matches(self, sequences, region):
         """{key: [match]}, closest first. sequences: {key: bases}"""
         found = defaultdict(list)
-        for percent, look, top in SEARCHES[:2]:
-            self.search(found, sequences, region, percent, look, top)
+        for i, (percent, look, top) in enumerate(SEARCHES[:2]):
+            self.search(found, sequences, region, percent, look, top, whole=i == 0)
         # Looking far is slow, so only where nothing is near, or nothing that can give a group.
         far = {k: s for k, s in sequences.items() if not any(counts(m) for m in found.get(k, ()))}
         self.search(found, far, region, *SEARCHES[2])
@@ -84,7 +131,7 @@ class References:
             out[key] = sorted(unique.values(), key=lambda m: (-m["identity"], order.index(m["source"]), m["mark"] == "", m["record"]))
         return out
 
-    def search(self, found, sequences, region, percent, look, top):
+    def search(self, found, sequences, region, percent, look, top, whole=False):
         text = "".join(f"{k}\t{s}\n" for k, s in sequences.items())
         for source in SOURCES if sequences else ():
             if source == "E" and not os.path.exists(f"{self.folder}/E.{region}.seg"):      # references made before 2026-12-28 have none
@@ -93,9 +140,10 @@ class References:
             done = subprocess.run([self.near, f"{self.folder}/{source}.{region}.seg", f"{percent:.1f}", str(look), str(top)], input=text, capture_output=True, text=True, check=True)
             for line in done.stdout.splitlines():
                 key, number, edits, scored, bases = line.split("\t")
-                for name, named, genus, family, phylum, kingdom, record, mark in names.get(int(number), ()):
+                for name, named, genus, family, phylum, kingdom, record, mark, records, specimens in names.get(int(number), ()):
                     found[key].append(dict(identity=100 * (1 - int(edits) / int(scored)), differences=int(edits), compared=int(scored), source=SOURCES[source], mark=mark,
-                        record=record, name=name, named=bool(named), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases))
+                        record=record, name=name, named=bool(named), genus=known(genus), family=known(family), phylum=known(phylum), kingdom=known(kingdom), bases=bases,
+                        records=records, specimens=specimens, whole=whole))
 
 
 def known(rank):
@@ -109,8 +157,8 @@ def group_of(match):
 
 
 def counts(match):
-    """Whether a match can give a name or a group."""
-    return match["source"] != SOURCES["E"]
+    """Whether a match can give a name. An environmental record can't, and neither can a specimen that isn't validated."""
+    return match["source"] != SOURCES["E"] and match["mark"] != UNSURE
 
 
 def one(values):
@@ -125,13 +173,92 @@ def most(values):
     return value if n and n >= AGREE * sum(count.values()) else ""
 
 
+def often(names_, share, least=1):
+    """(name as most write it, how many, of how many) of the name that `share` of the list have, or None. Ways to write one name count together."""
+    count, written = Counter(), defaultdict(Counter)
+    for n, k in names_:
+        count[same(n)] += k
+        written[same(n)][n] += k
+    if not count:
+        return None
+    top, k = count.most_common(1)[0]
+    of = sum(count.values())
+    return (min(written[top], key=lambda n: (-written[top][n], n)), k, of) if k >= least and k >= share * of - 1e-9 else None
+
+
+def votes(voters, limit):
+    """The vote of the validated specimens at `limit` or more: (name, how many, of how many), or None."""
+    best, least = {}, LEAST[limit]
+    for m in voters:
+        for specimen in m["specimens"] if m["percent"] >= limit else ():
+            key = specimen, same(m["name"])
+            best[key] = max((m["percent"], m["name"]), best.get(key, (0, "")))
+    if limit == FIRST and (won := often([(n, 1) for i, n in best.values() if i >= 100], 1, least)):
+        return won
+    return often([(n, 1) for _, n in best.values()], SHARE, least)
+
+
+def without_odd_ones(near):
+    """The matches without a lone specimen whose genus none of the other references this close has: it probably holds the DNA of another fungus, such as a mold on it."""
+    first = [m for m in near if m["percent"] >= FIRST]
+    others, specimens = {m["genus"] for m in first if m["named"] and not m.get("specimens")}, defaultdict(set)
+    for m in first:
+        specimens[m["genus"]] |= set(m.get("specimens", ()))
+    odd = {genus for genus, those in specimens.items() if others and genus not in others and len(those) == 1}
+    return [m for m in near if not (m.get("specimens") and m["genus"] in odd)]
+
+
+def fungus(matches):
+    """What the steps above say of a fungus: (species, why), or ("", why) when they leave it open on purpose, or None when nothing is close."""
+    near = without_odd_ones([dict(m, percent=p) for m in matches if m.get("whole", True) and (p := round(m["identity"], 2)) >= SPECIES])
+    voters = [m for m in near if m.get("specimens")]
+    for limit in (FIRST, SPECIES):
+        won = votes(voters, limit)
+        if won and is_species(won[0]):
+            own = max(m["percent"] for m in voters if same(m["name"]) == same(won[0]))
+            closer = (m for m in near if m["percent"] > own and m["named"] and same(m["name"]) != same(won[0]))
+            if limit == FIRST or not any(m.get("specimens") or m["mark"] == "type" or not MYCOMAP_FIRST for m in closer):
+                return won[0], f"the only validated MycoMap specimen at {limit}% or more is this species" if won[1:] == (1, 1) else \
+                    f"{won[1]} of {won[2]} validated MycoMap specimens that vote at {limit}% or more agree"
+        if won and limit == FIRST:
+            break                                       # they agree on a genus
+    there = [m for m in voters if m["percent"] >= FIRST]
+    if MYCOMAP_FIRST and (theirs := {same(m["name"]) for m in there if m["named"]}):
+        if len(theirs) > 1:
+            return "", f"validated MycoMap specimens of {len(theirs)} species are this close"
+        if len({specimen for m in there if m["named"] for specimen in m["specimens"]}) >= LEAST[FIRST]:
+            return next(m["name"] for m in there if m["named"]), f"every validated MycoMap specimen with a species name at {FIRST}% or more agrees"
+    genus = most([m["genus"] for m in there for _ in m["specimens"]])
+    for limit in (FIRST, SPECIES):
+        named = [m for m in near if m["named"] and m["percent"] >= limit]
+        if MYCOMAP_FIRST and there and any(m["genus"] != genus for m in named):
+            return "", "GenBank and UNITE name another genus than MycoMap's validated specimens"
+        if won := often([(m["name"], m.get("records", 1)) for m in named], AGREE):
+            if most(group_of(m) for m in named if same(m["name"]) == same(won[0])) == "fungus":
+                return won[0], f"{won[1]} of {won[2]} named references at {limit}% or more agree"
+    return None
+
+
+def as_close(name, matches):
+    """The other species that ITS can't tell this one from: those with a reference as close as its own closest, or closer. The closest first."""
+    near = without_odd_ones([dict(m, percent=p) for m in matches if m["named"] and counts(m) and m.get("whole", True) and (p := round(m["identity"], 2)) >= SPECIES])
+    own = max((m["percent"] for m in near if same(m["name"]) == same(name)), default=None)
+    if own is None:
+        return []
+    others = {}
+    for m in sorted(near, key=lambda m: (-m["percent"], m["name"])):
+        if m["percent"] >= own and same(m["name"]) != same(name):
+            others.setdefault(same(m["name"]), m["name"])
+    return list(others.values())
+
+
 def name(matches):
     """(name, level, group, why) from the matches of one sequence."""
     if not matches:
         return "", "", "unclear", f"no reference {GROUP}% or more alike"
-    seen, environmental = [m for m in matches if counts(m)], [m for m in matches if not counts(m)]
+    seen, environmental = [m for m in matches if counts(m)], [m for m in matches if m["source"] == SOURCES["E"]]
     if not seen:
-        return "", "", "unclear", "only environmental records are close"
+        return ("", "", "unclear", "only environmental records are close") if environmental else ("", "", "fungus", "only MycoMap specimens that are not validated are close")
     best = seen[0]["identity"]
     closest = [m for m in seen if m["identity"] >= best - 1e-9]
     group = most(group_of(m) for m in closest) or "unclear"
@@ -139,12 +266,21 @@ def name(matches):
         group = "unclear"
     near = [m for m in seen if m["identity"] >= SPECIES - 1e-9 and m["named"]]
     why = ""
-    if near:
+    if group in ("fungus", "unclear") and (found := fungus(seen)):
+        if found[0]:
+            return found[0], "species", "fungus", found[1]
+        why = found[1]
+        # Where validated specimens are this close, they alone say the genus or family.
+        closest = [m for m in without_odd_ones([dict(m, percent=round(m["identity"], 2)) for m in seen]) if m.get("specimens") and m["percent"] >= FIRST] or closest
+        group = most(group_of(m) for m in closest) or group
+    elif near:
         species = one(m["name"] for m in near)
-        if species and (group != "plant" or len({m["bases"] for m in near}) > 1):
+        if species and group != "fungus" and (group != "plant" or len({m["bases"] for m in near}) > 1):
             return species, "species", group, f"every named reference at {SPECIES}% or more agrees"
-        why = "only one reference sequence is this close, too few for a plant species" if species else \
-            f"{len({m['name'] for m in near})} species are this close"
+        if not species:
+            why = f"{len({same(m['name']) for m in near})} species are this close"
+        else:
+            why = "only one reference sequence is this close, too few for a plant species" if group == "plant" else "the only species this close is known from part of this region"
     genus, family = most(m["genus"] for m in closest), most(m["family"] for m in closest)
     if best >= GENUS - 1e-9 and genus:
         return genus, "genus", group, why or f"the closest reference is {best:.1f}% alike"
@@ -159,9 +295,9 @@ def summary(matches):
     for m in matches:
         key = m["name"], round(m["identity"], 3), m["source"], m["mark"]
         if key in out:
-            out[key]["records"] += 1
+            out[key]["records"] += m.get("records", 1)
         else:
-            out[key] = dict(m, records=1)
+            out[key] = dict(m, records=m.get("records", 1))
     return sorted(out.values(), key=lambda m: (-round(m["identity"], 3), -m["records"], m["name"]))
 
 
@@ -172,8 +308,23 @@ def table(called):
     for (region, sequence), matches in called.items():
         lines = summary(matches)
         shown = [{k: m[k] for k in ("name", "record", "records", "identity", "differences", "compared", "source", "mark")} for m in lines[:LINES]]
-        out.append((region, sequence, *name(matches), json.dumps(shown), len(lines)))
-    return pd.DataFrame(out, columns="region sequence name level group_ why matches close".split())
+        called_ = name(matches)
+        alike = as_close(called_[0], matches) if called_[1] == "species" else []
+        out.append((region, sequence, *called_, json.dumps(shown), len(lines), json.dumps(alike)))
+    return pd.DataFrame(out, columns="region sequence name level group_ why matches close alike".split())
+
+
+def look_up(references, sequences, region):
+    """Names many sequences, a part at a time: the matches of one take far more memory than its name. The result is that of `table`."""
+    import pandas as pd
+    parts, found = [], 0
+    for a in range(0, len(sequences), PART):
+        part = sequences[a:a + PART]
+        matches = references.matches({str(i): s for i, s in enumerate(part)}, region)
+        parts.append(table({(region, s): matches.get(str(i), []) for i, s in enumerate(part)}))
+        found += len(matches)
+    print(f"{region}: {len(sequences)} sequences, {found} with a reference", flush=True)
+    return pd.concat(parts) if parts else table({})
 
 
 def main():
@@ -181,14 +332,10 @@ def main():
     for x in ("sequences", "references", "near", "out"):
         p.add_argument(x)
     a = p.parse_args()
-    references, called = References(a.references, a.near), {}
-    for region in ("ITS1", "ITS2"):
-        sequences = [s for s, in duckdb.execute(f"select distinct sequence from '{a.sequences}' where region = '{region}' order by 1").fetchall()]
-        found = references.matches({str(i): s for i, s in enumerate(sequences)}, region)
-        called.update({(region, s): found.get(str(i), []) for i, s in enumerate(sequences)})
-        print(f"{region}: {len(sequences)} sequences, {len(found)} with a reference", flush=True)
-    con = duckdb.connect()
-    con.register("t", table(called))
+    import pandas as pd
+    references, con = References(a.references, a.near), duckdb.connect()
+    con.register("t", pd.concat([look_up(references, [s for s, in con.execute(f"select distinct sequence from '{a.sequences}' where region = '{region}' order by 1").fetchall()], region)
+                                 for region in ("ITS1", "ITS2")]))
     con.execute(f"copy (select * from t) to '{a.out}' (format parquet)")
 
 
