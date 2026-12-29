@@ -81,6 +81,9 @@ rows = [x.split("\\t") for x in sys.stdin.read().splitlines()]
 if sys.argv[1] == "cut":
     for record, bases in rows:
         print(record, "cut", "ITS2", "closed", "closed", bases, sep="\\t")
+elif sys.argv[1] == "adjusted":
+    for key, a, b in rows:
+        print(key, sum(x != y for x, y in zip(a, b)), len(a), a, b, sep="\\t")
 else:
     order = sorted({{x[2] for x in rows}})
     open(sys.argv[2], "w").write("\\n".join(order))
