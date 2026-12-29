@@ -52,6 +52,13 @@ def test_a_secondary_variant_must_repeat_where_no_well_explains_it(other, run, s
     assert (found["second", "a"][0], tuple(found["second", "a"][4:6])) == ("verified secondary", said) if said else ("second", "a") not in found
 
 
+def test_a_second_read_does_not_make_dna_the_specimens_own():
+    main, second = "ACGTTGCA" * 10, "GGATCCTA" * 10
+    assert verified.judged(second, {main}, "own", 0.0)[0] == "other" and verified.judged(main, {main}, "other", 0.6) == ("own", 0.0)
+    assert verified.judged("T" + main[1:], {second, main}, "unsorted", None) == ("own", 1 / 80) and verified.judged("TTTTT" + main[5:], {main}, "own", 0.0)[0] == "unclear"
+    assert verified.judged(second, set(), "own", 0.02) == ("own", 0.02)
+
+
 def test_mixed_letters_are_no_exact_copy():
     own = {("a", 1): [("top", 100, "run 1", False, False), ("mixed", 9, "run 1", False, True)], ("b", 1): [("mixed", 50, "run 2", False, True)]}
     assert ("mixed", "a") not in {(i, o) for _, i, o, *_ in verified.secondary(own, WELLS)}
@@ -68,15 +75,15 @@ def test_what_is_farther_off_counts_only_where_nothing_else_explains_it(other, n
 
 
 def test_distinct_is_far_from_the_dominant_one_and_from_what_is_close_to_it():
-    apart = {("top", "close"): 0.4, ("top", "far"): 3, ("top", "edge"): 1.5, ("top", "beside"): 1.8, ("top", "stray"): 4, ("close", "far"): 2.8, ("close", "edge"): 1.5, ("close", "beside"): 1.4, ("close", "stray"): 4}
+    apart = {("top", "close"): 0.4, ("top", "far"): 3, ("top", "edge"): 1.5, ("top", "beside"): 1.8, ("top", "stray"): 4, ("top", "else"): 30, ("close", "else"): 30, ("close", "far"): 2.8, ("close", "edge"): 1.5, ("close", "beside"): 1.4, ("close", "stray"): 4}
     asked = []
 
     def measure(pairs):
         asked.append(pairs)
-        return {p: apart[tuple(sorted(p[1:], key=("top", "close", "far", "edge", "beside", "stray").index))] for p in pairs}
+        return {p: apart[tuple(sorted(p[1:], key=("top", "close", "far", "edge", "beside", "stray", "else").index))] for p in pairs}
     row = lambda i, tag="verified secondary", explained=False: (1, i, "a", tag, 9, None, False, 1, 0, explained)
-    found = verified.with_distances([row("top", "dominant"), row("close"), row("far"), row("edge"), row("beside"), row("stray", explained=True), (1, "alone", "b", "verified secondary", 0, None, False, 1, 0, False)], measure)
-    assert {r[1]: r[9:] for r in found} == {"top": (None, 0), "close": (0.4, 0), "far": (3, 1), "edge": (1.5, 1), "beside": (1.8, 0), "stray": (4, 0), "alone": (None, 0)}
+    found = verified.with_distances([row("top", "dominant"), row("close"), row("far"), row("edge"), row("beside"), row("stray", explained=True), row("else"), (1, "alone", "b", "verified secondary", 0, None, False, 1, 0, False)], measure)
+    assert {r[1]: r[9:] for r in found} == {"top": (None, 0), "close": (0.4, 0), "far": (3, 1), "edge": (1.5, 1), "beside": (1.8, 0), "stray": (4, 0), "else": (30, 0), "alone": (None, 0)}
     assert len(asked) == 2
 
 

@@ -7,7 +7,8 @@
   distinct               said of a verified secondary variant that is a type of its own, not a small change of the dominant one: at least DISTINCT percent, by adjusted
                          identity, from each dominant variant and from each verified one that is closer than that to a dominant one (Stephen, 2026-12-28). There is no
                          gap at that distance: over half of the secondary variants differ only in the length of a run of one base, and the farther, the fewer. Not said
-                         where a well nearby or another species has it as its dominant one, so the second parent of a hybrid can be missed
+                         where a well nearby or another species has it as its dominant one, so the second parent of a hybrid can be missed, nor beyond OTHER, where a
+                         record with several validated sequences holds several organisms
   verified non-target    DNA of something else, exactly the same in two or more specimens of one species. It says nothing about why it is there: a mold that is
                          in hundreds of species gets it too, so `other_species` and `general` go with it
   second copy or relative  the same, but it may be the species' own: it is less than FAR from the validated sequence and no other species' validated DNA, or most of it
@@ -91,6 +92,15 @@ def species_of(name):
 
 def distance(a, b):
     return edlib.align(a, b, additionalEqualities=MIXED)["editDistance"] / max(len(a), len(b))
+
+
+def judged(bases, validated, belongs, differs):
+    """Whose DNA cleaned reads show, and how far it is from a specimen's validated sequences. Cleaning (belongs, differs) also takes a record's second read as the
+    specimen's own, but in about 3,200 of 81,000 specimens that is another organism's DNA (measured 2026-12-29). What cleaning said stays only for a region of which nothing is validated."""
+    if not validated:
+        return belongs, differs
+    differs = min(distance(bases, v) for v in validated)
+    return "own" if differs <= OWN else "other" if differs > OTHER else "unclear", differs
 
 
 def dominant(reads):
@@ -195,7 +205,7 @@ def with_distances(variants, measure):
         parts[s, region] = far, [i for i in rest if i not in far]
     second = measure({(region, i, j) for (_, region), (far, close) in parts.items() for i, j in product(far, close)})
     distinct = {(s, region, i) for (s, region), (far, close) in parts.items() for i in far if all(second[region, i, j] >= DISTINCT for j in close)}
-    return [(*v[:9], away.get((v[2], v[0], v[1])), int((v[2], v[0], v[1]) in distinct and not v[9])) for v in variants]
+    return [(*v[:9], away.get((v[2], v[0], v[1])), int((v[2], v[0], v[1]) in distinct and not v[9] and away[v[2], v[0], v[1]] <= 100 * OTHER)) for v in variants]
 
 
 def same_genus(species, name, source):
@@ -235,6 +245,19 @@ def tag_of(parts):
     return known[0] if len(set(known)) == 1 else "verified secondary" if set(known) == {"dominant", "verified secondary"} else None
 
 
+def read_bases(edition, wanted, bases_of):
+    """Adds the bases of the cleaned reads' sequences. wanted: {region: {number: id}}"""
+    for name, region in build.REGIONS.items():
+        if wanted[region]:
+            with subprocess.Popen([build.prepare_vouchers.TOOL, "list", f"{edition}/reads.{name}.seg"], stdout=subprocess.PIPE, text=True) as listed:
+                for line in listed.stdout:
+                    number, _, bases = line.rstrip("\n").split("\t")
+                    if (i := wanted[region].get(int(number))) is not None:
+                        bases_of[region, i] = bases
+            if listed.returncode:
+                raise subprocess.CalledProcessError(listed.returncode, listed.args)
+
+
 def saved(con, edition, work):
     """MycoMap's public sequences, ordered by specimen: (mm, specimen, run, plate, place, flags, record_read, reads, name of the record, its own name, region, id, bases)"""
     bases = " union all ".join(f"select record, {r} as region, bases from " + build.LISTED.format(f"{work}/work/{region}.pieces.tsv", "{'record': 'varchar', 'open_ends': 'int', 'bases': 'varchar'}")
@@ -253,7 +276,7 @@ def main(con, own, edition, work):
     saved(con, edition, work)
     run = runs_of(con.execute("select distinct run, plate, place, specimen from saved").fetchall())
     carried = {i for i, in own.execute("select id from carryover")}
-    wider, bases_of = defaultdict(list), {}
+    wider, bases_of, validated = defaultdict(list), {}, defaultdict(set)
     held, finds, told, names, exact, places, read = defaultdict(list), defaultdict(set), {}, {}, {}, defaultdict(set), set()
 
     def found_in(region, i, specimen, where, differs, joined=False):
@@ -273,6 +296,8 @@ def main(con, own, edition, work):
         if not main_ones:
             continue
         right.add(specimen)
+        for r in main_ones:
+            validated[specimen, r[10]].add(r[12])
         exact[specimen] = name = main_ones[0][8] or main_ones[0][9]
         if is_species(name):
             names[specimen] = species_of(name)
@@ -308,23 +333,27 @@ def main(con, own, edition, work):
     tentative = {}
     if os.path.exists(f"{edition}/reads.sqlite"):
         db, about, unread = sqlite3.connect(f"file:{edition}/reads.sqlite?immutable=1", uri=True), {}, defaultdict(dict)
+        numbered = "select distinct f.region, s.id, f.number from find f join sequence s on s.region = f.region and s.number = f.number where f.standing = 'kept'"
+        for region, i, number in db.execute(numbered):
+            if (region, i) not in bases_of:
+                unread[region][number] = i
+        read_bases(edition, unread, bases_of)
         for number, plate, position, sequences in db.execute("select number, plate, position, sequences from well"):
             if mine := next((specimen_of[m] for m in json.loads(sequences) if m in specimen_of), None):
                 about[number] = mine
                 places[mine[1], mine[0]].add((plate.lstrip("0"), position.lstrip("0")))
-        for region, i, number, well, reads, belongs, differs, stray in db.execute("""select f.region, s.id, f.number, f.well, f.reads, f.belongs, f.differs, f.stray_of from find f join sequence s on s.region = f.region and s.number = f.number
-                where f.standing = 'kept' and f.belongs in ('own', 'unclear', 'other') order by f.well, f.region, s.id"""):
+        for region, i, well, reads, belongs, differs, stray in db.execute("""select f.region, s.id, f.well, f.reads, f.belongs, f.differs, f.stray_of from find f join sequence s on s.region = f.region and s.number = f.number
+                where f.standing = 'kept' and f.belongs in ('own', 'unclear', 'other', 'unsorted') order by f.well, f.region, s.id"""):
             specimen, where = about.get(well, ("", ""))
             if specimen not in right:
                 continue
+            belongs, differs = judged(bases_of[region, i], validated[specimen, region], belongs, differs)
             if belongs == "own":
                 held[specimen, region].append((i, reads, where, True, False))
-                unread[region][number] = i
             # The commonest DNA of a neighbor, whatever it is, may have come from there
-            elif not near(specimen, places[where, specimen], {o: places.get((where, o), ()) for o in stray.split(",") if o}):
+            elif belongs != "unsorted" and not near(specimen, places[where, specimen], {o: places.get((where, o), ()) for o in stray.split(",") if o}):
                 if belongs == "unclear":
                     wider[specimen, region].append((i, reads, where, True, False))
-                    unread[region][number] = i
                     continue
                 found_in(region, i, specimen, where, differs)
                 read.add((region, i, specimen))
@@ -334,13 +363,6 @@ def main(con, own, edition, work):
                 pairs[a, b].add(specimen)
         tentative = {(r, i): n for r, i, n in db.execute("select n.region, s.id, n.name from name n join sequence s on s.region = n.region and s.number = n.number where n.name <> ''")}
         db.close()
-        for name, region in build.REGIONS.items():
-            if any((region, i) not in bases_of for i in unread[region].values()):
-                with subprocess.Popen([build.prepare_vouchers.TOOL, "list", f"{edition}/reads.{name}.seg"], stdout=subprocess.PIPE, text=True) as listed:
-                    for line in listed.stdout:
-                        number, _, bases = line.rstrip("\n").split("\t")
-                        if (i := unread[region].get(int(number))) is not None:
-                            bases_of[region, i] = bases
     variants = with_distances(secondary(held, places, wider, names), lambda pairs: percent_apart(pairs, bases_of))
     dna_of, named, own_ones = defaultdict(set), defaultdict(Counter), {(*key, h[0]) for key, of in held.items() for h in of}
     for region, i, specimen, *_ in variants:
