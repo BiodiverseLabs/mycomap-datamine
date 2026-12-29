@@ -9,6 +9,9 @@ reads.sqlite              sequence, name, run, well, find and link. A well has n
 reads.ITS1.seg, .ITS2.seg the bases, as a search file
 downloads/mycomap-reads.tsv.gz
 
+Whose DNA a sequence is was said when the run was cleaned, by the specimen's validated sequences of that day. Many specimens are validated later, and some otherwise, so the
+daily update says it anew by those of the day (`finds_of`). A sequence that was the specimen's own until then has no tentative name.
+
 Sequences read only once or twice, and those that most likely came from another well, stay in the run's own files and are not in the edition. Nothing here is in any other count of the site.
 """
 import csv
@@ -20,13 +23,16 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from collections import defaultdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python -I leaves it out
 import duckdb  # noqa: E402
 
 import build  # noqa: E402
+from carryover import REPEATED, with_strays  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import link  # noqa: E402
+from whose import differs, whose  # noqa: E402
 
 MADE = ("reads.sqlite", "reads.ITS1.seg", "reads.ITS2.seg", "downloads/mycomap-reads.tsv.gz")
 SCHEMA = """
@@ -65,7 +71,45 @@ def number_them(edition, region, sequences):
             return {s: int(line.split()[1]) for s, line in zip(sequences, f, strict=True)}
 
 
-def main(edition, runs):
+def validated_of(vouchers, work):
+    """({(specimen, region): the whole ITS1 or ITS2 of its validated sequences}, {(region, bases): the specimens whose main one it is}), from what prepare_vouchers.py left in `work`.
+    None if MycoMap.org's files don't say which sequences are validated: then what was said when the runs were cleaned stays."""
+    con, own, mains = duckdb.connect(), defaultdict(set), defaultdict(set)
+    if "record_read" not in {c[0] for c in con.execute(f"select * from '{vouchers}/voucher_sequences.parquet' limit 0").description}:
+        return None
+    for region in build.REGIONS:
+        pieces = build.LISTED.format(f"{work}/work/{region}.pieces.tsv", "{'record': 'varchar', 'open_ends': 'int', 'bases': 'varchar'}")
+        for specimen, read, bases in con.execute(f"""select v.observation, v.record_read, p.bases from {pieces} p join '{vouchers}/voucher_sequences.parquet' v on v.mm_id = p.record
+                where p.open_ends = 0 and v.record_read in ('main', 'second') and v.observation <> '' and not regexp_matches(coalesce(v.flags, ''), 'contaminant|wrong')""").fetchall():
+            own[specimen, region].add(bases)
+            if read == "main":
+                mains[region, bases].add(specimen)
+    return own, mains
+
+
+def finds_of(con, folder, wells, live, validated):
+    """[(well, region, sequence, reads, belongs, standing, differs, in the consensus, stray_of, wells, controls)] of a run, without likely carryover and what was read once or twice.
+    With `validated` (validated_of), whose each is and where it may have come from is judged anew. live: {MM number: its specimen now}"""
+    if not validated:
+        return con.execute(f"""select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls
+            from '{folder}/finds.parquet' where standing <> 'few' and not carryover""").fetchall()
+    own, mains = validated
+    now = [{**w, "observation": next((live[f"MM{i}"] for i in w["sequences"] if f"MM{i}" in live), w["observation"])} for w in wells]
+    specimen, places = {w["well"]: w["observation"] for w in now}, defaultdict(set)
+    for w in now:
+        if w["observation"] and w["plate"] and w["position"]:
+            places[w["observation"]].add((w["plate"], w["position"]))
+    rows = []
+    for well, region, s, reads, standing, seen in con.execute(f"""select well, region, sequence, reads, standing, in_consensus from '{folder}/finds.parquet'
+            where standing <> 'few' or reads >= {REPEATED}""").fetchall():
+        theirs = own.get((specimen[well], region), ())
+        rows.append((well, specimen[well], region, s, reads, None, whose(s, theirs), standing, differs(s, theirs), seen))
+    here = {key: found for region, s in {(r[2], r[3]) for r in rows} if (found := mains.get(key := (region, s), set()) & places.keys())}
+    return [(well, region, s, reads, belongs, standing, d, seen, stray, others, controls) for well, _, region, s, reads, _, belongs, standing, d, seen, stray, carried, others, controls
+            in with_strays(rows, now, here, places) if standing != "few" and not carried]
+
+
+def main(edition, runs, validated=None):
     for name in MADE:
         if os.path.exists(f"{edition}/{name}"):
             os.remove(f"{edition}/{name}")  # it may be a hard link to another edition's
@@ -75,7 +119,8 @@ def main(edition, runs):
     # One run after another: all of them at once would need more memory than the server gives.
     con, wells, held, names = duckdb.connect(), {}, {region: set() for region in build.REGIONS}, {}
     con.execute("set memory_limit = '1GB'")
-    kept = lambda folder: f"from '{folder}/finds.parquet' where standing <> 'few' and not carryover"
+    live = dict(con.execute(f"select mm_id, observation from '{edition}/vouchers/voucher_sequences.parquet' where observation <> ''").fetchall()) if validated else {}
+    finds_in = lambda folder, made: finds_of(con, folder, made, live, validated)
     for r, folder in enumerate(runs, 1):
         with open(f"{folder}/wells.json") as f, open(f"{folder}/reads.json") as g:
             made, asked = json.load(f)["wells"], json.load(g)
@@ -83,18 +128,20 @@ def main(edition, runs):
         for w in made:
             n = wells[r, w["well"]] = len(wells) + 1
             db.execute("insert into well values (?, ?, ?, ?, ?, ?, ?)", (n, r, w["observation"], w["plate"], w["position"], w["kind"], json.dumps([f"MM{i}" for i in w["sequences"]])))
-        for region, s in con.execute(f"select distinct region, sequence {kept(folder)}").fetchall():
+        for _, region, s, *_ in finds_in(folder, made):
             held[region].add(s)
-        for region, s, *rest in con.execute(f"select region, sequence, name, level, group_, why from '{folder}/names.parquet' semi join (select region, sequence {kept(folder)}) using (region, sequence)").fetchall():
-            names.setdefault((region, s), rest)
+        for region, s, *rest in con.execute(f"select region, sequence, name, level, group_, why from '{folder}/names.parquet'").fetchall():
+            if s in held[region]:
+                names.setdefault((region, s), rest)
     numbers = {}
     for region, r in build.REGIONS.items():
         numbers[region] = number_them(edition, region, sorted(held.pop(region)))
         db.executemany("insert into sequence values (?, ?, ?)", ((hashlib.sha256(s.encode()).digest(), r, n) for s, n in numbers[region].items()))
         db.executemany("insert into name values (?, ?, ?, ?, ?, ?)", ((r, n, *names[region, s]) for s, n in numbers[region].items() if (region, s) in names))
     for r, folder in enumerate(runs, 1):
-        finds = [((build.REGIONS[region], numbers[region][s], wells[r, well]), rest) for well, region, s, *rest in con.execute(f"""
-            select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls {kept(folder)} order by region, sequence, well""").fetchall()]
+        with open(f"{folder}/wells.json") as f:
+            made = json.load(f)["wells"]
+        finds = sorted(((build.REGIONS[region], numbers[region][s], wells[r, well]), rest) for well, region, s, *rest in finds_in(folder, made))
         db.executemany("insert into find values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ((*key, *rest) for key, rest in finds))
         # An ITS1 and ITS2 of one read, where both are good enough to be here.
         good, one, two = {key for key, _ in finds}, build.REGIONS["ITS1"], build.REGIONS["ITS2"]

@@ -72,10 +72,9 @@ import process  # noqa: E402
 from common import reverse_complement, write_table  # noqa: E402
 
 sys.path += [str(Path(__file__).parent.parent / folder) for folder in ("site/edition", "edition")]  # last, because it has a names.py too. A release has it as edition
-from carryover import near, wide  # noqa: E402
+from carryover import REPEATED, with_strays  # noqa: E402
 
 OWN, OTHER = 0.03, 0.10
-REPEATED = 3
 NEAR, COMMONER = 2, 5
 MARKER = "CLUSTER_BOUNDARY"             # a record in many files of 2026 that is not a read
 SOMETHING_ELSE = {"wrong", "contaminant"}
@@ -313,37 +312,6 @@ def places_of(info):
     for w in info["wells"] if info["reads_from"] == "whole wells" else info["sequences"]:
         if w.get("observation") and w.get("plate") and w.get("well"):
             out[w["observation"]].add((str(w["plate"]), w["well"]))
-    return out
-
-
-def with_strays(finds, wells, mains, places):
-    """The finds with the columns that say where else in the run a sequence is. mains: {(region, sequence): the specimens it is the validated sequence of}."""
-    wells = {w["well"]: w for w in wells}
-    tops, sources, seen = defaultdict(int), defaultdict(set), defaultdict(set)
-    for well, _, region, _, reads, _, _, standing, *_ in finds:
-        if standing == "kept":
-            tops[well, region] = max(tops[well, region], reads)
-    for key, specimens in mains.items():
-        sources[key] |= specimens
-    for well, observation, region, sequence, reads, _, belongs, standing, *_ in finds:
-        if observation and standing == "kept" and reads == tops[well, region]:
-            sources[region, sequence].add(observation)
-        if reads >= REPEATED and belongs != "own":
-            seen[region, sequence].add(well)
-
-    def at(well):
-        w = wells[well]
-        return w["observation"], places.get(w["observation"]) or {(w["plate"], w["position"])}
-    there = {key: {o: places.get(o, set()) for o in found} for key, found in mains.items()}
-    everywhere = {key for key, among in seen.items() if wide([at(w) for w in among], there.get(key, {}))}
-    out = []
-    for find in finds:
-        well, observation, region, sequence, reads, _, belongs, standing = find[:8]
-        strays, others = sources[region, sequence] - {observation}, seen[region, sequence] - {well}
-        # Without a validated sequence, a well's commonest DNA may well be the specimen itself.
-        itself = belongs == "own" or belongs == "unsorted" and standing == "kept" and reads == tops[well, region]
-        carryover = not itself and (region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {}))
-        out.append((*find, ",".join(sorted(strays)), carryover, len(others), sum(wells[w]["kind"] not in ("specimen", "edna") for w in others)))
     return out
 
 

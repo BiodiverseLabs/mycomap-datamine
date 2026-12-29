@@ -113,3 +113,41 @@ def test_the_daily_update_puts_in_the_runs_that_were_cleaned_since(live, old, ru
 def test_an_edition_without_reads_says_nothing_of_them(live, tmp_path):  # noqa: F811
     made = update_specimens.update(str(live), str(live.parent), night(tmp_path / "next", "2026-12-23", NEXT))
     assert "reads" not in json.load(open(f"{made}/pages/mycomap.json")) and not os.path.exists(f"{made}/reads.sqlite")
+
+
+def judged(run, belongs, own, mains):
+    """What finds_of says of each find of the run by today's validated sequences: {(well, bases): (belongs, stray_of)}."""
+    con = duckdb.connect()
+    con.execute(f"copy (select * replace ('{belongs}' as belongs) from '{run}/finds.parquet') to '{run}/before' (format parquet)")
+    os.replace(f"{run}/before", f"{run}/finds.parquet")
+    wells = json.loads((run / "wells.json").read_text())["wells"]
+    return {(f[0], f[2]): (f[4], f[8]) for f in specimen_reads.finds_of(con, run, wells, {"MM5": "inat:55"}, (own, mains))}
+
+
+def test_whose_dna_a_find_is_goes_by_what_is_validated_today(run):
+    own = {("inat:55", "ITS2"): {OWN}, ("inat:9", "ITS2"): {OTHER}}
+    for before in ("own", "other", "unsorted"):
+        said = judged(run, before, own, {("ITS2", OWN): {"inat:55"}})
+        assert said["W0001", OWN] == ("own", ""), "the well is that of the specimen its sequences are on now"
+        assert said["W0001", OTHER] == ("other", "inat:9") and said["W0002", OTHER] == ("own", ""), before
+        assert said["W0001", FIRST_HALF][0] == "unsorted", "nothing of that region is validated"
+        assert ("W0001", ONCE) not in said
+
+
+def test_what_a_neighbors_sequence_validated_since_explains_is_not_listed(run):
+    own = {("inat:55", "ITS2"): {OWN}, ("inat:9", "ITS2"): {OTHER}}
+    assert ("W0001", OTHER) not in judged(run, "own", own, {("ITS2", OTHER): {"inat:9"}}), "it is on the same plate, so this is likely carryover"
+    assert ("W0001", CARRIED) in judged(run, "other", own, {}), "and what is no longer validated explains nothing"
+
+
+def test_only_whole_pieces_of_validated_sequences_count(tmp_path):
+    (tmp_path / "work").mkdir()
+    for region in ("ITS1", "ITS2"):
+        (tmp_path / f"work/{region}.pieces.tsv").write_text("".join(f"MM{i}\t{ends}\t{region}{i}\n" for i, ends in ((1, 0), (2, 0), (3, 1), (4, 0), (5, 0))))
+    con = duckdb.connect()
+    con.execute(f"""copy (select * from (values ('MM1', 'inat:1', 'main', ''), ('MM2', 'inat:1', 'second', 'low'), ('MM3', 'inat:3', 'main', ''), ('MM4', 'inat:4', 'main', 'contaminant,low'), ('MM5', 'inat:5', 'other', ''))
+        t (mm_id, observation, record_read, flags)) to '{tmp_path}/voucher_sequences.parquet'""")
+    own, mains = specimen_reads.validated_of(tmp_path, tmp_path)
+    assert own == {("inat:1", r): {f"{r}1", f"{r}2"} for r in ("ITS1", "ITS2")} and mains == {(r, f"{r}1"): {"inat:1"} for r in ("ITS1", "ITS2")}
+    con.execute(f"copy (select 'MM1' as mm_id, 'inat:1' as observation) to '{tmp_path}/voucher_sequences.parquet'")
+    assert specimen_reads.validated_of(tmp_path, tmp_path) is None
