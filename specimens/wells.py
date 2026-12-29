@@ -170,42 +170,71 @@ def records(path):
             i += 1
 
 
-def together(paths, out):
-    """One FASTQ of several, each read once and without the marker. Returns the number of reads, and of damaged places."""
+# The sort can put one read into two wells at the same place, if their plate barcodes are much alike. In 16 runs of 2026, 99.6% of such reads resembled the
+# other reads of the well on the first plate of these pairs, and 0.4% those of the second (/specimens/README.md).
+HOME = {("4", "10"), ("11", "6")}
+
+
+def in_two_wells(wells):
+    """{the name of a read that lies in more than one well: the well it is read in, or None}, wells being [(plate, place, paths)]."""
+    first, twice = {}, {}
+    for i, (_, _, paths) in enumerate(wells):
+        for path in paths:
+            for found in records(path):
+                name = found and MARKER not in found[0] and found[0][1:].split()[:1]
+                if name and first.setdefault(name[0], i) != i:
+                    twice.setdefault(name[0], {first[name[0]]}).add(i)
+
+    def home(held):
+        for a in held if len(held) == 2 else ():
+            (b,) = held - {a}
+            if (wells[a][0], wells[b][0]) in HOME and wells[a][1] == wells[b][1]:
+                return a
+    return {name: home(held) for name, held in twice.items()}
+
+
+def together(paths, out, leave=frozenset()):
+    """One FASTQ of several, each read once and without the marker, and without the reads named in leave. Returns the number of reads, and of damaged places."""
     seen, damaged = set(), 0
     with open(out, "w") as o:
         for path in paths:
-            before, broken = len(seen), 0
+            good, broken = 0, 0
             for found in records(path):
                 if not found:
                     broken += 1
                     continue
+                good += 1
                 head, bases, quality = found
                 name = head[1:].split()[0] if head[1:].split() else ""
-                if MARKER in head or not bases or name and name in seen:
+                if MARKER in head or not bases or name and (name in seen or name in leave):
                     continue
                 seen.add(name)
                 o.write(f"@{name}\n{bases}\n+\n{quality}\n")
-            if broken and len(seen) == before:
+            if broken and not good:
                 raise ValueError(f"{path} is not a FASTQ file")
             damaged += broken
     return len(seen), damaged
 
 
-def cut(run, flanks, jobs):
+def cut(run, flanks, jobs, apart=False):
+    """With apart, a read that lies in the files of two wells is read in one of them only (HOME), or in neither if nothing says whose it is."""
     run = Path(run)
     wells = wells_of(json.loads((run / "reads.json").read_text()))
     for folder in ("fastq", "runs"):
         (run / folder).mkdir(exist_ok=True)
     tasks = []
-    for w in wells:
-        w["reads"], w["damaged"] = together([f"{run}/files/{local_name(f)}" for f in w["files"]], f"{run}/fastq/{w['well']}.fastq")
+    twice = in_two_wells([(w["plate"], w["position"], [f"{run}/files/{local_name(f)}" for f in w["files"]]) for w in wells]) if apart else {}
+    if twice:
+        print(f"{len(twice)} reads lie in more than one well. {sum(i is None for i in twice.values())} are read in none, the others in one")
+    for i, w in enumerate(wells):
+        leave = {name for name, home in twice.items() if home != i}
+        w["reads"], w["damaged"] = together([f"{run}/files/{local_name(f)}" for f in w["files"]], f"{run}/fastq/{w['well']}.fastq", leave)
         w["files"] = len(w["files"])
         if w["reads"]:
             tasks.append((w["well"], f"{run}/fastq/{w['well']}.fastq", f"{run}/runs", str(flanks)))
     if damaged := [w for w in wells if w["damaged"]]:
         print(f"{len(damaged)} wells have damaged files, and are read around {sum(w['damaged'] for w in damaged)} places")
-    (run / "wells.json").write_text(json.dumps({"flanks": Path(flanks).stem, "wells": wells}))
+    (run / "wells.json").write_text(json.dumps({"flanks": Path(flanks).stem, "wells": wells, "in_two_wells": len(twice), "read_in_none": sum(i is None for i in twice.values())}))
     tasks.sort(key=lambda t: -os.path.getsize(t[1]))
     with ProcessPoolExecutor(jobs, mp_context=get_context("spawn")) as ex:
         for n, _ in enumerate(ex.map(process.cut_well, tasks), 1):

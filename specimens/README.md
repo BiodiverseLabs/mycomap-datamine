@@ -22,6 +22,11 @@ each plate and looks for the reads behind the saved sequence in the well's origi
 and where its ITS1, 5.8S and ITS2 begin and end, with the plate, place and specimen of each well and the checksum of its original file. A run counts as stored only once every
 read was compared with the original files. The stored reads are private, and `store.py drop` takes one well out again.
 
+The sort can put one read into two wells, if their plate barcodes are much alike. On 2026-12-29 we counted that in 21 runs: plates 6 and 11 shared 1,300 to 11,900 reads
+a run in 16 of them, and plates 4 and 10 up to 9,300 in nine, at the same place. We compared a sample of them with the other reads of both wells: of those that were clearly nearer to one,
+7,498 of 7,528 were plate 4's and 23,121 of 23,206 plate 11's. So `new_runs.py` reads them on plates 4 and 11 only. Any other read that lies in two wells is read in none. The stored
+runs (`store.py`) keep every read in both wells, as the sort left them.
+
 Two more programs are for the old runs, whose wells were sorted into one FASTQ file each. `sorted_wells.py` makes the run's list of wells from those files, with the
 specimens as MycoMap.org has them today. `counts.py` counts what a run adds, and how much of it comes back when a specimen was sequenced again.
 
