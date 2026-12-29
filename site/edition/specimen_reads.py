@@ -166,14 +166,14 @@ def write_list(edition):
     with gzip.open(path, "wt", newline="") as f:
         out = csv.writer(f, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, quotechar=None)
         out.writerow(COLUMNS)
-        for sid, region, run, plate, position, observation, ids, belongs, standing, reads, differs, seen, stray, others, controls, *name in db.execute("""
+        for sid, region, run, plate, position, observation, ids, belongs, standing, reads, away, seen, stray, others, controls, *name in db.execute("""
                 select s.id, f.region, r.name, w.plate, w.position, w.observation, w.sequences, f.belongs, f.standing, f.reads, f.differs, f.in_consensus, f.stray_of, f.in_wells, f.in_controls, n.name, n.level, n.kind
                 from find f join well w on w.number = f.well join run r on r.number = w.run join sequence s on s.region = f.region and s.number = f.number
                 left join name n on n.region = f.region and n.number = f.number order by w.number, f.region, f.reads desc, s.id"""):
             if ids := [i for i in json.loads(ids) if i in live]:
                 stray = " ".join(o for o in stray.split(",") if o in public)
                 out.writerow([f"DM{sid.hex()[:12]}", regions[region], run, plate, position, live[ids[0]] or observation, " ".join(ids), belongs, standing, reads,
-                              "" if differs is None else f"{100 * differs:.1f}", "yes" if seen else "no", stray, others, controls, *(x or "" for x in name)])
+                              "" if away is None else f"{100 * away:.1f}", "yes" if seen else "no", stray, others, controls, *(x or "" for x in name)])
     db.close()
 
 
