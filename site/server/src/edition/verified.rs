@@ -5,6 +5,10 @@ use super::*;
 
 /// Two finds with the same DNA are apart unless one well may explain both: the same run, and the same plate or the same place on another.
 type Wells = Vec<(String, Vec<(String, String)>)>;
+/// A region, a secondary variant and a dominant one
+type Pair<'a> = (usize, &'a [u8], &'a [u8]);
+/// A dominant variant, in how many specimens it is beside the secondary one, and how many percent they differ
+type Beside<'a> = (&'a [u8], usize, Option<f64>);
 const FAR: f64 = 0.35;
 const CHANCE: f64 = 0.001;
 pub const MOST_TAGS: usize = 200;
@@ -113,6 +117,31 @@ impl Edition {
                 of.1 += usize::from(*distinct);
             }
         }
+        // Beside which dominant variants each secondary one is, and how far from them. An edition from before 2026-12-30 doesn't say.
+        let told = self.with(|db| db.prepare("select 1 from own.sqlite_master where name = 'beside'")?.exists([]))?;
+        let mut beside: HashMap<(usize, &[u8]), Vec<Beside>> = HashMap::new();
+        if told {
+            let mut together: BTreeMap<Pair, usize> = BTreeMap::new();
+            let mut dominant: HashMap<(usize, &str), Vec<&[u8]>> = HashMap::new();
+            for (region, id, specimen, ..) in own.iter().filter(|v| v.3 == "dominant") {
+                dominant.entry((*region, specimen)).or_default().push(id);
+            }
+            for (region, id, specimen, ..) in own.iter().filter(|v| v.3 != "dominant") {
+                for d in dominant.get(&(*region, specimen)).into_iter().flatten() {
+                    *together.entry((*region, id, d)).or_default() += 1;
+                }
+            }
+            self.with(|db| {
+                let mut far = db.prepare_cached("select percent from own.beside where region = ? and id = ? and dominant = ?")?;
+                for ((region, id, d), specimens) in together {
+                    beside.entry((region, id)).or_default().push((d, specimens, far.query_row(params![region, id, d], |r| r.get(0)).optional()?));
+                }
+                Ok(())
+            })?;
+            for of in beside.values_mut() {
+                of.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.unwrap_or(f64::MAX).total_cmp(&b.2.unwrap_or(f64::MAX))));
+            }
+        }
         let list_of = |which: usize| {
             let mut of: Vec<_> = variants.iter().filter(|(_, n)| n[which] > 0).collect();
             of.sort_by_key(|(_, n)| std::cmp::Reverse(n[which]));
@@ -121,6 +150,9 @@ impl Edition {
                 if let Some((from, distinct)) = distances.get(&(*region, *id)).filter(|_| which == 1) {
                     let of = |best: fn(f64, f64) -> f64| from.iter().copied().reduce(best).map(|x| (x * 100.0).round() / 100.0);
                     (row["distinct_in"], row["from_dominant"]) = (json!(distinct), json!([of(f64::min), of(f64::max)]));
+                    if told {
+                        row["beside"] = beside.get(&(*region, *id)).into_iter().flatten().map(|(d, n, far)| json!({"id": hex(d), "specimens": n, "difference": far.map(|x| (x * 100.0).round() / 100.0)})).collect();
+                    }
                 }
                 row
             }).collect::<Vec<_>>()

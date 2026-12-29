@@ -4200,13 +4200,22 @@ async fn tags_and_the_non_targets_of_a_species_follow_its_sequences() {
     for (specimen, from_dominant, distinct) in [("inat:1", 1.504, 1), ("inat:3", 0.8, 0)] {
         db.execute("insert into variant values (2, ?, ?, 'verified secondary', 9, 1, 0, 1, 0, ?, ?)", rusqlite::params![identify(&sequences().shared).to_vec(), specimen, from_dominant, distinct]).unwrap();
     }
+    for (dominant, percent) in [(&a, 1.504), (&b, 0.8)] {
+        db.execute("insert into beside values (2, ?, ?, ?)", rusqlite::params![identify(&sequences().shared).to_vec(), identify(dominant).to_vec(), percent]).unwrap();
+    }
     db.execute("update specimen_name set name = 'Psathyrella corrugis' where specimen = 'inat:2'", []).unwrap();
     drop(db);
     list_again(&folder, &["specimens.sqlite"], &[]);
     let (_, _, page) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
-    assert_eq!(page["specimens_dna"]["secondary_variants"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "specimens": 2, "distinct_in": 1, "from_dominant": [0.8, 1.5], "samples": 3, "studies": 2}]));
+    assert_eq!(page["specimens_dna"]["secondary_variants"], json!([{"id": hex(&identify(&sequences().shared)), "region": "ITS2", "specimens": 2, "distinct_in": 1, "from_dominant": [0.8, 1.5],
+        "beside": [{"id": hex(&identify(&b)), "specimens": 1, "difference": 0.8}, {"id": hex(&identify(&a)), "specimens": 1, "difference": 1.5}], "samples": 3, "studies": 2}]), "the closest first, where the specimens are as many");
     let (_, _, other) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &json!({"name": "Psathyrella corrugis", "sequences": ["MM41", "MM42", "MM44"]})).await;
     assert_eq!((&page["specimens_dna"]["specimens"], &other["specimens_dna"]["specimens"]), (&json!(2), &json!(1)), "the record's name counts, not that of the sequence");
+    // An edition from before the pairs were kept doesn't say
+    rusqlite::Connection::open(folder.join("specimens.sqlite")).unwrap().execute_batch("drop table beside").unwrap();
+    list_again(&folder, &["specimens.sqlite"], &[]);
+    let (_, _, before) = ask_json(&site_at(&folder, "open"), "/api/v1/species/dna", &asked).await;
+    assert_eq!((before["specimens_dna"]["secondary_variants"][0].get("beside"), &before["specimens_dna"]["secondary_variants"][0]["distinct_in"]), (None, &json!(1)));
     // So do the maps, and the other species that share a sequence. MM41 and MM42 have the same.
     assert_eq!((&page["records"], &page["specimens"]), (&json!({"asked": 4, "counted": 2, "left_out": {"flagged": 1, "other_name": 1}, "other_names": [["Psathyrella corrugis", 1]]}), &json!(1)), "MM41, as MM44 has very different DNA");
     assert_eq!((&other["specimens"], &other["sequences"]["list"][0]["other_species"]), (&json!(1), &json!([{"name": "Psathyrella candolleana", "specimens": 1}])));
