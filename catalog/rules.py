@@ -114,6 +114,8 @@ def register(con):
         )
     # A few submitters gave an email address as the name of their center.
     con.execute("create or replace macro not_email(s) as case when not regexp_matches(s, '[^ @]@[^ @]+[.][A-Za-z]') then s end")
+    # Others wrote one in their study's description, which is published too.
+    con.execute("create or replace macro hide_emails(s) as regexp_replace(s, '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+([.][A-Za-z0-9-]+)+', '[email address removed]', 'g')")
     # The ITS2 primer sits at the end of ITS1, so "ITS1F/ITS2" is an ITS1 amplicon.
     con.execute("""create or replace macro its_region(s) as case
         when _full(s) then 'ITS1-5.8S-ITS2'

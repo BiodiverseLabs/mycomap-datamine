@@ -72,6 +72,14 @@ def test_no_email_as_center(text, expected):
     assert ask("not_email", text) == expected
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("Contact: A. Person (a.person@uni.example.org), soil", "Contact: A. Person ([email address removed]), soil"),
+    ("write to x@example.com.", "write to [email address removed]."), ("sampled @ 10 cm", "sampled @ 10 cm"), (None, None),
+])
+def test_emails_are_hidden(text, expected):
+    assert ask("hide_emails", text) == expected
+
+
 def test_a_run_that_says_fungi_is_taken_whatever_it_is_filed_as(tmp_path):
     con = duckdb.connect()
     rules.register(con)
