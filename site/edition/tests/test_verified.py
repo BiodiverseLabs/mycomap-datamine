@@ -52,11 +52,11 @@ def test_a_secondary_variant_must_repeat_where_no_well_explains_it(other, run, s
     assert (found["second", "a"][0], tuple(found["second", "a"][4:6])) == ("verified secondary", said) if said else ("second", "a") not in found
 
 
-def test_reads_are_judged_by_what_is_validated_today():
-    now, before = "ACGTTGCA" * 10, "GGATCCTA" * 10
-    assert verified.judged(before, {now}, "own", 0.0)[0] == "other" and verified.judged(now, {now}, "other", 0.6) == ("own", 0.0)
-    assert verified.judged("T" + now[1:], {before, now}, "unsorted", None) == ("own", 1 / 80) and verified.judged("TTTTT" + now[5:], {now}, "own", 0.0)[0] == "unclear"
-    assert verified.judged(before, set(), "own", 0.02) == ("own", 0.02)
+def test_a_second_read_does_not_make_dna_the_specimens_own():
+    main, second = "ACGTTGCA" * 10, "GGATCCTA" * 10
+    assert verified.judged(second, {main}, "own", 0.0)[0] == "other" and verified.judged(main, {main}, "other", 0.6) == ("own", 0.0)
+    assert verified.judged("T" + main[1:], {second, main}, "unsorted", None) == ("own", 1 / 80) and verified.judged("TTTTT" + main[5:], {main}, "own", 0.0)[0] == "unclear"
+    assert verified.judged(second, set(), "own", 0.02) == ("own", 0.02)
 
 
 def test_mixed_letters_are_no_exact_copy():

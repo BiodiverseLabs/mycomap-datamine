@@ -95,8 +95,8 @@ def distance(a, b):
 
 
 def judged(bases, validated, belongs, differs):
-    """Whose DNA cleaned reads show, and how far it is from the validated sequences of the day. Another one may have been validated since the reads were cleaned: then
-    what cleaning said, belongs and differs, is out of date. That stays only for a region of which nothing is validated."""
+    """Whose DNA cleaned reads show, and how far it is from a specimen's validated sequences. Cleaning (belongs, differs) also takes a record's second read as the
+    specimen's own, but in about 3,200 of 81,000 specimens that is another organism's DNA (measured 2026-12-29). What cleaning said stays only for a region of which nothing is validated."""
     if not validated:
         return belongs, differs
     differs = min(distance(bases, v) for v in validated)
