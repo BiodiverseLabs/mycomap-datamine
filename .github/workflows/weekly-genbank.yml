@@ -3,10 +3,10 @@
 name: Weekly GenBank
 on:
   schedule:
-    - cron: "23 4 * * 3"  # night in the United States, when NCBI wants large jobs
-    # GitHub sometimes skips a start. These try again, and do nothing if this week's update is out (genbank/update_due.py).
-    - cron: "43 8 * * 3"
-    - cron: "23 4 * * 4"
+    # GitHub begins these hours late, or skips them. So there are many, and one does nothing if this week's update is out or if it is daytime in the
+    # United States, when NCBI doesn't want large jobs (genbank/update_due.py). The weekend is for a week in which none came at night.
+    - cron: "23 */4 * * 3,4"
+    - cron: "23 5 * * 6,0"
   workflow_dispatch:
 concurrency: weekly-genbank
 permissions:
@@ -27,7 +27,7 @@ jobs:
           gh release list --exclude-drafts --limit 200 --json tagName --jq '.[].tagName' > tags.txt
           if ! grep -qx genbank-copy tags.txt; then echo "There is no release genbank-copy yet" >> "$GITHUB_STEP_SUMMARY"; exit; fi
           due=${{ github.event_name == 'workflow_dispatch' && 'yes' || '$(python3 genbank/update_due.py tags.txt)' }}  # a start by hand always updates
-          if [ "$due" ]; then echo "due=yes" >> "$GITHUB_OUTPUT"; else echo "This week's update is already out" >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ "$due" = yes ]; then echo "due=yes" >> "$GITHUB_OUTPUT"; else echo "$due" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Make room on the disk
         if: steps.copy.outputs.due
         run: |
