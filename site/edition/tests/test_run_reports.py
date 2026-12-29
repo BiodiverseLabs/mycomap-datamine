@@ -410,6 +410,32 @@ def test_a_round_ends_after_a_while_and_new_and_changed_runs_come_first(edition,
     assert len(made) == 4, "nothing is left"
 
 
+def test_a_held_run_gets_no_report_and_one_that_is_there_changes_only_with_the_run(edition, tmp_path, monkeypatch):
+    runs = [{**entry(), "id": n, "name": f"Run{n}"} for n in (9, 10, 11)]
+    lists(monkeypatch, (runs, "1"))
+    run_reports.main(edition, str(tmp_path), hold=["9", "Run10"])
+    assert [run for _, run, *_ in written(tmp_path)] == [11]
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path), hold=["9"])
+    assert sorted(run for _, run, *_ in written(tmp_path)) == [10, 11]
+    db = sqlite3.connect(tmp_path / "reports.sqlite")
+    db.execute("update run set made_from = 'older ' || substr(made_from, instr(made_from, ' ') + 1) where id = 11")
+    db.commit()
+    made, good = [], run_reports.make
+    monkeypatch.setattr(run_reports, "make", lambda e, *more: made.append(e["id"]) or good(e, *more))
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path), hold=["9", "10", "11"])
+    assert made == [], "a newer edition alone doesn't make a held run's report again"
+    private = entry(2, [{"plate": 1, "well": "A01", "number": 1, "kind": "specimen"}])
+    lists(monkeypatch, ([{**runs[1], "version": 2}, {**private, "id": 11, "name": "Run11"}], "2"))
+    run_reports.main(edition, str(tmp_path), hold=["9", "10", "11"])
+    assert made == [10]
+    assert {run: bool(json.loads(report).get("removed")) for _, run, *_, report in written(tmp_path)} == {10: False, 11: True}, "what became private leaves at once"
+    lists(monkeypatch, None)
+    run_reports.main(edition, str(tmp_path))
+    assert made == [10, 9], "it is made once it is no longer held"
+
+
 def test_a_run_with_nothing_public_left_is_taken_back(edition, tmp_path, monkeypatch):
     private = entry(2, [{"plate": 1, "well": "A01", "number": 1, "kind": "specimen"}])
     lists(monkeypatch, ([private], "1"))

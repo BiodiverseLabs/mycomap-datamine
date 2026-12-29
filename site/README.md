@@ -283,6 +283,7 @@ To let MycoMap.org show the reports of its sequencing runs: make a key with `ope
 same name. It opens `/api/v1/runs/` and nothing else. The reports are made with `DATAMINE_MYCOBLAST_KEY`. The names of other DNA in the wells, and cleaning all reads of a run,
 need the references of [`../uploads`](../uploads/README.md) in `/srv/datamine/references`.
 Only the runs in `DATAMINE_READ_RUNS` (their numbers on MycoMap.org or names, with commas) have their reads cleaned, or `all`. One that fails goes behind the others and is left after 3 tries.
+The runs in `DATAMINE_HOLD_RUNS`, written the same way, get no report for now. One that has a report keeps it, and only a change to the run on MycoMap.org makes it again.
 
 ### Afterwards
 

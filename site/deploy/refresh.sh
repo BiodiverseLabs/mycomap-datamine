@@ -25,7 +25,8 @@ case "${1:-}" in changes | runs | reads)
   as="runuser -u datamine-changes --"
   case "$1" in
     changes) exec $as "$root/python/bin/python" -I "$root/release/edition/follow_changes.py" "$root/current" "$root/changes" ${DATAMINE_MYCOMAP:+"$DATAMINE_MYCOMAP"} ;;
-    runs) exec $as "$root/python/bin/python" -I "$root/release/edition/run_reports.py" "$root/current" "$root/reports" --references "$root/references" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
+    runs) hold="$(sed -n "s/^DATAMINE_HOLD_RUNS=//p" /etc/datamine/datamine.env | tail -1 | tr -d "\"' ")"
+      exec $as "$root/python/bin/python" -I "$root/release/edition/run_reports.py" "$root/current" "$root/reports" --references "$root/references" ${hold:+--hold "$hold"} ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
     # Nothing to read unless some runs may be, before their list is there, or without the references to name what is found.
     reads) only="$(sed -n "s/^DATAMINE_READ_RUNS=//p" /etc/datamine/datamine.env | tail -1 | tr -d "\"' ")"
       [ -n "$only" ] || exit 0

@@ -519,7 +519,7 @@ def write(db, run, version, report):
     return True
 
 
-def main(folder, reports, references=None, site=SITE):
+def main(folder, reports, references=None, site=SITE, hold=()):
     db = sqlite3.connect(f"{reports}/reports.sqlite")
     db.execute("pragma busy_timeout = 10000")
     db.executescript(SCHEMA)
@@ -535,6 +535,9 @@ def main(folder, reports, references=None, site=SITE):
     for run, entry, made_from in db.execute("select id, entry, made_from from run order by id").fetchall():
         entry = json.loads(entry)
         done = f"{edition_id} {program} {entry['version']} {whole(run, entry) and os.path.getmtime(whole(run, entry) + '/finds.parquet')}"
+        # A held run gets no report, and keeps the one it has until MycoMap.org changes the run: something in it may be private now.
+        if {str(run), os.path.basename(entry.get("name") or "")} & set(hold) and ((made_from or "").split(" ")[2:] == done.split(" ")[2:] or not db.execute("select 1 from report where run = ?", (run,)).fetchone()):
+            continue
         if made_from != done:
             waiting.append((run, entry, done, (made_from or "").split(" ")[2:] == done.split(" ")[2:]))
     # First the runs that are new, changed or were read since. Those that only a newer edition or program makes again come after.
@@ -582,6 +585,7 @@ if __name__ == "__main__":
     p.add_argument("edition")
     p.add_argument("reports")
     p.add_argument("--references")
+    p.add_argument("--hold", default="", help="numbers or names of runs that get no report for now, with commas between them")
     p.add_argument("--site", default=SITE)
     a = p.parse_args()
-    main(a.edition, a.reports, a.references, a.site)
+    main(a.edition, a.reports, a.references, a.site, [r for r in a.hold.split(",") if r])
