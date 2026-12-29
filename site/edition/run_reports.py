@@ -50,7 +50,7 @@ import duckdb  # noqa: E402
 import build  # noqa: E402
 from carryover import near, wide  # noqa: E402
 from update_specimens import samples_of  # noqa: E402
-from whose import OTHER, OWN, differs, whose  # noqa: E402
+from whose import OTHER, OWN, differs, own_of, whose  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
@@ -298,14 +298,15 @@ def make(entry, edition, named, folder=None):
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
               "links": len(links), "links_new": sum(not linked(p) for p in links), "raw_variants": None, "raw_variants_new": None, "raw_variants_unconfirmed": None}
 
-    # The specimens' validated sequences: a main one, and often a second one, which is another copy of the same organism's. They may be of another run.
+    # The specimens' validated sequences: a main one, and often a second one. They may be of another run.
     owner = {w[:2]: w[2] for w in wells if w[2]}
     filed = {i: specimen_at.get(i) or owner.get(place_of[i]) for i in public + trashed}
     validated = {i: s for s in set(filed.values()) | set(owner.values()) if s for i in edition.by_specimen.get(s, ()) if (edition.about[i]["main"] or edition.about[i]["second"]) and not re.search("contaminant|wrong", edition.about[i]["flags"])}
-    own = collections.defaultdict(set)
+    held = collections.defaultdict(lambda: (set(), set()))
     for i, found in edition.pieces(validated).items():
         for region, p in found.items():
-            own[validated[i], region].add(p.bases)
+            held[validated[i], region][not edition.about[i]["main"]].add(p.bases)
+    own = collections.defaultdict(set, {key: own_of(*h) for key, h in held.items()})
     named_well = lambda i: not edition.about[i]["flags"] and edition.about[i]["name"] not in ("", "Fungi")
     good = lambda i: named_well(i) and (edition.about[i]["main"] or edition.about[i]["second"])
     names = {k: {edition.about[i]["name"] for i in has[k] if good(i)} for k in counted}

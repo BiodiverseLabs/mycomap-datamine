@@ -143,11 +143,17 @@ def test_what_a_neighbors_sequence_validated_since_explains_is_not_listed(run):
 def test_only_whole_pieces_of_validated_sequences_count(tmp_path):
     (tmp_path / "work").mkdir()
     for region in ("ITS1", "ITS2"):
-        (tmp_path / f"work/{region}.pieces.tsv").write_text("".join(f"MM{i}\t{ends}\t{region}{i}\n" for i, ends in ((1, 0), (2, 0), (3, 1), (4, 0), (5, 0))))
+        (tmp_path / f"work/{region}.pieces.tsv").write_text("".join(f"MM{i}\t{ends}\t{OWN}{region}{i}\n" for i, ends in ((1, 0), (2, 0), (3, 1), (4, 0), (5, 0))))
     con = duckdb.connect()
     con.execute(f"""copy (select * from (values ('MM1', 'inat:1', 'main', ''), ('MM2', 'inat:1', 'second', 'low'), ('MM3', 'inat:3', 'main', ''), ('MM4', 'inat:4', 'main', 'contaminant,low'), ('MM5', 'inat:5', 'other', ''))
         t (mm_id, observation, record_read, flags)) to '{tmp_path}/voucher_sequences.parquet'""")
     own, mains = specimen_reads.validated_of(tmp_path, tmp_path)
-    assert own == {("inat:1", r): {f"{r}1", f"{r}2"} for r in ("ITS1", "ITS2")} and mains == {(r, f"{r}1"): {"inat:1"} for r in ("ITS1", "ITS2")}
+    assert own == {("inat:1", r): {f"{OWN}{r}1", f"{OWN}{r}2"} for r in ("ITS1", "ITS2")} and mains == {(r, f"{OWN}{r}1"): {"inat:1"} for r in ("ITS1", "ITS2")}
     con.execute(f"copy (select 'MM1' as mm_id, 'inat:1' as observation) to '{tmp_path}/voucher_sequences.parquet'")
     assert specimen_reads.validated_of(tmp_path, tmp_path) is None
+
+
+def test_a_second_sequence_that_is_another_organisms_does_not_stand_for_the_specimen():
+    near = OWN[:150] + "A" * 10
+    assert specimen_reads.own_of({OWN}, {near, OTHER}) == {OWN, near}
+    assert specimen_reads.own_of(set(), {near, OTHER}) == {near, OTHER}, "without a main one nothing can tell"

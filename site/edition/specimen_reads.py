@@ -32,7 +32,7 @@ import build  # noqa: E402
 from carryover import REPEATED, with_strays  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import link  # noqa: E402
-from whose import differs, whose  # noqa: E402
+from whose import differs, own_of, whose  # noqa: E402
 
 MADE = ("reads.sqlite", "reads.ITS1.seg", "reads.ITS2.seg", "downloads/mycomap-reads.tsv.gz")
 SCHEMA = """
@@ -72,19 +72,19 @@ def number_them(edition, region, sequences):
 
 
 def validated_of(vouchers, work):
-    """({(specimen, region): the whole ITS1 or ITS2 of its validated sequences}, {(region, bases): the specimens whose main one it is}), from what prepare_vouchers.py left in `work`.
+    """({(specimen, region): the whole ITS1 or ITS2 of its validated sequences (whose.own_of)}, {(region, bases): the specimens whose main one it is}), from what prepare_vouchers.py left in `work`.
     None if MycoMap.org's files don't say which sequences are validated: then what was said when the runs were cleaned stays."""
-    con, own, mains = duckdb.connect(), defaultdict(set), defaultdict(set)
+    con, held, mains = duckdb.connect(), defaultdict(lambda: {"main": set(), "second": set()}), defaultdict(set)
     if "record_read" not in {c[0] for c in con.execute(f"select * from '{vouchers}/voucher_sequences.parquet' limit 0").description}:
         return None
     for region in build.REGIONS:
         pieces = build.LISTED.format(f"{work}/work/{region}.pieces.tsv", "{'record': 'varchar', 'open_ends': 'int', 'bases': 'varchar'}")
         for specimen, read, bases in con.execute(f"""select v.observation, v.record_read, p.bases from {pieces} p join '{vouchers}/voucher_sequences.parquet' v on v.mm_id = p.record
                 where p.open_ends = 0 and v.record_read in ('main', 'second') and v.observation <> '' and not regexp_matches(coalesce(v.flags, ''), 'contaminant|wrong')""").fetchall():
-            own[specimen, region].add(bases)
+            held[specimen, region][read].add(bases)
             if read == "main":
                 mains[region, bases].add(specimen)
-    return own, mains
+    return {key: own_of(h["main"], h["second"]) for key, h in held.items()}, mains
 
 
 def finds_of(con, folder, wells, live, validated):
