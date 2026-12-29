@@ -238,7 +238,8 @@ def test_the_daily_update_takes_in_the_cleaned_runs_once_each(tmp_path):
     assert specimen_reads.cleaned(str(tmp_path / "none")) == []
 
 
-def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeypatch):
+def naming(tmp_path, monkeypatch, stop=None):
+    """What closest_names asks its references for, each time. The one numbered `stop` never comes back, as when the job is stopped."""
     asked = []
 
     class References:
@@ -247,6 +248,8 @@ def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeyp
 
         def matches(self, sequences, region):
             asked.append(sorted(sequences.values()))
+            if len(asked) == stop:
+                raise KeyboardInterrupt
             return {}
     load = run_reports.importlib.util.module_from_spec
 
@@ -257,6 +260,21 @@ def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeyp
         return made
     monkeypatch.setattr(run_reports.importlib.util, "module_from_spec", module)
     (tmp_path / "u.tsv.gz").write_text("one")
+    return asked
+
+
+def test_a_job_that_is_stopped_keeps_the_names_it_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_reports, "NAMED_AT_ONCE", 2)
+    asked = naming(tmp_path, monkeypatch, stop=2)
+    wanted = {("ITS1", b) for b in ("AAAA", "CCCC", "GGGG", "TTTT", "TTTTA")}
+    with pytest.raises(KeyboardInterrupt):
+        run_reports.closest_names(str(tmp_path), sqlite3.connect(tmp_path / "reports.sqlite"))(wanted)
+    assert run_reports.closest_names(str(tmp_path), sqlite3.connect(tmp_path / "reports.sqlite"))(wanted) == dict.fromkeys(wanted)
+    assert asked == [["AAAA", "CCCC"], ["GGGG", "TTTT"], ["GGGG", "TTTT"], ["TTTTA"]]
+
+
+def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeypatch):
+    asked = naming(tmp_path, monkeypatch)
     db = sqlite3.connect(tmp_path / "reports.sqlite")
     names = lambda *bases: run_reports.closest_names(str(tmp_path), db)({("ITS1", b) for b in bases})
     assert names("ACGT") == {("ITS1", "ACGT"): None} and set(names("ACGT", "TTTT")) == {("ITS1", "ACGT"), ("ITS1", "TTTT")}
