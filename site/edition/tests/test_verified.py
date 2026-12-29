@@ -82,9 +82,9 @@ def test_distinct_is_far_from_the_dominant_one_and_from_what_is_close_to_it():
         asked.append(pairs)
         return {p: apart[tuple(sorted(p[1:], key=("top", "close", "far", "edge", "beside", "stray", "else").index))] for p in pairs}
     row = lambda i, tag="verified secondary", explained=False: (1, i, "a", tag, 9, None, False, 1, 0, explained)
-    found = verified.with_distances([row("top", "dominant"), row("close"), row("far"), row("edge"), row("beside"), row("stray", explained=True), row("else"), (1, "alone", "b", "verified secondary", 0, None, False, 1, 0, False)], measure)
+    found, beside = verified.with_distances([row("top", "dominant"), row("close"), row("far"), row("edge"), row("beside"), row("stray", explained=True), row("else"), (1, "alone", "b", "verified secondary", 0, None, False, 1, 0, False)], measure)
     assert {r[1]: r[9:] for r in found} == {"top": (None, 0), "close": (0.4, 0), "far": (3, 1), "edge": (1.5, 1), "beside": (1.8, 0), "stray": (4, 0), "else": (30, 0), "alone": (None, 0)}
-    assert len(asked) == 2
+    assert len(asked) == 2 and beside[1, "close", "top"] == 0.4 and {(i, d) for _, i, d in beside} == {(i, "top") for i in ("close", "far", "edge", "beside", "stray", "else")}
 
 
 def others(where, names=None, told=None, dna_of=None, called=("", "")):

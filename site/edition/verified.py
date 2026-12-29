@@ -27,6 +27,7 @@ Writes to specimens.sqlite:
   tag         for a saved sequence, by its MM number: its tag, and for its ITS1 and its ITS2 the tag, the DM number and in how many validated specimens it is: as
               their own variant, or for a non-target in those of `species`
   variant     each dominant or verified secondary variant of each specimen, by its DM number. from_dominant: percent from the closest dominant one, by adjusted identity
+  beside      how many percent a verified secondary variant is from a dominant one, for each two that a specimen has together
   other_dna   each DNA of something else that any specimen has, and in how many specimens and species it is
   other_find  the specimens that have it, with their runs and wells: [[run, [[plate, place], ...]], ...]. differs: from the validated sequence.
               joined: a saved sequence of it also has the specimen's own ITS1 or ITS2. from_reads: the cleaned reads show it too
@@ -69,6 +70,7 @@ SCHEMA = """
 create table tag (id text primary key, specimen text, species text, tag text, its1 text, id1 blob, specimens1 int, from_dominant1 real, distinct1 int, its2 text, id2 blob, specimens2 int, from_dominant2 real, distinct2 int) without rowid;
 create table variant (region int, id blob, specimen text, tag text, reads int, share real, from_reads int, other_specimens int, other_runs int, from_dominant real, is_distinct int, primary key (region, id, specimen)) without rowid;
 create index variant_specimen on variant (specimen);
+create table beside (region int, id blob, dominant blob, percent real, primary key (region, id, dominant)) without rowid;
 create table other_dna (region int, id blob, specimens int, species int, name text, name_from text, primary key (region, id)) without rowid;
 create table other_find (region int, id blob, specimen text, runs text, mm_ids text, differs real, joined int, from_reads int, primary key (region, id, specimen)) without rowid;
 create index other_find_specimen on other_find (specimen);
@@ -193,7 +195,8 @@ def percent_apart(pairs, bases):
 
 
 def with_distances(variants, measure):
-    """Puts from_dominant and is_distinct in place of the last value of what secondary() gives. measure: {(region, id, id)} -> {(region, id, id): percent}"""
+    """Puts from_dominant and is_distinct in place of the last value of what secondary() gives. measure: {(region, id, id)} -> {(region, id, id): percent}.
+    Returns (variants, how far each secondary one is from each dominant one that a specimen has beside it)."""
     of = defaultdict(lambda: ([], []))
     for v in variants:
         of[v[2], v[0]][v[3] != "dominant"].append(v[1])
@@ -205,7 +208,7 @@ def with_distances(variants, measure):
         parts[s, region] = far, [i for i in rest if i not in far]
     second = measure({(region, i, j) for (_, region), (far, close) in parts.items() for i, j in product(far, close)})
     distinct = {(s, region, i) for (s, region), (far, close) in parts.items() for i in far if all(second[region, i, j] >= DISTINCT for j in close)}
-    return [(*v[:9], away.get((v[2], v[0], v[1])), int((v[2], v[0], v[1]) in distinct and not v[9] and away[v[2], v[0], v[1]] <= 100 * OTHER)) for v in variants]
+    return [(*v[:9], away.get((v[2], v[0], v[1])), int((v[2], v[0], v[1]) in distinct and not v[9] and away[v[2], v[0], v[1]] <= 100 * OTHER)) for v in variants], first
 
 
 def same_genus(species, name, source):
@@ -363,7 +366,7 @@ def main(con, own, edition, work):
                 pairs[a, b].add(specimen)
         tentative = {(r, i): n for r, i, n in db.execute("select n.region, s.id, n.name from name n join sequence s on s.region = n.region and s.number = n.number where n.name <> ''")}
         db.close()
-    variants = with_distances(secondary(held, places, wider, names), lambda pairs: percent_apart(pairs, bases_of))
+    variants, beside = with_distances(secondary(held, places, wider, names), lambda pairs: percent_apart(pairs, bases_of))
     dna_of, named, own_ones = defaultdict(set), defaultdict(Counter), {(*key, h[0]) for key, of in held.items() for h in of}
     for region, i, specimen, *_ in variants:
         # What is only OWN to OTHER from a specimen's validated sequence gives no other DNA a name
@@ -383,14 +386,15 @@ def main(con, own, edition, work):
     for (specimen, region), of in [*held.items(), *wider.items()]:
         for i, *_ in of:
             carriers[region, i].add(specimen)
-    return write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact)
+    return write(own, edition, variants, beside, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact)
 
 
-def write(own, edition, variants, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact):
+def write(own, edition, variants, beside, finds, told, found, places, names, sequenced, pieces, specimen_of, called, carriers, pairs, read, exact):
     own.executescript(SCHEMA)
     own.executemany("insert into specimen_name values (?, ?)", exact.items())
     own.executemany("insert into other_pair values (?, ?, ?)", ((a, b, len(of)) for (a, b), of in pairs.items()))
     own.executemany("insert into variant values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", variants)
+    own.executemany("insert into beside values (?, ?, ?, ?)", ((*pair, percent) for pair, percent in beside.items()))
     looked_at = sum(sequenced.values())
     own.execute("insert into looked_at values (?)", (looked_at,))
     said = {(region, i, specimen): tag for region, i, specimen, tag, *_ in variants}
