@@ -15,8 +15,8 @@ from test_wells import FLANKS, ITS1, MAIN, OTHER, OTHER1, VARIANT, record, whole
 
 READS = {"a": [record(f"m{i}", whole(MAIN)) for i in range(90)] + [record(f"v{i}", whole(VARIANT)) for i in range(25)] + [record(f"o{i}", whole(OTHER, OTHER1)) for i in range(9)],
          "b": [record(f"b{i}", whole(OTHER, OTHER1)) for i in range(30)]}
-for _reads in READS.values():
-    _reads.append(record("noisy", whole(ITS1), "5"))     # reads that are all of one quality count as having none
+for _name, _reads in READS.items():
+    _reads.append(record(f"noisy_{_name}", whole(ITS1), "5"))     # reads that are all of one quality count as having none
 
 
 def entry(version=1, md5="", status="ready"):
@@ -78,6 +78,37 @@ def test_a_ready_run_is_cleaned_once_and_again_only_when_its_reads_changed(place
     assert clean(place, monkeypatch, entry(version=2)) is None, "the same reads under a new version"
     listed(place, entry(version=3, md5="new"))
     assert clean(place, monkeypatch, entry(version=3, md5="new")) == 12
+
+
+def test_a_read_in_two_wells_counts_in_one_at_most(place, monkeypatch):
+    both = [record(f"both{i}", whole(OTHER, OTHER1)) for i in range(20)]
+    cut_elsewhere = [record(f"both{i}", whole(OTHER, OTHER1)[9:] + "ACGTACGTA") for i in range(20)]
+    monkeypatch.setitem(READS, "a", READS["a"] + both)
+    monkeypatch.setitem(READS, "b", READS["b"] + cut_elsewhere)
+    listed(place, entry())
+    clean(place, monkeypatch, entry())
+    done = place / "reports/wells/12"
+    reads = dict(duckdb.execute(f"select observation, reads from '{done}/finds.parquet' where region = 'ITS2' and sequence = '{OTHER}'").fetchall())
+    assert reads == {"inat:1": 9, "inat:2": 30}
+    assert json.loads((done / "wells.json").read_text())["in_two_wells"] == 20
+    now = entry(version=2, md5="new")
+    now["wells"][0].update(plate=10, well="C05")
+    now["wells"][1].update(plate=4, well="C05")
+    listed(place, now)
+    clean(place, monkeypatch, now)
+    reads = dict(duckdb.execute(f"select observation, reads from '{done}/finds.parquet' where region = 'ITS2' and sequence = '{OTHER}'").fetchall())
+    assert reads == {"inat:1": 9, "inat:2": 50}, "of plates 4 and 10 they are plate 4's"
+
+
+def test_a_run_that_was_read_before_that_rule_is_read_again_after_the_unread_ones(place, monkeypatch):
+    listed(place, entry())
+    clean(place, monkeypatch, entry())
+    path = place / "reports/wells/12/reads.json"
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "apart"}))
+    listed(place, {**entry(), "id": 13, "name": "Run171"})
+    reports = str(place / "reports")
+    assert new_runs.next_run(reports) == 13 and new_runs.next_run(reports, "12") == 12
+    assert clean(place, monkeypatch, entry()) == 13 and clean(place, monkeypatch, entry()) == 12 and new_runs.next_run(reports) is None
 
 
 def test_only_the_runs_that_may_be_read_are(place):

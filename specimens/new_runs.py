@@ -9,6 +9,7 @@ reads.json without addresses or bases. Until then the report covers the run's sa
 A run that fails goes behind the others, and after 3 tries it is left until its reads change. REPORTS_DIR/wells/.tries.json counts them.
 
 A well comes with reads only if a sequence made from it is public or in the Trash, and none is hidden. Those of eDNA and empty wells never come.
+A read that lies in the files of two wells counts in one of them at most (wells.HOME).
 """
 import argparse
 import json
@@ -55,7 +56,7 @@ def note_tries(reports, run, files=None):
 
 
 def next_run(reports, only="all"):
-    """The run to read now: the one that was tried least, and of these the oldest. Fails if all that is left was tried too often."""
+    """The run to read now: the one that was tried least, of these one that was never read, and then the oldest. Fails if all that is left was tried too often."""
     waiting, tries = [], tries_of(reports)
     allowed = {x.strip() for x in only.split(",")}
     db = sqlite3.connect(f"file:{reports}/reports.sqlite?mode=ro", uri=True)
@@ -65,14 +66,15 @@ def next_run(reports, only="all"):
             if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not {"all", str(run), entry["name"]} & allowed:
                 continue
             done = f"{reports}/wells/{run}/reads.json"
-            if not os.path.exists(done) or json.loads(Path(done).read_text())["files"] != files_of(entry):
+            had = json.loads(Path(done).read_text()) if os.path.exists(done) else {}
+            if had.get("files") != files_of(entry) or not had.get("apart"):  # before, reads that lie in two wells counted in both
                 was, n = tries.get(str(run), (None, 0))
-                waiting.append((n if was == files_of(entry) else 0, run))
+                waiting.append((n if was == files_of(entry) else 0, had.get("files") == files_of(entry), run))
     finally:
         db.close()
     if waiting and min(waiting)[0] >= TRIES:
-        sys.exit(f"the reads of these runs could not be cleaned in {TRIES} tries: {', '.join(str(run) for _, run in sorted(waiting))}")
-    return min(waiting)[1] if waiting else None
+        sys.exit(f"the reads of these runs could not be cleaned in {TRIES} tries: {', '.join(str(run) for *_, run in sorted(waiting))}")
+    return min(waiting)[-1] if waiting else None
 
 
 def ask(site, run, key):
@@ -101,7 +103,7 @@ def to_read(entry, vouchers):
     # wells.py goes by the exact flag, and MycoMap.org writes them in several ways.
     for s in sequences:
         s["flags"] = [("wrong" if "wrong" in f else "contaminant" if re.search("contaminant|non[-_ ]?target", f) else f) for f in s["flags"]]
-    return {"run": entry["name"], "id": entry["id"], "version": entry["version"], "reads_from": "whole wells", "files": files_of(entry), "sequences": sequences, "wells": listed}
+    return {"run": entry["name"], "id": entry["id"], "version": entry["version"], "reads_from": "whole wells", "apart": True, "files": files_of(entry), "sequences": sequences, "wells": listed}
 
 
 def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"):
@@ -115,7 +117,7 @@ def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"
         info = to_read(entry, f"{edition}/vouchers/voucher_sequences.parquet")
         Path(f"{work}/reads.json").write_text(json.dumps(info))
         wells.fetch(work, 4)
-        wells.cut(work, flanks, jobs)
+        wells.cut(work, flanks, jobs, apart=True)
         wells.sort(work, flanks, jobs)
         wells.name(work, references, near)
         os.mkdir(f"{work}/done")

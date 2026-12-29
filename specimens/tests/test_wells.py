@@ -183,3 +183,13 @@ def test_a_damaged_file_is_read_around_the_damage(tmp_path):
     path.write_text("<html>\n")
     with pytest.raises(ValueError, match="not a FASTQ"):
         wells.together([str(path)], tmp_path / "out")
+
+
+def test_a_read_in_two_wells_is_read_in_its_home_or_in_none(tmp_path):
+    def well(plate, place, *names):
+        path = tmp_path / f"{plate}{place}"
+        path.write_text("".join(record(n, "ACGT") for n in names))
+        return plate, place, [str(path)]
+    wells_ = [well("10", "A01", "x", "three", "own", "own"), well("4", "A01", "x", "far", "three"), well("4", "B01", "far"), well("6", "A01", "y", "z"), well("11", "A01", "y", "three"), well("11", "B01", "z")]
+    assert wells.in_two_wells(wells_) == {"x": 1, "y": 4, "z": None, "far": None, "three": None}, "z and far are not at the same place"
+    assert wells.together(wells_[0][2], tmp_path / "o") == (3, 0) and wells.together(wells_[0][2], tmp_path / "o", {"x"}) == (2, 0)
