@@ -57,6 +57,7 @@ NOISY = 0.01                            # read error of a well from which on a v
 COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
 OWN, OTHER = 0.03, 0.10                 # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
+NAMED_AT_ONCE = 200                     # sequences whose tentative names are kept together, so that a job that is stopped loses little of its work
 ROUND = 10 * 60                         # seconds after which the rest waits for the next round, so that a new run needn't wait for all others
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
 MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
@@ -169,10 +170,13 @@ def closest_names(references, db=None):
 
     def named(asked):
         have = {key: found[0] for key in asked if (found := kept(key))}
-        new = name({key for key in asked if key not in have})
-        with db:
-            db.executemany("insert or replace into name values (?, ?, ?, ?)", [(r, hashlib.sha256(s.encode()).hexdigest(), n, made_with) for (r, s), n in new.items()])
-        return have | new
+        left = sorted(key for key in asked if key not in have)
+        for i in range(0, len(left), NAMED_AT_ONCE):
+            new = name(set(left[i:i + NAMED_AT_ONCE]))
+            with db:
+                db.executemany("insert or replace into name values (?, ?, ?, ?)", [(r, hashlib.sha256(s.encode()).hexdigest(), n, made_with) for (r, s), n in new.items()])
+            have |= new
+        return have
 
     def name(asked):
         out = {}
