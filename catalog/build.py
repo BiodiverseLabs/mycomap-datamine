@@ -288,7 +288,7 @@ def catalog(con, raw, out, calls, world):
           any_value(env_broad) env_broad, any_value(env_local) env_local, any_value(env_medium) env_medium,
           count(*) runs, sum(reads) reads, min(evidence) best_evidence from runs group by 1""")
     con.execute("""create or replace table studies as
-        select r.study, any_value(bioproject) bioproject, any_value(s.study_title) title, any_value(s.study_abstract) abstract,
+        select r.study, any_value(bioproject) bioproject, hide_emails(any_value(s.study_title)) title, hide_emails(any_value(s.study_abstract)) abstract,
           min(evidence) best_evidence, count(*) runs, count(distinct biosample) samples,
           count(*) filter (evidence[1] = '1') runs_labelled_its, count(*) filter (status = 'ready') runs_ready,
           list_sort(list(distinct country)) countries, list_sort(list(distinct state) filter (state is not null)) states,
@@ -300,7 +300,7 @@ def catalog(con, raw, out, calls, world):
           min(released) first_released, any_value(center_name) center_name
         from runs r left join study_txt s on s.sra_study = r.study group by 1""")
     con.execute("""create or replace table unscreened as
-        select sra_study study, any_value(study_title) title, any_value(country) country, count(*) runs,
+        select sra_study study, hide_emails(any_value(study_title)) title, any_value(country) country, count(*) runs,
           sum(mbytes) sra_mb, any_value(c.opened_runs) opened_runs, any_value(c.opened_run) opened_run, any_value(c.read_call) read_call
         from u left join group_calls c using (sra_study, evidence) group by 1""")
     # Runs to open first, middling files where there are any: one per study and evidence group, and

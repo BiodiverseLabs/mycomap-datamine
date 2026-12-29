@@ -83,6 +83,7 @@ jobs:
           for f in state/*.gz; do [ ! -e "$f" ] || gunzip -f "$f"; done
           mkdir -p state/papers
           rm -f state/DATA_LICENSE.md
+          rm -f state/loci_calls.csv state/ncbi_kept.parquet  # read from seed/ where they are needed; not part of the catalog
           rm -f state/papers_update.json
           for t in papers study_papers recovered_values study_status; do
             for e in parquet csv; do [ ! -e "state/$t.$e" ] || mv "state/$t.$e" state/papers/; done
