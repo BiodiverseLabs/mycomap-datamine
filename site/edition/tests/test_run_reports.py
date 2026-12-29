@@ -218,10 +218,21 @@ def test_a_variant_of_noisy_reads_is_new_only_with_another_specimen_or_run(editi
     db.close()
     assert count() == [1, 1, 0]
     os.remove(f"{edition}/reads.sqlite")
-    duckdb.execute(f"copy (select * from '{finds}' union all select * replace ('W2' as well) from '{finds}' where sequence = '{variant}') to '{cleaned}/more' (format parquet)")
-    os.replace(f"{cleaned}/more", finds)
-    assert count() == [1, 1, 0], "two specimens"
+    alike = [well(1, "A01", "inat:4", 4), well(3, "H12", "inat:1010", 1010)]  # two specimens with one validated sequence
+    theirs = part(its(4), "ITS2")
+    variant = theirs[:50] + ("A" if theirs[50] != "A" else "C") + theirs[51:]
+    for wells, expected in ((["W1"], [1, 0, 1]), (["W1", "W2"], [1, 1, 0])):
+        duckdb.execute(f"copy (select unnest(?) as well, 'ITS2' as region, ? as sequence, 30 as reads, 'own' as belongs, 'kept' as standing, false as in_consensus) to '{finds}' (format parquet)", [wells, variant])
+        totals = make(edition, entry(wells=alike), cleaned)["totals"]
+        assert [totals[k] for k in ("raw_variants", "raw_variants_new", "raw_variants_unconfirmed")] == expected
 
+
+def test_whose_dna_the_reads_show_goes_by_the_validated_sequences_of_today(edition, cleaned):
+    listed = make(edition, entry(), cleaned)
+    finds = f"{cleaned}/finds.parquet"
+    duckdb.execute(f"copy (select * replace (case belongs when 'own' then 'unsorted' else 'own' end as belongs) from '{finds}') to '{cleaned}/before' (format parquet)")
+    os.replace(f"{cleaned}/before", finds)
+    assert make(edition, entry(), cleaned) == listed, "not by what was validated when the reads were cleaned"
 
 def test_an_old_run_that_was_read_before_it_had_an_id_is_matched_by_its_sequences_and_specimens(edition, cleaned):
     listed = make(edition, entry(), cleaned)

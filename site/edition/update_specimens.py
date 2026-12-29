@@ -148,13 +148,18 @@ def set_aside_of(files, edition, work):
         return None
 
 
-def specimens_of(edition, work, sample_sequences=None, old=None):
+def specimens_of(edition, work, sample_sequences=None, old=None, runs=()):
     """Writes specimens.sqlite, the specimens' search files and names.json from the edition's vouchers/ folder. Returns the row counts.
-    `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file. `old` is the edition before."""
+    `sample_sequences` is how many sequences the samples have, if known: counting them reads through much of a large file. `old` is the edition before.
+    `runs` are the folders of the sequencing runs whose reads were cleaned. Without them the reads stay as they are in the edition."""
     vouchers = f"{edition}/vouchers"
     build.prepare_vouchers.main(vouchers, f"{edition}/flanks.tsv", work, f"{vouchers}/leave_out.txt")
     for region in build.REGIONS:
         replace(f"{edition}/vouchers.{region}.seg", lambda path: os.rename(f"{work}/{region}.seg", path))
+    if runs:
+        specimen_reads.main(edition, runs, specimen_reads.validated_of(vouchers, work))
+    elif os.path.exists(f"{edition}/reads.sqlite"):
+        specimen_reads.write_list(edition)
     con = duckdb.connect()
     build.voucher_numbers(con, work)
     if os.path.exists(f"{edition}/specimens.sqlite"):
@@ -232,11 +237,7 @@ def update(old, editions, downloads_url=DOWNLOADS, wells=None, names_url=None):
         synonymy.update(f"{work}/edition", fetch, names_url)
         if has_trash:
             set_aside_of(f"{work}/files", f"{work}/edition", work)
-        if runs := specimen_reads.cleaned(wells) if wells else []:
-            specimen_reads.main(f"{work}/edition", runs)
-        elif os.path.exists(f"{work}/edition/reads.sqlite"):
-            specimen_reads.write_list(f"{work}/edition")
-        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old)
+        counts = manifest["counts"] | specimens_of(f"{work}/edition", f"{work}/search", manifest["counts"].get("summary"), old, specimen_reads.cleaned(wells) if wells else [])
         write_manifest(f"{work}/edition", os.path.basename(target), counts, manifest["checks"], manifest.get("catalog", manifest["edition"]), date, (latest.get("sequenceChanges") or {}).get("after"), old)
         os.rename(f"{work}/edition", target)
     return target

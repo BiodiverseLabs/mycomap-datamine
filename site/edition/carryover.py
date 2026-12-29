@@ -20,6 +20,7 @@ from itertools import combinations
 
 LISTS = ("downloads/mycomap-sequences.tsv.gz", "downloads/mycomap-set-aside.tsv.gz")
 WIDE = 3                                # wells that carryover can't explain, from which on it is no carryover if they are most of them
+REPEATED = 3                            # reads that make a sequence count as being in another well
 
 
 def near(specimen, places, sources):
@@ -32,6 +33,37 @@ def wide(held, sources):
     others = [h for h in held if h[0] not in sources]
     explained = sum(near(*h, sources) for h in others)
     return len(others) - explained >= max(WIDE, explained + 1)
+
+
+def with_strays(finds, wells, mains, places):
+    """The finds with the columns that say where else in the run a sequence is. mains: {(region, sequence): the specimens it is the validated sequence of}."""
+    wells = {w["well"]: w for w in wells}
+    tops, sources, seen = defaultdict(int), defaultdict(set), defaultdict(set)
+    for well, _, region, _, reads, _, _, standing, *_ in finds:
+        if standing == "kept":
+            tops[well, region] = max(tops[well, region], reads)
+    for key, specimens in mains.items():
+        sources[key] |= specimens
+    for well, observation, region, sequence, reads, _, belongs, standing, *_ in finds:
+        if observation and standing == "kept" and reads == tops[well, region]:
+            sources[region, sequence].add(observation)
+        if reads >= REPEATED and belongs != "own":
+            seen[region, sequence].add(well)
+
+    def at(well):
+        w = wells[well]
+        return w["observation"], places.get(w["observation"]) or {(w["plate"], w["position"])}
+    there = {key: {o: places.get(o, set()) for o in found} for key, found in mains.items()}
+    everywhere = {key for key, among in seen.items() if wide([at(w) for w in among], there.get(key, {}))}
+    out = []
+    for find in finds:
+        well, observation, region, sequence, reads, _, belongs, standing = find[:8]
+        strays, others = sources[region, sequence] - {observation}, seen[region, sequence] - {well}
+        # Without a validated sequence, a well's commonest DNA may well be the specimen itself.
+        itself = belongs == "own" or belongs == "unsorted" and standing == "kept" and reads == tops[well, region]
+        carryover = not itself and (region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {}))
+        out.append((*find, ",".join(sorted(strays)), carryover, len(others), sum(wells[w]["kind"] not in ("specimen", "edna") for w in others)))
+    return out
 
 
 def run_of(name):

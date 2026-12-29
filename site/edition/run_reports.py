@@ -46,21 +46,19 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # python -I leaves it out
 import duckdb  # noqa: E402
-import edlib  # noqa: E402
 
 import build  # noqa: E402
 from carryover import near, wide  # noqa: E402
 from update_specimens import samples_of  # noqa: E402
+from whose import OTHER, OWN, differs, own_of, whose  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
 COPIES = "inaturalist", "mushroom_observer"  # sequences that were taken from an observation there, not read by a run
-OWN, OTHER = 0.03, 0.10                 # as in ../../specimens/wells.py
 GENERA, FIRST = 12, 12
 NAMED_AT_ONCE = 200                     # sequences whose tentative names are kept together, so that a job that is stopped loses little of its work
 ROUND = 10 * 60                         # seconds after which the rest waits for the next round, so that a new run needn't wait for all others
 GROUPS = ("likely_carryover", "possible_stray", "in_many_wells", "found_with")  # a find whose ITS1 and ITS2 differ gets the first of these
-MIXED = [(letter, base) for letter, bases in dict(R="AG", Y="CT", S="CG", W="AT", K="GT", M="AC", B="CGT", D="AGT", H="ACT", V="ACG", N="ACGT").items() for base in bases]
 SCHEMA = """
 create table if not exists about (after text, said text);
 create table if not exists run (id integer primary key, entry text, made_from text);
@@ -190,11 +188,6 @@ def closest_names(references, db=None):
 
 # ------------------------------------------------------------------------------------------------ the report of a run
 
-def differs(bases, own):
-    """The share of bases that differ from the nearest of a specimen's validated sequences, whose mixed letters agree with each base they stand for."""
-    return min((edlib.align(bases, s, additionalEqualities=MIXED)["editDistance"] / max(len(bases), len(s)) for s in own), default=None)
-
-
 def dm(sid):
     return f"DM{sid[:12].upper()}"
 
@@ -305,14 +298,15 @@ def make(entry, edition, named, folder=None):
               "by_region": {r: {"variants": sum(k[0] == r for k in counted), "variants_new": len(of("new", r))} for r in build.REGIONS},
               "links": len(links), "links_new": sum(not linked(p) for p in links), "raw_variants": None, "raw_variants_new": None, "raw_variants_unconfirmed": None}
 
-    # The specimens' validated sequences: a main one, and often a second one, which is another copy of the same organism's. They may be of another run.
+    # The specimens' validated sequences: a main one, and often a second one. They may be of another run.
     owner = {w[:2]: w[2] for w in wells if w[2]}
     filed = {i: specimen_at.get(i) or owner.get(place_of[i]) for i in public + trashed}
     validated = {i: s for s in set(filed.values()) | set(owner.values()) if s for i in edition.by_specimen.get(s, ()) if (edition.about[i]["main"] or edition.about[i]["second"]) and not re.search("contaminant|wrong", edition.about[i]["flags"])}
-    own = collections.defaultdict(set)
+    held = collections.defaultdict(lambda: (set(), set()))
     for i, found in edition.pieces(validated).items():
         for region, p in found.items():
-            own[validated[i], region].add(p.bases)
+            held[validated[i], region][not edition.about[i]["main"]].add(p.bases)
+    own = collections.defaultdict(set, {key: own_of(*h) for key, h in held.items()})
     named_well = lambda i: not edition.about[i]["flags"] and edition.about[i]["name"] not in ("", "Fungi")
     good = lambda i: named_well(i) and (edition.about[i]["main"] or edition.about[i]["second"])
     names = {k: {edition.about[i]["name"] for i in has[k] if good(i)} for k in counted}
@@ -353,6 +347,8 @@ def make(entry, edition, named, folder=None):
             found.append((specimen, place_of[i], i, edition.about[i]["reads"] if i in run else said[i].get("reads"), far))
     raw, links_of, noisy = raw_finds(folder, place_of, owner)
     if raw is not None:
+        # Whose each is, by the validated sequences of today. Many specimens are validated after their reads were cleaned.
+        raw = [(plate, well, region, s, reads, whose(s, own[owner.get((plate, well)), region]), seen) for plate, well, region, s, reads, _, seen in raw]
         found = with_raw(found, raw, links_of, owner, kinds, own)
         more = collections.defaultdict(set)
         for plate, well, region, s, _, belongs, seen in raw:
@@ -383,7 +379,7 @@ def make(entry, edition, named, folder=None):
 
 def with_raw(saved, raw, links_of, owner, kinds, own):
     """The finds of all reads. A saved sequence that they have too is the same find, and one that they lack is kept beside them. An ITS1 and an ITS2 are one
-    find if a read holds both. The specimen's validated sequences may have changed since the reads were cleaned: without one nothing can be called another's."""
+    find if a read holds both."""
     for plate, well, region, bases, _, belongs, _ in raw:
         if specimen := owner.get((plate, well)):
             if belongs != "own":
@@ -396,7 +392,7 @@ def with_raw(saved, raw, links_of, owner, kinds, own):
             kinds.main[region, bases].add(specimen)
     far = collections.defaultdict(dict)
     for plate, well, region, bases, reads, belongs, _ in raw:
-        if belongs == "other" and (plate, well) in owner and (differs(bases, own[owner[plate, well], region]) or 0) > OTHER:
+        if belongs == "other" and (plate, well) in owner:
             far[plate, well][region, bases] = reads
     out, used = [], set()
     for specimen, place, mm, reads, held in saved:

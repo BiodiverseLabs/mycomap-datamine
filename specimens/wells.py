@@ -72,10 +72,10 @@ import process  # noqa: E402
 from common import reverse_complement, write_table  # noqa: E402
 
 sys.path += [str(Path(__file__).parent.parent / folder) for folder in ("site/edition", "edition")]  # last, because it has a names.py too. A release has it as edition
-from carryover import near, wide  # noqa: E402
+from carryover import REPEATED, with_strays  # noqa: E402
+from whose import own_of  # noqa: E402
 
 OWN, OTHER = 0.03, 0.10
-REPEATED = 3
 NEAR, COMMONER = 2, 5
 MARKER = "CLUSTER_BOUNDARY"             # a record in many files of 2026 that is not a read
 SOMETHING_ELSE = {"wrong", "contaminant"}
@@ -316,37 +316,6 @@ def places_of(info):
     return out
 
 
-def with_strays(finds, wells, mains, places):
-    """The finds with the columns that say where else in the run a sequence is. mains: {(region, sequence): the specimens it is the validated sequence of}."""
-    wells = {w["well"]: w for w in wells}
-    tops, sources, seen = defaultdict(int), defaultdict(set), defaultdict(set)
-    for well, _, region, _, reads, _, _, standing, *_ in finds:
-        if standing == "kept":
-            tops[well, region] = max(tops[well, region], reads)
-    for key, specimens in mains.items():
-        sources[key] |= specimens
-    for well, observation, region, sequence, reads, _, belongs, standing, *_ in finds:
-        if observation and standing == "kept" and reads == tops[well, region]:
-            sources[region, sequence].add(observation)
-        if reads >= REPEATED and belongs != "own":
-            seen[region, sequence].add(well)
-
-    def at(well):
-        w = wells[well]
-        return w["observation"], places.get(w["observation"]) or {(w["plate"], w["position"])}
-    there = {key: {o: places.get(o, set()) for o in found} for key, found in mains.items()}
-    everywhere = {key for key, among in seen.items() if wide([at(w) for w in among], there.get(key, {}))}
-    out = []
-    for find in finds:
-        well, observation, region, sequence, reads, _, belongs, standing = find[:8]
-        strays, others = sources[region, sequence] - {observation}, seen[region, sequence] - {well}
-        # Without a validated sequence, a well's commonest DNA may well be the specimen itself.
-        itself = belongs == "own" or belongs == "unsorted" and standing == "kept" and reads == tops[well, region]
-        carryover = not itself and (region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {}))
-        out.append((*find, ",".join(sorted(strays)), carryover, len(others), sum(wells[w]["kind"] not in ("specimen", "edna") for w in others)))
-    return out
-
-
 def sort(run, flanks, jobs):
     run = Path(run)
     info, made = json.loads((run / "reads.json").read_text()), json.loads((run / "wells.json").read_text())
@@ -354,15 +323,16 @@ def sort(run, flanks, jobs):
         raise SystemExit(f"the run was cut with {made['flanks']}")
     public = [s for s in info["sequences"] if not s.get("trashed")]
     pieces = cut_consensus(public, derive.flank_list(str(flanks), os.stat(flanks).st_mtime_ns)[1])
-    own, held, mains = defaultdict(lambda: defaultdict(set)), defaultdict(lambda: defaultdict(set)), defaultdict(set)
+    said, held, mains = defaultdict(lambda: defaultdict(lambda: {"main": set(), "second": set()})), defaultdict(lambda: defaultdict(set)), defaultdict(set)
     for s in public:
         for region in process.REGIONS:
             if bases := pieces.get((s["id"], region)):
                 held[s["observation"]][region].add(bases)
                 if s["record_read"] in ("main", "second") and not SOMETHING_ELSE & set(s["flags"]):
-                    own[s["observation"]][region].add(bases)
+                    said[s["observation"]][region][s["record_read"]].add(bases)
                     if s["record_read"] == "main":
                         mains[region, bases].add(s["observation"])
+    own = defaultdict(dict, {o: {region: own_of(h["main"], h["second"]) for region, h in of.items()} for o, of in said.items()})
     wells = [w for w in made["wells"] if os.path.exists(f"{run}/runs/{w['well']}.consensus_run.parquet")]
     tasks = [(str(run), w["well"], w["observation"], dict(own[w["observation"]]), dict(held[w["observation"]]), str(flanks)) for w in wells]
     finds, links, rows = [], [], []
