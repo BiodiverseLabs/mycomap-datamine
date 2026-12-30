@@ -31,7 +31,7 @@ impl Species {
         Species { site: site.trim_end_matches('/').to_owned(), agent, kept: Mutex::default() }
     }
 
-    /// The totals, author and DNA name check of a name. Parts that MycoMap.org doesn't have, or that can't be read now, are null.
+    /// The totals, author and DNA name check of a name, and its pages on MycoMap's other sites. Parts that MycoMap.org doesn't have, or that can't be read now, are null.
     /// None if the text is not a name.
     pub fn about(&self, name: &str) -> Option<Value> {
         if !is_name(name) {
@@ -42,16 +42,18 @@ impl Species {
                 return Some(value.clone());
             }
         }
-        let [stats, lineage, check] = std::thread::scope(|threads| {
-            ["stats", "lineage", "dna-name-check"].map(|part| threads.spawn(move || self.read(name, part))).map(|t| t.join().ok().flatten())
+        let ([stats, lineage, check], elsewhere) = std::thread::scope(|threads| {
+            let elsewhere = threads.spawn(move || self.elsewhere(name));
+            (["stats", "lineage", "dna-name-check"].map(|part| threads.spawn(move || self.read(name, part))).map(|t| t.join().ok().flatten()), elsewhere.join().ok().flatten())
         });
-        let whole = stats.is_some() && lineage.is_some() && check.is_some();
+        let whole = stats.is_some() && lineage.is_some() && check.is_some() && elsewhere.is_some();
         let records = stats.as_ref().and_then(|s| s["totalObservations"].as_u64()).unwrap_or(0);
         let value = json!({
             "name": name,
             "totals": stats.filter(|_| records > 0).map(|s| json!({"records": records, "states": s["uniqueStates"], "contributors": s["uniqueContributors"]})),
             "author": lineage.and_then(|l| l["authority"].as_str().map(str::to_owned)),
             "name_check": check.filter(|c| c["status"] == "ok").map(|c| name_check(&c)),
+            "elsewhere": elsewhere,
         });
         let mut kept = self.kept.lock().expect("no thread stops while holding it");
         if kept.len() >= MOST_KEPT {
@@ -64,12 +66,30 @@ impl Species {
     }
 
     fn read(&self, name: &str, part: &str) -> Option<Value> {
-        let answer = self.agent.get(format!("{}/api/species/{}/{part}", self.site, encoded(name))).call();
-        let read = answer.map_err(|e| e.to_string()).and_then(|mut r| match r.status().as_u16() {
-            200 => r.body_mut().with_config().limit(4 << 20).read_to_vec().map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())),
-            status => Err(format!("status {status}")),
-        });
+        let read = self.ask(&format!("/api/species/{}/{part}", encoded(name))).and_then(|answer| answer.ok_or_else(|| "status 404".to_owned()));
         read.map_err(|e| eprintln!("species: {part}: {e}")).ok()
+    }
+
+    /// The Atlas map of a species and its original description in Library, each null if there is none. None if MycoMap.org can't say now.
+    fn elsewhere(&self, name: &str) -> Option<Value> {
+        let links = if name.contains(' ') { self.ask(&format!("/api/species-links?name={}", encoded(name))) } else { Ok(None) };
+        // It answers 404 for a species that it doesn't have.
+        let links = links.map_err(|e| eprintln!("species: links: {e}")).ok()?.unwrap_or_default();
+        let page = |field: &str, site: &str| links[field].as_str().filter(|url| url.starts_with(site)).map(str::to_owned);
+        Some(json!({"atlas": page("atlasUrl", "https://atlas.mycomap.org/"), "library": page("libraryUrl", "https://library.mycomap.org/")}))
+    }
+
+    /// What MycoMap.org answers at an address. None: it has nothing there.
+    fn ask(&self, path: &str) -> Result<Option<Value>, String> {
+        let mut answer = self.agent.get(format!("{}{path}", self.site)).call().map_err(|e| e.to_string())?;
+        match answer.status().as_u16() {
+            200 => {
+                let text = answer.body_mut().with_config().limit(4 << 20).read_to_vec().map_err(|e| e.to_string())?;
+                serde_json::from_slice::<Value>(&text).map(Some).map_err(|e| e.to_string())
+            }
+            404 => Ok(None),
+            status => Err(format!("status {status}")),
+        }
     }
 }
 

@@ -424,6 +424,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/data/studies.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "studies.json", |e| std::fs::read(e.folder.join("pages/studies.json")))))
         .route("/data/place-genera.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "place-genera.json", |e| std::fs::read(e.folder.join("pages/place-genera.json")))))
         .route("/data/groups.json", get(|State(s): State<Shared>, headers: HeaderMap| packed(s, headers, "groups.json", |e| std::fs::read(e.folder.join("pages/groups.json")))))
+        .route("/data/library-studies.json", get(library_studies))
         .route("/data/names/{genus}", get(|State(s): State<Shared>, InPath(genus): InPath<String>| answer(s, move |s| s.edition().home_genus(&genus).map(Answer::Json))))
         .nest_service("/data", data)
         .nest_service("/files", files)
@@ -459,8 +460,9 @@ fn cookies(headers: &HeaderMap) -> &str {
 
 /// What a person can open before signing in: the sign-in page and what it needs, feedback, as signing in may be what fails, the health check, and
 /// a saved result, for anyone who was given its ID (Stephen, 2026-12-24), with the page of a cited one: it has to open for every reader. Saving one is at another address.
+/// MycoMap Library reads which studies are behind its papers.
 fn is_public(path: &str) -> bool {
-    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", EMBED].contains(&path) || ["/auth/", "/assets/", "/api/v1/saved-results/", "/cited/"].iter().any(|p| path.starts_with(p))
+    ["/signin", "/api/v1/feedback", "/robots.txt", "/healthz", "/data/library-studies.json", EMBED].contains(&path) || ["/auth/", "/assets/", "/api/v1/saved-results/", "/cited/"].iter().any(|p| path.starts_with(p))
 }
 
 /// What opens without signing in while the access is "browse", besides `is_public`: the pages, and what they show without a search of all sequences.
@@ -731,6 +733,15 @@ async fn packed(site: Shared, headers: HeaderMap, name: &'static str, read: impl
         Ok(text) => (about, [(header::CONTENT_TYPE, "application/json")], text).into_response(),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
     }
+}
+
+/// The studies behind the papers that MycoMap Library holds, as site/edition/library.py last wrote them. The file is beside the editions, so a new one shows without a restart.
+async fn library_studies(State(site): State<Shared>, request: Request) -> Response {
+    let found = match site.library.studies() {
+        Some(file) => ServeFile::new(file).try_call(request).await.ok().filter(|r| r.status() != StatusCode::NOT_FOUND),
+        None => None,
+    };
+    found.map_or_else(|| error(StatusCode::NOT_FOUND, "not_found", "There is no such file yet."), IntoResponse::into_response)
 }
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {

@@ -314,15 +314,19 @@ function markerVerdict({ verdict, gap, nearest, shares_with: shares }, name) {
     shares: ['care', 'Shares its ITS with another name', shares ? `Records of ${styled(shares)} are within this species’ variation.` : ''],
     noOtherSpecies: ['', 'Nothing to compare it with', 'No other species of the genus has DNA records on MycoMap yet.'] }[verdict];
 }
+/** Where else on MycoMap the main name has a page, as far as MycoMap.org says. */
+const elsewhereLinks = found => [['atlas', 'Habitat map'], ['library', 'Original description']].filter(([site]) => safe(found?.[site])).map(([site, text]) => link(found[site], text)).join(' · ');
 /** Adds what MycoMap.org knows about the main name. The link to its page is there without it. */
 async function aboutSpecies() {
   const box = $('species');
   if (!box) return;
-  const { totals, author, name_check: check } = await json(`/api/v1/species/${encodeURIComponent(box.dataset.name)}`).catch(() => ({}));
+  const { totals, author, name_check: check, elsewhere } = await json(`/api/v1/species/${encodeURIComponent(box.dataset.name)}`).catch(() => ({}));
   if (author) $('author').textContent = ` ${author}`;
   const verdicts = check ? [typeVerdict(check.type), markerVerdict(check.marker, box.dataset.name)].filter(Boolean) : [];
   box.querySelector('div').innerHTML = (totals ? `<dl>${[[totals.records, 'record', 'records'], [totals.states, 'state or province', 'states and provinces'], [totals.contributors, 'contributor', 'contributors']].map(([n, one, more]) => `<div><dd>${F(n)}</dd><dt>${n === 1 ? one : more}</dt></div>`).join('')}</dl>` : '')
     + (verdicts.length ? `<ul>${verdicts.map(([look, title, more]) => `<li class="${look}"><b>${title}</b>${more ? `<small>${more}</small>` : ''}</li>`).join('')}</ul><small>DNA name check, from ${many(check.records, 'DNA-validated record')} on MycoMap.</small>` : '');
+  const more = elsewhereLinks(elsewhere);
+  if (more) box.insertAdjacentHTML('beforeend', `<p class="else"><small>Elsewhere on MycoMap</small>${more}</p>`);
 }
 /** The type record as a line of the list. */
 function typeLine(v) {
@@ -434,7 +438,7 @@ const specimenLink = key => { const [site, n] = key.split(':'), url = { inat: `h
 function gbRecord(r) {
   const p = r.paper, id = [['voucher', 'Voucher'], ['culture', 'Culture'], ['strain', 'Strain'], ['isolate', 'Isolate'], ['clone', 'Clone']].filter(([k]) => r[k]).slice(0, 2).map(([k, word]) => `${word} ${E(r[k])}`).join(', ');
   const where = [r.country && E(r.country), r.collected && E(r.collected)].filter(Boolean).join(', '), on = [r.host && `Host: ${E(r.host)}`, r.from && `From: ${E(r.from)}`].filter(Boolean).join('. ');
-  const title = p && (p.doi ? link(`https://doi.org/${p.doi}`, E(p.title)) : p.pubmed ? link(`https://pubmed.ncbi.nlm.nih.gov/${p.pubmed}`, E(p.title)) : E(p.title));
+  const title = p && link(p.library_id || p.doi ? paperLink(p) : p.pubmed ? `https://pubmed.ncbi.nlm.nih.gov/${p.pubmed}` : '', E(p.title));
   return `<li class="v"><b>${link(r.url, r.id)}${r.kind in GENBANK_KINDS ? `<br><small>${capital(GENBANK_KINDS[r.kind])}</small>` : ''}</b><span>${styled(r.name)}${gbTags(r)}${nowNamed(r)}${id ? `<br><small>${id}</small>` : ''}${r.specimen ? `<br><small>${specimenLink(r.specimen)}</small>` : ''}</span><span>${where || 'Place not stated'}${on ? `<br><small>${on}</small>` : ''}</span><span><small>${title ? `${title}${p.journal ? `. ${E(p.journal)}` : ' (not published when it was sent in)'}` : 'No paper named'}</small></span></li>`;
 }
 /** GenBank's records with exactly these bases. They are in no count of samples or studies, and the names are only what the submitters wrote. */

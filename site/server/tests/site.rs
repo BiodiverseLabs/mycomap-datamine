@@ -547,6 +547,43 @@ async fn papers_that_library_holds_link_there_and_a_missing_or_damaged_file_brea
 }
 
 #[tokio::test]
+async fn papers_that_genbanks_records_name_link_to_library_too_by_doi_or_by_pubmed_number() {
+    let (folder, shared) = (edition("library-genbank"), sequences().shared);
+    fn whole(s: &str) -> Half<'_> { Some((s, 0)) }
+    with_genbank(&folder, "genbank", &["AA1", "AA2", "AA3", "AA4"].map(|id| (id, "unsaid", "", None::<(&str, u8)>, whole(&shared))));
+    with_genbank(&folder, "genbank-sets", &[("KAAA00000000", "set", "", None, whole(&shared))]);
+    for (file, id, paper) in [("genbank.sqlite", "AA1", json!({"title": "A", "doi": "10.1/held", "pubmed": "99"})), ("genbank.sqlite", "AA2", json!({"title": "B", "doi": "10.1/not-held", "pubmed": "12"})),
+        ("genbank.sqlite", "AA3", json!({"title": "C", "doi": "10.1/not-held"})), ("genbank-sets.sqlite", "KAAA00000000", json!({"title": "D", "pubmed": "12"}))] {
+        rusqlite::Connection::open(folder.join(file)).unwrap().execute("update record set facts = json_set(facts, '$.paper', json(?)) where id = ?", [paper.to_string(), id.to_owned()]).unwrap();
+    }
+    list_again(&folder, &["genbank.sqlite", "genbank-sets.sqlite"], &[]);
+    let file = folder.join("works.json");
+    std::fs::write(&file, r#"{"works": {"10.1/held": 7, "pmid:12": 9}}"#).unwrap();
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&folder).unwrap(), Services { library: Library::new(Some(file)), ..alone() }, access, Path::new(WEB)).unwrap();
+    let (status, page) = json_of(&app, &format!("/api/v1/sequences/{}", short(&shared))).await;
+    let on = &page["genbank"];
+    let numbers: Vec<&Value> = on["listed"].as_array().unwrap().iter().map(|r| &r["paper"]["library_id"]).collect();
+    assert_eq!((status, numbers), (200, vec![&json!(7), &json!(9), &Value::Null, &Value::Null]));
+    assert!(on["listed"][3]["paper"].is_null(), "a record without a paper gets none");
+    assert_eq!(on["sets"]["listed"][0]["paper"]["library_id"], 9);
+}
+
+#[tokio::test]
+async fn library_reads_the_studies_behind_its_papers_without_signing_in() {
+    let folder = edition("library-studies");
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "signin".to_owned()));
+    let app = site::router(Edition::open(&folder).unwrap(), Services { library: Library::new(Some(folder.join("works.json"))), ..alone() }, access, Path::new(WEB)).unwrap();
+    let path = "/data/library-studies.json";
+    assert_eq!(json_of(&app, path).await.0, 404, "before the first answers");
+    let said = json!({"asked": "2026-12-30T19:00:00+00:00", "works": {"7": [{"id": "SRP1", "title": "Soil fungi of Indiana"}]}});
+    std::fs::write(folder.join("library-studies.json"), said.to_string()).unwrap();
+    let (status, headers, text) = ask(&app, "GET", path, "").await;
+    assert_eq!((status, headers["content-type"].to_str().unwrap(), serde_json::from_str::<Value>(&text).unwrap()), (200, "application/json", said), "it shows without a restart");
+    assert_eq!(ask(&app, "GET", "/data/studies.json", "").await.0, 401, "nothing else opened with it");
+}
+
+#[tokio::test]
 async fn a_search_lists_what_is_within_the_cutoff_and_says_what_it_refuses() {
     let app = site("search", "open");
     let s = sequences();
@@ -1583,6 +1620,9 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
                 "/api/species/Russula%20mariae/dna-name-check" => json!({"status": "ok", "computedAt": "2026-12-21T06:40:52Z", "result": {"records": 144,
                     "metric1": {"key": "held", "type": null, "held": [{"status": "lectotype", "institution": "NY", "catalog": "1", "filedAs": "x"}], "cannotSeparateFrom": []},
                     "metric2": {"key": "separates", "gap": 16.3, "nearestSpecies": {"name": "Russula sp. 'IN01'", "d": 0.02}, "shares": []}, "leads": {"list": [{"observationId": "5"}]}}}),
+                "/api/species-links?name=Russula%20mariae" => json!({"asked": "Russula mariae", "name": "Russula mariae", "url": "https://mycomap.org/species/Russula%20mariae", "records": 157,
+                    "atlasUrl": "https://atlas.mycomap.org/taxa/Russula%20mariae", "dataMineUrl": null, "libraryUrl": "javascript:alert(1)"}),
+                "/api/species-links?name=Russula%20absens" => return (axum::http::StatusCode::NOT_FOUND, json!({"error": "No such species."}).to_string()),
                 "/api/species/Russula%20nova/stats" => json!({"totalObservations": 0, "uniqueStates": 0, "uniqueContributors": 0}),
                 "/api/species/Russula%20nova/dna-name-check" => json!({"status": "none", "name": "Russula nova"}),
                 _ => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "{}".to_owned()),
@@ -1601,12 +1641,16 @@ async fn what_mycomap_knows_of_a_species_is_asked_once_and_a_missing_part_hides_
         assert_eq!((status, &found["totals"], &found["author"]), (200, &json!({"records": 157, "states": 21, "contributors": 55}), &json!("Peck")));
         assert_eq!(found["name_check"]["type"]["held"], json!({"status": "lectotype", "institution": "NY", "catalog": "1"}));
         assert_eq!(found["name_check"]["marker"], json!({"verdict": "separates", "gap": 16.3, "nearest": "Russula sp. 'IN01'", "shares_with": null}));
+        assert_eq!(found["elsewhere"], json!({"atlas": "https://atlas.mycomap.org/taxa/Russula%20mariae", "library": null}), "only pages of those sites are linked");
         assert!(!found.to_string().contains("observationId"), "only what the page says is passed on");
     }
-    assert_eq!(asked.lock().unwrap().len(), 3, "the second look comes from memory");
+    assert_eq!(asked.lock().unwrap().len(), 4, "the second look comes from memory");
 
     let (status, found) = json_of(&app, "/api/v1/species/Russula%20nova").await;
-    assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null})), "no records and a failed part are left out");
+    assert_eq!((status, found), (200, json!({"name": "Russula nova", "totals": null, "author": null, "name_check": null, "elsewhere": null})), "no records and a failed part are left out");
+    assert_eq!(json_of(&app, "/api/v1/species/Russula%20absens").await.1["elsewhere"], json!({"atlas": null, "library": null}), "a species that MycoMap.org doesn't have has no links");
+    json_of(&app, "/api/v1/species/Russula").await;
+    assert!(!asked.lock().unwrap().iter().any(|path| path.ends_with("name=Russula")), "a genus is not asked about");
     assert_eq!(json_of(&app, "/api/v1/species/..%2Fadmin").await.0, 400);
 }
 
@@ -2855,7 +2899,7 @@ async fn while_people_may_browse_this_opens_without_signing_in_and_nothing_else(
         }
     }
     let gets = ["/", "/places", "/studies", "/studies/{id}", "/neon", "/results", "/results/above-and-below-ground", "/downloads", "/methods", "/methods/chimeras", "/methods/search", "/methods/reading-a-search", "/sequences/{id}", "/cited/{id}", "/no-such-page",
-        "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/names/{genus}",
+        "/signin", "/embed/search", "/robots.txt", "/healthz", "/auth/me", "/auth/dev-bridge/start", "/auth/dev-bridge/callback", "/assets/{*path}", "/data", "/data/names.json", "/data/pilot.json", "/data/leads.json", "/data/places.json", "/data/studies.json", "/data/place-genera.json", "/data/groups.json", "/data/library-studies.json", "/data/names/{genus}",
         "/api/v1/sequences/{id}", "/api/v1/sequences/{id}/samples", "/api/v1/sequences/{id}/samples/columns", "/api/v1/sequences/{id}/samples/saying", "/api/v1/checked", "/api/v1/vouchers/{id}/matches", "/api/v1/vouchers/{id}/reads",
         "/api/v1/studies", "/api/v1/studies/{id}", "/api/v1/studies/{id}/sequences", "/api/v1/studies/{id}/names", "/api/v1/neon", "/api/v1/releases", "/api/v1/openapi.json", "/api/v1/saved-results/{id}"];
     let mut expected: std::collections::BTreeSet<String> = gets.iter().flat_map(|g| [format!("GET {g}"), format!("HEAD {g}")]).collect();
