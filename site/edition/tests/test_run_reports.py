@@ -291,16 +291,17 @@ def naming(tmp_path, monkeypatch, stop=None):
 def test_a_job_that_is_stopped_keeps_the_names_it_found(tmp_path, monkeypatch):
     monkeypatch.setattr(run_reports, "NAMED_AT_ONCE", 2)
     asked = naming(tmp_path, monkeypatch, stop=2)
+    kept = tmp_path.with_name(tmp_path.name + ".sqlite")  # beside the references: a file in their folder with another date means new references
     wanted = {("ITS1", b) for b in ("AAAA", "CCCC", "GGGG", "TTTT", "TTTTA")}
     with pytest.raises(KeyboardInterrupt):
-        run_reports.closest_names(str(tmp_path), sqlite3.connect(tmp_path / "reports.sqlite"))(wanted)
-    assert run_reports.closest_names(str(tmp_path), sqlite3.connect(tmp_path / "reports.sqlite"))(wanted) == dict.fromkeys(wanted)
+        run_reports.closest_names(str(tmp_path), sqlite3.connect(kept))(wanted)
+    assert run_reports.closest_names(str(tmp_path), sqlite3.connect(kept))(wanted) == dict.fromkeys(wanted)
     assert asked == [["AAAA", "CCCC"], ["GGGG", "TTTT"], ["GGGG", "TTTT"], ["TTTTA"]]
 
 
 def test_a_name_is_looked_for_once_until_the_references_change(tmp_path, monkeypatch):
     asked = naming(tmp_path, monkeypatch)
-    db = sqlite3.connect(tmp_path / "reports.sqlite")
+    db = sqlite3.connect(tmp_path.with_name(tmp_path.name + ".sqlite"))
     names = lambda *bases: run_reports.closest_names(str(tmp_path), db)({("ITS1", b) for b in bases})
     assert names("ACGT") == {("ITS1", "ACGT"): None} and set(names("ACGT", "TTTT")) == {("ITS1", "ACGT"), ("ITS1", "TTTT")}
     assert asked == [["ACGT"], ["TTTT"]]
