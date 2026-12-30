@@ -75,7 +75,12 @@ site built since 2026-12-26, from stored reads that `recut.py` cut again. A boun
 an answer, are cut at the same base as by the older list. In plants that was 98 to 99%. The weakest ones used are the 5.8S ends of red algae and animals, at 93 and 94%. The new date
 ends in `+`, which lets its flanks shorten a piece whose read ended before a boundary was found. Cuts made by older rows never move.
 
-`flanks-2026-12-27.tsv` is the list to use now. It adds 40 starts of 5.8S, for reads that end at a primer inside 5.8S. Without its own start in the list, such a
+`flanks-2026-12-30.tsv` is the list to use now. It adds the end of 5.8S and the start of LSU in *Cantharellus*, which no older row came near, from MycoMap's specimen
+sequences: before, 1,667 of 3,272 *Cantharellus* sequences gave neither ITS1 nor ITS2. The 854 that still don't are of other genes. Rule set 3 of `boundaries.py`, of the same day, helps two more genera.
+The 5.8S of *Craterellus* and *Cantharellus* has a piece more and is 199 to 208 bases long, so 230 are allowed now instead of 185. And in *Leotia*, ITS1 can end as 5.8S does, which looked like
+two joined copies. Checked on all of MycoMap's 487,000 public sequences: about 4,500 more whole pieces, nearly all of these three genera, and none of the 850,000 there were has changed.
+
+`flanks-2026-12-27.tsv` adds 40 starts of 5.8S, for reads that end at a primer inside 5.8S. Without its own start in the list, such a
 read was cut only if the anchor 36 bases inside the gene was known, and that anchor lies on the ITS2 primer. In a primer that is a mix, as ITS2ngs, the same DNA
 was then cut or missed depending on which copy of the primer it got. The alga *Poteriospumella* (`ACAGTTTCAGCAACGA`) lost most of its reads that way in one pool. The
 other starts came from the stored reads of the Americas: seen beside something that looks like 5.8S in 10 or more studies, and in sequences

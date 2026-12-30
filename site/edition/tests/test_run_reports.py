@@ -165,10 +165,10 @@ def cleaned(tmp_path):
     d.mkdir(parents=True)
     con = duckdb.connect()
     (d / "wells.json").write_text(json.dumps({"wells": [dict(well=w, plate=p, position=at, observation=o, sequences=ids) for w, p, at, o, ids in WELLS]}))
-    con.execute("create table finds (well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, in_consensus bool)")
+    con.execute("create table finds (well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, in_consensus bool, used bigint default 0, error_of varchar default '')")
     own = part(its(2), "ITS2")
     variant = own[:50] + ("A" if own[50] != "A" else "C") + own[51:]
-    con.executemany("insert into finds values (?, ?, ?, ?, ?, ?, ?)", [
+    con.executemany("insert into finds (well, region, sequence, reads, belongs, standing, in_consensus) values (?, ?, ?, ?, ?, ?, ?)", [
         ("W1", "ITS2", own, 90, "own", "kept", True), ("W1", "ITS2", variant, 30, "own", "kept", False), ("W1", "ITS2", own[:-1], 5, "own", "error", False),
         ("W1", "ITS1", some(7001, 150), 20, "other", "kept", False), ("W1", "ITS2", some(7002, 160), 18, "other", "kept", False), ("W1", "ITS2", some(7003, 160), 9, "other", "kept", False),
         ("W1", "ITS1", part(its(900), "ITS1"), 40, "other", "kept", True), ("W1", "ITS2", part(its(900), "ITS2"), 41, "other", "kept", True),
@@ -189,6 +189,20 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     finds = [(f["mm"], f["well"], f["reads"], f["group"], len(f["variants"])) for f in report["finds"]]
     assert finds == [("MM1011", "A01", 41, "found_with", 2), (None, "A01", 20, "found_with", 2), (None, "A01", 9, "found_with", 1), ("MM902", "H12", 12, "likely_carryover", 2)], "an open well only, and each find once"
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
+
+
+def test_a_rebuilt_sequence_that_only_single_reads_come_near_counts(edition, cleaned):
+    """Long ITS may have no read without an error. Runs that were read before this was known hold such a sequence as doubtful."""
+    finds, long = f"{cleaned}/finds.parquet", some(7005, 160)
+    con = duckdb.connect()
+    con.execute(f"create table f as from '{finds}'")
+    con.execute("insert into f values ('W2', 'ITS2', ?, 0, 'other', 'doubtful', false, 25, ?), ('W2', 'ITS2', ?, 1, 'other', 'few', false, 0, '')", [long, long[:-1], long[:-1]])
+    con.execute(f"copy f to '{finds}'")
+    seen = lambda: [f[4] for f in run_reports.raw_finds(cleaned, {5: ("3", "H12")}, {})[0] if f[3] == long]
+    con.execute(f"copy f to '{finds}'")
+    assert seen() == [25], "with the reads it was rebuilt from"
+    con.execute(f"copy (select * replace (case when reads = 1 then 200 else reads end as reads) from f) to '{finds}'")
+    assert seen() == [], "one that is far more common explains it"
 
 
 def test_dna_in_a_well_whose_specimen_has_no_validated_sequence_is_not_called_anothers(edition, cleaned):
@@ -222,7 +236,7 @@ def test_a_variant_of_noisy_reads_is_new_only_with_another_specimen_or_run(editi
     theirs = part(its(4), "ITS2")
     variant = theirs[:50] + ("A" if theirs[50] != "A" else "C") + theirs[51:]
     for wells, expected in ((["W1"], [1, 0, 1]), (["W1", "W2"], [1, 1, 0])):
-        duckdb.execute(f"copy (select unnest(?) as well, 'ITS2' as region, ? as sequence, 30 as reads, 'own' as belongs, 'kept' as standing, false as in_consensus) to '{finds}' (format parquet)", [wells, variant])
+        duckdb.execute(f"copy (select unnest(?) as well, 'ITS2' as region, ? as sequence, 30 as reads, 'own' as belongs, 'kept' as standing, false as in_consensus, 30 as used, '' as error_of) to '{finds}' (format parquet)", [wells, variant])
         totals = make(edition, entry(wells=alike), cleaned)["totals"]
         assert [totals[k] for k in ("raw_variants", "raw_variants_new", "raw_variants_unconfirmed")] == expected
 

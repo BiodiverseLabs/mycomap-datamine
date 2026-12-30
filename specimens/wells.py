@@ -31,7 +31,8 @@ A name never goes to the DM number or to the specimen.
 
 `standing` says how good the evidence is within the well:
     kept        cleaning kept it, and it is not close to a much commoner sequence. Only these count
-    doubtful    cleaning kept it, but it is within 2 bases of a sequence 5 times as common: a likely error until another specimen has it
+    doubtful    cleaning kept it, but it is within 2 bases of a sequence 5 times as common: a likely error until another specimen has it. The best supported one counts as kept
+                where no kept sequence of the well is like it, because long ITS may have no read without an error: see stands_alone in ../site/edition/whose.py
     error       read 3 times or more, and cleaning took it for an error of another sequence
     joined      it looks like two sequences of the well, joined during PCR
     few         read once or twice, or in a well too noisy to clean
@@ -73,10 +74,10 @@ from common import reverse_complement, write_table  # noqa: E402
 
 sys.path += [str(Path(__file__).parent.parent / folder) for folder in ("site/edition", "edition")]  # last, because it has a names.py too. A release has it as edition
 from carryover import REPEATED, with_strays  # noqa: E402
-from whose import own_of  # noqa: E402
+from whose import COMMONER, own_of, stands_alone  # noqa: E402
 
 OWN, OTHER = 0.03, 0.10
-NEAR, COMMONER = 2, 5
+NEAR = 2
 MARKER = "CLUSTER_BOUNDARY"             # a record in many files of 2026 that is not a read
 SOMETHING_ELSE = {"wrong", "contaminant"}
 # The bases that a mixed letter of a consensus may stand for
@@ -285,6 +286,9 @@ def sort_well(task):
                 "error" if n >= REPEATED and members else "few"
             finds.append((well, observation, region, sequence, n, members.get(sequence, 0), belongs, standing, differs, error_of if standing in ("doubtful", "error") else "",
                           sequence in held.get(region, ())))
+    for region in process.REGIONS:
+        alone = stands_alone([(f[3], f[4], f[5], f[7], f[9]) for f in finds if f[2] == region])
+        finds = [(*f[:7], "kept", f[8], "", *f[10:]) if f[2] == region and f[3] in alone else f for f in finds]
     links = Counter()
     for no, has in by_read.items():
         if len(has) == 2:

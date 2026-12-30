@@ -32,7 +32,7 @@ import build  # noqa: E402
 from carryover import REPEATED, with_strays  # noqa: E402
 from layout import write_manifest  # noqa: E402
 from refresh import link  # noqa: E402
-from whose import differs, own_of, whose  # noqa: E402
+from whose import READS, differs, kept_after_all, own_of, whose  # noqa: E402
 
 MADE = ("reads.sqlite", "reads.ITS1.seg", "reads.ITS2.seg", "downloads/mycomap-reads.tsv.gz")
 SCHEMA = """
@@ -90,9 +90,10 @@ def validated_of(vouchers, work):
 def finds_of(con, folder, wells, live, validated):
     """[(well, region, sequence, reads, belongs, standing, differs, in the consensus, stray_of, wells, controls)] of a run, without likely carryover and what was read once or twice.
     With `validated` (validated_of), whose each is and where it may have come from is judged anew. live: {MM number: its specimen now}"""
+    alone = kept_after_all(con, folder)
     if not validated:
-        return con.execute(f"""select well, region, sequence, reads, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls
-            from '{folder}/finds.parquet' where standing <> 'few' and not carryover""").fetchall()
+        return [(*r[:5], "kept" if r[:3] in alone else r[5], *r[6:]) for r in con.execute(f"""select well, region, sequence, {READS}, belongs, standing, differs, in_consensus, stray_of, in_wells, in_controls
+            from '{folder}/finds.parquet' where standing <> 'few' and not carryover""").fetchall()]
     own, mains = validated
     now = [{**w, "observation": next((live[f"MM{i}"] for i in w["sequences"] if f"MM{i}" in live), w["observation"])} for w in wells]
     specimen, places = {w["well"]: w["observation"] for w in now}, defaultdict(set)
@@ -100,10 +101,10 @@ def finds_of(con, folder, wells, live, validated):
         if w["observation"] and w["plate"] and w["position"]:
             places[w["observation"]].add((w["plate"], w["position"]))
     rows = []
-    for well, region, s, reads, standing, seen in con.execute(f"""select well, region, sequence, reads, standing, in_consensus from '{folder}/finds.parquet'
+    for well, region, s, reads, standing, seen in con.execute(f"""select well, region, sequence, {READS}, standing, in_consensus from '{folder}/finds.parquet'
             where standing <> 'few' or reads >= {REPEATED}""").fetchall():
         theirs = own.get((specimen[well], region), ())
-        rows.append((well, specimen[well], region, s, reads, None, whose(s, theirs), standing, differs(s, theirs), seen))
+        rows.append((well, specimen[well], region, s, reads, None, whose(s, theirs), "kept" if (well, region, s) in alone else standing, differs(s, theirs), seen))
     here = {key: found for region, s in {(r[2], r[3]) for r in rows} if (found := mains.get(key := (region, s), set()) & places.keys())}
     return [(well, region, s, reads, belongs, standing, d, seen, stray, others, controls) for well, _, region, s, reads, _, belongs, standing, d, seen, stray, carried, others, controls
             in with_strays(rows, now, here, places) if standing != "few" and not carried]

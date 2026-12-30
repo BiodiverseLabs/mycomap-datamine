@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 const K: usize = 16;
 const ORDER: [&str; 4] = ["ssu_end", "s58_start", "s58_end", "lsu_start"];
-const S58_LENGTH: (i64, i64) = (130, 185);
+const S58_LENGTH: (i64, i64) = (130, 230); // mostly 158, and 199 to 208 in chanterelles
 const MIN_REGION: usize = 40;
 const REPEAT_GAP: i64 = 50;
 
@@ -97,12 +97,17 @@ impl Flanks {
         Ok(out)
     }
 
-    fn scan(&self, s: &[u8]) -> Scan {
+    /// again: leave out ends of 5.8S just before its start, where ITS1 happens to end like 5.8S, as in Leotia.
+    fn scan(&self, s: &[u8], again: bool) -> Scan {
+        let start = if again { self.scan(s, false).cuts[1] } else { None };
         let mut best: [Option<(i64, i64, i64)>; 4] = [None; 4];
         let mut seen: [Option<(i64, i64)>; 4] = [None; 4]; // first and last cut from an exact flank
         let mut offer = |hits: &[(usize, i64, i64)], rank: i64, i: usize| {
             for &(boundary, shift, support) in hits {
                 let cut = i as i64 + if ends_gene(boundary) { K as i64 } else { 0 } + shift;
+                if boundary == 2 && start.is_some_and(|start| (start - REPEAT_GAP..start).contains(&cut)) {
+                    continue;
+                }
                 if rank == 2 {
                     seen[boundary] = Some(seen[boundary].map_or((cut, cut), |(a, b)| (a.min(cut), b.max(cut))));
                 }
@@ -175,9 +180,9 @@ impl Flanks {
     }
 
     /// The placement without the added flanks, its cuts, and whether they refer to the reverse complement, if that is known.
-    fn place_known(&self, s: &[u8], back: &[u8]) -> (Placement, Cuts, Option<bool>) {
+    fn place_known(&self, s: &[u8], back: &[u8], again: bool) -> (Placement, Cuts, Option<bool>) {
         let nothing = |status, reversed: Option<bool>| (Placement { status, reversed: reversed == Some(true), pieces: Vec::new() }, NO_CUTS, reversed);
-        let (forward, backward) = (self.scan(s), self.scan(back));
+        let (forward, backward) = (self.scan(s, again), self.scan(back, again));
         if forward.repeated || backward.repeated || (forward.known && backward.known) {
             return nothing("joined", None);
         }
@@ -218,7 +223,15 @@ impl Flanks {
     /// Cuts refer to the reverse complement when `reversed` is true.
     pub fn place(&self, s: &[u8]) -> Placement {
         let back = reverse_complement(s);
-        let (mut placement, mut cuts, mut reversed) = self.place_known(s, &back);
+        let refused = |p: &Placement| ["joined", "conflict"].contains(&p.status);
+        let mut first = self.place_known(s, &back, false);
+        if refused(&first.0) {
+            let second = self.place_known(s, &back, true);
+            if !refused(&second.0) {
+                first = second;
+            }
+        }
+        let (mut placement, mut cuts, mut reversed) = first;
         for (table, shorten) in &self.added {
             if ["unplaced", "incomplete"].contains(&placement.status) || *shorten && placement.status == "placed" && count(&cuts) < ORDER.len() {
                 if let Some(better) = self.place_added([s, &back], table, *shorten, &placement, &cuts, reversed) {

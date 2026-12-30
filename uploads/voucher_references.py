@@ -1,6 +1,6 @@
 """Make the naming references of MycoMap's validated specimens: the ones that vote in names.py.
 
-  python voucher_references.py VOUCHERS ITS_SEARCH OUT --flanks ../sequences/flanks-2026-12-27.tsv [--leave-out IDS]
+  python voucher_references.py VOUCHERS ITS_SEARCH OUT --flanks ../sequences/flanks-2026-12-30.tsv [--leave-out IDS]
 
 VOUCHERS  a folder with voucher_sequences.parquet, made by ../site/edition/voucher_files.py from MycoMap.org's nightly files, linked_observations.csv and
           type_sequences.parquet

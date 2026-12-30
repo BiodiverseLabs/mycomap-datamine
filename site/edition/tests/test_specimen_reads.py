@@ -35,14 +35,14 @@ def run(tmp_path):
         con.execute(f"create or replace table t ({columns})")
         con.executemany(f"insert into t values ({', '.join('?' * len(rows[0]))})", rows)
         con.execute(f"copy t to '{d}/{name}.parquet'")
-    save("finds", "well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar, carryover bool, in_wells bigint, in_controls bigint", [
+    save("finds", "well varchar, region varchar, sequence varchar, reads bigint, belongs varchar, standing varchar, differs double, in_consensus bool, stray_of varchar, carryover bool, in_wells bigint, in_controls bigint, used bigint, error_of varchar", [(*f, f[3], "") for f in [
         ("W0001", "ITS1", FIRST_HALF, 30, "own", "kept", 0.0, True, "", False, 0, 0),
         ("W0001", "ITS2", OWN, 25, "own", "kept", 0.0125, False, "", False, 0, 0),
         ("W0001", "ITS2", OTHER, 9, "other", "kept", 0.4, False, "inat:9,inat:10", False, 4, 1),
         ("W0001", "ITS2", ERROR, 4, "own", "error", 0.006, False, "", False, 0, 0),
         ("W0001", "ITS2", CARRIED, 12, "other", "kept", 0.4, False, "inat:9", True, 0, 0),
         ("W0001", "ITS2", ONCE, 1, "other", "few", 0.4, False, "", False, 0, 0),
-        ("W0002", "ITS2", OTHER, 50, "own", "kept", 0.0, True, "", False, 0, 0)])
+        ("W0002", "ITS2", OTHER, 50, "own", "kept", 0.0, True, "", False, 0, 0)]])
     save("links", "well varchar, its1 varchar, its2 varchar, reads bigint", [("W0001", FIRST_HALF, OWN, 20), ("W0001", FIRST_HALF, ONCE, 1)])
     save("names", "region varchar, sequence varchar, name varchar, level varchar, group_ varchar, why varchar", [("ITS2", OTHER, "Cladosporium", "genus", "fungi", "x")])
     return d

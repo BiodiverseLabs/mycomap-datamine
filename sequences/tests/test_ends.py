@@ -72,7 +72,7 @@ def test_derive_marks_the_method_and_leaves_ordinary_runs_alone(tmp_path):
     assert plain["observations"] == 0
     derive.derive("RUN1", tmp_path, flanks, out=tmp_path / "ends", ends_path=known)
     assert duckdb.execute(f"select distinct method, rules from '{tmp_path}/ends/RUN1.placements.parquet'").fetchall() == \
-        [("ends", "flanks-2026-12-23+2+ends-test+2")]
+        [("ends", "flanks-2026-12-23+3+ends-test+2")]
     got = duckdb.execute(f"select sequence, copies, left_edge::varchar, right_edge::varchar, region::varchar from '{tmp_path}/ends/RUN1.observations.parquet'").fetchall()
     assert sorted(got) == sorted((f, 2, "closed", "closed", "ITS1") for f in FUNGI)
     with pytest.raises(ValueError):
