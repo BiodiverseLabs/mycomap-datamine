@@ -95,6 +95,18 @@ def test_likely_errors_and_single_reads_are_kept_and_say_so(run):
     assert noisy == 60 + 4 + 25 + 12 + 1, "a read with too many expected errors gives no sequence"
 
 
+def test_a_rebuilt_sequence_without_a_like_one_beside_it_stands_for_its_dna():
+    long, far = rand(700), rand(700)
+    rebuilt = lambda s, used, error_of: (s, 0, used, "doubtful", error_of)
+    single = (change(long, 5), 1, 0, "few", "")
+    assert wells.stands_alone([rebuilt(long, 40, single[0]), single]) == {long}, "no read of long ITS may be without an error"
+    second = change(long, 300)
+    assert wells.stands_alone([rebuilt(long, 40, single[0]), rebuilt(second, 12, single[0]), single]) == {long}, "only the best supported one of its kind"
+    assert wells.stands_alone([rebuilt(long, 40, single[0]), single, (second, 9, 20, "kept", "")]) == set(), "a kept one shows that DNA"
+    assert wells.stands_alone([rebuilt(long, 40, single[0]), single, (far, 9, 20, "kept", "")]) == {long}
+    assert wells.stands_alone([rebuilt(long, 40, single[0]), (single[0], 200, 0, "error", "")]) == set(), "a far commoner read explains it"
+
+
 def test_what_is_another_wells_main_sequence_may_be_a_stray(run):
     assert find(run, "inat:1", OTHER)["stray_of"] == "inat:2"
     assert find(run, "inat:2", OTHER)["stray_of"] == "", "a specimen is no stray in its own well"

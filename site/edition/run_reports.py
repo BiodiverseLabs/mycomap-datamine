@@ -50,7 +50,7 @@ import duckdb  # noqa: E402
 import build  # noqa: E402
 from carryover import near, wide  # noqa: E402
 from update_specimens import samples_of  # noqa: E402
-from whose import OTHER, OWN, differs, own_of, whose  # noqa: E402
+from whose import OTHER, OWN, READS, differs, kept_after_all, own_of, whose  # noqa: E402
 
 SITE, FORMAT = "https://mycomap.org", 1
 NOISY = 0.01                            # read error of a well from which on a variant needs another specimen or run to count as new (Stephen, 2026-12-28)
@@ -249,7 +249,9 @@ def raw_finds(folder, place_of, owner):
     if not folder or not os.path.exists(f"{folder}/finds.parquet"):
         return None, {}, set()
     at = places_in(folder, place_of, owner)
-    finds = duckdb.execute(f"select well, region, sequence, reads, belongs, in_consensus from '{folder}/finds.parquet' where standing = 'kept' order by reads desc, sequence").fetchall()
+    finds = duckdb.execute(f"select well, region, sequence, {READS} n, belongs, in_consensus, standing from '{folder}/finds.parquet' where standing in ('kept', 'doubtful') order by n desc, sequence").fetchall()
+    alone = kept_after_all(duckdb, folder)
+    finds = [f[:-1] for f in finds if f[-1] == "kept" or f[:3] in alone]
     links = collections.defaultdict(list)
     for well, *pair in duckdb.execute(f"select well, its1, its2 from '{folder}/links.parquet' order by reads desc, its1, its2").fetchall():
         if well in at:

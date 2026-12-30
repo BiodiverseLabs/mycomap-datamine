@@ -73,6 +73,33 @@ def test_two_joined_copies_are_never_stored_as_one():
     assert pieces(FULL + reverse_complement(S58 + ITS2)) == ("joined", set())
 
 
+def test_a_chanterelles_longer_58s_is_one():
+    longer = S58[:80] + rand(45) + S58[80:]
+    assert pieces(SSU + ITS1 + longer + ITS2 + LSU) == ("placed", {("ITS1", ITS1, "closed", "closed"), ("ITS2", ITS2, "closed", "closed"), ("ITS", ITS1 + longer + ITS2, "closed", "closed")})
+    assert pieces(SSU + ITS1 + S58[:80] + rand(90) + S58[80:] + ITS2 + LSU) == ("conflict", set())
+
+
+def test_an_its1_that_ends_like_58s_is_no_joined_copy():
+    """As in Leotia."""
+    like = rand(16)
+    flanks = boundaries.Flanks({**KNOWN, like: [("s58_end", 0, 2)]}, GENES)
+    its1 = ITS1 + like + rand(20)
+    p = boundaries.place(SSU + its1 + S58 + ITS2 + LSU, flanks)
+    cuts = [p.cuts[b] for b in boundaries.ORDER]
+    assert (p.status, cuts) == ("placed", [40, 40 + len(its1), 40 + len(its1) + 158, 40 + len(its1) + 158 + 180])
+    assert boundaries.place(SSU + its1 + rand(60) + S58 + ITS2 + LSU, flanks).status == "joined", "further from the start it may be another copy"
+
+
+def test_chanterelles_are_cut_by_the_newest_list():
+    flanks = boundaries.load(sorted(Path(boundaries.__file__).parent.glob("flanks-*.tsv"))[-1])
+    for end, start in itertools.product(("CTGGCTGAGGGTAATG", "CTGGTTGAGGGCAATG", "CTGGCTGAGGGCAACG"), ("GGGTTACCTCAGGTCAGAGAAGACTACCCG", "ATATTGCCTCAGCTCAGAGAAGACCACCCG")):
+        read = "GTATCT" + end + ITS2 + start
+        for s in (read, reverse_complement(read)):
+            p = boundaries.place(s, flanks)
+            o = reverse_complement(s) if p.reversed else s
+            assert [(n, o[i:j], *e) for n, i, j, *e in boundaries.regions(o, p.cuts, flanks)] == [("ITS2", ITS2, "closed", "closed")]
+
+
 def test_ids_match_seqhesion_rules():
     assert read_id(FULL) == read_id(reverse_complement(FULL))
     assert sequence_id(ITS2) != sequence_id(reverse_complement(ITS2))
