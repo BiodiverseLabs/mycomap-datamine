@@ -127,6 +127,15 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .cite .soft { flex: 1 1 320px; }
 .share .soft.line { flex: 1 1 100%; }
 .share select { max-width: 100%; color: var(--ink); }
+.row-of-tools { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.row-of-tools .b { white-space: nowrap; }
+.row-of-tools > label:has(select) { display: flex; align-items: center; gap: 8px; }
+@media (min-width: 1000px) {
+  .row-of-tools { flex-wrap: nowrap; }
+  .row-of-tools > * { flex: none; }
+  .row-of-tools > input { flex: 0 1 440px; }
+  .row-of-tools > label:has(select) { flex: 0 1 auto; min-width: 230px; }
+}
 .from label { display: block; margin-top: 8px; }
 .from select { max-width: 100%; }
 .band .share + .share { border-top: 0; margin-top: 0; padding-top: 10px; }
