@@ -485,9 +485,9 @@ function linkTools() {
   return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
 }
 const whoOpens = ({ open }) => `${open ? 'Anyone with the link can open it, without signing in,' : 'Anyone who signs in to DataMine can open the link'} and see ${yours()}.`;
-const versionName = v => `Version ${v.number}: ${dayOf(v.made)}, ${v.difference ? `up to ${Math.round(v.difference * 100)}% different` : 'identical only'}${v.likely_errors ? ', likely errors too' : ''}${v.non_fungi ? ', plants and animals too' : ''}, edition ${v.edition}`;
+const versionName = v => `${v.number}: ${new Date(v.made * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}, ${v.difference ? `within ${Math.round(v.difference * 100)}%` : 'identical only'}${v.likely_errors ? ', likely errors too' : ''}${v.non_fungi ? ', plants and animals too' : ''}`;
 /** Which version of a link is on the page. A reader who has not signed in can choose another one too. */
-const versionPicker = () => !link?.versions?.length ? '' : `<label>Version <select class="b" id="version">${link.version ? '' : '<option value="" selected>These results, not kept</option>'}${[...link.versions].reverse().map(v => `<option value="${v.number}"${v.number === link.version ? ' selected' : ''}>${E(versionName(v))}</option>`).join('')}</select></label>`;
+const versionPicker = () => !link?.versions?.length ? '' : `<label>Version <select class="b" id="version">${link.version ? '' : '<option value="" selected>Not kept yet</option>'}${[...link.versions].reverse().map(v => `<option value="${v.number}"${v.number === link.version ? ' selected' : ''}>${E(versionName(v))}</option>`).join('')}</select></label>`;
 const searchAgain = () => reader ? `<a href="/signin?to=${E(encodeURIComponent(location.pathname + location.search))}">Sign in to search again</a>` : '<button type="button" class="b" data-search-again>Search again</button>';
 /** The link of these results, the versions it has, and what is kept of them. */
 function versionTools() {
@@ -495,12 +495,12 @@ function versionTools() {
   // While the link would still open an older version than what is on the page, it is not offered.
   const ready = version || !versionFor(link, settings());
   const note = keeping ? `Keeping these results${ready ? ', so that the link opens them as they are now' : ' as a new version'}. ${results.length > 1 ? 'That can take minutes for a long list.' : 'That can take up to a minute.'} You can leave this page.`
-    : version ? `Version ${version} is kept for good, so this link always opens these results. ${whoOpens(link)}`
+    : version ? `Version ${version}, from data edition ${E(now.edition)}, is kept for good, so this link always opens these results. ${whoOpens(link)}`
     : notKept ? `These results are not kept. ${E(notKept)} <button type="button" class="lk" data-keep>Try again</button>`
     : link.versions.length ? 'These results are not kept yet. Copy the link, and they are kept for good as a new version.'
     : `This search is saved. Copy or open the link once, and its results are kept for good as well, so that it can be cited. ${whoOpens(link)} If nobody uses it for 90 days, it is deleted.`;
-  return `<div class="share"><label for="link">Link to these results</label>${ready ? `<input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button>` : ''}${now ? '<button type="button" class="b" data-copy-version>Copy citation</button>' : ''}
-${link.versions.length ? `${versionPicker()}${keeping ? '' : searchAgain()}` : ''}<span class="soft line" id="share-note" role="status">${note}</span></div>${saved || version ? '' : citeTools(results[shown])}`;
+  return `<div class="share"><div class="row-of-tools"><label for="link">Link to these results</label>${ready ? `<input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button>` : ''}${now ? '<button type="button" class="b" data-copy-version>Copy citation</button>' : ''}
+${link.versions.length ? `${versionPicker()}${keeping ? '' : searchAgain()}` : ''}</div><span class="soft line" id="share-note" role="status">${note}</span></div>${saved || version ? '' : citeTools(results[shown])}`;
 }
 const citationOf = v => `MycoMap DataMine (${new Date(v.made * 1000).getFullYear()}). Search result of ${dayOf(v.made)}, data edition ${v.edition}. ${addressOf(link)}`;
 
