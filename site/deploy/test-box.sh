@@ -162,6 +162,7 @@ systemd-run --unit=test-library python3 /test/library.py; sleep 1
 mkdir -p /run/systemd/system/datamine-library.service.d
 (echo '[Service]'; echo ExecStart=; sed -n 's|^ExecStart=.*|& http://127.0.0.1:5299|p' /etc/systemd/system/datamine-library.service) > /run/systemd/system/datamine-library.service.d/test.conf; systemctl daemon-reload"
 check "the answers are saved where the site reads them" 'systemctl start datamine-library && runuser -u datamine -- grep -q "\"10\." /srv/datamine/library/works.json && systemctl show -p Environment datamine | grep -qF DATAMINE_LIBRARY=/srv/datamine/library/works.json'
+check "Library can read which studies are behind its papers, without signing in" 'curl -fsS http://127.0.0.1:5200/data/library-studies.json | grep -q "\"works\""'
 check "without Library the answers stay, and the login banner says so" 'before="$(sha256sum /srv/datamine/library/works.json)"; systemctl stop test-library; ! systemctl start datamine-library; sleep 1; /usr/local/lib/datamine/alert.sh --summary | grep "datamine-library failing" && [ "$(sha256sum /srv/datamine/library/works.json)" = "$before" ]'
 
 echo "== nginx"
