@@ -12,7 +12,7 @@ TOOL = os.path.join(HERE, "..", "target", "release", "its-search")
 
 
 @pytest.mark.skipif(not os.path.exists(SEQUENCES), reason="needs the sequences folder")
-@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23", "2026-12-26", "2026-12-27"])
+@pytest.mark.parametrize("version", ["2026-12-22", "2026-12-23", "2026-12-26", "2026-12-27", "2026-12-30"])
 def test_same_cuts_as_the_reads(version):
     sys.path.insert(0, SEQUENCES)
     import boundaries
@@ -27,7 +27,9 @@ def test_same_cuts_as_the_reads(version):
     reads = []
     for _ in range(1500):
         parts = [bases(20)]
-        for b, gap in zip(boundaries.ORDER, (r.randint(30, 250), 125, r.randint(30, 250), 30)):
+        for b, gap in zip(boundaries.ORDER, (r.randint(30, 250), r.choice([125, 125, 168, 230]), r.randint(30, 250), 30)):
+            if b == "s58_start" and r.random() < 0.1:         # an ITS1 that ends as 5.8S does
+                parts += [r.choice(by_boundary["s58_end"]), bases(r.randint(0, 70))]
             flank = r.choice(later[b] if later[b] and r.random() < 0.3 else by_boundary[b])
             if r.random() < 0.3:                              # one base off, or missing
                 at = r.randrange(16)
@@ -45,14 +47,15 @@ def test_same_cuts_as_the_reads(version):
     for line in out.splitlines():
         key, *piece = line.split("\t")
         found.setdefault(int(key), set()).add(tuple(piece))
-    statuses, filled = set(), 0
+    statuses, filled, first = set(), 0, boundaries.load(listed)
+    first.added = []
     for i, s in enumerate(reads):
         p = boundaries.place(s, flanks)
         o = boundaries.reverse_complement(s) if p.reversed else s
         pieces = {(p.status, name, left, right, o[a:b]) for name, a, b, left, right in boundaries.regions(o, p.cuts, flanks) if name != "ITS"}
         assert found[i] == (pieces or {(p.status, "", "", "", "")})
         statuses.add(p.status)
-        filled += p != boundaries.place_known(s, flanks)
+        filled += p != boundaries.place(s, first)
     assert {"placed", "incomplete", "joined"} <= statuses
     assert (filled > 50) == bool(flanks.added)  # boundaries that only the flanks added later show
 

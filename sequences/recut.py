@@ -1,6 +1,6 @@
 """Cut stored observations again with a longer flank list, without their reads.
 
-  python recut.py IN.parquet OUT.parquet --flanks flanks-2026-12-27.tsv --recut ../search/target/release/recut
+  python recut.py IN.parquet OUT.parquet --flanks flanks-2026-12-30.tsv --recut ../search/target/release/recut
 
 IN and OUT are observations (schema.sql). OUT has the same rows, but a piece with one open edge ends at the boundary there if the new flanks show it.
 A stored piece holds all that its read had beyond the open edge, so the cut is the one the whole read would get. Pieces cut at both ends never change.

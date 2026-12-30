@@ -31,7 +31,7 @@ case "${1:-}" in changes | runs | reads)
     reads) only="$(sed -n "s/^DATAMINE_READ_RUNS=//p" /etc/datamine/datamine.env | tail -1 | tr -d "\"' ")"
       [ -n "$only" ] || exit 0
       [ -e "$root/reports/reports.sqlite" ] && [ -e "$root/references/u.tsv.gz" ] || exit 0
-      exec $as "$root/python-reads/bin/python" -I "$root/release/specimens/new_runs.py" "$root/current" "$root/reports" --flanks "$root/release/sequences/flanks-2026-12-27.tsv" \
+      exec $as "$root/python-reads/bin/python" -I "$root/release/specimens/new_runs.py" "$root/current" "$root/reports" --flanks "$root/release/sequences/flanks-2026-12-30.tsv" \
         --only "$only" --references "$root/references" --near "$root/release/search/target/release/near" ${DATAMINE_MYCOMAP:+--site "$DATAMINE_MYCOMAP"} ;;
   esac ;;
 esac

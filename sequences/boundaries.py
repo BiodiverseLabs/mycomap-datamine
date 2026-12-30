@@ -25,10 +25,10 @@ from common import reverse_complement
 K = 16
 ORDER = ("ssu_end", "s58_start", "s58_end", "lsu_start")
 BEFORE = {"ssu_end", "s58_end"}
-S58_LENGTH = (130, 185)
+S58_LENGTH = (130, 230)        # mostly 158, and 199 to 208 in chanterelles, whose 5.8S has a piece more. Until rule set 3 the most was 185
 MIN_REGION = 40
 REPEAT_GAP = 50
-RULES = 2                      # raise when the code here would place a read differently. Rule set 1 did not look for joined copies
+RULES = 3                      # raise when the code here would place a read differently. Rule set 1 did not look for joined copies, and 2 refused the reads that `place` now tries again
 Placement = namedtuple("Placement", "status reversed cuts")
 
 
@@ -86,15 +86,18 @@ def load(path):
     return Flanks(known, genes, anchors, added)
 
 
-def scan(s, flanks, at):
+def scan(s, flanks, at, again=False):
     """(cuts, known, repeated): the best cut for each boundary, the boundaries whose exact flank is present, and whether
-    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end. at: flanks.positions(s)[0]."""
-    best, seen = {}, {}
+    one of those is found again more than REPEAT_GAP bases away, as in two ITS copies joined end to end. at: flanks.positions(s)[0].
+    again: leave out ends of 5.8S just before its start, where ITS1 happens to end like 5.8S, as in Leotia."""
+    best, seen, start = {}, {}, scan(s, flanks, at)[0].get("s58_start") if again else None
     for i in at:
         window = s[i:i + K]
         for table, rank in ((flanks.known, 2), (flanks.near, 1), (flanks.anchors, 0)):
             for boundary, shift, support in table.get(window, ()):
                 cut = i + (K if boundary in BEFORE else 0) + shift
+                if start is not None and boundary == "s58_end" and start - REPEAT_GAP <= cut < start:
+                    continue
                 if rank == 2:
                     seen.setdefault(boundary, []).append(cut)
                 if 0 <= cut <= len(s) and (rank, support, -cut) > best.get(boundary, (-1,)):
@@ -112,12 +115,12 @@ def consistent(cuts):
     return True
 
 
-def place_known(s, flanks):
-    """The placement without the added flanks."""
+def place_known(s, flanks, again=False):
+    """The placement without the added flanks. again: see scan."""
     other = reverse_complement(s)
     at, other_at = flanks.positions(s), flanks.positions(other)
-    forward, forward_known, forward_twice = scan(s, flanks, at[0])
-    backward, backward_known, backward_twice = scan(other, flanks, other_at[0])
+    forward, forward_known, forward_twice = scan(s, flanks, at[0], again)
+    backward, backward_known, backward_twice = scan(other, flanks, other_at[0], again)
     if forward_twice or backward_twice or (forward_known and backward_known):
         return Placement("joined", None, {})
     if len(forward) == len(backward) and forward:
@@ -136,6 +139,9 @@ def place_known(s, flanks):
 def place(s, flanks):
     """Placement of a read as stored; cuts refer to its reverse complement when reversed is True."""
     placement = place_known(s, flanks)
+    if placement.status in ("joined", "conflict"):
+        second = place_known(s, flanks, again=True)
+        placement = placement if second.status in ("joined", "conflict") else second
     for table, shorten in flanks.added:
         if placement.status in ("unplaced", "incomplete") or shorten and placement.status == "placed" and len(placement.cuts) < len(ORDER):
             placement = place_added(s, flanks, table, shorten, placement)
