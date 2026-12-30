@@ -202,6 +202,11 @@ main { padding: 28px 0 56px; min-height: 160px; }
 .open:hover .t { text-decoration: underline; }
 .name:has(> .only) { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; }
 .only { display: flex; }
+.numbered .name:has(> .only) { padding-inline-start: 20px; }
+.obs { font-weight: 600; white-space: nowrap; }
+.obs svg { margin-inline-start: 4px; vertical-align: -1px; }
+.links .obs { align-self: center; }
+.units { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 .r { cursor: pointer; }
 .open > svg { transition: transform .12s; }
 .open[aria-expanded=true] > svg { transform: rotate(90deg); }

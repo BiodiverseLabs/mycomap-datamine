@@ -157,6 +157,8 @@ up a whole server in a container and uses it.
   validated, or are flagged as non-targets or as from the wrong specimen, and says how many. The classic view lists every match. Every new search opens in
   the modern view; a link, a reload or going back keeps the one that was chosen. The server sends everything either
   way; the page does the leaving out (`seen()` and `listOf()` in `web/assets/search.js`).
+  The modern view names specimens by their iNaturalist, Mushroom Observer or MyCoPortal number, never by a sequence's MM number (Stephen, 2026-12-30). In the
+  MycoMap tab the sequences of one observation make one line (`unitsOf()`). The classic view keeps the MM numbers.
 - **In the classic view, a finished MycoBLAST search shows MycoMap.org's own table** in a frame, `/embed/mycoblast/<job>?db=…` there
   (`web/assets/theirs.js`). If it doesn't say it is shown within 8 seconds, the page shows DataMine's table of the same matches, and doesn't
   wait again until it is reloaded. The frame says how high its content is (`{ type: 'size', height }`) and is made that high, so that only the
