@@ -56,7 +56,7 @@ counts the closest ones, which are listed. The first results saved don't have `m
 `names.complete` is false if MycoMap.org could not be asked about every record; those names are from DataMine's copy.
 
 **A server can also start a search itself:** `POST /api/v1/saved-results` with `{"sequence": "ACGT…", "difference": 0.03}` and a DataMine API key as `Authorization: Bearer …`. The answer is what `result` holds in `saved`.
-`"likely_errors": "show"` also searches the sequences that are likely errors, which a search otherwise leaves out.
+`"genbank": "show"` also puts GenBank's close sequences in the file, which only DataMine's own page shows. `"likely_errors": "show"` also searches the sequences that are likely errors, which a search otherwise leaves out.
 One person, or one key, can save 500 a day.
 
 **Cited on DataMine itself.** `"cite": true` in the same request keeps the result for good, in a file of its own that the daily copies hold too, and

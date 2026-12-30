@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Copies what the site can't make again: saved searches, cited results, keys and jobs, the list of private eDNA pools, and feedback.
+"""Copies what the site can't make again: saved searches, cited results and those kept with links, keys and jobs, the list of private eDNA pools, and feedback.
 
     backup.py                      makes today's copies, checks them, and removes those that are too old
     backup.py restore FILE DATE    puts one back, with the site stopped; what was there is kept beside it

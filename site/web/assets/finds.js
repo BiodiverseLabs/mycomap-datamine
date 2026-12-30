@@ -18,7 +18,7 @@ function mergedFinds({ E, F, many, some, tally, addUp, styled, source, recordLin
     return `<li><a href="/studies/${encodeURIComponent(id)}" ${away}>${E(studies[id] || id)}</a><span>${[many(list.length, 'sample'), some(tally(list.flatMap(x => x.material || x.habitat || [])).map(x => E(x[0])), 3, 'kind'),
       dates.length > 1 ? `${dates[0]} to ${dates.at(-1)}` : dates[0]].filter(Boolean).join(', ')}</span></li>`;
   };
-  const specimenItem = x => `<li><a href="${recordLink(x)}" ${away}>${styled(x.name)}</a><span>${[E(x.record), x.marks & TYPE && 'type', E((x.collected || '').replace(/T[\d:.]+Z?$/, '')), source(x).replace('<a ', `<a ${away} `), x.approximate && 'exact place kept private'].filter(Boolean).join(', ')}</span></li>`;
+  const specimenItem = x => `<li><a href="${recordLink(x)}" ${away}>${styled(x.name)}</a><span>${[source(x) || (/^MM\d+$/.test(x.record) ? '' : E(x.record)), x.marks & TYPE && 'type', E((x.collected || '').replace(/T[\d:.]+Z?$/, '')), x.approximate && 'exact place kept private'].filter(Boolean).join(', ')}</span></li>`;
   function card(spot) {
     const { samples, specimens } = spot, kinds = byStudy(samples), place = addUp([...samples, ...specimens].filter(x => x.place).map(x => [x.place, 1]))[0]?.[0];
     const list = (title, items, write) => items.length ? `<h3>${title}</h3><ul>${items.slice(0, MOST).map(write).join('')}</ul>${items.length > MOST ? `<p>And ${F(items.length - MOST)} more.</p>` : ''}` : '';

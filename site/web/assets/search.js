@@ -23,7 +23,14 @@ let merge = { on: true, at: MERGE_AT }; // the DataMine tab shows everything thi
 // What each classic table is sorted by: a column's title, and whether the most comes first.
 const FIRST_SORTS = { datamine: { by: 'Differences', down: false }, blast: { by: 'Adjusted, %', down: true } };
 let sorts = { ...FIRST_SORTS };
-let link = null; // the saved search that these results are: its ID, and the settings it was saved with
+/**
+ * The saved search that these results are: its ID and `base`, the settings it was saved with. `versions` are its kept results, the first one first, and
+ * `version` the number of the one on the page, or null when these results are not kept. `keeping` is on while the server keeps them, `notKept` says why it
+ * could not, and `open` whether people who have not signed in can read them.
+ */
+let link = null;
+let editionShown = null; // the data edition that the results on the page came from, or '' if it changed on the way
+let stored = null; // for each pasted sequence its kept result, in saved.js, when the page shows a version of a link
 let from = null; // the saved search these results were opened from
 let open = new Map(); // row → which of its details is showing
 let view = 'modern'; // or 'classic', which leaves nothing out
@@ -32,6 +39,8 @@ const limitBox = $('limit');
 const shownBy = document.body.dataset.shownBy || '';
 /** The ID of the cited result that this page shows, at /cited/<ID>: a saved result that is kept for good. It opens without a sign-in, and nothing can be searched on it. */
 const cited = location.pathname.match(/^\/cited\/([\w-]+)$/)?.[1];
+/** Whether someone who has not signed in reads the kept results of a link. They can look at everything that was kept, and search nothing. */
+const reader = 'reader' in document.body.dataset;
 let rows = new Map(); // row → what it holds, for the panel that opens under it
 
 // ---------------------------------------------------------------- the server
@@ -58,6 +67,8 @@ if (shownBy) new ResizeObserver(() => tellSize()).observe(document.body);
 const say = text => { $('state').textContent = text; };
 /** Asks the API. Its refusals are written for people, so they are shown as they are. */
 async function ask(path, body, format) {
+  // No kept result has these: they are about the sequence and not about what was found, so they go on when the page turns to another result.
+  if (!shownBy && !cited && /^(place|tree|mycoblast)\b/.test(path)) return askServer(path, body, format);
   const mine = switches;
   try { return await (saved ? saved.answer(path, body) : askServer(path, body, format)); } finally {
     // What was asked for a result that is no longer the one on the page is not wanted any more, by anyone.
@@ -68,6 +79,12 @@ let saved = null; // the saved result on the page, in saved.js, if it is one
 let switches = 0; // counts how often the page went from one saved result to another, or between those and searches
 /** Whether this person can search from here. On a saved result only the other site knows. */
 let maySearch = true;
+/** With a version of a link on the page, takes answers from what was kept for the sequence that is shown. */
+function followShown() {
+  if (shownBy || cited) return;
+  const next = stored?.[shown] || null;
+  if (next !== saved) answerFrom(next, !reader);
+}
 /** Takes answers from a saved result from now on, or from the server if there is none. */
 function answerFrom(result, search = true) {
   switches++;
@@ -104,7 +121,7 @@ const LIVE = { now: 'Names, validation and flags of MycoMap records are as MycoM
 async function bringUpToDate(one) {
   const { pieces } = one.result, hits = pieces.flatMap(p => p.hits).sort((a, b) => a.edits - b.edits), records = hits.flatMap(h => h.records);
   if (!records.length) return;
-  one.live = await live(records);
+  one.live = await live(records, one.saved && (async (path, body) => one.saved.answer(path, body)));
   if (!results.includes(one)) return; // another search has taken its place
   for (const h of hits) h.records = h.records.filter(x => !x.gone);
   for (const x of records) x.square = squareOf(...placeParts(x.place));
@@ -203,7 +220,7 @@ let mapJob = 0, mapped = null;
 function lookAtBox() {
   const list = read($('bases').value);
   mapJob++;
-  $('map').hidden = !list.length || !list[0].bases;
+  $('map').hidden = reader || !list.length || !list[0].bases;
   if ($('map').hidden) return;
   mapped = { list, bases: list[0].bases };
   drawMap(null);
@@ -259,9 +276,11 @@ $('map').addEventListener('click', e => {
   if (e.target.closest('[data-clear]')) { job++; results = []; submitted = ''; keep(); say(''); $('out').innerHTML = ''; $('bases').value = ''; link = from = null; followLink(); lookAtBox(); $('bases').focus(); }
 });
 
-/** Searches what is in the box. `before` is a search kept from earlier in this tab, to be shown as it was left. */
-/** `before` is what a kept or saved search looked like. A new search opens in the modern view, unless `sameView` says it is the one on the page looked at anew. */
-async function search(before, sameView = false) {
+/**
+ * Searches what is in the box. `before` is what a search kept in this tab, or a saved one, looked like, to be shown as it was left. A new search opens in the
+ * modern view, unless `sameView` says it is the one on the page looked at anew. With `kept`, the results of a version, nothing is searched.
+ */
+async function search(before, sameView = false, kept = null) {
   const list = read($('bases').value);
   const short = list.find(s => s.bases.length < SHORTEST);
   const problem = !list.length ? 'Paste a sequence first.' : list.length > LONGEST_LIST ? `Search up to ${LONGEST_LIST} sequences at a time.`
@@ -269,25 +288,32 @@ async function search(before, sameView = false) {
   if (problem) { say(problem); tell({ type: 'failed', message: problem }); return; }
   const mine = ++job, limit = Number(limitBox.value);
   if ($('bases').value !== submitted) link = null;
-  results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; choose(0);
+  if (link) Object.assign(link, { version: null, keeping: false, notKept: '' });
+  results = list; searched = limit; submitted = $('bases').value; from = null; unsaved = ''; stored = kept; editionShown = null; choose(0);
   if (before) lookAgain(before); else { searchErrors = searchOthers = onlySpecimens = false; if (!sameView) view = 'modern'; }
   $('out').innerHTML = ''; draw();
   if (!saved) tell({ type: 'searching', difference: limit });
-  say(shownBy ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
+  say(shownBy || kept ? '' : list.length > 1 ? `Searching 1 of ${list.length}…` : 'Searching…');
   // One at a time, so that a long list shows its first answers early and never crowds out other people's searches.
   for (const [i, one] of list.entries()) {
     try {
-      const { results: [answer] } = await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit, ...moreToSearch(), ...(withGenBank && !saved && !shownBy && { genbank: 'show' }) });
-      one.genbank = genbankIn(answer);
+      one.saved = kept?.[i];
+      const { edition, results: [answer] } = kept ? one.saved.answer('search') : await ask('search', { sequences: `>${i + 1}\n${one.bases}`, difference: limit, ...moreToSearch(), ...(withGenBank && !saved && !shownBy && { genbank: 'show' }) });
+      editionShown = editionShown === null || editionShown === edition ? edition : '';
+      one.genbank = withGenBank ? genbankIn(answer) : null;
       one.result = prepare(answer, one.bases);
     } catch (e) { one.result = { error: e.message, code: e.code }; }
     if (mine !== job) return;
-    say(shownBy ? '' : i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
+    say(shownBy || kept ? '' : i + 1 < list.length ? `Searched ${i + 1} of ${list.length}` : 'Done.');
     draw();
     if (one.result.pieces) bringUpToDate(one);
     if (i === shown) { if (before?.scroll !== undefined) scrollTo(0, before.scroll); else if (!shownBy && $('out').getBoundingClientRect().top > innerHeight / 2) $('out').scrollIntoView(); }
   }
-  if (!shownBy && !saved && !link && !list.every(s => s.result.error)) saveSearch(true);
+  if (!shownBy && !saved && !list.every(s => s.result.error)) {
+    if (!link) saveSearch(true);
+    // Someone opened a link that has no kept results yet, or asked to search again, or the link would open an older version than this.
+    else if (link.toKeep || versionFor(link, settings())) keepResultsOf(link);
+  }
   if (keepResults && !saved && !list[0].result.error) saveResult(list[0].bases, limit);
 }
 /** The same search of one sequence, among the likely errors too, or what is likely not a fungus. The server reads those from its disk. */
@@ -301,6 +327,7 @@ async function withMore(one, what) {
     if (answer.error) throw new Error(answer.error);
     one.result = prepare(answer, one.bases); if (what === 'errors') hideErrors = false; else hideOthers = false; page = PAGE;
     bringUpToDate(one); say('Done.');
+    if (link && !shownBy) { link.version = null; if (versionFor(link, settings())) keepResultsOf(link); redraw(); }
   } catch (e) { if (mine !== job) return; [searchErrors, searchOthers] = before; say(e.message); }
   one.adding = ''; redraw(`[data-${what}]`);
 }
@@ -336,7 +363,7 @@ async function toggleGenBank(one) {
 }
 /** What GenBank has nearby: a list of its own, because its records are neither samples nor MycoMap's specimens, and its names are only what was written there. */
 function genbankPart(one, p) {
-  if (saved || shownBy) return '';
+  if (shownBy || (saved && !saved.genbank)) return '';
   const waiting = one.genbank === 'waiting';
   if (!Array.isArray(one.genbank)) return `<div class="wrap tools slimmer"><button type="button" class="lk" data-genbank ${waiting ? 'disabled' : ''}>${waiting ? 'Searching GenBank…' : 'Search GenBank too'}</button></div>`;
   const lists = one.genbank.filter(x => p.region === 'both' ? isITS(x) : x.region === p.region);
@@ -364,9 +391,10 @@ async function saveResult(sequence, difference) {
 // The search is kept in this browser tab only, so that opening a match and coming back, or reloading, loses nothing.
 const KEPT = 'datamine-last-search';
 let submitted = '';
+const asLeft = () => ({ text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers, link, from, cites: results.map(s => s.cite), open: [...open] });
 function keep() {
-  if (shownBy || cited) return;
-  const last = { text: submitted, limit: limitBox.value, shown, tab, view, region, cut, page, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers, link, from, cites: results.map(s => s.cite), address: location.pathname + location.search, open: [...open], scroll: scrollY };
+  if (shownBy || cited || reader) return;
+  const last = { ...asLeft(), limit: String(searched), address: location.pathname + location.search, scroll: scrollY };
   const done = results.map(s => Object.fromEntries(Object.entries(s.blast || {}).filter(x => x[1].status === 'done').map(([db, { modern, ...state }]) => [db, state])));
   try {
     if (!submitted) sessionStorage.removeItem(KEPT);
@@ -383,6 +411,8 @@ function lookAgain(before) {
   view = before.view || 'modern';
   ({ link = null, from = null } = before);
   if (!link?.base) link = null;
+  else link = { versions: [], version: null, ...link, keeping: false, notKept: '' };
+  followShown();
   before.cites?.forEach((cite, i) => { if (results[i] && cite?.id) results[i].cite = cite; });
   before.blast?.forEach((done, i) => {
     if (results[i]) results[i].blast = Object.fromEntries(Object.entries(done).filter(x => x[1].matches).map(([db, state]) => [db, { ...state, modern: listOf(state.matches) }]));
@@ -401,9 +431,13 @@ const inWords = s => ({ within: `${Math.round(s.limit * 1000) / 10}%`, sequence:
   sort: s.sorts.datamine.by + (s.sorts.datamine.down ? ', down' : ''), blastsort: s.sorts.blast.by + (s.sorts.blast.down ? ', down' : ''), errors: s.hideErrors ? 'hidden' : s.searchErrors ? 'searched' : 'shown', nonfungi: s.hideOthers ? 'hidden' : s.searchOthers ? 'searched' : 'shown' });
 const PLAIN = { limit: .03, shown: 0, tab: 'datamine', view: 'modern', region: '', cut: null, merge: { on: true, at: MERGE_AT }, sorts: FIRST_SORTS, hideErrors: false, searchErrors: false, hideOthers: false, searchOthers: false };
 const settings = () => ({ limit: searched, shown, tab, view, region: region === usual ? '' : region, cut, merge, sorts, hideErrors, searchErrors, hideOthers, searchOthers });
-/** The address names only what differs from `link.base`, the settings the search was saved with. */
-function pathOf({ id, base, cited }, now = settings()) {
+/** The version that a link opens which names none: the first one that was searched with the same settings. So what a link opens never changes. */
+const versionFor = ({ versions = [] }, now) => versions.find(v => v.difference === now.limit && v.likely_errors === now.searchErrors && v.non_fungi === now.searchOthers);
+/** The address names only what differs from `link.base`, the settings the search was saved with, and a version if it would open another one without. */
+function pathOf(link, now = settings()) {
+  const { id, base, cited, version } = link;
   const said = Object.entries(inWords(now)).filter(([k, v]) => String(v) !== String(inWords(base)[k]));
+  if (version && versionFor(link, now)?.number !== version) said.push(['version', version]);
   return `/${cited ? 'cited' : 'search'}/${id}${said.length ? `?${new URLSearchParams(said)}` : ''}`;
 }
 const addressOf = link => location.origin + pathOf(link);
@@ -443,13 +477,98 @@ async function cite(one) {
 }
 const yours = () => `your ${results.length > 1 ? 'sequences and their names' : 'sequence and its name'}`;
 function linkTools() {
+  if (reader) return '';
   if (cited) return citeBox({ id: cited, made: saved.made, edition: saved.edition, difference: saved.difference });
-  if (link) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${shownBy ? '' : 'This search is saved. '}Anyone who signs in to DataMine can open the link and see ${yours()}.${shownBy ? '' : ' If nobody uses it for 90 days, it is deleted.'}</span></div>${shownBy ? '' : citeTools(results[shown])}`;
+  if (link && shownBy) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${whoOpens(link)}</span></div>`;
+  if (link) return versionTools();
   if (shownBy || results.some(s => !s.result)) return '';
   return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
 }
+const whoOpens = ({ open }) => `${open ? 'Anyone with the link can open it, without signing in,' : 'Anyone who signs in to DataMine can open the link'} and see ${yours()}.`;
+const versionName = v => `${v.number}: ${new Date(v.made * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}, ${v.difference ? `within ${Math.round(v.difference * 100)}%` : 'identical only'}${v.likely_errors ? ', likely errors too' : ''}${v.non_fungi ? ', plants and animals too' : ''}`;
+/** Which version of a link is on the page. A reader who has not signed in can choose another one too. */
+const versionPicker = () => !link?.versions?.length ? '' : `<label>Version <select class="b" id="version">${link.version ? '' : '<option value="" selected>Not kept yet</option>'}${[...link.versions].reverse().map(v => `<option value="${v.number}"${v.number === link.version ? ' selected' : ''}>${E(versionName(v))}</option>`).join('')}</select></label>`;
+const searchAgain = () => reader ? `<a href="/signin?to=${E(encodeURIComponent(location.pathname + location.search))}">Sign in to search again</a>` : '<button type="button" class="b" data-search-again>Search again</button>';
+/** The link of these results, the versions it has, and what is kept of them. */
+function versionTools() {
+  const { version, keeping, notKept } = link, now = link.versions.find(v => v.number === version);
+  // While the link would still open an older version than what is on the page, it is not offered.
+  const ready = version || !versionFor(link, settings());
+  const note = keeping ? `Keeping these results${ready ? ', so that the link opens them as they are now' : ' as a new version'}. ${results.length > 1 ? 'That can take minutes for a long list.' : 'That can take up to a minute.'} You can leave this page.`
+    : version ? `Version ${version}, from data edition ${E(now.edition)}, is kept for good, so this link always opens these results. ${whoOpens(link)}`
+    : notKept ? `These results are not kept. ${E(notKept)} <button type="button" class="lk" data-keep>Try again</button>`
+    : link.versions.length ? 'These results are not kept yet. Copy the link, and they are kept for good as a new version.'
+    : `This search is saved. Copy or open the link once, and its results are kept for good as well, so that it can be cited. ${whoOpens(link)} If nobody uses it for 90 days, it is deleted.`;
+  return `<div class="share"><div class="row-of-tools"><label for="link">Link to these results</label>${ready ? `<input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button>` : ''}${now ? '<button type="button" class="b" data-copy-version>Copy citation</button>' : ''}
+${link.versions.length ? `${versionPicker()}${keeping ? '' : searchAgain()}` : ''}</div><span class="soft line" id="share-note" role="status">${note}</span></div>${saved || version ? '' : citeTools(results[shown])}`;
+}
+const citationOf = v => `MycoMap DataMine (${new Date(v.made * 1000).getFullYear()}). Search result of ${dayOf(v.made)}, data edition ${v.edition}. ${addressOf(link)}`;
+
+/** What the page adds up for one sequence past its list, for a link as it opens: in the modern view, with nothing but the region chosen. */
+function mergedToKeep(one) {
+  if (!one.result?.pieces?.length) return null;
+  const left = [region, usual, view, cut, onlySpecimens, merge];
+  if (one !== results[shown]) region = '';
+  view = 'modern'; cut = null; onlySpecimens = false; merge = { on: true, at: merge.at };
+  try { return mergedPast(one); } finally { [region, usual, view, cut, onlySpecimens, merge] = left; }
+}
+/** Has the server keep the results of a link as its next version. It searches by itself, and goes on when this page is closed. */
+async function keepResultsOf(mine) {
+  if (mine.keeping || mine.version) return;
+  const now = job, here = () => job === now && link === mine, edition = editionShown;
+  Object.assign(mine, { keeping: true, notKept: '', toKeep: false }); redraw();
+  try {
+    const wished = { edition, difference: searched, ...moreToSearch(), merged: results.map(mergedToKeep) }, limits = settings();
+    let { number } = await askServer(`searches/${mine.id}/versions`, wished);
+    if (number) { // the same search of the same data is kept already
+      if (!here()) return;
+      if (!mine.versions.some(v => v.number === number)) mine.versions = (await askServer(`searches/${mine.id}/versions`)).versions;
+      if (here()) await openVersion(number);
+      return;
+    }
+    while (!number) {
+      await pause(3000);
+      if (!here()) return;
+      const { versions, keeping, failed } = await askServer(`searches/${mine.id}/versions`);
+      if (!here()) return;
+      number = [...versions].reverse().find(v => v.edition === edition && versionFor({ versions: [v] }, limits))?.number;
+      if (number) Object.assign(mine, { versions, version: number });
+      else if (!keeping) throw new Error(failed || 'Something went wrong on our side.');
+    }
+  } catch (e) { mine.notKept = e.message; }
+  mine.keeping = false;
+  if (here()) redraw();
+}
+/** Shows a version of the link, without searching. `left` is how the page is set, and stays so. */
+async function openVersion(number, left = asLeft()) {
+  const mine = ++job, version = left.link.versions.find(v => v.number === number);
+  say('Opening the kept results…');
+  try {
+    const list = read(left.text), files = await Promise.all(list.map((_, i) => askServer(`searches/${left.link.id}/versions/${number}/${i}`)));
+    if (mine !== job) return;
+    const kept = files.map(savedResult);
+    if (kept.some((one, i) => one.sequence !== list[i].bases)) throw new Error('What was kept is not for these sequences.');
+    begin({ ...left, limit: String(version.difference), searchErrors: version.likely_errors, searchOthers: version.non_fungi, link: { ...left.link, version: number, toKeep: false } }, kept);
+  } catch (e) {
+    if (mine !== job) return;
+    say(`These results could not be opened. ${e.message}`);
+    if (results.length) { if (link) link.keeping = false; redraw(); } else { $('bases').value = left.text; lookAtBox(); }
+  }
+}
+/** The search of a link: its kept results if it has any, or else a new search, whose results are then kept. `left` is how this tab showed it before a reload. */
+async function openLink(id, left) {
+  say('Opening the saved search…');
+  const found = await askServer(`searches/${encodeURIComponent(id)}`), base = readSaved(found);
+  const plain = { ...PLAIN, ...Object.fromEntries(Object.keys(PLAIN).map(k => [k, base[k]])), limit: Number(base.limit) };
+  const state = left || readSaved({ ...found, settings: fromWords(location.search, plain) });
+  state.link = { id: found.id, base: plain, open: found.open, versions: found.versions, version: null, toKeep: true, now: found.current_edition };
+  const named = Number(new URLSearchParams(location.search).get('version')), version = found.versions.find(v => v.number === named) || versionFor(state.link, { ...state, limit: Number(state.limit) });
+  if (version) return openVersion(version.number, state);
+  if (reader) return say('The results of this link are not kept with these settings. Sign in to search.');
+  begin(state);
+}
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
-const fromNote = () => saved ? `<p class="from">Saved result of ${dayOf(saved.made)}, from data edition ${E(saved.edition)}.${cited ? ' It does not change. <button type="button" class="lk" data-anew>Search again in today’s data</button>' : ''}</p>` : !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
+const fromNote = () => stored && saved ? `<p class="from">Kept results, version ${link.version}: searched on ${dayOf(saved.made)} in data edition ${E(saved.edition)}.${link.now && link.now !== saved.edition ? ' <b>The data has been updated since.</b>' : ''} Nothing was searched to open them.${reader ? ` ${searchAgain()} ${link.versions.length > 1 ? versionPicker() : ''}` : ''}</p>` : saved ? `<p class="from">Saved result of ${dayOf(saved.made)}, from data edition ${E(saved.edition)}.${cited ? ' It does not change. <button type="button" class="lk" data-anew>Search again in today’s data</button>' : ''}</p>` : !from ? '' : `<p class="from">Opened from a link to a search of ${dayOf(from.made)}. ${from.edition === from.now ? `The data is the same as then (edition ${E(from.now)}).` : `<b>The data has been updated since,</b> so the results can differ: the search was made with edition ${E(from.edition)}, and these are from edition ${E(from.now)}.`}</p>`;
 
 let unsaved = ''; // why the search on the page could not be saved
 /** Saves the search on the page, by itself when it has finished, or because someone asked for a link where that isn't done. */
@@ -457,11 +576,13 @@ async function saveSearch(automatic) {
   const mine = job;
   unsaved = '';
   try {
-    const { id } = await askServer('searches', { sequences: submitted, settings: {}, automatic });
+    const { id, open, versions = [] } = await askServer('searches', { sequences: submitted, settings: {}, automatic, open: true });
     if (mine !== job) return;
-    link = { id, base: PLAIN };
+    link = { id, base: PLAIN, open, versions: shownBy ? [] : versions, version: null };
   } catch (e) { if (mine !== job) return; unsaved = e.message; }
   redraw();
+  // This search was made before in the same data, and is kept: its link opens that.
+  if (link && !shownBy && versionFor(link, settings())) keepResultsOf(link);
 }
 async function makeLink(button) {
   button.disabled = true;
@@ -472,7 +593,13 @@ async function makeLink(button) {
 function copyLink(button) {
   $('link').select();
   copy(button, addressOf(link), 'Copied');
-  if (!shownBy) ask(`searches/${link.id}`).catch(() => {}); // opened once, a search is kept for good
+  linkUsed();
+}
+/** Once its link is copied, a search and its results are kept for good. */
+function linkUsed() {
+  if (!shownBy) return keepResultsOf(link);
+  // Inside another site nothing is said of it: if it can't be kept now, the first one to open the link has it searched again and kept.
+  askServer(`searches/${link.id}/versions`, { edition: editionShown, difference: searched, ...moreToSearch(), merged: results.map(mergedToKeep) }).catch(() => {});
 }
 
 /** A saved search as the page may use it. Someone else made it, so nothing in it is taken unless it is one of the page's own choices. */
@@ -488,7 +615,7 @@ function readSaved({ id, made, edition, current_edition: now, sequences, setting
   };
 }
 
-function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); showLost = false; }
+function choose(i) { shown = i; region = ''; cut = null; page = PAGE; open = new Map(); showLost = false; followShown(); }
 
 // ---------------------------------------------------------------- pieces shared by every tab
 
@@ -568,8 +695,8 @@ function line(key, { kind = '', name, title, href, tag = '', note, bar, identity
   rows.set(key, held);
   const isOpen = open.has(key);
   const arrow = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
-  const button = `<button type="button" class="open${href ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
-  return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
+  const button = `<button type="button" class="open${href || title ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href || title ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
+  return `<div class="row r ${kind}"><div class="name">${href || title ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
 ${bar}<div class="id"><b>${identity[0]}</b><span class="soft">${identity[1]}</span></div>
 <div class="found">${kind.includes('kid') ? '<span></span>' : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
 ${[first, second].map(([text, unit, tone = '']) => `<div class="num ${tone}" data-unit="${unit}">${text}</div>`).join('')}</div>${isOpen ? held.inside(open.get(key), key) : ''}`;
@@ -616,10 +743,16 @@ function along(h, p) {
 }
 
 const pct = n => n.toFixed(2);
-const source = x => {
-  const [kind, id] = x.observation.split(':');
-  return kind === 'inat' ? `<a href="https://www.inaturalist.org/observations/${encodeURIComponent(id)}">iNaturalist ${E(id)}</a>` : kind === 'mo' ? `<a href="https://mushroomobserver.org/${encodeURIComponent(id)}">Mushroom Observer ${E(id)}</a>` : kind === 'mp' ? `MyCoPortal ${E(id)}` : '';
+const SITES = { inat: ['iNat', 'iNaturalist', 'https://www.inaturalist.org/observations/'], mo: ['MO', 'Mushroom Observer', 'https://mushroomobserver.org/'],
+  mp: ['MP', 'MyCoPortal', 'https://www.mycoportal.org/portal/collections/individual/index.php?occid='] };
+/** The number of an observation or collection where it is kept, "iNat 5" for "inat:5", or nothing if it is on none of the three sites. */
+const numberOf = key => { const [site, id] = (key || '').split(':'); return SITES[site] && id ? `${SITES[site][0]} ${id}` : ''; };
+/** That number as a link, which opens in a new window. */
+const observationLink = key => {
+  const [site, id] = (key || '').split(':'), number = numberOf(key);
+  return number && `<a class="obs" href="${SITES[site][2]}${encodeURIComponent(id)}" target="_blank" rel="noopener" title="Open on ${SITES[site][1]} in a new window">${E(number)}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>`;
 };
+const source = x => observationLink(x.observation);
 const recordLink = x => /^MM\d+$/.test(x.record) ? `https://mycomap.org/sequences/${x.record.slice(2)}` : `https://www.ncbi.nlm.nih.gov/nuccore/${encodeURIComponent(x.record)}`;
 const FEW = 50;
 
@@ -645,7 +778,7 @@ function leftOutPart(p) {
   const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
   return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
-    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
+    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener" title="Open the sequence">${REASONS[why]}</a>`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
 }
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
@@ -683,17 +816,28 @@ function kinOf(x, p) {
   }
   return (p.kin.get(specimenOf(x)) || []).filter(([r]) => r.record !== x.record);
 }
+const marksOf = x => [x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`];
+/** Every record that has a match's bases, by its own number, for the classic view. */
+const recordsTable = (h, p) => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
+      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[...marksOf(x), (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`;
+/** Its specimens, by the number of their observation, for the modern view. A specimen with several records is one line. */
+function specimensTable(h) {
+  const all = [...linked(h.records).values()];
+  return `<table class="stack"><thead><tr><th>Specimen</th><th>Name on it</th><th>Place</th><th>Notes</th><th>Sequences</th></tr></thead><tbody>${all.slice(0, FEW).map(reads => {
+    const x = reads.find(r => !r.flags) || reads[0], numbers = [...new Set(reads.map(source).filter(Boolean))];
+    return `<tr><td>${numbers.join('<br>') || (isRead(x) ? 'No observation number' : 'GenBank record')}</td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${[...new Set(reads.flatMap(marksOf).filter(Boolean))].join(', ')}</td><td>${reads.map((r, i) => `<a href="${recordLink(r)}" target="_blank" rel="noopener">${isRead(r) ? `Sequence${reads.length > 1 ? ` ${i + 1}` : ''}` : E(r.record)}</a>`).join(', ')}</td></tr>`;
+  }).join('')}</tbody></table>${all.length > FEW ? `<p class="soft">And ${F(all.length - FEW)} more specimens.</p>` : ''}`;
+}
 function dataminePanel(h, p, detail, key) {
   const now = detail || 'alignment', whole = h.to - h.from + 1 >= p.bases.length;
   const body = {
     alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${/[~x<>]/.test(h.ops) ? '<span><i class="u"></i>Not counted: an unclear base that fits, a repeat of another length (AAG against AGG, for example), or more of the same gap</span>' : ''}${whole ? '' : `<span>Compared over ${h.to - h.from + 1} of your bases, because one of the two stops there</span>`}</div>`,
     samples: () => samplesTable(h, p, key),
-    vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
-      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
+    vouchers: () => (view === 'classic' ? recordsTable(h, p) : specimensTable(h)),
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
   return `<div class="panel"><div class="wrap"><h3><a href="${pageOf(h, p)}">${short(h.id)}</a>${regionTag(p)}${kindTag(h)}</h3><p class="ref">Full ID ${h.id}</p>${asideOf(h)}<p class="links"><a class="b" href="${pageOf(h, p)}">Open its page</a></p>
-${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
+${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', view === 'classic' ? `Specimen records ${F(h.records.length)}` : `Specimens ${F(linked(h.records).size)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
 
@@ -868,7 +1012,7 @@ const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or mor
 /** Whether only what MycoMap's curators set aside has a sequence. */
 const onlyAside = h => !!h.aside && !h.samples && !h.records.length;
 /** What MycoMap set aside with exactly a match's bases, each with its specimen. */
-const asideOf = h => (!h.aside ? '' : `<p class="ref">Set aside on MycoMap: ${h.aside.records.map(r => `<a href="${E(r.url)}">${E(r.id)}</a>, ${E(r.reasons.join(', ') || 'no reason given')}${r.observation_url ? `, ${E(r.relation)} <a href="${E(r.observation_url)}">${E(r.observation)}</a>` : ''}`).join('; ')}${h.aside.total > h.aside.records.length ? `; <a href="/sequences/${h.id}#aside">and ${F(h.aside.total - h.aside.records.length)} more</a>` : ''}</p>`);
+const asideOf = h => (!h.aside ? '' : `<p class="ref">Set aside on MycoMap: ${h.aside.records.map(r => `<a href="${E(r.url)}">${view === 'classic' ? E(r.id) : 'a sequence'}</a>, ${E(r.reasons.join(', ') || 'no reason given')}${r.observation_url ? `, ${E(r.relation)} <a href="${E(r.observation_url)}" target="_blank" rel="noopener">${E(numberOf(r.observation) || r.observation)}</a>` : ''}`).join('; ')}${h.aside.total > h.aside.records.length ? `; <a href="/sequences/${h.id}#aside">and ${F(h.aside.total - h.aside.records.length)} more</a>` : ''}</p>`);
 /** Whether a match is likely a plant, an animal or other life that isn't a fungus. */
 const isOther = h => h.fungal === 'not fungal';
 /** The matches without likely one-base machine errors, and without what is likely not a fungus, if that was asked for. The sequence that was pasted always stays, and so do those of specimens. */
@@ -1182,30 +1326,45 @@ function listOf(all) {
     if (why) out[why]++;
     return !why;
   });
-  return { groups: byName(matches), out, count: matches.length };
+  return { groups: byName(matches), out, count: unitsOf(matches).length };
 }
 
 const barOf = (m, height) => ({ from: m.from, to: m.to, marks: m.marks, close: identityOf(m) >= HIGH, height });
-const observed = key => {
-  const [site, id] = (key || '').split(':');
-  return site === 'inat' ? [`iNaturalist ${id}`, `https://www.inaturalist.org/observations/${id}`] : site === 'mo' ? [`Mushroom Observer ${id}`, `https://mushroomobserver.org/observations/${id}`] : null;
-};
 const VALIDATION = { validated: ['Yes', 'validated', 'v'], rejected: ['Rejected', '', ''], 'not assessed': ['–', 'validated'] };
 
 function blastPanel(m, length) {
-  const from = observed(m.observation), covered = m.to - m.from + 1;
+  const from = observationLink(m.observation), covered = m.to - m.from + 1;
   return `<div class="panel"><div class="wrap"><h3>${E(m.label)}</h3><p class="ref">${[m.title !== m.label && E(m.title), m.flags && `Flagged on MycoMap: ${E(m.flags)}`].filter(Boolean).join('<br>')}</p>
-<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.group || m.label)}</a>` : ''}${from ? `<a class="b" href="${E(from[1])}" target="_blank" rel="noopener">${E(from[0])}</a>` : ''}</div>
+<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.group || m.label)}</a>` : ''}${from}</div>
 ${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span>${covered < length ? `<span>Lined up over ${F(covered)} of your ${F(length)} bases</span>` : ''}</div></div></div>`;
 }
 
-function blastRow(m, key, length, kid) {
-  const when = (m.when || '').slice(0, 7);
+/** A sequence of MycoMap's own. The modern view names it by its observation, never by its MM number. */
+const isOwn = m => /^MM\d+$/.test(m.label || '');
+/** The matches as the modern view lists them. In the MycoMap tab the sequences of one observation make one line, the closest first. Elsewhere each match has its own. */
+function unitsOf(rows) {
+  const units = new Map();
+  rows.forEach((m, i) => { const key = m.db === 'mycomap' && m.observation || i; units.set(key, [...(units.get(key) || []), m]); });
+  return [...units.values()];
+}
+function unitPanel(unit, length) {
+  const part = (m, i) => {
+    const covered = m.to - m.from + 1;
+    return `<section>${unit.length > 1 ? `<h3>Sequence ${i + 1} of ${unit.length}</h3><p class="ref">${m.adjusted === null ? '' : `${pct(m.adjusted)}% adjusted, `}${pct(m.identity)}% BLAST</p>` : ''}${m.flags ? `<p class="ref">Flagged on MycoMap: ${E(m.flags)}</p>` : ''}
+${m.url ? `<div class="links"><a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open the sequence on MycoMap</a></div>` : ''}${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}${covered < length ? `<p class="soft">Lined up over ${F(covered)} of your ${F(length)} bases</p>` : ''}</section>`;
+  };
+  return `<div class="panel"><div class="wrap units">${unit.map(part).join('')}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span></div></div></div>`;
+}
+
+function blastRow(unit, key, length, kid) {
+  const [m] = unit, own = isOwn(m), number = own && (observationLink(m.observation) || 'No observation number'), name = styled(m.name || ''), type = m.type ? '<span class="tag">Type</span>' : '';
+  const judged = unit.find(x => x.validation === 'validated') || m;
   return line(key, {
-    kind: kid ? 'kid' : '', name: kid ? E(m.label) : styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''),
-    note: [!kid && E(m.label), m.group && E(m.group), kid && m.type && 'Type', m.flags && 'Flagged', m.by && E(m.by)].filter(Boolean).join(' · ') || '&nbsp;',
-    bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [squareOf(...placeParts(m.place))], where: [m.place || 'No place recorded'],
-    first: [E(when) || '–', 'collected'], second: VALIDATION[m.validation] || ['–', 'validated'], held: { inside: () => blastPanel(m, length) },
+    kind: kid ? own ? 'kid numbered' : 'kid' : '', name: own ? E(kid ? numberOf(m.observation) || 'this sequence' : m.name || 'this match') : kid ? E(m.label) : name + type,
+    ...(own && { title: `<span class="t cut">${kid ? number : name + type}</span>` }),
+    note: [!kid && (own ? number : E(m.label)), m.group && E(m.group), kid && m.type && 'Type', unit.some(x => x.flags) && 'Flagged', m.by && E(m.by), unit.length > 1 && many(unit.length, 'sequence')].filter(Boolean).join(' · ') || '&nbsp;',
+    bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [[squareOf(...placeParts(m.place)), 1]], where: [m.place || 'No place recorded'],
+    first: [E((m.when || '').slice(0, 7)) || '–', 'collected'], second: VALIDATION[judged.validation] || ['–', 'validated'], held: { inside: () => (own ? unitPanel(unit, length) : blastPanel(m, length)) },
   });
 }
 
@@ -1216,15 +1375,16 @@ const blastTable = (matches, db, length) => plainTable(blastColumns(db), matches
 })), 'blast');
 
 function blastGroup(g, key, length) {
-  if (g.rows.length === 1) return blastRow(g.rows[0], key, length, false);
-  const [best] = g.rows, where = tally(g.rows.map(m => m.place).filter(Boolean)), years = g.rows.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
-  const judged = g.rows.some(m => m.validation);
+  const units = unitsOf(g.rows), firsts = units.map(u => u[0]), [best] = g.rows;
+  if (units.length === 1) return blastRow(units[0], key, length, false);
+  const where = tally(firsts.map(m => m.place).filter(Boolean)), years = firsts.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
+  const judged = g.rows.some(m => m.validation), validated = units.filter(u => u.some(m => m.validation === 'validated')).length;
   return line(key, {
-    name: styled(g.name) + (g.rows.some(m => m.type) ? '<span class="tag">Type</span>' : ''), note: many(g.rows.length, 'match', 'matches'),
-    bar: bar([barOf(best, 16)], length), identity: [best.adjusted === null ? '–' : pct(best.adjusted), pct(best.identity)], squares: g.rows.map(m => squareOf(...placeParts(m.place))),
+    name: styled(g.name) + (g.rows.some(m => m.type) ? '<span class="tag">Type</span>' : ''), note: best.db === 'mycomap' ? many(units.length, 'observation') : many(units.length, 'match', 'matches'),
+    bar: bar([barOf(best, 16)], length), identity: [best.adjusted === null ? '–' : pct(best.adjusted), pct(best.identity)], squares: firsts.map(m => [squareOf(...placeParts(m.place)), 1]),
     where: where.length ? [`${where[0][0].replace(/, (US|CA)$/, '')} ${F(where[0][1])}`, where.length > 1 && `and ${many(where.length - 1, 'more place')}`].filter(Boolean) : ['No place recorded'],
-    first: [years.length ? years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}` : '–', 'collected'], second: [judged ? F(g.validated) : '–', 'validated', g.validated ? 'v' : ''],
-    held: { inside: () => g.rows.map((m, i) => blastRow(m, `${key}:${i}`, length, true)).join('') },
+    first: [years.length ? years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}` : '–', 'collected'], second: [judged ? F(validated) : '–', 'validated', validated ? 'v' : ''],
+    held: { inside: () => units.map((u, i) => blastRow(u, `${key}:${i}`, length, true)).join('') },
   });
 }
 
@@ -1275,10 +1435,10 @@ function blastBox(state, db) {
 // ---------------------------------------------------------------- the page
 
 /** MycoMap.org's own tables, in theirs.js, and the search and database whose table the page being drawn wants. */
-const theirs = shownBy || cited ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
+const theirs = shownBy || cited || reader ? { show() {} } : theirTables({ after: $('out'), redraw: () => redraw() });
 let framed = null;
 /** The Tree tab, in tree.js. `isShown` tells whether a sequence is on the page, or with `listed` at least still among the pasted ones. */
-const tree = shownBy || cited ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
+const tree = shownBy || cited || reader ? { before() {}, start() {}, after() {}, act() {} } : treeTab({ ask, E, F, many, styled, short, bases: one => forward(one), redraw: () => redraw(), isShown: (one, listed) => (listed ? results.includes(one) : results[shown] === one) });
 
 function draw() {
   const one = results[shown], r = one?.result;
@@ -1327,9 +1487,9 @@ function write(one, r) {
 ${group('Built by Dikarya', box('tree', 'Tree', ...tree.box(one)))}
 ${group('MycoBLAST', DATABASES.map(([key, name]) => box(key, name, ...blastBox(one.blast?.[key], key))).join(''))}</div>`;
   const across = $('out').querySelector('.dbs')?.scrollLeft || 0;
-  $('out').innerHTML = `${shownBy ? `${top('')}</div>${pasted}${facts}` : `${top(`<p>${s.text}</p>`)}${facts}</div>${pasted}${linkTools()}${cited ? '' : tabs()}`}</div></div>
-<section aria-label="Matches">${tab === 'tree' ? tree.panel(one) : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
-  if (!shownBy && !cited) keepInSight($('out').querySelector('.dbs'), across);
+  $('out').innerHTML = `${shownBy ? `${top('')}</div>${pasted}${facts}` : `${top(`<p>${s.text}</p>`)}${facts}</div>${pasted}${linkTools()}${cited || reader ? '' : tabs()}`}</div></div>
+<section aria-label="Matches">${tab === 'tree' ? `${stored ? '<div class="wrap left"><span>The tree is not part of the kept results. It is built from today’s data.</span></div>' : ''}${tree.panel(one)}` : tab !== 'datamine' ? mycoblast(tab, one, r) : none ? '' : datamine(one, r)}</section>`;
+  if (!shownBy && !cited && !reader) keepInSight($('out').querySelector('.dbs'), across);
 }
 
 /** The row of tabs swipes on a narrow screen: it stays where it was, unless the chosen tab would then be cut off. */
@@ -1428,6 +1588,9 @@ $('out').addEventListener('click', e => {
   if ('lost' in b.dataset) { showLost = !showLost; redraw('[data-lost]'); }
   if ('share' in b.dataset) makeLink(b);
   if ('copyLink' in b.dataset) copyLink(b);
+  if ('copyVersion' in b.dataset) copy(b, citationOf(link.versions.find(v => v.number === link.version)), 'Copied');
+  if ('keep' in b.dataset) keepResultsOf(link);
+  if ('searchAgain' in b.dataset) { const left = asLeft(); $('bases').value = left.text; limitBox.value = String(searched); search({ ...left, link: { ...left.link, version: null, toKeep: true } }); }
   if ('cite' in b.dataset) cite(results[shown]);
   if ('copyCite' in b.dataset) { $('citation').select(); copy(b, $('citation').value, 'Copied'); }
   if ('anew' in b.dataset) { try { sessionStorage.setItem('datamine-search', `>Cited sequence\n${saved.sequence}`); } catch { /* storage is blocked, so the box is empty there */ } location.assign('/search'); }
@@ -1495,6 +1658,7 @@ addEventListener('keydown', e => { if (e.key === 'Escape') hideTip(); });
 $('out').addEventListener('change', e => {
   if (e.target.dataset.wish) tree.act(results[shown], e.target);
   if (e.target.dataset.sorting) { const which = e.target.dataset.sorting; sortBy(which, e.target.value); redraw(`[data-sorting="${which}"]`); }
+  if (e.target.id === 'version' && e.target.value) openVersion(Number(e.target.value));
   if (e.target.id === 'which') { choose(Number(e.target.value)); draw(); }
   if (e.target.id === 'merge-on') { merge = { ...merge, on: e.target.checked }; page = PAGE; redraw(); }
   if (e.target.id === 'merge-at') {
@@ -1503,8 +1667,10 @@ $('out').addEventListener('change', e => {
     setTimeout(redraw, 200); // leaving the box by a click on something else fires this first, and that click has to find its target
   }
 });
+// Copied by hand, a link is used as well.
+$('out').addEventListener('copy', e => { if (e.target.id === 'link') linkUsed(); });
 $('form').addEventListener('submit', e => { e.preventDefault(); search(); });
-limitBox.addEventListener('change', () => { limitUsed = true; if (saved) { answerFrom(null); keepResults = true; } if (results.length) search(null, true); });
+limitBox.addEventListener('change', () => { limitUsed = true; if (saved && shownBy) { answerFrom(null); keepResults = true; } if (results.length) search(null, true); });
 EXAMPLES.forEach(x => {
   const b = Object.assign(document.createElement('button'), { type: 'button', className: 'lk', textContent: x.label });
   b.onclick = () => { $('bases').value = x.fasta; tab = 'datamine'; lookAtBox(); search(); };
@@ -1519,11 +1685,11 @@ if (!shownBy && !cited) try { handed = sessionStorage.getItem('datamine-search')
 let before = null;
 if (!shownBy && !cited) try { before = handed ? null : JSON.parse(sessionStorage.getItem(KEPT)); } catch { /* nothing readable was kept */ }
 /** Starts with what was kept or saved, if there is any. */
-function begin(before) {
+function begin(before, kept) {
   if (handed || before) $('bases').value = handed || before.text;
   if (before) { if (before.scroll !== undefined) history.scrollRestoration = 'manual'; limitBox.value = before.limit; }
   lookAtBox();
-  if (handed || before) search(before);
+  if (handed || before) search(before, false, kept);
 }
 if (shownBy) {
   addEventListener('message', e => {
@@ -1577,13 +1743,16 @@ if (shownBy) { /* it waits to be sent a sequence */ } else if (cited) {
     note.remove();
     begin(before);
   }).catch(e => { note.textContent = e.message; });
-} else if (!wanted || (before?.link?.base && before.address === location.pathname + location.search)) begin(before);
-else {
-  say('Opening the saved search…');
-  ask(`searches/${wanted}`).then(saved => {
-    const base = readSaved(saved);
-    base.link = { id: saved.id, base: { ...PLAIN, ...Object.fromEntries(Object.keys(PLAIN).map(k => [k, base[k]])), limit: Number(base.limit) } };
-    begin(Object.assign(readSaved({ ...saved, settings: fromWords(location.search, base.link.base) }), { link: base.link }));
-  }).catch(e => { say(e.message); lookAtBox(); });
-}
+} else if (wanted) {
+  if (reader) {
+    document.querySelector('h1').textContent = 'Search result';
+    for (const part of [$('lede'), $('go').parentElement.querySelector('label'), $('go'), $('try'), document.querySelector('.kept')]) part.hidden = true;
+    document.querySelector('label[for=bases]').textContent = 'The sequence that was searched';
+    $('bases').readOnly = true;
+  }
+  // What this tab showed at this address, before a reload or on the way back from a match. Kept results open again as they were kept.
+  const left = before?.link?.base && before.address === location.pathname + location.search ? before : null;
+  if (left && !left.link.version) begin(left);
+  else openLink(wanted, left).catch(e => { say(e.message); lookAtBox(); });
+} else begin(before);
 }

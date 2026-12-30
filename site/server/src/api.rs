@@ -832,11 +832,35 @@ pub fn tree_sequences(e: &Edition, body: &[u8]) -> Result<Answer, Refusal> {
 /// How far a saved result can look: what the search page's own list offers, because it has to show the one that was used.
 const SAVED_LIMITS: [f64; 5] = [0.0, 0.01, 0.02, 0.03, 0.05];
 
+/// What a version of a search is made with, from the request for one: the options of `to_save` without the sequence, and what is said of it in the list
+/// of versions. Two versions with the same `about` would hold the same.
+pub fn version_of(e: &Edition, ask: &Value) -> Result<(Value, Value), Refusal> {
+    let difference = share(&ask["difference"], 0.03)?;
+    if !SAVED_LIMITS.contains(&difference) {
+        return bad("the difference of a saved result is 0, 0.01, 0.02, 0.03 or 0.05");
+    }
+    let omit = asked(ask)?;
+    let shown = |left_out: Option<bool>| left_out == Some(false);
+    let mut options = json!({"difference": difference, "genbank": "show"});
+    for (name, on) in [("likely_errors", shown(omit.errors)), ("non_fungi", shown(omit.others))] {
+        if on {
+            options[name] = "show".into();
+        }
+    }
+    let about = json!({"edition": e.name(), "specimens_read": e.specimens_read(), "difference": difference, "likely_errors": shown(omit.errors), "non_fungi": shown(omit.others)});
+    Ok((options, about))
+}
+
+/// The sequences of a saved search, as the search page reads them.
+pub fn pasted(text: &str) -> Result<Vec<String>, Refusal> {
+    Ok(read(&text.into())?.into_iter().map(|x| x.1).collect())
+}
+
 /// A search to save as a result: one sequence, and how far to look.
 pub fn to_save(e: &Edition, body: &[u8], merging: Option<Value>) -> Result<Value, Refusal> {
     let ask = Value::Object(object(body)?);
-    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors", "non_fungi"].contains(&k.as_str())) {
-        return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors, non_fungi"));
+    if let Some(k) = ask.as_object().expect("an object").keys().find(|k| !["sequence", "difference", "likely_errors", "non_fungi", "genbank"].contains(&k.as_str())) {
+        return bad(format!("there is no option {k:?} here. Options: sequence, difference, likely_errors, non_fungi, genbank"));
     }
     let mut sequences = read(&ask["sequence"])?;
     if sequences.len() > 1 {

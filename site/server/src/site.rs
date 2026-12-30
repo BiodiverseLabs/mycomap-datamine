@@ -67,11 +67,21 @@ pub struct Site {
     searching: Semaphore,
     /// What follows a search (the distance chart, the sequences of a tree) or takes many of them (a list, a background job), so that these don't hold up the searches people are waiting for.
     after: Semaphore,
+    /// The searches whose results are being kept as a new version, or why that failed the last time. One is worked on at a time: it takes the server many times as long as a search.
+    keeping: std::sync::Mutex<HashMap<String, Keeping>>,
+    keeper: Semaphore,
     /// How many of those can be for people who are not signed in, while they may only browse.
     visitors: Semaphore,
 }
 
 type Shared = Arc<Site>;
+
+enum Keeping {
+    Busy,
+    Failed(String),
+}
+/// Most searches that wait for their results to be kept.
+const MOST_WAITING: usize = 100;
 
 impl Site {
     /// Take it once for each answer: the specimens can change between two calls.
@@ -255,7 +265,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
     let data = ServeDir::new(edition.folder.join("pages"));
     let files = ServeDir::new(edition.folder.join("downloads"));
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, account, members: Arc::new(members), feedback, uploads, reports, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)) });
+    let site = Arc::new(Site { edition: RwLock::new(Arc::new(edition)), library, mycoblast: Arc::new(mycoblast), species, current, trees: Arc::new(trees), keys, searches, results, account, members: Arc::new(members), feedback, uploads, reports, by_key: Rate::new(WITH_KEY), by_address: Rate::new(WITHOUT_KEY), by_visitor: Rate::new(VISITORS), visitors: Semaphore::new((threads / 2).max(1)), about, access, pages, assets, packed: PACKED.map(|name| (name, Default::default())).into(), turns: Semaphore::new(threads), searching: Semaphore::new((threads / 2).max(1)), after: Semaphore::new((threads / 2).max(1)), keeping: Default::default(), keeper: Semaphore::new(1) });
     if let Some(News { folder, every }) = news {
         let (site, mut seen) = (site.clone(), PathBuf::new());
         follow(&site, &folder, &mut seen);
@@ -329,6 +339,8 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .route("/tree/{key}", get(look_at_tree))
         .route("/searches", post(save_search))
         .route("/searches/{id}", get(saved_search))
+        .route("/searches/{id}/versions", get(|State(s): State<Shared>, InPath(id): InPath<String>| saved(s, move |s| s.versions(&id))).post(keep_version))
+        .route("/searches/{id}/versions/{number}/{place}", get(kept_result))
         .route("/saved-results", post(save_result))
         .route("/saved-results/{id}", get(saved_result))
         .route("/mycoblast", post(run_mycoblast))
@@ -385,7 +397,7 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
         .fallback(|| async { error(StatusCode::NOT_FOUND, "not_found", "There is no such API address. The list is at /downloads.") });
     let page = |name: &'static str| get(move |State(s): State<Shared>| async move { s.page(name, StatusCode::OK) });
     Ok(Router::new()
-        .route("/", page("home")).route("/search", page("search")).route("/search/{id}", page("search")).route("/cited/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
+        .route("/", page("home")).route("/search", page("search")).route("/search/{id}", get(linked_search)).route("/cited/{id}", page("search")).route("/sequences/{id}", page("sequence")).route("/places", page("places"))
         .route("/studies", page("studies")).route("/studies/{id}", page("study")).route("/neon", page("neon")).route("/results", page("results")).route("/results/above-and-below-ground", page("above-and-below-ground")).route("/downloads", page("downloads")).route("/uploads", page("uploads")).route("/methods", page("methods")).route("/methods/chimeras", page("chimeras")).route("/methods/search", page("how-search-works")).route("/methods/reading-a-search", page("reading-a-search")).route("/signin", page("signin")).route(EMBED, page("embed"))
         .route("/robots.txt", get(|State(s): State<Shared>| async move {
             match s.access {
@@ -466,6 +478,12 @@ fn for_visitors(method: &Method, path: &str) -> bool {
     read && !["/api", "/search", "/files", "/uploads"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
+/// A search with a link and its kept results, for people who have not signed in: only if its page said so when it was made, and once there are results to show.
+fn opens_for_readers(site: &Site, path: &str) -> bool {
+    let id = path.strip_prefix("/search/").or_else(|| path.strip_prefix("/api/v1/searches/")).and_then(|rest| rest.split('/').next());
+    id.is_some_and(|id| site.searches.is_open(id) && site.results.versions(id).is_ok_and(|v| !v.is_empty()))
+}
+
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
 fn may_be_listed(path: &str) -> bool {
     ["/", "/places", "/studies", "/neon", "/results", "/downloads", "/methods"].contains(&path) || ["/studies/", "/results/", "/methods/"].iter().any(|p| path.starts_with(p))
@@ -479,7 +497,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let caller = if let Asks::As(caller) = &asks { Some(caller.clone()) } else { None };
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     // The key for the reports opens them alone, and what is open to everyone.
-    let may = known || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna" || path == "/api/v1/vouchers/tags") || is_public(&path) || browse && for_visitors(request.method(), &path);
+    let may = known || matches!(*request.method(), Method::GET | Method::HEAD) && opens_for_readers(&site, &path) || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna" || path == "/api/v1/vouchers/tags") || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
     let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names/"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
@@ -824,8 +842,18 @@ async fn save_result(State(site): State<Shared>, Extension(who): Extension<Calle
 }
 
 async fn saved_result(State(site): State<Shared>, headers: HeaderMap, InPath(id): InPath<String>) -> Response {
+    result_file(&headers, move || site.results.find(&id)).await
+}
+
+/// One sequence's result in a version of a search with a link.
+async fn kept_result(State(site): State<Shared>, headers: HeaderMap, InPath((id, number, place)): InPath<(String, i64, i64)>) -> Response {
+    result_file(&headers, move || site.results.kept(&id, number, place)).await
+}
+
+/// Answers with a saved file, packed if the reader takes that.
+async fn result_file(headers: &HeaderMap, find: impl FnOnce() -> Result<(String, Vec<u8>), trees::Refused> + Send + 'static) -> Response {
     let unpacks = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("gzip"));
-    let found = tokio::task::spawn_blocking(move || site.results.find(&id).and_then(|(sha256, packed)| Ok((sha256, if unpacks { packed } else { results::unpack(&packed)? })))).await;
+    let found = tokio::task::spawn_blocking(move || find().and_then(|(sha256, packed)| Ok((sha256, if unpacks { packed } else { results::unpack(&packed)? })))).await;
     match found {
         Ok(Ok((sha256, file))) => {
             // It never changes. "private" keeps Cloudflare from storing it, so that a result that was removed is gone.
@@ -840,9 +868,145 @@ async fn saved_result(State(site): State<Shared>, headers: HeaderMap, InPath(id)
     }
 }
 
+impl Site {
+    /// The versions of a search with a link, whether one more is being made, and why the last one could not be.
+    fn versions(&self, id: &str) -> Result<serde_json::Value, trees::Refused> {
+        // Looked at first: a version that is finished in between is then in the list.
+        let (busy, failed) = match self.keeping.lock().expect("no thread stops while holding it").get(id) {
+            Some(Keeping::Busy) => (true, None),
+            Some(Keeping::Failed(why)) => (false, Some(why.clone())),
+            None => (false, None),
+        };
+        Ok(json!({"versions": self.results.versions(id)?, "keeping": busy, "failed": failed}))
+    }
+
+    /// Takes a search for its results to be kept, or answers with what there is to say instead: its number if there is such a version, or that it is being made.
+    fn take_to_keep(&self, id: &str, person: Option<String>, body: &[u8]) -> Result<Result<ToKeep, serde_json::Value>, trees::Refused> {
+        let person = person.ok_or_else(|| trees::Refused(403, "sign_in_needed", "Keeping results needs a MycoMap sign-in.".into()))?;
+        let bad = |why: Refusal| trees::Refused(400, "bad_request", match why { Refusal::Bad(why) | Refusal::Missing(why) => why, Refusal::Several(_) => "that is not one search".into() });
+        let ask: serde_json::Value = serde_json::from_slice(body).map_err(|e| trees::Refused(400, "bad_request", format!("the request is not JSON: {e}")))?;
+        let sequences = api::pasted(&self.searches.sequences(id)?).map_err(bad)?;
+        let edition = self.edition();
+        let (options, about) = api::version_of(&edition, &ask).map_err(bad)?;
+        // What someone saw on their page is not what would be kept now.
+        if ask["edition"] != edition.name() {
+            return Err(trees::Refused(409, "renewed", "DataMine’s data was renewed after this search. Search again to keep its results.".into()));
+        }
+        let mut keeping = self.keeping.lock().expect("no thread stops while holding it");
+        if let Some(there) = self.results.versions(id)?.iter().find(|v| about.as_object().expect("an object").iter().all(|(k, x)| v[k] == *x)) {
+            return Ok(Err(json!({"number": there["number"]})));
+        }
+        if matches!(keeping.get(id), Some(Keeping::Busy)) {
+            return Ok(Err(json!({"keeping": true})));
+        }
+        self.results.may_keep(id, &person, sequences.len(), now())?;
+        keeping.retain(|_, k| matches!(k, Keeping::Busy));
+        if keeping.len() >= MOST_WAITING {
+            return Err(trees::Refused(503, "busy", "Too many results are waiting to be kept. Try again in a few minutes.".into()));
+        }
+        keeping.insert(id.to_owned(), Keeping::Busy);
+        let merged = ask["merged"].as_array().cloned().unwrap_or_default();
+        Ok(Ok(ToKeep { id: id.to_owned(), person, sequences, options, about, merged, edition }))
+    }
+}
+
+/// A search whose results are to be kept. All of them come from one edition, also if the site goes on to the next one meanwhile.
+struct ToKeep {
+    id: String,
+    person: String,
+    sequences: Vec<String>,
+    options: serde_json::Value,
+    about: serde_json::Value,
+    /// For each sequence, the options of /merged, for what the page adds up past the matches that a search lists.
+    merged: Vec<serde_json::Value>,
+    edition: Arc<Edition>,
+}
+
+/// Has the results of a search with a link kept, as its next version. The work goes on when whoever asked has left the page: people copy a link and go.
+/// Like `save_result` it takes nothing from the browser but how to search. `edition` is the one that the page shows.
+async fn keep_version(State(site): State<Shared>, headers: HeaderMap, InPath(id): InPath<String>, body: Bytes) -> Response {
+    let person = site.access.person(cookies(&headers), now()).map(|p| p.id);
+    let s = site.clone();
+    let taken = match tokio::task::spawn_blocking(move || s.take_to_keep(&id, person, &body)).await {
+        Ok(Ok(Ok(taken))) => taken,
+        Ok(Ok(Err(there))) => return axum::Json(there).into_response(),
+        Ok(Err(why)) => return refused(why),
+        Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "failed", "Something went wrong on our side."),
+    };
+    tokio::spawn(async move {
+        let id = taken.id.clone();
+        // A task of its own, so that a search never stays marked as being kept.
+        let failed = match tokio::spawn(make_version(site.clone(), taken)).await {
+            Ok(Ok(())) => None,
+            Ok(Err(why)) => Some(why.2),
+            Err(_) => Some("Something went wrong on our side.".into()),
+        };
+        let mut keeping = site.keeping.lock().expect("no thread stops while holding it");
+        match failed {
+            None => keeping.remove(&id),
+            Some(why) => keeping.insert(id, Keeping::Failed(why)),
+        };
+    });
+    axum::Json(json!({"keeping": true})).into_response()
+}
+
+async fn make_version(site: Shared, job: ToKeep) -> Result<(), trees::Refused> {
+    let broke = || trees::Refused(500, "failed", "Something went wrong on our side.".into());
+    let _one = site.keeper.acquire().await.expect("it is never closed");
+    let (job, mut results, mut failed) = (Arc::new(job), Vec::new(), None);
+    for place in 0..job.sequences.len() {
+        // It takes its turn for each sequence, so that a long list lets the charts and trees of others through.
+        let turn = site.after.acquire().await.expect("it is never closed");
+        let j = job.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            let mut ask = j.options.clone();
+            ask["sequence"] = j.sequences[place].as_str().into();
+            let merging = j.merged.get(place).filter(|m| m.is_object()).cloned();
+            api::to_save(&j.edition, ask.to_string().as_bytes(), merging)
+        }).await.map_err(|_| broke())?;
+        drop(turn);
+        results.push(match found {
+            Ok(mut result) => {
+                let s = site.clone();
+                tokio::task::spawn_blocking(move || {
+                    result["names"] = s.current.about_search(&result["search"], &result["merged"]["answer"]["records"]);
+                    result["matches"] = results::matches_shown(&result["search"], &result["names"]).into();
+                    result
+                }).await.map_err(|_| broke())?
+            }
+            // One of a list that can't be searched keeps its place, with the reason.
+            Err(Refusal::Bad(why)) => {
+                let result = json!({"format": crate::edition::whole::SHAPE, "edition": job.about["edition"], "difference": job.about["difference"], "sequence": job.sequences[place], "error": why});
+                failed = Some(why);
+                result
+            }
+            Err(_) => return Err(broke()),
+        });
+    }
+    if let Some(why) = failed.filter(|_| results.iter().all(|r| !r["error"].is_null())) {
+        return Err(trees::Refused(400, "bad_request", why));
+    }
+    let s = site.clone();
+    tokio::task::spawn_blocking(move || s.results.keep(&job.id, &job.person, &job.about, results, now())).await.map_err(|_| broke())??;
+    Ok(())
+}
+
+/// The page of a search with a link. It tells itself apart for a reader who has not signed in, who can look at the kept results and search nothing.
+async fn linked_search(State(site): State<Shared>, headers: HeaderMap) -> Response {
+    if site.access.lets_in(cookies(&headers), now()) {
+        return site.page("search", StatusCode::OK);
+    }
+    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], site.pages["search"].replacen("<body>", "<body data-reader>", 1)).into_response()
+}
+
 async fn save_search(State(site): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
     let person = site.access.person(cookies(&headers), now());
-    saved(site, move |s| s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())).await
+    saved(site, move |s| {
+        let mut made = s.searches.save(person.as_ref().map(|p| p.id.as_str()), &body, s.edition().name(), now())?;
+        // The same text can have been searched before in this edition, and its link used.
+        made["versions"] = s.results.versions(made["id"].as_str().expect("it has an ID"))?.into();
+        Ok(made)
+    }).await
 }
 
 /// Only this site's own pages send feedback: another site can't have its visitors do it.
@@ -855,7 +1019,11 @@ async fn send_feedback(State(site): State<Shared>, headers: HeaderMap, body: Byt
 }
 
 async fn saved_search(State(site): State<Shared>, InPath(id): InPath<String>) -> Response {
-    saved(site, move |s| s.searches.find(&id, s.edition().name())).await
+    saved(site, move |s| {
+        let mut found = s.searches.find(&id, s.edition().name())?;
+        found["versions"] = s.results.versions(&id)?.into();
+        Ok(found)
+    }).await
 }
 
 async fn saved(site: Shared, work: impl FnOnce(&Site) -> Result<serde_json::Value, trees::Refused> + Send + 'static) -> Response {
