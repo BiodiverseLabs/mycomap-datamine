@@ -489,7 +489,8 @@ fn add_record(m: &mut Value, record: &Value, database: Database) -> bool {
         m["name"] = text(&record["scientificName"]);
     }
     let number = |v: &Value| v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().filter(|s| s.parse::<u64>().is_ok()).map(str::to_owned)).filter(|n| n != "0");
-    let from = [("inat", "inatObservationId"), ("mo", "moObservationId")].iter().find_map(|(site, field)| Some(format!("{site}:{}", number(&record[*field])?)));
+    let from = [("inat", "inatObservationId"), ("mo", "moObservationId")].iter().find_map(|(site, field)| Some(format!("{site}:{}", number(&record[*field])?)))
+        .or_else(|| portal_number(record).map(|n| format!("mp:{n}")));
     m["observation"] = from.map_or(Value::Null, Value::from);
     let at = embedded(&record["location"]);
     if let Some(place) = place(&at["region"], &at["country"]) {
@@ -507,6 +508,21 @@ fn add_record(m: &mut Value, record: &Value, database: Database) -> bool {
         m["flags"] = flags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ").into();
     }
     true
+}
+
+/// The number of a MyCoPortal collection. It has no field of its own: the title of the record that the sequence is attached to starts with
+/// it ("1998959 - Collybia"), and the sequence's own title usually has it too ("A04-MICH169596-MP1998959.sub-1").
+fn portal_number(record: &Value) -> Option<&str> {
+    if record["platform"] != "mycoportal" {
+        return None;
+    }
+    let digits = |s: &'_ str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = |n: &&str| !n.is_empty() && !n.starts_with('0');
+    let parent = record["species"]["parent"].as_str().and_then(|p| Some(p.split_once(" - ")?.0.trim())).filter(|n| digits(n) == n.len()).filter(whole);
+    parent.or_else(|| {
+        let title = record["title"].as_str()?;
+        title.match_indices("MP").map(|(i, _)| &title[i + 2..]).map(|s| &s[..digits(s)]).find(whole)
+    })
 }
 
 /// "<title> |sp=<name> |flags=<a,b>": the title and the named parts, as mycomap.org writes its own databases.
@@ -657,6 +673,22 @@ mod tests {
         assert_eq!(m["place"], "Pennsylvania, US");
         assert!(!m.to_string().contains("Westmoreland"));
         assert_eq!(place(&Value::Null, &json!("USA")).as_deref(), Some("US"));
+    }
+
+    #[test]
+    fn a_match_carries_the_number_of_its_observation_on_any_of_the_three_sites() {
+        let observation = |record: Value| {
+            let mut m = json!({});
+            add_record(&mut m, &record, Database::MycoMap);
+            m["observation"].clone()
+        };
+        assert_eq!(observation(json!({"inatObservationId": 5, "moObservationId": null, "platform": "inaturalist"})), "inat:5");
+        assert_eq!(observation(json!({"inatObservationId": null, "moObservationId": "520453"})), "mo:520453");
+        let title = "A04-MICH169596-Box14-Tube10-Cab102-MP1998959.sub-1 ric=485 - 406368";
+        assert_eq!(observation(json!({"platform": "mycoportal", "title": title, "species": {"parent": "1998960 - Collybia"}})), "mp:1998960", "the record it is attached to now");
+        assert_eq!(observation(json!({"platform": "mycoportal", "title": title, "species": {"parent": "Collybia"}})), "mp:1998959");
+        assert_eq!(observation(json!({"platform": "mycoportal", "title": "AMP-7 MP", "species": null})), Value::Null);
+        assert_eq!(observation(json!({"platform": null, "title": title, "species": {"parent": "1998959 - Collybia"}})), Value::Null, "another site's number isn't taken for MyCoPortal's");
     }
 
     #[test]
