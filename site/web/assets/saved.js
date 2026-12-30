@@ -41,6 +41,7 @@ function savedResult(file) {
   function answer(path, body) {
     const [where, query] = path.split('?'), one = /^sequences\/(\w+)\/samples$/.exec(where);
     if (one) return samplesWith(one[1], new URLSearchParams(query));
+    if (where === 'search' && file.error) return { edition: file.edition, difference: file.difference, results: [{ error: file.error }] }; // one of a list that could not be searched
     if (where === 'search') return { edition: file.edition, difference: file.difference, results: [structuredClone(file.search)] };
     if (where === 'current') return { complete: file.names.complete, found: Object.fromEntries(body.records.filter(r => r in file.names.found).map(r => [r, file.names.found[r]])) };
     if (where === 'sequences/together') return together(body);
@@ -56,5 +57,5 @@ function savedResult(file) {
   /** Whether it has every match that these options merge, and not only the listed ones: a cited result has them for the options it was cited with. */
   const inOrder = options => JSON.stringify(Object.entries(options).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
   const hasMerged = options => !!file.merged && inOrder(file.merged.options) === inOrder(options);
-  return { answer, hasMerged, land: file.land, sequence: file.sequence, difference: file.difference, edition: file.edition, made: file.made, loci: file.loci };
+  return { answer, hasMerged, land: file.land, sequence: file.sequence, difference: file.difference, edition: file.edition, made: file.made, loci: file.loci, genbank: !!file.search?.pieces.some(p => 'genbank' in p) };
 }

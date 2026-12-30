@@ -21,8 +21,8 @@ function liveRecords({ ask, validated }) {
     x.live = true;
   }
 
-  /** Resolves to 'now', 'partly' or 'copy', for how much could be looked up. */
-  return async function update(records) {
+  /** Resolves to 'now', 'partly' or 'copy', for how much could be looked up. `asked` answers in place of the server, for a result that was kept. */
+  return async function update(records, asked = ask) {
     const by = new Map();
     for (const x of records) {
       if (!/^MM\d+$/.test(x.record)) continue; // a GenBank type is not MycoMap's record
@@ -32,7 +32,7 @@ function liveRecords({ ask, validated }) {
     if (!by.size) return 'now';
     const keys = [...by.keys()].slice(0, MOST);
     try {
-      const { found, complete } = await ask('current', { records: keys });
+      const { found, complete } = await asked('current', { records: keys });
       for (const [key, reads] of Object.entries(found)) by.get(key).forEach(x => correct(x, reads));
       // One validated record of a specimen validates the ones linked to it.
       const good = new Set(records.filter(x => x.live && x.marks & validated).map(x => x.specimen || x.observation || x.record));

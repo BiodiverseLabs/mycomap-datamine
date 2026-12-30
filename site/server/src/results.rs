@@ -9,6 +9,10 @@
 //!
 //! A result that someone chose to cite on DataMine's own search page is never deleted. It is in a file of its own beside the others, which is in the
 //! daily copies (`deploy/backup.py`), and its page is /cited/<ID>.
+//!
+//! The results of a search that has a link (`searches.rs`) are in that same file, as numbered versions of the search: so that a link opens what was found
+//! when it was made, and can be cited too (Stephen, 2026-12-30). A version has one file for each sequence of the search. It never changes, and no version
+//! takes the place of another.
 
 use crate::current::{asked_as, is_sequence};
 use crate::edition::distances::flagged;
@@ -30,7 +34,10 @@ const MOST_A_DAY: i64 = 500;
 const MOST_BYTES: i64 = 10 << 30;
 /// The same for cited results. There are fewer, because each stays for good and is in every daily copy.
 const MOST_CITED_A_DAY: i64 = 50;
-const MOST_CITED_BYTES: i64 = 2 << 30;
+const MOST_CITED_BYTES: i64 = 4 << 30;
+/// Most results kept with links for one person in a day, each sequence of a search counted, and most versions of one search.
+const MOST_KEPT_A_DAY: i64 = 300;
+const MOST_VERSIONS: i64 = 50;
 const DAY: i64 = 24 * 60 * 60;
 const UNOPENED: i64 = 90 * DAY;
 
@@ -44,6 +51,24 @@ pub fn unpack(packed: &[u8]) -> Result<Vec<u8>, Refused> {
         Refused(500, "failed", "Something went wrong on our side.".into())
     })?;
     Ok(file)
+}
+
+/// A result as it is kept: the SHA-256 of its text, how long that is, and the text packed with gzip.
+fn pack(result: &Value) -> (String, usize, Vec<u8>) {
+    let file = result.to_string();
+    let sha256 = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
+    let mut packing = GzEncoder::new(Vec::new(), Compression::best());
+    let packed = packing.write_all(file.as_bytes()).and_then(|()| packing.finish()).expect("memory takes what is written to it");
+    (sha256, file.len(), packed)
+}
+
+/// Refuses once the file that is copied every day is full.
+fn room_to_cite(db: &Connection) -> Result<(), Refused> {
+    let bytes: i64 = db.query_row("select (select coalesce(sum(length(file)), 0) from cited.citation) + (select coalesce(sum(length(file)), 0) from cited.version)", [], |r| r.get(0)).map_err(broken)?;
+    if bytes >= MOST_CITED_BYTES {
+        return Err(Refused(503, "full", "There is no room for more cited results right now.".into()));
+    }
+    Ok(())
 }
 
 /// A specimen's record on one match, with what decides whether the page shows it.
@@ -127,7 +152,9 @@ impl Results {
         db.execute("attach database ? as cited", [cited.to_str().ok_or("the path to the saved results is not text")?])?;
         db.execute_batch("pragma cited.journal_mode = wal;
             create table if not exists cited.citation (id text primary key, made integer not null, person text not null, sha256 text not null, file blob not null);
-            create index if not exists cited.citation_by on citation (person, made);")?;
+            create index if not exists cited.citation_by on citation (person, made);
+            create table if not exists cited.version (search text not null, number integer not null, place integer not null, made integer not null, person text not null, about text not null, sha256 text not null, file blob not null, primary key (search, number, place));
+            create index if not exists cited.version_by on version (person, made);")?;
         Ok(Results(Some(Mutex::new(db))))
     }
 
@@ -154,10 +181,7 @@ impl Results {
             if today >= MOST_CITED_A_DAY {
                 return Err(Refused(429, "too_many", format!("You can cite {MOST_CITED_A_DAY} results in a day. Try again tomorrow.")));
             }
-            let bytes: i64 = db.query_row("select coalesce(sum(length(file)), 0) from cited.citation", [], |r| r.get(0)).map_err(broken)?;
-            if bytes >= MOST_CITED_BYTES {
-                return Err(Refused(503, "full", "There is no room for more cited results right now.".into()));
-            }
+            room_to_cite(&db)?;
             return Ok(person);
         }
         let today: i64 = db.query_row("select count(*) from result where person = ? and made > ?", params![person, now - DAY], |r| r.get(0)).map_err(broken)?;
@@ -176,17 +200,14 @@ impl Results {
         let person = self.may_save(person, cite, now)?;
         result["made"] = now.into();
         result["matches"] = matches_shown(&result["search"], &result["names"]).into();
-        let file = result.to_string();
-        let sha256: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
-        let mut packing = GzEncoder::new(Vec::new(), Compression::best());
-        let packed = packing.write_all(file.as_bytes()).and_then(|()| packing.finish()).expect("memory takes what is written to it");
+        let (sha256, bytes, packed) = pack(&result);
         let mut random = [0u8; 12];
         getrandom::fill(&mut random).expect("the system gives random bytes");
         let id = URL_SAFE_NO_PAD.encode(random);
         let db = self.db()?;
         db.execute("delete from result where opened = 0 and made < ?", [now - UNOPENED]).map_err(broken)?;
         db.execute(if cite { "insert into cited.citation (id, made, person, sha256, file) values (?, ?, ?, ?, ?)" } else { "insert into result (id, made, person, sha256, file) values (?, ?, ?, ?, ?)" }, params![id, now, person, sha256, packed]).map_err(broken)?;
-        Ok(json!({"id": id, "made": now, "edition": result["edition"], "difference": result["difference"], "matches": result["matches"], "sha256": sha256, "bytes": file.len(), "packed_bytes": packed.len()}))
+        Ok(json!({"id": id, "made": now, "edition": result["edition"], "difference": result["difference"], "matches": result["matches"], "sha256": sha256, "bytes": bytes, "packed_bytes": packed.len()}))
     }
 
     /// The SHA-256 of a saved file and the file, packed with gzip. Once opened, it is kept for good.
@@ -200,6 +221,57 @@ impl Results {
             .ok_or_else(|| Refused(404, "not_found", "No saved result has this ID.".into()))?;
         db.execute("update result set opened = 1 where id = ? and opened = 0", [id]).map_err(broken)?;
         Ok(found)
+    }
+
+    /// The versions of a search with a link, the first one first: each with its number, when it was made, and what `keep` was told about it.
+    pub fn versions(&self, search: &str) -> Result<Vec<Value>, Refused> {
+        if self.0.is_none() {
+            return Ok(Vec::new());
+        }
+        let db = self.db()?;
+        let mut read = db.prepare_cached("select number, made, about from cited.version where search = ? and place = 0 order by number").map_err(broken)?;
+        let rows = read.query_map([search], |r| {
+            let mut version: Value = serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
+            (version["number"], version["made"]) = (r.get::<_, i64>(0)?.into(), r.get::<_, i64>(1)?.into());
+            Ok(version)
+        }).map_err(broken)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(broken)
+    }
+
+    /// Refuses before the work is done. `sequences` is how many the search has.
+    pub fn may_keep(&self, search: &str, person: &str, sequences: usize, now: i64) -> Result<(), Refused> {
+        let db = self.db()?;
+        let today: i64 = db.query_row("select count(*) from cited.version where person = ? and made > ?", params![person, now - DAY], |r| r.get(0)).map_err(broken)?;
+        if today + sequences as i64 > MOST_KEPT_A_DAY {
+            return Err(Refused(429, "too_many", format!("Results of {MOST_KEPT_A_DAY} sequences can be kept for you in a day. Try again tomorrow.")));
+        }
+        let versions: i64 = db.query_row("select count(*) from cited.version where search = ? and place = 0", [search], |r| r.get(0)).map_err(broken)?;
+        if versions >= MOST_VERSIONS {
+            return Err(Refused(429, "too_many", format!("This search has {MOST_VERSIONS} versions, which is the most.")));
+        }
+        room_to_cite(&db)
+    }
+
+    /// Adds a version to a search and answers with its number: all its results, or none if something fails. It is never deleted.
+    pub fn keep(&self, search: &str, person: &str, about: &Value, results: Vec<Value>, now: i64) -> Result<i64, Refused> {
+        let packed: Vec<_> = results.into_iter().map(|mut result| {
+            result["made"] = now.into();
+            pack(&result)
+        }).collect();
+        let mut db = self.db()?;
+        let db = db.transaction().map_err(broken)?;
+        let number: i64 = db.query_row("select coalesce(max(number), 0) + 1 from cited.version where search = ?", [search], |r| r.get(0)).map_err(broken)?;
+        for (place, (sha256, _, file)) in packed.into_iter().enumerate() {
+            db.execute("insert into cited.version (search, number, place, made, person, about, sha256, file) values (?, ?, ?, ?, ?, ?, ?, ?)", params![search, number, place as i64, now, person, about.to_string(), sha256, file]).map_err(broken)?;
+        }
+        db.commit().map_err(broken)?;
+        Ok(number)
+    }
+
+    /// One sequence's result in a version of a search, as `find` answers.
+    pub fn kept(&self, search: &str, number: i64, place: i64) -> Result<(String, Vec<u8>), Refused> {
+        self.db()?.query_row("select sha256, file from cited.version where search = ? and number = ? and place = ?", params![search, number, place], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(broken)?
+            .ok_or_else(|| Refused(404, "not_found", "This search has no such version.".into()))
     }
 }
 

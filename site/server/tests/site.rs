@@ -1224,6 +1224,83 @@ async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_
     assert_eq!(as_person(&app, &ben, "POST", "/api/v1/searches", &one(2)).await.0, 429);
 }
 
+/// Waits until a search's results are kept, as the page does.
+async fn kept(app: &Router, cookie: &str, id: &str) -> Value {
+    for _ in 0..200 {
+        let now = as_person(app, cookie, "GET", &format!("/api/v1/searches/{id}/versions"), "").await.1;
+        if now["keeping"] == false {
+            return now;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the results of {id} are still being kept");
+}
+
+#[tokio::test]
+async fn the_results_of_a_link_are_kept_as_versions_that_never_change() {
+    let (searches, results) = (results_file("versions-searches"), results_file("versions"));
+    let _ = std::fs::remove_file(results.with_file_name(format!("{}-cited.sqlite", results.file_stem().unwrap().to_str().unwrap())));
+    let open = || Services { searches: Searches::open(&searches).unwrap(), results: Results::open(&results).unwrap(), ..alone() };
+    let (app, [ada, ben, _]) = signed_in_at("versions", "browse", open());
+    let s = sequences();
+    let text = format!(">one\n{}\n>two\n{}", s.shared, s.neighbour);
+    let made = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": text, "settings": {}, "automatic": true, "open": true}).to_string()).await.1;
+    assert_eq!((&made["open"], &made["versions"]), (&json!(true), &json!([])));
+    let id = made["id"].as_str().unwrap().to_owned();
+    let (page, versions) = (format!("/search/{id}"), format!("/api/v1/searches/{id}/versions"));
+    assert_eq!(ask(&app, "GET", &page, "").await.0, 302, "without kept results there is nothing to read");
+
+    let wish = |edition: &str, difference: f64| json!({"edition": edition, "difference": difference, "merged": [{"region": "ITS2", "identity": 99.2}, null]}).to_string();
+    assert_eq!(ask(&app, "POST", &versions, &wish("versions", 0.03)).await.0, 401);
+    assert_eq!(as_person(&app, &ben, "POST", &versions, wish("older", 0.03)).await.0, 409, "what the page shows is from other data");
+    for wrong in [wish("versions", 0.04), "x".into(), json!({"edition": "versions", "likely_errors": 1}).to_string()] {
+        assert_eq!(as_person(&app, &ben, "POST", &versions, wrong).await.0, 400);
+    }
+    assert_eq!(as_person(&app, &ben, "POST", &versions, wish("versions", 0.03)).await, (200, json!({"keeping": true})));
+    let list = kept(&app, &ben, &id).await;
+    assert_eq!((&list["failed"], list["versions"].as_array().unwrap().len()), (&Value::Null, 1), "{list}");
+    let first = &list["versions"][0];
+    assert_eq!((&first["number"], &first["edition"], &first["difference"], &first["likely_errors"]), (&json!(1), &json!("versions"), &json!(0.03), &json!(false)));
+    assert!(first.get("person").is_none(), "who kept it is not told");
+    assert_eq!(as_person(&app, &ada, "POST", &versions, wish("versions", 0.03)).await.1, json!({"number": 1}), "the same data is not kept twice");
+    let search = as_person(&app, &ada, "POST", "/api/v1/search", json!({"sequences": s.neighbour}).to_string()).await.1;
+    let file = |n: i64, place: usize| format!("{versions}/{n}/{place}");
+    let two = json_of(&app, &file(1, 1)).await.1;
+    assert_eq!((&two["sequence"], &two["search"]["pieces"][0]["matches"], &two["merged"]), (&json!(s.neighbour), &search["results"][0]["pieces"][0]["matches"], &Value::Null));
+    assert!(json_of(&app, &file(1, 0)).await.1["merged"]["answer"]["matches"].as_u64() > Some(0));
+    assert_eq!(ask(&app, "GET", &file(1, 2), "").await.0, 404);
+
+    // A reader who has not signed in gets the page and what was kept, and nothing else.
+    let (status, headers, text_of_page) = ask(&app, "GET", &page, "").await;
+    assert!(status == 200 && text_of_page.contains("<body data-reader>") && headers["x-robots-tag"].to_str().unwrap().contains("noindex"));
+    assert!(!as_person(&app, &ben, "GET", &format!("/api/v1/searches/{id}"), "").await.1["versions"].as_array().unwrap().is_empty());
+    assert_eq!(ask(&app, "GET", &format!("/api/v1/searches/{id}"), "").await.0, 200);
+    assert_eq!(ask(&app, "POST", "/api/v1/search", &json!({"sequences": s.shared}).to_string()).await.0, 401);
+
+    // With newer data the old version stays as it was, and a new one goes beside it.
+    let before = ask(&app, "GET", &file(1, 0), "").await.2;
+    let (app, [ada, ..]) = signed_in_at("versions-later", "browse", open());
+    as_person(&app, &ada, "POST", &versions, wish("versions-later", 0.03)).await;
+    let list = kept(&app, &ada, &id).await["versions"].clone();
+    assert_eq!(list.as_array().unwrap().iter().map(|v| (v["number"].as_i64().unwrap(), v["edition"].as_str().unwrap())).collect::<Vec<_>>(), [(1, "versions"), (2, "versions-later")]);
+    assert_eq!(ask(&app, "GET", &file(1, 0), "").await.2, before);
+
+    // A page from before said that a sign-in is needed.
+    let closed = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": s.shared, "settings": {}}).to_string()).await.1;
+    let id = closed["id"].as_str().unwrap();
+    assert_eq!(closed["open"], false);
+    as_person(&app, &ada, "POST", &format!("/api/v1/searches/{id}/versions"), json!({"edition": "versions-later"}).to_string()).await;
+    assert_eq!(kept(&app, &ada, id).await["versions"].as_array().unwrap().len(), 1);
+    for path in [format!("/search/{id}"), format!("/api/v1/searches/{id}"), format!("/api/v1/searches/{id}/versions/1/0")] {
+        assert!(!opened_to_all(&app, &path).await, "{path}");
+    }
+}
+
+async fn opened_to_all(app: &Router, path: &str) -> bool {
+    let (status, headers, _) = ask(app, "GET", path, "").await;
+    opened(status, &headers)
+}
+
 /// A file of its own for the saved results of one test.
 fn results_file(name: &str) -> PathBuf {
     let file = std::env::temp_dir().join(format!("datamine-test-{}-{name}.sqlite", std::process::id()));
@@ -2550,7 +2627,7 @@ async fn without_a_folder_for_them_jobs_are_off_and_the_rest_works() {
 }
 
 /// The addresses that are for the site's own pages or for MycoMap.org alone, and may change with them.
-const PAGES_OWN: [&str; 18] = ["/species/dna", "/runs/reports", "/runs/{id}/report", "/runs/{id}/report.html", "/runs/{id}/finds.csv", "/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
+const PAGES_OWN: [&str; 20] = ["/species/dna", "/runs/reports", "/runs/{id}/report", "/runs/{id}/report.html", "/runs/{id}/finds.csv", "/neon", "/saved-results", "/saved-results/{id}", "/feedback", "/tree", "/tree/{key}", "/searches", "/searches/{id}", "/searches/{id}/versions", "/searches/{id}/versions/{number}/{place}", "/mycoblast", "/sequences/{id}/samples/columns", "/sequences/{id}/samples/rows", "/sequences/{id}/samples/saying", "/checked"];
 
 #[tokio::test]
 async fn the_description_of_the_api_and_the_page_name_every_address() {

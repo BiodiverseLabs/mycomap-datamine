@@ -224,16 +224,21 @@ up a whole server in a container and uses it.
 - **No coordinates of specimens.** An edition holds their state or country, and a spot on the map rounded to about 10 km. The spot comes from the location their source shows the public, which is already obscured where the true one is private.
 - **A view lives in its address, a pasted sequence never does.** Filters, places and a genus are kept there, so a view can be shared and reloaded. A search's address has a random ID instead, and its results are kept in the browser tab only, until it is cleared or the person signs out.
 - **Every finished search is saved and has its own address,** `/search/<id>`, with a random ID of 96 bits. The same text in the same edition has one ID. How the page is set
-  follows in the address, so changing it saves nothing. `server/src/searches.rs` keeps the pasted text with its names and the edition, in the file that `DATAMINE_SEARCHES` names. On `/embed/search` a search is saved only when someone asks for a link. Results are not kept: a link searches again, and the page says
-  if the edition has changed. Opening one needs a sign-in while the site does, and making one always does. A search whose link nobody copied or opened
-  is deleted 90 days after it was last made; the others have no end date. To remove one, delete its row.
+  follows in the address, so changing it saves nothing. `server/src/searches.rs` keeps the pasted text with its names and the edition, in the file that `DATAMINE_SEARCHES` names. On `/embed/search` a search is saved only when someone asks for a link. A search whose link nobody copied or opened
+  is deleted 90 days after it was last made; the others have no end date. To remove one, delete its row, and its rows in `version` (below).
+- **A link keeps its results, as versions (Stephen, 2026-12-30).** Once a link is copied or first opened, the server searches by itself and keeps every result of the search, made as for a citation, as version 1: in the table
+  `version` of `results-cited.sqlite`, so in the daily copies. From then on the link opens it without a search. "Search again" adds a version and changes none. An address without a version opens the first one with the same
+  "Show matches" and the same likely errors and non-fungi, so what a link opens never changes; a later one has `version=` in its address. A search of the same edition with the same settings is not kept twice. The work is done one search at a time, on
+  the turns of charts and trees, and goes on after the page is closed. A restart forgets what was waiting; the next person to open the link has it kept. Limits: the results of 300 sequences a day for one person and 50 versions of a search.
+- **Who can open a link.** Making one and searching again need a sign-in. Kept results open for anyone with the link (Stephen, 2026-12-30), if the page said so when the search was made: it sends `open`, and the table `for_readers` has those searches.
+  Links from before promised a sign-in and keep it. Without a kept result a link leads to the sign-in.
 - **A result can be saved whole, to be cited.** MycoBLAST on mycomap.org keeps numbered versions of its results, and DataMine's part of one is a file that `server/src/edition/whole.rs` makes and
   `server/src/results.rs` keeps, in the file that `DATAMINE_RESULTS` names. [saved-results.md](saved-results.md) is the agreement with mycomap.org: ask that project before changing it. A saved result needs no edition, and `web/assets/saved.js`
   has to go on reading every `format` there ever was. When the search page asks the server something new, add the answer to the file and to `saved.js`, or it will be missing there. Saving
   one needs a sign-in; anyone who has its ID can open it, whatever `DATAMINE_ACCESS` says (Stephen, 2026-12-24). They are not in the daily copies, because they can be many gigabytes: mycomap.org keeps a copy of each.
 - **A search can be cited (Stephen, 2026-12-28).** "Cite this result" on the search page saves the matches of one sequence as above, but for good: they go to a file of their own beside `DATAMINE_RESULTS`,
   `results-cited.sqlite`, which is in the daily copies, and `/cited/<id>` shows them to anyone without a sign-in. The name that was pasted is not part of it. A person can cite 50 a day, and there is room
-  for 2 GB in all. To remove one, delete its row from `citation`.
+  for 4 GB in all, together with the versions of links. To remove one, delete its row from `citation`.
 - **What a page says about a MycoMap record is live.** Search results and sequence pages show the edition's copy at once, then `web/assets/live.js` asks `/api/v1/current`
   for the records they list, and corrects name, validation, flags and place. `server/src/current.rs` gets them from MycoMap.org's `/api/mycomap/sequences/batch`, 200 observations at a
   time, keeps them for a minute, and sends at most 400 requests in 15 minutes. Without an answer the copy stays and the page says so. Everything else
