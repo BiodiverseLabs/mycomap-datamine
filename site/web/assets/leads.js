@@ -75,6 +75,7 @@
     const p = D.places[l.place][0];
     if (l.gbifSpecimens === -1) return 'Temporary name, so GBIF has nothing to compare.';
     if (l.gbifSpecimens === -2) return 'GBIF does not list this name.';
+    if (l.gbifSpecimens === -3) return `GBIF was not checked for ${E(p)}, which it does not list as a country.`;
     if (!l.gbifSpecimens && !l.gbifSeen) return `<span class="tag new">No GBIF record from ${E(p)} either</span>`;
     const code = D.places[l.place][6],
       q = new URLSearchParams({ taxon_key: D.species[l.species].gbif, ...(code ? { country: code } : { state_province: p }) });
@@ -127,7 +128,7 @@
     its_regions: (l) => l.regions,
     gbif_specimens_there: (l) => (l.gbifSpecimens < 0 ? '' : l.gbifSpecimens),
     gbif_observations_there: (l) => (l.gbifSpecimens < 0 ? '' : l.gbifSeen),
-    gbif_note: (l) => ({ '-1': 'temporary name', '-2': 'name not in GBIF' })[l.gbifSpecimens] || '',
+    gbif_note: (l) => ({ '-1': 'temporary name', '-2': 'name not in GBIF', '-3': 'place not checked in GBIF' })[l.gbifSpecimens] || '',
     mycomap_specimens_elsewhere: (l, s) => specimens(s),
     km_to_closest_specimen: (l) => (l.km < 0 ? '' : l.km),
     closest_specimen_place: (l) => l.closest,
