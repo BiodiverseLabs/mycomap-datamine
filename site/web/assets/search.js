@@ -568,8 +568,8 @@ function line(key, { kind = '', name, title, href, tag = '', note, bar, identity
   rows.set(key, held);
   const isOpen = open.has(key);
   const arrow = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--soft)" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
-  const button = `<button type="button" class="open${href ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
-  return `<div class="row r ${kind}"><div class="name">${href ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
+  const button = `<button type="button" class="open${href || title ? ' only' : ''}" data-row="${E(key)}" aria-expanded="${isOpen}"${href || title ? ` aria-label="Details of ${name}"` : ''}>${arrow}`, under = `<span class="sub cut">${note}</span></span>`;
+  return `<div class="row r ${kind}"><div class="name">${href || title ? `${button}</button><span>${title || `<span class="t cut"><a href="${href}">${name}</a>${tag}</span>`}${under}` : `${button}<span><span class="t cut">${name}${tag}</span>${under}</button>`}</div>
 ${bar}<div class="id"><b>${identity[0]}</b><span class="soft">${identity[1]}</span></div>
 <div class="found">${kind.includes('kid') ? '<span></span>' : smallMap(squares, kind.includes('lead') ? 120 : 76)}<span>${where.map(x => `<span class="cut">${E(x)}</span>`).join('')}</span></div>
 ${[first, second].map(([text, unit, tone = '']) => `<div class="num ${tone}" data-unit="${unit}">${text}</div>`).join('')}</div>${isOpen ? held.inside(open.get(key), key) : ''}`;
@@ -616,10 +616,16 @@ function along(h, p) {
 }
 
 const pct = n => n.toFixed(2);
-const source = x => {
-  const [kind, id] = x.observation.split(':');
-  return kind === 'inat' ? `<a href="https://www.inaturalist.org/observations/${encodeURIComponent(id)}">iNaturalist ${E(id)}</a>` : kind === 'mo' ? `<a href="https://mushroomobserver.org/${encodeURIComponent(id)}">Mushroom Observer ${E(id)}</a>` : kind === 'mp' ? `MyCoPortal ${E(id)}` : '';
+const SITES = { inat: ['iNat', 'iNaturalist', 'https://www.inaturalist.org/observations/'], mo: ['MO', 'Mushroom Observer', 'https://mushroomobserver.org/'],
+  mp: ['MP', 'MyCoPortal', 'https://www.mycoportal.org/portal/collections/individual/index.php?occid='] };
+/** The number of an observation or collection where it is kept, "iNat 5" for "inat:5", or nothing if it is on none of the three sites. */
+const numberOf = key => { const [site, id] = (key || '').split(':'); return SITES[site] && id ? `${SITES[site][0]} ${id}` : ''; };
+/** That number as a link, which opens in a new window. */
+const observationLink = key => {
+  const [site, id] = (key || '').split(':'), number = numberOf(key);
+  return number && `<a class="obs" href="${SITES[site][2]}${encodeURIComponent(id)}" target="_blank" rel="noopener" title="Open on ${SITES[site][1]} in a new window">${E(number)}<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>`;
 };
+const source = x => observationLink(x.observation);
 const recordLink = x => /^MM\d+$/.test(x.record) ? `https://mycomap.org/sequences/${x.record.slice(2)}` : `https://www.ncbi.nlm.nih.gov/nuccore/${encodeURIComponent(x.record)}`;
 const FEW = 50;
 
@@ -645,7 +651,7 @@ function leftOutPart(p) {
   const also = p.again ? ` ${total(p.out) ? 'Also left out: ' : 'Left out: '}${many(p.again, `${total(p.out) ? 'more ' : ''}read`)} of observations that are listed.` : '';
   const most = 200, open = `<button type="button" class="lk" data-lost aria-expanded="${showLost}">${showLost ? 'Hide them' : 'Show them'}</button>`;
   return `${leftOut('MycoMap observation', 'MycoMap observations', p.out, also).replace('<button', `${open} <button`)}${!showLost ? '' : `<div class="wrap lost"><table class="stack"><thead><tr><th>Observation</th><th>Name on it</th><th>Place</th><th>Reads left out</th></tr></thead><tbody>${p.lost.slice(0, most).map(({ reads, listed }) =>
-    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener">${E(x.record)}</a> ${REASONS[why]}`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
+    `<tr><td>${[...new Set(reads.map(([x]) => source(x)).filter(Boolean))].join('<br>') || 'No outside record'}${listed ? '<span class="tag">Listed by another read</span>' : ''}</td><td>${styled(reads[0][0].name)}</td><td>${E(reads[0][0].place)}</td><td>${reads.map(([x, why]) => `<a href="${recordLink(x)}" target="_blank" rel="noopener" title="Open the sequence">${REASONS[why]}</a>`).join('<br>')}</td></tr>`).join('')}</tbody></table>${p.lost.length > most ? `<p class="soft">And ${F(p.lost.length - most)} more. ${shownBy ? 'The full table' : 'The classic view'} has them all.</p>` : ''}</div>`}`;
 }
 
 /** The samples a match was found in, which are asked for when someone first looks at them. */
@@ -683,17 +689,28 @@ function kinOf(x, p) {
   }
   return (p.kin.get(specimenOf(x)) || []).filter(([r]) => r.record !== x.record);
 }
+const marksOf = x => [x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`];
+/** Every record that has a match's bases, by its own number, for the classic view. */
+const recordsTable = (h, p) => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
+      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[...marksOf(x), (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`;
+/** Its specimens, by the number of their observation, for the modern view. A specimen with several records is one line. */
+function specimensTable(h) {
+  const all = [...linked(h.records).values()];
+  return `<table class="stack"><thead><tr><th>Specimen</th><th>Name on it</th><th>Place</th><th>Notes</th><th>Sequences</th></tr></thead><tbody>${all.slice(0, FEW).map(reads => {
+    const x = reads.find(r => !r.flags) || reads[0], numbers = [...new Set(reads.map(source).filter(Boolean))];
+    return `<tr><td>${numbers.join('<br>') || (isRead(x) ? 'No observation number' : 'GenBank record')}</td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${[...new Set(reads.flatMap(marksOf).filter(Boolean))].join(', ')}</td><td>${reads.map((r, i) => `<a href="${recordLink(r)}" target="_blank" rel="noopener">${isRead(r) ? `Sequence${reads.length > 1 ? ` ${i + 1}` : ''}` : E(r.record)}</a>`).join(', ')}</td></tr>`;
+  }).join('')}</tbody></table>${all.length > FEW ? `<p class="soft">And ${F(all.length - FEW)} more specimens.</p>` : ''}`;
+}
 function dataminePanel(h, p, detail, key) {
   const now = detail || 'alignment', whole = h.to - h.from + 1 >= p.bases.length;
   const body = {
     alignment: () => `${lineUp(h.query, h.match, h.ops, h.from, h.t + 1)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span>${/[~x<>]/.test(h.ops) ? '<span><i class="u"></i>Not counted: an unclear base that fits, a repeat of another length (AAG against AGG, for example), or more of the same gap</span>' : ''}${whole ? '' : `<span>Compared over ${h.to - h.from + 1} of your bases, because one of the two stops there</span>`}</div>`,
     samples: () => samplesTable(h, p, key),
-    vouchers: () => `<p class="soft">${many(h.records.length, 'record')} from ${many(specimens(h.records), 'specimen')}. A specimen with several records counts once, and flagged records are not counted.</p><table class="stack"><thead><tr><th>Sequence</th><th>Name on the specimen</th><th>Place</th><th>Specimen</th><th>Notes</th></tr></thead><tbody>${h.records.slice(0, FEW).map(x =>
-      `<tr><td><a href="${recordLink(x)}">${E(x.record)}</a></td><td>${styled(x.name)}</td><td>${E(x.place)}</td><td>${source(x)}</td><td>${[x.marks & TYPE && 'type', x.marks & VALIDATED && 'validated', x.marks & FUNGARIUM && 'in a fungarium', x.flags && `flagged: ${E(x.flags)}`, (kin => kin.length && `same specimen as ${some(kin.map(([r, id]) => `<a href="${recordLink(r)}">${E(r.record)}</a>${id === h.id ? '' : ` on ${short(id)}`}`), 3, 'record')}`)(kinOf(x, p))].filter(Boolean).join(', ')}</td></tr>`).join('')}</tbody></table>${h.records.length > FEW ? `<p class="soft">And ${F(h.records.length - FEW)} more records.</p>` : ''}`,
+    vouchers: () => (view === 'classic' ? recordsTable(h, p) : specimensTable(h)),
     sequence: () => `<pre>&gt;${short(h.id).replaceAll(' ', '_')} ${p.region}\n${h.bases}</pre>`,
   };
   return `<div class="panel"><div class="wrap"><h3><a href="${pageOf(h, p)}">${short(h.id)}</a>${regionTag(p)}${kindTag(h)}</h3><p class="ref">Full ID ${h.id}</p>${asideOf(h)}<p class="links"><a class="b" href="${pageOf(h, p)}">Open its page</a></p>
-${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', `Specimen records ${F(h.records.length)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
+${detailSwitch(key, [['alignment', 'Alignment'], h.samples && ['samples', `Samples ${F(h.samples)}`], h.records.length && ['vouchers', view === 'classic' ? `Specimen records ${F(h.records.length)}` : `Specimens ${F(linked(h.records).size)}`], ['sequence', 'Sequence']].filter(Boolean), now)}
 ${body[now]()}</div></div>`;
 }
 
@@ -868,7 +885,7 @@ const errorTag = h => (h.oneSample ? '<span class="tag" title="Read twice or mor
 /** Whether only what MycoMap's curators set aside has a sequence. */
 const onlyAside = h => !!h.aside && !h.samples && !h.records.length;
 /** What MycoMap set aside with exactly a match's bases, each with its specimen. */
-const asideOf = h => (!h.aside ? '' : `<p class="ref">Set aside on MycoMap: ${h.aside.records.map(r => `<a href="${E(r.url)}">${E(r.id)}</a>, ${E(r.reasons.join(', ') || 'no reason given')}${r.observation_url ? `, ${E(r.relation)} <a href="${E(r.observation_url)}">${E(r.observation)}</a>` : ''}`).join('; ')}${h.aside.total > h.aside.records.length ? `; <a href="/sequences/${h.id}#aside">and ${F(h.aside.total - h.aside.records.length)} more</a>` : ''}</p>`);
+const asideOf = h => (!h.aside ? '' : `<p class="ref">Set aside on MycoMap: ${h.aside.records.map(r => `<a href="${E(r.url)}">${view === 'classic' ? E(r.id) : 'a sequence'}</a>, ${E(r.reasons.join(', ') || 'no reason given')}${r.observation_url ? `, ${E(r.relation)} <a href="${E(r.observation_url)}" target="_blank" rel="noopener">${E(numberOf(r.observation) || r.observation)}</a>` : ''}`).join('; ')}${h.aside.total > h.aside.records.length ? `; <a href="/sequences/${h.id}#aside">and ${F(h.aside.total - h.aside.records.length)} more</a>` : ''}</p>`);
 /** Whether a match is likely a plant, an animal or other life that isn't a fungus. */
 const isOther = h => h.fungal === 'not fungal';
 /** The matches without likely one-base machine errors, and without what is likely not a fungus, if that was asked for. The sequence that was pasted always stays, and so do those of specimens. */
@@ -1182,30 +1199,45 @@ function listOf(all) {
     if (why) out[why]++;
     return !why;
   });
-  return { groups: byName(matches), out, count: matches.length };
+  return { groups: byName(matches), out, count: unitsOf(matches).length };
 }
 
 const barOf = (m, height) => ({ from: m.from, to: m.to, marks: m.marks, close: identityOf(m) >= HIGH, height });
-const observed = key => {
-  const [site, id] = (key || '').split(':');
-  return site === 'inat' ? [`iNaturalist ${id}`, `https://www.inaturalist.org/observations/${id}`] : site === 'mo' ? [`Mushroom Observer ${id}`, `https://mushroomobserver.org/observations/${id}`] : null;
-};
 const VALIDATION = { validated: ['Yes', 'validated', 'v'], rejected: ['Rejected', '', ''], 'not assessed': ['–', 'validated'] };
 
 function blastPanel(m, length) {
-  const from = observed(m.observation), covered = m.to - m.from + 1;
+  const from = observationLink(m.observation), covered = m.to - m.from + 1;
   return `<div class="panel"><div class="wrap"><h3>${E(m.label)}</h3><p class="ref">${[m.title !== m.label && E(m.title), m.flags && `Flagged on MycoMap: ${E(m.flags)}`].filter(Boolean).join('<br>')}</p>
-<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.group || m.label)}</a>` : ''}${from ? `<a class="b" href="${E(from[1])}" target="_blank" rel="noopener">${E(from[0])}</a>` : ''}</div>
+<div class="links">${m.url ? `<a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open ${E(m.group || m.label)}</a>` : ''}${from}</div>
 ${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span>${covered < length ? `<span>Lined up over ${F(covered)} of your ${F(length)} bases</span>` : ''}</div></div></div>`;
 }
 
-function blastRow(m, key, length, kid) {
-  const when = (m.when || '').slice(0, 7);
+/** A sequence of MycoMap's own. The modern view names it by its observation, never by its MM number. */
+const isOwn = m => /^MM\d+$/.test(m.label || '');
+/** The matches as the modern view lists them. In the MycoMap tab the sequences of one observation make one line, the closest first. Elsewhere each match has its own. */
+function unitsOf(rows) {
+  const units = new Map();
+  rows.forEach((m, i) => { const key = m.db === 'mycomap' && m.observation || i; units.set(key, [...(units.get(key) || []), m]); });
+  return [...units.values()];
+}
+function unitPanel(unit, length) {
+  const part = (m, i) => {
+    const covered = m.to - m.from + 1;
+    return `<section>${unit.length > 1 ? `<h3>Sequence ${i + 1} of ${unit.length}</h3><p class="ref">${m.adjusted === null ? '' : `${pct(m.adjusted)}% adjusted, `}${pct(m.identity)}% BLAST</p>` : ''}${m.flags ? `<p class="ref">Flagged on MycoMap: ${E(m.flags)}</p>` : ''}
+${m.url ? `<div class="links"><a class="b" href="${E(m.url)}" target="_blank" rel="noopener">Open the sequence on MycoMap</a></div>` : ''}${lineUp(m.query, m.match, m.ops, m.from, m.match_from, m.match_from > m.match_to)}${covered < length ? `<p class="soft">Lined up over ${F(covered)} of your ${F(length)} bases</p>` : ''}</section>`;
+  };
+  return `<div class="panel"><div class="wrap units">${unit.map(part).join('')}<div class="legend"><span><i></i>Changed base</span><span><i class="g"></i>Extra or missing base</span><span><i class="u"></i>Not counted in the adjusted identity</span></div></div></div>`;
+}
+
+function blastRow(unit, key, length, kid) {
+  const [m] = unit, own = isOwn(m), number = own && (observationLink(m.observation) || 'No observation number'), name = styled(m.name || ''), type = m.type ? '<span class="tag">Type</span>' : '';
+  const judged = unit.find(x => x.validation === 'validated') || m;
   return line(key, {
-    kind: kid ? 'kid' : '', name: kid ? E(m.label) : styled(m.name || '') + (m.type ? '<span class="tag">Type</span>' : ''),
-    note: [!kid && E(m.label), m.group && E(m.group), kid && m.type && 'Type', m.flags && 'Flagged', m.by && E(m.by)].filter(Boolean).join(' · ') || '&nbsp;',
-    bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [squareOf(...placeParts(m.place))], where: [m.place || 'No place recorded'],
-    first: [E(when) || '–', 'collected'], second: VALIDATION[m.validation] || ['–', 'validated'], held: { inside: () => blastPanel(m, length) },
+    kind: kid ? own ? 'kid numbered' : 'kid' : '', name: own ? E(kid ? numberOf(m.observation) || 'this sequence' : m.name || 'this match') : kid ? E(m.label) : name + type,
+    ...(own && { title: `<span class="t cut">${kid ? number : name + type}</span>` }),
+    note: [!kid && (own ? number : E(m.label)), m.group && E(m.group), kid && m.type && 'Type', unit.some(x => x.flags) && 'Flagged', m.by && E(m.by), unit.length > 1 && many(unit.length, 'sequence')].filter(Boolean).join(' · ') || '&nbsp;',
+    bar: bar([barOf(m, 16)], length), identity: [m.adjusted === null ? '–' : pct(m.adjusted), pct(m.identity)], squares: [[squareOf(...placeParts(m.place)), 1]], where: [m.place || 'No place recorded'],
+    first: [E((m.when || '').slice(0, 7)) || '–', 'collected'], second: VALIDATION[judged.validation] || ['–', 'validated'], held: { inside: () => (own ? unitPanel(unit, length) : blastPanel(m, length)) },
   });
 }
 
@@ -1216,15 +1248,16 @@ const blastTable = (matches, db, length) => plainTable(blastColumns(db), matches
 })), 'blast');
 
 function blastGroup(g, key, length) {
-  if (g.rows.length === 1) return blastRow(g.rows[0], key, length, false);
-  const [best] = g.rows, where = tally(g.rows.map(m => m.place).filter(Boolean)), years = g.rows.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
-  const judged = g.rows.some(m => m.validation);
+  const units = unitsOf(g.rows), firsts = units.map(u => u[0]), [best] = g.rows;
+  if (units.length === 1) return blastRow(units[0], key, length, false);
+  const where = tally(firsts.map(m => m.place).filter(Boolean)), years = firsts.map(m => (m.when || '').slice(0, 4)).filter(Boolean).sort();
+  const judged = g.rows.some(m => m.validation), validated = units.filter(u => u.some(m => m.validation === 'validated')).length;
   return line(key, {
-    name: styled(g.name) + (g.rows.some(m => m.type) ? '<span class="tag">Type</span>' : ''), note: many(g.rows.length, 'match', 'matches'),
-    bar: bar([barOf(best, 16)], length), identity: [best.adjusted === null ? '–' : pct(best.adjusted), pct(best.identity)], squares: g.rows.map(m => squareOf(...placeParts(m.place))),
+    name: styled(g.name) + (g.rows.some(m => m.type) ? '<span class="tag">Type</span>' : ''), note: best.db === 'mycomap' ? many(units.length, 'observation') : many(units.length, 'match', 'matches'),
+    bar: bar([barOf(best, 16)], length), identity: [best.adjusted === null ? '–' : pct(best.adjusted), pct(best.identity)], squares: firsts.map(m => [squareOf(...placeParts(m.place)), 1]),
     where: where.length ? [`${where[0][0].replace(/, (US|CA)$/, '')} ${F(where[0][1])}`, where.length > 1 && `and ${many(where.length - 1, 'more place')}`].filter(Boolean) : ['No place recorded'],
-    first: [years.length ? years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}` : '–', 'collected'], second: [judged ? F(g.validated) : '–', 'validated', g.validated ? 'v' : ''],
-    held: { inside: () => g.rows.map((m, i) => blastRow(m, `${key}:${i}`, length, true)).join('') },
+    first: [years.length ? years[0] === years.at(-1) ? years[0] : `${years[0]}–${years.at(-1)}` : '–', 'collected'], second: [judged ? F(validated) : '–', 'validated', validated ? 'v' : ''],
+    held: { inside: () => units.map((u, i) => blastRow(u, `${key}:${i}`, length, true)).join('') },
   });
 }
 
