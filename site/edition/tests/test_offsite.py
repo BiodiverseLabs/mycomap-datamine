@@ -10,6 +10,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "deploy"))
 import backup  # noqa: E402
 import offsite  # noqa: E402
+import originals  # noqa: E402
 
 NOW = datetime.datetime(2027, 1, 20, 9, 30, tzinfo=datetime.timezone.utc)
 SETTINGS = {"DATAMINE_OFFSITE_BUCKET": "example", "DATAMINE_OFFSITE_REGION": "us-east-1", "DATAMINE_OFFSITE_KEY": "AKIDEXAMPLE", "DATAMINE_OFFSITE_SECRET": "made-up"}
@@ -63,6 +64,21 @@ def test_a_refusal_fails_the_run_without_writing_the_key_to_the_log(s3, capsys):
 
 def test_a_day_without_a_new_copy_fails_the_run(s3):
     assert offsite.main(SETTINGS, NOW + datetime.timedelta(days=1)) == 1
+
+
+def test_the_original_files_of_a_run_are_sent_into_their_folder_and_deleted_only_then(s3, tmp_path, capsys):
+    folder, settings = tmp_path / "originals", SETTINGS | {"DATAMINE_OFFSITE_FOLDER": "specimen-runs/incoming"}
+    folder.mkdir()
+    (folder / "run-12-version-1-abc.tar").write_bytes(b"reads")
+    (folder / ".run-13-version-1-abc.tar").write_bytes(b"not finished")
+    assert originals.main(folder, SETTINGS, NOW) == 1 and not s3.asked, "the folder must be named"
+    s3.refuse = True
+    assert originals.main(folder, settings, NOW) == 1 and (folder / "run-12-version-1-abc.tar").exists()
+    s3.refuse = False
+    assert originals.main(folder, settings, NOW) == 0
+    assert s3.files == {"/specimen-runs/incoming/run-12-version-1-abc.tar": b"reads"} and [p.name for p in folder.iterdir()] == [".run-13-version-1-abc.tar"]
+    said = capsys.readouterr()
+    assert "AKIDEXAMPLE" not in said.err + said.out
 
 
 def test_missing_settings_are_named(s3, capsys):

@@ -32,11 +32,11 @@ def signed(method, host, path, headers, payload, region, key, secret, now):
     return {**headers, "authorization": f"AWS4-HMAC-SHA256 Credential={key}/{scope}, SignedHeaders={names}, Signature={step.hex()}"}
 
 
-def send(path, settings, now):
+def send(path, settings, now, folder=""):
     """True if the file was sent, False if it was there already."""
     bucket, region = settings["DATAMINE_OFFSITE_BUCKET"], settings["DATAMINE_OFFSITE_REGION"]
     host = f"{bucket}.s3.{region}.amazonaws.com"
-    name = "/" + os.path.basename(path)
+    name = f"/{folder}{os.path.basename(path)}"
     with open(path, "rb") as file:
         payload = hashlib.file_digest(file, "sha256").hexdigest()
         headers = signed("PUT", host, name, {"if-none-match": "*", "x-amz-server-side-encryption": "AES256"}, payload, region,

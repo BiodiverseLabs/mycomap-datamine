@@ -327,6 +327,11 @@ server is lost. `offsite-setup.sh` makes the bucket and a key that can only add 
 `sudo systemctl start datamine-offsite`. Without `/etc/datamine/offsite.env` nothing is sent. To use such a copy, download it in the AWS console, put it in
 `/var/lib/datamine-backups` and put it back as above. The settings in `/etc/datamine/datamine.env` are not copied. The data itself can be installed again from its edition.
 
+The original files of MycoMap.org's sequencing runs go to private storage too, and stay there for good. `specimens/new_runs.py` leaves them in
+`/srv/datamine/reports/originals` when it reads a run, if that folder is there, and `datamine-originals.timer` sends and deletes them (`originals.py`). To switch it on, put a key that can
+only add files under one folder of a bucket in `/etc/datamine/originals.env`, and make the folder for `datamine-changes`, with mode 700. Its `.kept.json` lists the runs that were sent:
+put those in that are stored already, or they are sent once more when they are read again.
+
 ### When something fails
 
 The site is checked every 5 minutes, and the refresh, the request to Library and the daily copies report on themselves. A failure is in the login banner and in
