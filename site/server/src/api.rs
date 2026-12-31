@@ -694,6 +694,16 @@ fn archive_page(study: &str) -> (String, &'static str) {
     if let Some(product) = study.strip_prefix("NEON-") {
         return (format!("https://data.neonscience.org/data-products/{product}"), "NEON data portal");
     }
+    let page = |to: &str, name| (to.to_string(), name);
+    match study {
+        "landcare.kauri-endophytes" => return page("https://doi.org/10.7931/7z6y-en41", "Landcare Research"),
+        "landcare.manuka-soils" => return page("https://doi.org/10.7931/zkbm-3985", "Landcare Research"),
+        "CSIRO-79765" => return page("https://doi.org/10.25919/0qnk-rt14", "CSIRO"),
+        "AADC-3713" => return page("https://doi.org/10.4225/15/526F42ADA05B1", "Australian Antarctic Data Centre"),
+        "AADC-5664" => return page("https://doi.org/10.26179/kf6y-zk36", "Australian Antarctic Data Centre"),
+        "BPA-AUSTRALIAN-MICROBIOME" => return page("https://data.bioplatforms.com/organization/australian-microbiome", "Australian Microbiome"),
+        _ => {}
+    }
     match study.split_once('.') {
         Some(("dryad", id)) => (format!("https://doi.org/10.5061/dryad.{id}"), "Dryad"),
         Some(("zenodo", id)) => (format!("https://doi.org/10.5281/zenodo.{id}"), "Zenodo"),
@@ -1027,6 +1037,8 @@ mod tests {
             ("figshare.4981592", "https://doi.org/10.6084/m9.figshare.4981592", "figshare"),
             ("qiita.10119", "https://qiita.ucsd.edu/public/?study_id=10119", "Qiita"),
             ("wyoming.za14-6p32", "https://doi.org/10.15786/za14-6p32", "University of Wyoming"),
+            ("AADC-3713", "https://doi.org/10.4225/15/526F42ADA05B1", "Australian Antarctic Data Centre"),
+            ("landcare.manuka-soils", "https://doi.org/10.7931/zkbm-3985", "Landcare Research"),
         ] {
             assert_eq!(archive_page(study), (page.to_string(), name));
         }

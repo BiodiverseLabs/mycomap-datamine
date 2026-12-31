@@ -35,7 +35,7 @@ def controls(edition, tables, roles, made):
               left join '{tables}/sample_terms.parquet' t on t.sample = coalesce(r.biosample, r.run) where k = best)
         select n.study, n.sample, n.biosample, n.run, case n.role when 'negative' then 'negative' else 'positive' end as kind,
                coalesce(s.words, n.said) as words, s.step, s.doubt, s.reads_opened, s.its1_reads, s.its2_reads
-          from named n left join '{made}/control_samples.parquet' s on s.run = n.run where n.role is not null""")
+          from named n left join '{made}/control_samples.parquet' s on s.run = n.run where n.role in ('negative', 'mock')""")
     listed = con.execute("""select study, kind, any_value(words order by run) as words, any_value(step order by run) as step, any_value(doubt order by run) as doubt,
             any_value(biosample order by run) as biosample, min(run) as run, count(*)::int as runs, count(reads_opened)::int as runs_read,
             sum(reads_opened)::bigint as reads_opened, sum(its1_reads)::bigint as its1_reads, sum(its2_reads)::bigint as its2_reads

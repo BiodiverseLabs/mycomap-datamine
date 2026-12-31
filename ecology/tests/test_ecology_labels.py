@@ -13,6 +13,7 @@ import pytest
 HERE = Path(__file__).parents[1]
 sys.path.insert(0, str(HERE))
 import classes  # noqa: E402
+import classes  # noqa: E402
 import links  # noqa: E402
 import specimens  # noqa: E402
 import tables  # noqa: E402
@@ -129,6 +130,11 @@ def test_south_america_is_apart():
                       "region_group": ["South America", "South America", "USA, Canada, Mexico"]})
     assert links.classify(s, "material").sort_values("sid").stratum.tolist() == ["south|tropical grass|unknown", "south|grass|unknown", "north|grass|unknown"]
     assert links.classify(s, "habitat").sort_values("sid").stratum.tolist() == ["south|soil|unknown", "south|soil|unknown", "north|soil|unknown"]
+
+
+def test_oceania_and_antarctica_are_apart():
+    found = pd.Series(["Oceania", "Antarctica", "Rest of North America", "South America", None])
+    assert classes.continents(found).tolist() == ["oceania", "antarctica", "north", "south", "north"]
 
 
 def test_a_lab_with_one_material_changes_no_link(linked, tmp_path):

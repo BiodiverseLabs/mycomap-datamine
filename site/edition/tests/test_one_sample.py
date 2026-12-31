@@ -106,3 +106,14 @@ def test_what_does_not_fit_the_edition_is_refused(made):
     db.commit()
     with pytest.raises(SystemExit, match="1 of its samples"):
         one_sample.make(str(old), str(folder / "y"), **given)
+
+
+def test_a_run_that_the_edition_has_twice_goes_to_its_first_sample(made):
+    folder, old, given = made
+    with sqlite3.connect(old / "datamine.sqlite") as db:
+        db.execute("insert into sample values (3, 'I1', 'I1', 'S1', '{}')")  # the list of 18S gave it another name than that of ITS
+    db.close()
+    one_sample.make(str(old), str(folder / "more"), **given)
+    one_sample.add(str(old), str(folder / "more"), str(folder / "new"))
+    db = sqlite3.connect(folder / "new/one_sample.sqlite")
+    assert db.execute("select s.sample from single s join one_sequence q using (region, number) where q.id = ?", [sid("AAAA")]).fetchall() == [(0,)]
