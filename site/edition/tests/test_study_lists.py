@@ -108,7 +108,7 @@ def test_every_sample_that_is_left_out_has_one_reason(tmp_path):
     con.execute("create table r (run varchar, study varchar, sample_unit varchar, repeat_of varchar, copy_of varchar, role varchar, read boolean)")
     for run, row in runs.items():
         con.execute("insert into r values (?, ?, ?, ?, ?, ?, ?)", [run, *row])
-    con.execute(f"copy (select run, study, 'ready' as status, 'USA, Canada, Mexico' as region_group, 9 as reads, case when run <> 'R12' then 9 end as fastq_bytes, null::int as sra_mb from r) to '{tmp_path}/runs.parquet'")
+    con.execute(f"copy (select run, study, 'ready' as status, 'USA, Canada, Mexico' as region_group, 'USA' as country, 9 as reads, case when run <> 'R12' then 9 end as fastq_bytes, null::int as sra_mb from r) to '{tmp_path}/runs.parquet'")
     con.execute(f"copy (select run, sample_unit, repeat_of from r) to '{tmp_path}/sample_units.parquet'")
     con.execute(f"copy (select run, role as control_role from r where role is not null) to '{tmp_path}/runs.csv' (header)")
     con.execute(f"copy (select run, case role when 'unknown' then null else role end as role from r where read) to '{tmp_path}/read.parquet'")
@@ -120,7 +120,7 @@ def test_every_sample_that_is_left_out_has_one_reason(tmp_path):
     loci = tmp_path / "loci"
     loci.mkdir()
     rows = "(values ('R2', 'S1', 'other name', 'sample', true), ('R8', 'S1', 'g', 'negative', true), ('L1', 'S1', 'k', 'sample', false), ('L2', 'S1', 'm', 'mock', true), ('L3', 'S3', 'n', 'sample', true), ('L4', 'S3', 'o', null, false)) v(run, study, sample_unit, role, read)"
-    con.execute(f"copy (select run, study, 'Rest of North America' as region_group, 9 as reads, 9 as fastq_bytes, null::int as sra_mb from {rows}) to '{loci}/runs.parquet'")
+    con.execute(f"copy (select run, study, 'Rest of North America' as region_group, 'Panama' as country, 9 as reads, 9 as fastq_bytes, null::int as sra_mb from {rows}) to '{loci}/runs.parquet'")
     con.execute(f"copy (select run, sample_unit, null::varchar as repeat_of from {rows}) to '{loci}/sample_units.parquet'")
     con.execute(f"copy (select run, role as control_role from {rows} where role is not null) to '{loci}/listed.csv' (header)")
     counted = loci / "counted"

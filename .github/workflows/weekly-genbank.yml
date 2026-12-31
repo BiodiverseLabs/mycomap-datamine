@@ -12,6 +12,9 @@ concurrency: weekly-genbank
 permissions:
   contents: write  # releases
   actions: write   # keep the schedule switched on
+defaults:
+  run:
+    shell: bash  # stops at a failure before a pipe too
 jobs:
   update:
     runs-on: ubuntu-24.04
@@ -36,7 +39,10 @@ jobs:
       - name: Install tools
         if: steps.copy.outputs.due
         run: |
-          pip install --user --break-system-packages -r site/edition/requirements.txt
+          python3 -m venv ~/python  # not pip's --user: the site's scripts start each other with python3 -I, which does not look there
+          ~/python/bin/pip install -q -r site/edition/requirements.txt
+          echo "$HOME/python/bin" >> "$GITHUB_PATH"
+          ~/python/bin/python3 -I -c "import duckdb, edlib, numpy"
           cargo build --release --locked --manifest-path search/Cargo.toml
       - name: Get the copy
         if: steps.copy.outputs.due
