@@ -12,6 +12,9 @@ whole ITS1 and ITS2 whose it is and how good the evidence is. Its first lines ha
   that well shares the plate or the place on another plate, it is `carryover`: kept in the run's files, and not listed as found with the specimen. In Run167, 81% of such
   matches shared one or the other, against 12% by chance. `in_wells` and `in_controls` count the other wells and the empty or control wells that have a
   sequence, which is how a contaminant looks. DNA in many wells that carryover can't explain stays listed.
+- Some plates have barcodes that are much alike, so that a few reads of a well go to the same place on another plate. Other DNA that is at least 10 times as common in the well
+  there is `carryover` too, whether that well is validated or not. In 20 runs this held for 779 more finds, and for about 18 by chance (2026-12-31). A specimen's own variants
+  showed no such leak, so they stay.
 - An ITS1 and an ITS2 are linked only when one read holds both. Two strands can still join during PCR, so a link with few reads is weak.
 - A run whose reads have more than 4% expected errors is not cleaned (`its1_status` and `its2_status` in `wells.parquet`).
 

@@ -118,6 +118,7 @@ pub fn sequence(e: &Edition, library: &Library, id: &str, q: &Query, relatives: 
     }
     let mut s = e.sequence(id, region(q)?, relatives && q.get("format").is_none_or(|f| f == "json"))?;
     library.link(&mut s["studies"]);
+    library.link_genbank(&mut s["genbank"]);
     match q.get("format").map(String::as_str).unwrap_or("json") {
         "json" => Ok(Answer::Json(s)),
         "fasta" => Ok(Answer::Text(PLAIN, format!(">DM{} {}\n{}\n", cell(&s["id"]), cell(&s["region"]), cell(&s["bases"])))),

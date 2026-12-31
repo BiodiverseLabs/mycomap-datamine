@@ -101,9 +101,13 @@ up a whole server in a container and uses it.
   files (`changes_after` in the manifest), cuts and numbers those records, and writes them to `/srv/datamine/changes`. The program looks there every 10 seconds and puts them in
   front of the edition, without a restart. `specimens_read` in `/healthz` says when something last changed. The next day's edition starts it over. Only the daily update brings newly
   linked observations, which new sequences are of types, and the counts on the home page. More than 100,000 changes in a day wait for it too. If the list doesn't answer, what was read last stays.
-- **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers and
-  saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer, the last answers stay; a
-  paper it doesn't hold opens at its publisher.
+- **Papers open in MycoMap Library when it holds them.** Once a day `edition/library.py` asks Library about the live edition's papers, those of the studies and those
+  that GenBank's records name (by DOI and by PubMed number), and saves the answers beside the editions. It only asks, and never writes to Library. If Library doesn't answer,
+  or holds less than half of either kind that it held before, the last answers stay; a paper it doesn't hold opens at its publisher or on PubMed.
+- **Library can show the data behind its papers.** The same step writes `library-studies.json` beside the answers: for each of Library's works, the studies whose confirmed
+  paper it is. Anyone can read it at `/data/library-studies.json`, signed in or not.
+- **The species box of a sequence page leads to MycoMap's other sites.** MycoMap.org says whether a species has a map in Atlas and an original description in Library
+  (`/api/species-links`). This server asks, with only the name, and keeps the answer for a day (`server/src/species.rs`). Without an answer the links are not there.
 - **Search files have a packed index** (`search/src/packed.rs`), which halves the memory they take. An edition built before that still works.
   `edition/pack.py EDITION NEW` makes a new one with its search files packed and everything else shared. A server from before cannot open
   packed files, so install the program first.

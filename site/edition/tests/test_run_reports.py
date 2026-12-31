@@ -191,6 +191,19 @@ def test_all_reads_of_the_wells_add_variants_and_finds_that_no_saved_sequence_ha
     assert [v["has_page"] for f in report["finds"] if f["mm"] is None for v in f["variants"]] == [False] * 3
 
 
+def test_dna_that_leaked_from_the_same_place_on_another_plate_is_from_another_well(edition, cleaned):
+    """Well A01 of plate 4 has the DNA 10 times as often. Nothing there is validated, so no MM number stands for it."""
+    con, finds = duckdb.connect(), f"{cleaned}/finds.parquet"
+    con.execute(f"create table f as from '{finds}'")
+    con.execute("insert into f select * replace ('W3' as well, 200 as reads) from f where well = 'W1' and sequence = ?", [some(7001, 150)])
+    con.execute(f"copy f to '{finds}'")
+    kinds = lambda e: {f["reads"]: (f["group"], f.get("came_from")) for f in make(edition, e, cleaned)["finds"] if f["well"] == "A01" and f["mm"] is None and f["plate"] == 1}
+    said = kinds(entry(wells=[*entry()["wells"], well(4, "A01", "inat:7", trashed=[903])]))
+    assert said[20] == ("likely_carryover", [{"plate": 4, "well": "A01", "name": "Psathyrella candolleana", "observation": "inat:7", "mm": None}]), "both regions of the read go with the one that says so"
+    assert said[9] == ("found_with", None), "what only this well has stays"
+    assert kinds(entry())[20] == ("likely_carryover", []), "a well that is not open any more is not named"
+
+
 def test_a_rebuilt_sequence_that_only_single_reads_come_near_counts(edition, cleaned):
     """Long ITS may have no read without an error. Runs that were read before this was known hold such a sequence as doubtful."""
     finds, long = f"{cleaned}/finds.parquet", some(7005, 160)
