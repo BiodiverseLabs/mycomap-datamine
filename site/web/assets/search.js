@@ -555,6 +555,25 @@ async function openVersion(number, left = asLeft()) {
     if (results.length) { if (link) link.keeping = false; redraw(); } else { $('bases').value = left.text; lookAtBox(); }
   }
 }
+/** The first to open a link may not have signed in. The server then keeps the results for it, once, and they open here. */
+async function keptForReader(state) {
+  const { link: mine } = state, wished = { limit: Number(state.limit), searchErrors: state.searchErrors, searchOthers: state.searchOthers };
+  try {
+    if (!mine.versions.length) {
+      say('You are the first to open this link. Its results are being put together, which can take a minute…');
+      await askServer(`searches/${mine.id}/versions`, { edition: mine.now, difference: wished.limit, ...(wished.searchErrors && { likely_errors: 'show' }), ...(wished.searchOthers && { non_fungi: 'show' }) });
+      for (let keeping = true; keeping;) {
+        await pause(3000);
+        const now = await askServer(`searches/${mine.id}/versions`);
+        if (now.failed) throw new Error(now.failed);
+        ({ keeping, versions: mine.versions } = now);
+      }
+    }
+    const version = versionFor(mine, wished);
+    if (!version) throw new Error('The results of this link are not kept with these settings.');
+    return openVersion(version.number, state);
+  } catch (e) { say(`${e.message} You can sign in to search.`); }
+}
 /** The search of a link: its kept results if it has any, or else a new search, whose results are then kept. `left` is how this tab showed it before a reload. */
 async function openLink(id, left) {
   say('Opening the saved search…');
@@ -564,7 +583,7 @@ async function openLink(id, left) {
   state.link = { id: found.id, base: plain, open: found.open, versions: found.versions, version: null, toKeep: true, now: found.current_edition };
   const named = Number(new URLSearchParams(location.search).get('version')), version = found.versions.find(v => v.number === named) || versionFor(state.link, { ...state, limit: Number(state.limit) });
   if (version) return openVersion(version.number, state);
-  if (reader) return say('The results of this link are not kept with these settings. Sign in to search.');
+  if (reader) return keptForReader(state);
   begin(state);
 }
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -576,7 +595,7 @@ async function saveSearch(automatic) {
   const mine = job;
   unsaved = '';
   try {
-    const { id, open, versions = [] } = await askServer('searches', { sequences: submitted, settings: {}, automatic, open: true });
+    const { id, open, versions = [] } = await askServer('searches', { sequences: submitted, settings: {}, automatic, open: true, ...(!shownBy && { keep: { difference: searched, ...moreToSearch(), merged: results.map(mergedToKeep) } }) });
     if (mine !== job) return;
     link = { id, base: PLAIN, open, versions: shownBy ? [] : versions, version: null };
   } catch (e) { if (mine !== job) return; unsaved = e.message; }

@@ -21,6 +21,8 @@ use std::sync::Mutex;
 const MOST_A_DAY: i64 = 1000;
 const MOST_BYTES: i64 = 5 << 30;
 const LARGEST_SETTINGS: usize = 4096;
+/// The most that is stored of how a page wants the results of a search kept: a line for each of its sequences.
+const LARGEST_WISH: usize = 40_000;
 const DAY: i64 = 24 * 60 * 60;
 /// How long a search is kept that was saved by itself and whose link nobody used.
 const UNUSED: i64 = 90 * DAY;
@@ -47,7 +49,8 @@ impl Searches {
             create index if not exists made_by on search (person, made);
             create table if not exists unused (id text primary key, last integer not null);
             create index if not exists unused_last on unused (last);
-            create table if not exists for_readers (id text primary key);")?;
+            create table if not exists for_readers (id text primary key);
+            create table if not exists to_keep (id text primary key, wish text not null);")?;
         Ok(Searches(Some(Mutex::new(db))))
     }
 
@@ -85,7 +88,12 @@ impl Searches {
         let content = Sha256::digest(json!([edition, sequences, settings]).to_string());
         let db = db.transaction().map_err(broken)?;
         let there: Option<String> = db.query_row("select id from search where content = ?", [&content[..]], |r| r.get(0)).optional().map_err(broken)?;
+        // What the page would send to have these results kept, for when a reader without a sign-in is the first to open the link.
+        let wish = ask["keep"].is_object().then(|| ask["keep"].to_string()).filter(|w| w.len() <= LARGEST_WISH);
         if let Some(id) = there {
+            if let Some(wish) = &wish {
+                db.execute("insert or replace into to_keep values (?, ?)", params![id, wish]).map_err(broken)?;
+            }
             if automatic {
                 db.execute("update unused set last = ? where id = ?", params![now, id]).map_err(broken)?;
             } else {
@@ -95,7 +103,7 @@ impl Searches {
             db.commit().map_err(broken)?;
             return Ok(json!({"id": id, "open": open}));
         }
-        for table in ["search", "for_readers"] {
+        for table in ["search", "for_readers", "to_keep"] {
             db.execute(&format!("delete from {table} where id in (select id from unused where last < ?)"), [now - UNUSED]).map_err(broken)?;
         }
         db.execute("delete from unused where last < ?", [now - UNUSED]).map_err(broken)?;
@@ -113,6 +121,9 @@ impl Searches {
         db.execute("insert into search values (?, ?, ?, ?, ?, ?, ?)", params![id, &content[..], now, person, edition, sequences, settings]).map_err(broken)?;
         if automatic {
             db.execute("insert into unused values (?, ?)", params![id, now]).map_err(broken)?;
+        }
+        if let Some(wish) = &wish {
+            db.execute("insert into to_keep values (?, ?)", params![id, wish]).map_err(broken)?;
         }
         let open = ask["open"] == true;
         if open {
@@ -138,6 +149,13 @@ impl Searches {
     /// Whether its kept results open without a sign-in.
     pub fn is_open(&self, id: &str) -> bool {
         self.db().and_then(|db| is_open(&db, id)).unwrap_or(false)
+    }
+
+    /// Who made a search, and what its page sent to have the results kept.
+    pub fn for_a_reader(&self, id: &str) -> Result<(String, Value), Refused> {
+        self.db()?.query_row("select person, (select wish from to_keep where to_keep.id = search.id) from search where id = ?", [id], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?))).optional().map_err(broken)?
+            .map(|(person, wish)| (person, wish.and_then(|w| serde_json::from_str(&w).ok()).unwrap_or_default()))
+            .ok_or_else(|| Refused(404, "not_found", "No saved search has this link.".into()))
     }
 
     /// Its sequences, as they were pasted. Asking for them to keep the results counts as using the link.
