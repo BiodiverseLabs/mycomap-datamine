@@ -6,18 +6,24 @@ REPORTS_DIR/reports.sqlite holds the list, which ../site/edition/run_reports.py 
 or changed since, and leaves REPORTS_DIR/wells/ID with what the report and the site need of it: finds, links, wells and names as wells.py writes them, and
 reads.json without addresses or bases. Until then the report covers the run's saved sequences. Prints nothing if there is nothing to do.
 --only names the runs it may take, by their numbers on MycoMap.org or their names, with commas between them, or is `all`.
+A run that was read with another list of flanks than the one now comes again, after those that were never read.
 A run that fails goes behind the others, and after 3 tries it is left until its reads change. REPORTS_DIR/wells/.tries.json counts them.
 
 A well comes with reads only if a sequence made from it is public or in the Trash, and none is hidden. Those of eDNA and empty wells never come.
 A read that lies in the files of two wells counts in one of them at most (wells.HOME).
+
+If the folder REPORTS_DIR/originals is there, a run's original files are left in it as one archive, with the list that says which well and specimen each belongs to.
+../site/deploy/originals.py sends it to private storage and deletes it. The same files are left there only once: REPORTS_DIR/originals/.kept.json has what was.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import sqlite3
 import sys
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
@@ -55,8 +61,15 @@ def note_tries(reports, run, files=None):
     path.with_suffix(".new").replace(path)
 
 
-def next_run(reports, only="all"):
-    """The run to read now: the one that was tried least, of these one that was never read, and then the oldest. Fails if all that is left was tried too often."""
+def cut_with(reports, run):
+    """The list of flanks that a run was read with."""
+    path = Path(f"{reports}/wells/{run}/wells.json")
+    return json.loads(path.read_text()).get("flanks") if path.exists() else None
+
+
+def next_run(reports, only="all", flanks=None):
+    """The run to read now: the one that was tried least, of these one that was never read, and then the oldest. Fails if all that is left was tried too often.
+    With `flanks`, the name of the list in use, a run that was read with another one is read again."""
     waiting, tries = [], tries_of(reports)
     allowed = {x.strip() for x in only.split(",")}
     db = sqlite3.connect(f"file:{reports}/reports.sqlite?mode=ro", uri=True)
@@ -67,7 +80,7 @@ def next_run(reports, only="all"):
                 continue
             done = f"{reports}/wells/{run}/reads.json"
             had = json.loads(Path(done).read_text()) if os.path.exists(done) else {}
-            if had.get("files") != files_of(entry) or not had.get("apart"):  # before, reads that lie in two wells counted in both
+            if had.get("files") != files_of(entry) or not had.get("apart") or flanks and cut_with(reports, run) != flanks:  # `apart`: before, reads that lie in two wells counted in both
                 was, n = tries.get(str(run), (None, 0))
                 waiting.append((n if was == files_of(entry) else 0, had.get("files") == files_of(entry), run))
     finally:
@@ -106,8 +119,31 @@ def to_read(entry, vouchers):
     return {"run": entry["name"], "id": entry["id"], "version": entry["version"], "reads_from": "whole wells", "apart": True, "files": files_of(entry), "sequences": sequences, "wells": listed}
 
 
+def keep_originals(reports, entry, work):
+    """Leaves the run's files and what the list says of them as one archive to be sent to private storage, if they were not kept before."""
+    folder = Path(f"{reports}/originals")
+    if not folder.is_dir():
+        return None
+    kept = folder / ".kept.json"
+    had, now = json.loads(kept.read_text()) if kept.exists() else {}, hashlib.sha256("".join(files_of(entry)).encode()).hexdigest()
+    if had.get(str(entry["id"])) == now:
+        return None
+    listed = {**entry, "wells": [{**w, "reads": [{k: v for k, v in r.items() if k != "url"} for r in w.get("reads") or ()]} for w in entry["wells"]]}
+    Path(f"{work}/entry.json").write_text(json.dumps(listed))
+    name = f"run-{entry['id']}-version-{entry['version']}-{now[:12]}.tar"
+    with tarfile.open(folder / f".{name}", "w") as t:
+        t.add(f"{work}/entry.json", "entry.json")
+        for path in sorted(Path(f"{work}/files").iterdir()):
+            t.add(path, f"files/{path.name}")
+    os.chmod(folder / f".{name}", 0o600)
+    os.rename(folder / f".{name}", folder / name)
+    kept.with_suffix(".new").write_text(json.dumps(had | {str(entry["id"]): now}))
+    kept.with_suffix(".new").replace(kept)
+    return name
+
+
 def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"):
-    run = next_run(reports, only)
+    run = next_run(reports, only, Path(flanks).stem)
     entry = run and ask(site, run, os.environ.get("DATAMINE_KEY", ""))
     if not entry or entry.get("reads_status") != "ready":
         return None
@@ -120,6 +156,7 @@ def main(edition, reports, flanks, references, near, jobs, site=SITE, only="all"
         wells.cut(work, flanks, jobs, apart=True)
         wells.sort(work, flanks, jobs)
         wells.name(work, references, near)
+        keep_originals(reports, entry, work)
         os.mkdir(f"{work}/done")
         for name in KEPT:
             os.rename(f"{work}/{name}", f"{work}/done/{name}")

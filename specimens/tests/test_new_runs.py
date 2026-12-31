@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import sys
+import tarfile
 from pathlib import Path
 
 import duckdb
@@ -109,6 +110,36 @@ def test_a_run_that_was_read_before_that_rule_is_read_again_after_the_unread_one
     reports = str(place / "reports")
     assert new_runs.next_run(reports) == 13 and new_runs.next_run(reports, "12") == 12
     assert clean(place, monkeypatch, entry()) == 13 and clean(place, monkeypatch, entry()) == 12 and new_runs.next_run(reports) is None
+
+
+def test_a_run_that_was_read_with_other_flanks_is_read_again_after_the_unread_ones(place, monkeypatch):
+    listed(place, entry())
+    clean(place, monkeypatch, entry())
+    listed(place, {**entry(), "id": 13, "name": "Run171"})
+    reports = str(place / "reports")
+    assert new_runs.next_run(reports, "12", "flanks-test") is None and new_runs.next_run(reports, "12", "flanks-newer") == 12
+    assert new_runs.next_run(reports, "all", "flanks-newer") == 13
+
+
+def test_the_original_files_are_left_to_be_stored_once_and_without_addresses(place, monkeypatch):
+    listed(place, entry())
+    clean(place, monkeypatch, entry())
+    folder = place / "reports/originals"
+    assert not folder.exists(), "only where that is switched on"
+    folder.mkdir()
+    listed(place, entry(version=2, md5="new"))
+    clean(place, monkeypatch, entry(version=2, md5="new"))
+    (path,) = folder.glob("run-*.tar")
+    assert path.name.startswith("run-12-version-2-") and path.stat().st_mode & 0o777 == 0o600
+    with tarfile.open(path) as t:
+        said = t.extractfile("entry.json").read().decode()
+        files = sorted(t.extractfile(n).read().decode() for n in t.getnames() if n.startswith("files/"))
+    assert files == sorted("".join(r) for r in READS.values()), "every file as it came"
+    assert "storage.example" not in said and [w["reads"][0]["md5"] for w in json.loads(said)["wells"] if w["reads"]] == ["anew", "bnew"]
+    path.unlink()
+    (place / "flanks-newer.tsv").write_text((place / "flanks-test.tsv").read_text())
+    assert new_runs.main(str(place / "edition"), str(place / "reports"), str(place / "flanks-newer.tsv"), "", "", 2) == 12, "read again with other flanks"
+    assert not list(folder.glob("run-*")), "the same files are not stored twice"
 
 
 def test_only_the_runs_that_may_be_read_are(place):

@@ -1,0 +1,27 @@
+# A failed run is recorded by datamine-alert@ (alert.sh); a good one clears it. Without its settings it does nothing.
+# systemd reads the settings as root, so the account that reads the runs can't read the key.
+[Unit]
+Description=Send the original files of sequencing runs to private storage
+OnFailure=datamine-alert@%N.service
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/datamine/originals.env
+ConditionPathExists=/srv/datamine/reports/originals
+
+[Service]
+Type=oneshot
+User=datamine-changes
+EnvironmentFile=/etc/datamine/originals.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -s /usr/local/lib/datamine/originals.py /srv/datamine/reports/originals
+# "+" runs it as root, which owns the health directory.
+ExecStartPost=+/usr/local/lib/datamine/alert.sh --ok %N
+TimeoutStartSec=2h
+Nice=19
+IOWeight=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/datamine/reports/originals
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

@@ -1,0 +1,9 @@
+[Unit]
+Description=Look every hour for original files of sequencing runs to send to private storage
+
+[Timer]
+OnCalendar=*:41
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target
