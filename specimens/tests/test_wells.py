@@ -150,6 +150,24 @@ def test_dna_that_fills_another_well_without_being_its_specimen_is_a_possible_st
     assert said["W4", "X"][:2] == ("", False), "X is neither validated nor the commonest there"
 
 
+def test_reads_that_leaked_to_the_same_place_on_another_plate_are_carryover_without_a_validated_sequence():
+    own = [("W1", "GUEST", 60, "other", "kept"), ("W1", "X", 90, "unsorted", "kept"), *((w, w, 60, "own", "kept") for w in ("W2", "W3", "W4"))]
+    said = lambda n, belongs="other", more=(), wells_=PLATES: strays([*own, *((w, s, n, belongs, "kept") for w in ("W2", "W3", "W4") for s in ("GUEST", "X")), *more], wells_)
+    assert {k for k, s in said(6).items() if s[1]} == {("W3", "GUEST"), ("W3", "X")}, "only the same place on another plate, and not the plate itself"
+    assert {k for k, s in said(7).items() if s[1]} == {("W3", "X")}, "less than 10 times as common"
+    assert not any(s[1] for s in said(6, "own").values()), "a specimen's own variant stays"
+    numbers = {w: (o, plate, {"A01": "1"}.get(place, place), kind) for w, (o, plate, place, kind) in PLATES.items()}
+    assert not any(s[1] for s in said(6, wells_=numbers).values()), "plates that number their places may count them differently"
+
+
+def test_a_leak_does_not_explain_dna_that_is_in_many_wells():
+    places = {f"w{i}": (f"s{i}", str(i), f"B{i:02}", "specimen") for i in range(1, 9)} | {"leak": ("s9", "9", "B01", "specimen")}
+    own = [(w, w, 50, "own", "kept") for w in places if w != "w1"]
+    for others, carried in ((("w2", "w3", "w4"), False), (("w2", "w3"), True)):
+        said = strays([*own, ("w1", "MOLD", 90, "unsorted", "kept"), *((w, "MOLD", 5, "other", "kept") for w in ("leak", *others))], places)
+        assert said["leak", "MOLD"][1] is carried, others
+
+
 def test_the_other_wells_and_controls_with_a_sequence_are_counted():
     said = strays([*((w, "MOLD", 5, "other", "kept") for w in ("W1", "W2", "W5")), ("W3", "MOLD", 40, "own", "kept"), ("W4", "MOLD", 2, "other", "few")], PLATES)
     assert said["W1", "MOLD"][2:] == (2, 1), "not where it is the specimen's own, nor where it was read once or twice"

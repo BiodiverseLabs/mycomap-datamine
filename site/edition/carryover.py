@@ -5,6 +5,11 @@ sequence says nothing about the specimen, so it is not listed as found with it (
 Only a specimen's validated sequence counts as where it came from. A well whose commonest DNA is something else may share a parasite, a host or a
 contaminant with its neighbor, so that is no more than a possible stray. DNA in many wells that this can't explain is no carryover either.
 
+The raw reads tell more. The barcodes of some plates are alike, so that a few reads of a well go to the same place on another plate, whatever they are and whether the
+well is validated or not. `leaked` finds them: in 20 runs, 779 more finds of other DNA were at least 10 times as common at the same place on another plate, and 18 would be by
+chance (2026-12-31). Stephen: "Just mark them as trash". For a specimen's own variants it is no more than chance (29 and 22), and nor is it for DNA that is only like
+that of the other well (95 and 82), so those stay.
+
 ../../specimens/wells.py goes by this for the raw reads of a run. Here it is for the sequences that MycoMap flags as non-target, public or in the Trash:
 
   carryover           in specimens.sqlite, their MM numbers. A flag that MycoMap takes back since makes it the specimen's own again
@@ -20,6 +25,7 @@ from itertools import combinations
 
 LISTS = ("downloads/mycomap-sequences.tsv.gz", "downloads/mycomap-set-aside.tsv.gz")
 WIDE = 3                                # wells that carryover can't explain, from which on it is no carryover if they are most of them
+TIMES = 10                              # a well at the same place on another plate with this many times the reads is where they come from
 REPEATED = 3                            # reads that make a sequence count as being in another well
 
 
@@ -33,6 +39,24 @@ def wide(held, sources):
     others = [h for h in held if h[0] not in sources]
     explained = sum(near(*h, sources) for h in others)
     return len(others) - explained >= max(WIDE, explained + 1)
+
+
+def leaked(held):
+    """{(well, key): the well at the same place on another plate that its reads came from}. held: {key: [(well, plate, place, reads)]} of all wells of a run that have a sequence
+    REPEATED times or more, and of others where it counts all the same. DNA in many wells that this can't explain is left out. Plates that only number their places may count them differently, so those say nothing."""
+    out = {}
+    for key, wells in held.items():
+        at, found = defaultdict(list), {}
+        for well, plate, place, reads in wells:
+            if plate and re.fullmatch(r"[A-H]\d\d", place or ""):
+                at[place].append((reads, plate, well))
+        for among in at.values():
+            for reads, plate, well in among:
+                if (most := max(((n, w) for n, p, w in among if p != plate), default=(0, ""))) and most[0] >= TIMES * reads:
+                    found[well] = most[1]
+        if found and len({w for w, *_, reads in wells if reads >= REPEATED} - found.keys() - set(found.values())) < max(WIDE, len(found) + 1):
+            out.update({(well, key): source for well, source in found.items()})
+    return out
 
 
 def with_strays(finds, wells, mains, places):
@@ -55,13 +79,17 @@ def with_strays(finds, wells, mains, places):
         return w["observation"], places.get(w["observation"]) or {(w["plate"], w["position"])}
     there = {key: {o: places.get(o, set()) for o in found} for key, found in mains.items()}
     everywhere = {key for key, among in seen.items() if wide([at(w) for w in among], there.get(key, {}))}
-    out = []
+    held = defaultdict(list)
+    for well, _, region, sequence, reads, *_ in finds:
+        if reads:
+            held[region, sequence].append((well, wells[well]["plate"], wells[well]["position"], reads))
+    leaks, out = leaked(held), []
     for find in finds:
         well, observation, region, sequence, reads, _, belongs, standing = find[:8]
         strays, others = sources[region, sequence] - {observation}, seen[region, sequence] - {well}
         # Without a validated sequence, a well's commonest DNA may well be the specimen itself.
         itself = belongs == "own" or belongs == "unsorted" and standing == "kept" and reads == tops[well, region]
-        carryover = not itself and (region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {}))
+        carryover = not itself and ((region, sequence) not in everywhere and near(*at(well), there.get((region, sequence), {})) or (well, (region, sequence)) in leaks)
         out.append((*find, ",".join(sorted(strays)), carryover, len(others), sum(wells[w]["kind"] not in ("specimen", "edna") for w in others)))
     return out
 
