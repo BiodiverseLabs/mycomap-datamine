@@ -480,10 +480,13 @@ fn for_visitors(method: &Method, path: &str) -> bool {
     read && !["/api", "/search", "/files", "/uploads"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
-/// A search with a link and its kept results, for people who have not signed in: only if its page said so when it was made, and once there are results to show.
-fn opens_for_readers(site: &Site, path: &str) -> bool {
-    let id = path.strip_prefix("/search/").or_else(|| path.strip_prefix("/api/v1/searches/")).and_then(|rest| rest.split('/').next());
-    id.is_some_and(|id| site.searches.is_open(id) && site.results.versions(id).is_ok_and(|v| !v.is_empty()))
+/// A search with a link and its kept results, for people who have not signed in. The first of them to open a link
+/// that has no kept results yet may have them kept, and `take_to_keep` sees to it that this is all they can have done.
+fn opens_for_readers(site: &Site, method: &Method, path: &str) -> bool {
+    let rest = path.strip_prefix("/search/").or_else(|| path.strip_prefix("/api/v1/searches/")).unwrap_or_default();
+    let (id, below) = rest.split_once('/').unwrap_or((rest, ""));
+    let asks = matches!(*method, Method::GET | Method::HEAD) || *method == Method::POST && path.starts_with("/api/") && below == "versions";
+    asks && !id.is_empty() && site.searches.has(id)
 }
 
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
@@ -499,7 +502,7 @@ async fn gate(State(site): State<Shared>, OriginalUri(uri): OriginalUri, mut req
     let caller = if let Asks::As(caller) = &asks { Some(caller.clone()) } else { None };
     let known = site.access.lets_in(cookies(request.headers()), now()) || matches!(caller, Some(Caller::Key(_)));
     // The key for the reports opens them alone, and what is open to everyone.
-    let may = known || matches!(*request.method(), Method::GET | Method::HEAD) && opens_for_readers(&site, &path) || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna" || path == "/api/v1/vouchers/tags") || is_public(&path) || browse && for_visitors(request.method(), &path);
+    let may = known || opens_for_readers(&site, request.method(), &path) || caller == Some(Caller::Reports) && (path.starts_with("/api/v1/runs/") || path == "/api/v1/species/dna" || path == "/api/v1/vouchers/tags") || is_public(&path) || browse && for_visitors(request.method(), &path);
     // Visitors share some of the turns, so that people who signed in never wait for all of them.
     let works = ["/api/v1/sequences/", "/api/v1/studies", "/api/v1/neon", "/api/v1/vouchers/", "/api/v1/checked", "/data/names/"].iter().any(|p| path.starts_with(p));
     let visitor = if browse && !known && may && caller.is_some() && works { Some(tokio::time::timeout(WAIT, site.visitors.acquire()).await) } else { None };
@@ -893,9 +896,19 @@ impl Site {
 
     /// Takes a search for its results to be kept, or answers with what there is to say instead: its number if there is such a version, or that it is being made.
     fn take_to_keep(&self, id: &str, person: Option<String>, body: &[u8]) -> Result<Result<ToKeep, serde_json::Value>, trees::Refused> {
-        let person = person.ok_or_else(|| trees::Refused(403, "sign_in_needed", "Keeping results needs a MycoMap sign-in.".into()))?;
         let bad = |why: Refusal| trees::Refused(400, "bad_request", match why { Refusal::Bad(why) | Refusal::Missing(why) => why, Refusal::Several(_) => "that is not one search".into() });
-        let ask: serde_json::Value = serde_json::from_slice(body).map_err(|e| trees::Refused(400, "bad_request", format!("the request is not JSON: {e}")))?;
+        let mut ask: serde_json::Value = serde_json::from_slice(body).map_err(|e| trees::Refused(400, "bad_request", format!("the request is not JSON: {e}")))?;
+        let reader = person.is_none();
+        // For a reader who has not signed in the work counts as that of whoever made the search, and is done as their page asked for.
+        let person = match person {
+            Some(person) => person,
+            None => {
+                let (maker, wish) = self.searches.for_a_reader(id)?;
+                let same = ["difference", "likely_errors", "non_fungi"].iter().all(|k| ask[*k] == wish[*k]);
+                ask["merged"] = if same { wish["merged"].clone() } else { serde_json::Value::Null };
+                maker
+            }
+        };
         let sequences = api::pasted(&self.searches.sequences(id)?).map_err(bad)?;
         let edition = self.edition();
         let (options, about) = api::version_of(&edition, &ask).map_err(bad)?;
@@ -904,11 +917,15 @@ impl Site {
             return Err(trees::Refused(409, "renewed", "DataMine’s data was renewed after this search. Search again to keep its results.".into()));
         }
         let mut keeping = self.keeping.lock().expect("no thread stops while holding it");
-        if let Some(there) = self.results.versions(id)?.iter().find(|v| about.as_object().expect("an object").iter().all(|(k, x)| v[k] == *x)) {
+        let versions = self.results.versions(id)?;
+        if let Some(there) = versions.iter().find(|v| about.as_object().expect("an object").iter().all(|(k, x)| v[k] == *x)) {
             return Ok(Err(json!({"number": there["number"]})));
         }
         if matches!(keeping.get(id), Some(Keeping::Busy)) {
             return Ok(Err(json!({"keeping": true})));
+        }
+        if reader && !versions.is_empty() {
+            return Err(trees::Refused(403, "sign_in_needed", "The results of this link are not kept with these settings. Sign in to search.".into()));
         }
         self.results.may_keep(id, &person, sequences.len(), now())?;
         keeping.retain(|_, k| matches!(k, Keeping::Busy));

@@ -479,12 +479,12 @@ const yours = () => `your ${results.length > 1 ? 'sequences and their names' : '
 function linkTools() {
   if (reader) return '';
   if (cited) return citeBox({ id: cited, made: saved.made, edition: saved.edition, difference: saved.difference });
-  if (link && shownBy) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${whoOpens(link)}</span></div>`;
+  if (link && shownBy) return `<div class="share"><label for="link">Link to this search</label><input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button><span class="soft" id="share-note">${whoOpens()}</span></div>`;
   if (link) return versionTools();
   if (shownBy || results.some(s => !s.result)) return '';
   return `<div class="share"><span class="soft" role="status">${unsaved ? `This search has no link. ${E(unsaved)} <button type="button" class="lk" data-share>Try again</button>` : 'Saving this search, so that it has its own link…'}</span></div>`;
 }
-const whoOpens = ({ open }) => `${open ? 'Anyone with the link can open it, without signing in,' : 'Anyone who signs in to DataMine can open the link'} and see ${yours()}.`;
+const whoOpens = () => `Anyone with the link can open it, without signing in, and see ${yours()}.`;
 const versionName = v => `${v.number}: ${new Date(v.made * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' })}, ${v.difference ? `within ${Math.round(v.difference * 100)}%` : 'identical only'}${v.likely_errors ? ', likely errors too' : ''}${v.non_fungi ? ', plants and animals too' : ''}`;
 /** Which version of a link is on the page. A reader who has not signed in can choose another one too. */
 const versionPicker = () => !link?.versions?.length ? '' : `<label>Version <select class="b" id="version">${link.version ? '' : '<option value="" selected>Not kept yet</option>'}${[...link.versions].reverse().map(v => `<option value="${v.number}"${v.number === link.version ? ' selected' : ''}>${E(versionName(v))}</option>`).join('')}</select></label>`;
@@ -495,10 +495,10 @@ function versionTools() {
   // While the link would still open an older version than what is on the page, it is not offered.
   const ready = version || !versionFor(link, settings());
   const note = keeping ? `Keeping these results${ready ? ', so that the link opens them as they are now' : ' as a new version'}. ${results.length > 1 ? 'That can take minutes for a long list.' : 'That can take up to a minute.'} You can leave this page.`
-    : version ? `Version ${version}, from data edition ${E(now.edition)}, is kept for good, so this link always opens these results. ${whoOpens(link)}`
+    : version ? `Version ${version}, from data edition ${E(now.edition)}, is kept for good, so this link always opens these results. ${whoOpens()}`
     : notKept ? `These results are not kept. ${E(notKept)} <button type="button" class="lk" data-keep>Try again</button>`
     : link.versions.length ? 'These results are not kept yet. Copy the link, and they are kept for good as a new version.'
-    : `This search is saved. Copy or open the link once, and its results are kept for good as well, so that it can be cited. ${whoOpens(link)} If nobody uses it for 90 days, it is deleted.`;
+    : `This search is saved. Copy or open the link once, and its results are kept for good as well, so that it can be cited. ${whoOpens()} If nobody uses it for 90 days, it is deleted.`;
   return `<div class="share"><div class="row-of-tools"><label for="link">Link to these results</label>${ready ? `<input id="link" readonly value="${E(addressOf(link))}"><button type="button" class="b" data-copy-link>Copy link</button>` : ''}${now ? '<button type="button" class="b" data-copy-version>Copy citation</button>' : ''}
 ${link.versions.length ? `${versionPicker()}${keeping ? '' : searchAgain()}` : ''}</div><span class="soft line" id="share-note" role="status">${note}</span></div>${saved || version ? '' : citeTools(results[shown])}`;
 }
@@ -555,16 +555,36 @@ async function openVersion(number, left = asLeft()) {
     if (results.length) { if (link) link.keeping = false; redraw(); } else { $('bases').value = left.text; lookAtBox(); }
   }
 }
+/** The first to open a link may not have signed in. The server then keeps the results for it, once, and they open here. */
+async function keptForReader(state) {
+  const { link: mine } = state, wished = { limit: Number(state.limit), searchErrors: state.searchErrors, searchOthers: state.searchOthers };
+  try {
+    if (!mine.versions.length) {
+      say('You are the first to open this link. Its results are being put together, which can take a minute…');
+      await askServer(`searches/${mine.id}/versions`, { edition: mine.now, difference: wished.limit, ...(wished.searchErrors && { likely_errors: 'show' }), ...(wished.searchOthers && { non_fungi: 'show' }) });
+      for (let keeping = true; keeping;) {
+        await pause(3000);
+        const now = await askServer(`searches/${mine.id}/versions`);
+        if (now.failed) throw new Error(now.failed);
+        ({ keeping, versions: mine.versions } = now);
+      }
+    }
+    const version = versionFor(mine, wished);
+    if (!version) throw new Error('The results of this link are not kept with these settings.');
+    return openVersion(version.number, state);
+  } catch (e) { say(`${e.message} You can sign in to search.`); }
+}
 /** The search of a link: its kept results if it has any, or else a new search, whose results are then kept. `left` is how this tab showed it before a reload. */
 async function openLink(id, left) {
   say('Opening the saved search…');
   const found = await askServer(`searches/${encodeURIComponent(id)}`), base = readSaved(found);
   const plain = { ...PLAIN, ...Object.fromEntries(Object.keys(PLAIN).map(k => [k, base[k]])), limit: Number(base.limit) };
   const state = left || readSaved({ ...found, settings: fromWords(location.search, plain) });
-  state.link = { id: found.id, base: plain, open: found.open, versions: found.versions, version: null, toKeep: true, now: found.current_edition };
+  if (reader) state.tab = 'datamine'; // the tree and MycoBLAST are not kept, and need a sign-in
+  state.link = { id: found.id, base: plain, versions: found.versions, version: null, toKeep: true, now: found.current_edition };
   const named = Number(new URLSearchParams(location.search).get('version')), version = found.versions.find(v => v.number === named) || versionFor(state.link, { ...state, limit: Number(state.limit) });
   if (version) return openVersion(version.number, state);
-  if (reader) return say('The results of this link are not kept with these settings. Sign in to search.');
+  if (reader) return keptForReader(state);
   begin(state);
 }
 const dayOf = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -576,9 +596,9 @@ async function saveSearch(automatic) {
   const mine = job;
   unsaved = '';
   try {
-    const { id, open, versions = [] } = await askServer('searches', { sequences: submitted, settings: {}, automatic, open: true });
+    const { id, versions = [] } = await askServer('searches', { sequences: submitted, settings: {}, automatic, ...(!shownBy && { keep: { difference: searched, ...moreToSearch(), merged: results.map(mergedToKeep) } }) });
     if (mine !== job) return;
-    link = { id, base: PLAIN, open, versions: shownBy ? [] : versions, version: null };
+    link = { id, base: PLAIN, versions: shownBy ? [] : versions, version: null };
   } catch (e) { if (mine !== job) return; unsaved = e.message; }
   redraw();
   // This search was made before in the same data, and is kept: its link opens that.
