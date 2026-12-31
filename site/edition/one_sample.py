@@ -56,7 +56,8 @@ def sample_numbers(con, db, counted):
     read for ITS and for another gene goes by its name in the list of runs of ITS (loci.py). The study in samples.parquet can't tell them apart: a
     sample with runs in two studies has either of them."""
     con.execute("create table had (number int, run varchar)")
-    con.execute("insert into had select unnest(?::int[]), unnest(?::varchar[])", [list(c) for c in zip(*db.execute("select number, run from sample").fetchall())])
+    # A run that the two lists give to samples of different names is in the edition twice. ITS has the lower number.
+    con.execute("insert into had select unnest(?::int[]), unnest(?::varchar[])", [list(c) for c in zip(*db.execute("select min(number), run from sample group by run").fetchall())])
     con.execute("create table numbers (part int, was int, number int)")
     role = "coalesce(nullif(control_role, ''), 'sample') = 'sample'"
     for part, (folder, runs) in enumerate(counted):

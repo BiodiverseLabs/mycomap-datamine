@@ -20,7 +20,7 @@ import controls  # noqa: E402
 import refresh  # noqa: E402
 import names  # noqa: E402
 import public  # noqa: E402
-from geo import xy  # noqa: E402
+from geo import COVERED, covered, xy  # noqa: E402
 from layout import checksum, write_manifest  # noqa: E402
 from specimens import specimens  # noqa: E402
 
@@ -342,10 +342,35 @@ def test_every_place_in_north_america_is_inside_the_maps_frame():
         assert left < x < left + width and top < y < top + height, (lon, lat)
 
 
+def test_oceania_and_antarctica_are_in_the_maps_frame_and_apart_from_the_americas():
+    left, top, width, height = json.loads(open(f"{build.HERE}/land.json").read())["view"]
+    south = [(113.2, -26.1), (105.6, -10.5), (153.6, -28.6), (141, -2.6), (178.5, -37.7), (166.5, -47.2), (-179.9, -16.7), (179.9, -16.7), (-175.2, -21.1), (-149.5, -17.6), (158.9, -54.6)]
+    polar = [(-59, -62.2), (166.7, -77.8), (110.5, -66.3), (69.5, -49.3), (37.8, -46.9), (0, -90), (180, -60)]
+    for lon, lat in south + polar:
+        x, y = xy(lon, lat)
+        assert left < x < left + width and top < y < top + height, (lon, lat)
+    assert abs(xy(-179.9, -16.7)[0] - xy(179.9, -16.7)[0]) < 5  # Fiji lies on both sides of the 180th meridian
+    pacific = [xy(*p) for p in ((-81.3, -4.7), (-77, -12), (-71.5, -33), (-75.6, -47))]  # South America's west coast
+    assert max(xy(*p)[0] for p in south) < min(x for x, _ in pacific)
+    assert xy(-59, -62.2)[1] > max(xy(*p)[1] for p in south)
+    assert xy(-36.8, -54.3) == (1258, 1455) and xy(-157, 20.5)[1] == 640  # South Georgia beside the Falkland Islands, and Hawaii beside Mexico
+
+
+def test_the_catalog_covers_oceania_south_of_the_equator_and_antarctica():
+    con = duckdb.connect()
+    rows = [("USA, Canada, Mexico", "USA", 1), ("South America", "Chile", 1), ("Oceania", "Australia", 1), ("Oceania", "Kiribati", 1), ("Oceania", "Guam", 0), ("Oceania", "Palau", 0), ("Antarctica", "Antarctica", 1),
+            ("Antarctica", "South Georgia", 1), ("Europe", "Spain", 0), (None, None, 0)]
+    con.execute("create table runs (region_group varchar, country varchar, here integer)")
+    con.executemany("insert into runs values (?, ?, ?)", rows)
+    for where in (COVERED, covered("r")):
+        assert [r[:2] for r in rows if r[2]] == con.execute(f"select region_group, country from runs r where {where} order by rowid").fetchall()
+
+
 def test_the_places_page_draws_the_countries_in_the_maps_frame():
     web = f"{build.HERE}/../web"
     drawn = json.loads(open(f"{web}/assets/countries.js").read().split("const COUNTRIES = ")[1].rstrip(";\n"))
-    assert {"Brazil", "Costa Rica", "Curacao", "Falkland Islands", "French Guiana", "Greenland", "Guadeloupe", "Virgin Islands"} <= set(drawn) and "France" not in drawn
+    assert {"Brazil", "Costa Rica", "Curacao", "Falkland Islands", "French Guiana", "Greenland", "Guadeloupe", "Virgin Islands", "Australia", "New Zealand", "French Polynesia", "Antarctica", "South Georgia", "Christmas Island"} <= set(drawn)
+    assert not {"France", "Indonesia"} & set(drawn)
     view = json.loads(open(f"{build.HERE}/land.json").read())["view"]
     assert f'id="map" viewBox="{" ".join(map(str, view))}"' in open(f"{web}/pages/places.html").read()
 
@@ -354,10 +379,12 @@ def test_the_places_page_draws_the_countries_in_the_maps_frame():
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": False}, {"map": list(xy(-86.4, 39.3))}),
     ({"country": "US", "latitude": 39.3, "longitude": -86.4, "approximate": True}, {"map": list(xy(-86.4, 39.3)), "approximate": True}),
     ({"country": "CR", "latitude": 9.7, "longitude": -83.8, "approximate": False}, {"map": list(xy(-83.8, 9.7))}),
+    ({"country": "NZ", "latitude": -41.3, "longitude": 174.8, "approximate": False}, {"map": list(xy(174.8, -41.3))}),
+    ({"country": "AQ", "latitude": -77.8, "longitude": 166.7, "approximate": False}, {"map": list(xy(166.7, -77.8))}),
     ({"country": "US", "approximate": True}, {}),  # its source hides the place altogether
     ({"country": "ES", "latitude": 40.4, "longitude": -3.7, "approximate": False}, {}),
     ({"country": "US", "latitude": -72.8, "longitude": -72.8, "approximate": False}, {})])  # a mistyped latitude
-def test_a_specimen_is_mapped_only_in_north_america_and_its_coordinates_are_not_published(record, spot):
+def test_a_specimen_is_mapped_only_where_the_site_covers_and_its_coordinates_are_not_published(record, spot):
     country = record["country"]
     assert build.on_map({"id": "MM1", **record}) == {"id": "MM1", "country": country, **spot}
 

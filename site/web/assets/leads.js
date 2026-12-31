@@ -75,6 +75,7 @@
     const p = D.places[l.place][0];
     if (l.gbifSpecimens === -1) return 'Temporary name, so GBIF has nothing to compare.';
     if (l.gbifSpecimens === -2) return 'GBIF does not list this name.';
+    if (l.gbifSpecimens === -3) return `GBIF was not checked for ${E(p)}, which it does not list as a country.`;
     if (!l.gbifSpecimens && !l.gbifSeen) return `<span class="tag new">No GBIF record from ${E(p)} either</span>`;
     const code = D.places[l.place][6],
       q = new URLSearchParams({ taxon_key: D.species[l.species].gbif, ...(code ? { country: code } : { state_province: p }) });
@@ -127,7 +128,7 @@
     its_regions: (l) => l.regions,
     gbif_specimens_there: (l) => (l.gbifSpecimens < 0 ? '' : l.gbifSpecimens),
     gbif_observations_there: (l) => (l.gbifSpecimens < 0 ? '' : l.gbifSeen),
-    gbif_note: (l) => ({ '-1': 'temporary name', '-2': 'name not in GBIF' })[l.gbifSpecimens] || '',
+    gbif_note: (l) => ({ '-1': 'temporary name', '-2': 'name not in GBIF', '-3': 'place not checked in GBIF' })[l.gbifSpecimens] || '',
     mycomap_specimens_elsewhere: (l, s) => specimens(s),
     km_to_closest_specimen: (l) => (l.km < 0 ? '' : l.km),
     closest_specimen_place: (l) => l.closest,
@@ -256,7 +257,7 @@
     $('key').innerHTML =
       '<span><i style="background:#d9822b"></i>DNA, no specimen</span><span><i style="background:#4f7a16"></i>MycoMap specimen</span><span><i style="background:#efe5d6"></i>Neither shown, which is not proof of absence</span>';
     $('card').innerHTML =
-      `<h2>${italic(s.name)}</h2><p class="small">${total ? `${pl(total, 'MycoMap specimen')}${where.length ? `, from ${E(list(where))}${s.held.length > 4 ? ` and ${pl(s.held.length - 4, 'more place')}` : ''}` : ', from outside North and South America'}.` : 'No MycoMap specimen with a place.'} Name from ${SOURCE[s.source]}.${alsoFits(s)}</p><h3>${L.length ? `DNA in ${pl(L.length, 'place')} without a specimen` : 'No new places with this choice of evidence'}</h3>${downloads(L.length)}` +
+      `<h2>${italic(s.name)}</h2><p class="small">${total ? `${pl(total, 'MycoMap specimen')}${where.length ? `, from ${E(list(where))}${s.held.length > 4 ? ` and ${pl(s.held.length - 4, 'more place')}` : ''}` : ', from outside the Americas, Oceania and Antarctica'}.` : 'No MycoMap specimen with a place.'} Name from ${SOURCE[s.source]}.${alsoFits(s)}</p><h3>${L.length ? `DNA in ${pl(L.length, 'place')} without a specimen` : 'No new places with this choice of evidence'}</h3>${downloads(L.length)}` +
       rows(L, (l) => line(l, 'place', l.place, E(D.places[l.place][0])));
     wireDownloads(L, s.name);
   }
