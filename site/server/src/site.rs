@@ -480,13 +480,13 @@ fn for_visitors(method: &Method, path: &str) -> bool {
     read && !["/api", "/search", "/files", "/uploads"].iter().any(|closed| path.strip_prefix(closed).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
 }
 
-/// A search with a link and its kept results, for people who have not signed in: only if its page said so when it was made. The first of them to open a link
+/// A search with a link and its kept results, for people who have not signed in. The first of them to open a link
 /// that has no kept results yet may have them kept, and `take_to_keep` sees to it that this is all they can have done.
 fn opens_for_readers(site: &Site, method: &Method, path: &str) -> bool {
     let rest = path.strip_prefix("/search/").or_else(|| path.strip_prefix("/api/v1/searches/")).unwrap_or_default();
     let (id, below) = rest.split_once('/').unwrap_or((rest, ""));
     let asks = matches!(*method, Method::GET | Method::HEAD) || *method == Method::POST && path.starts_with("/api/") && below == "versions";
-    asks && !id.is_empty() && site.searches.is_open(id)
+    asks && !id.is_empty() && site.searches.has(id)
 }
 
 /// The pages a search engine may list while the access is "browse". A page about one sequence is too much work for a crawler that opens them all.
@@ -902,7 +902,6 @@ impl Site {
         // For a reader who has not signed in the work counts as that of whoever made the search, and is done as their page asked for.
         let person = match person {
             Some(person) => person,
-            None if !self.searches.is_open(id) => return Err(trees::Refused(403, "sign_in_needed", "Keeping results needs a MycoMap sign-in.".into())),
             None => {
                 let (maker, wish) = self.searches.for_a_reader(id)?;
                 let same = ["difference", "likely_errors", "non_fungi"].iter().all(|k| ask[*k] == wish[*k]);

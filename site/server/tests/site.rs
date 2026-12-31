@@ -1243,10 +1243,10 @@ async fn a_link_opens_the_same_search_for_anyone_who_can_sign_in_and_for_nobody_
     assert!(found["made"].as_i64().unwrap() > 1_700_000_000 && found.get("person").is_none(), "who made it is not told");
     assert_eq!(as_person(&app, &ben, "GET", "/api/v1/searches/AAAAAAAAAAAAAAAA", "").await.0, 404);
 
-    assert_eq!(ask(&app, "GET", &format!("/api/v1/searches/{id}"), "").await.0, 401);
+    assert_eq!(ask(&app, "GET", &format!("/api/v1/searches/{id}"), "").await.0, 200, "a reader needs no sign-in");
     assert_eq!(ask(&app, "POST", "/api/v1/searches", &search.to_string()).await.0, 401);
-    let (status, headers, _) = ask(&app, "GET", &format!("/search/{id}"), "").await;
-    assert_eq!((status, headers["location"].to_str().unwrap()), (302, format!("/signin?to=/search/{id}").as_str()), "signing in leads back to the link");
+    let (status, headers, _) = ask(&app, "GET", "/search/AAAAAAAAAAAAAAAA", "").await;
+    assert_eq!((status, headers["location"].to_str().unwrap()), (302, "/signin?to=/search/AAAAAAAAAAAAAAAA"), "signing in leads back to the link");
 
     for (why, wrong) in [("nothing", json!({"sequences": " ", "settings": {}})), ("no settings", json!({"sequences": "ACGT"})), ("long settings", json!({"sequences": "ACGT", "settings": {"a": "x".repeat(5000)}})),
         ("too many", json!({"sequences": ">a\nACGT\n".repeat(101), "settings": {}}))] {
@@ -1281,8 +1281,8 @@ async fn the_results_of_a_link_are_kept_as_versions_that_never_change() {
     let (app, [ada, ben, _]) = signed_in_at("versions", "browse", open());
     let s = sequences();
     let text = format!(">one\n{}\n>two\n{}", s.shared, s.neighbour);
-    let made = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": text, "settings": {}, "automatic": true, "open": true}).to_string()).await.1;
-    assert_eq!((&made["open"], &made["versions"]), (&json!(true), &json!([])));
+    let made = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": text, "settings": {}, "automatic": true}).to_string()).await.1;
+    assert_eq!(made["versions"], json!([]));
     let id = made["id"].as_str().unwrap().to_owned();
     let (page, versions) = (format!("/search/{id}"), format!("/api/v1/searches/{id}/versions"));
     assert_eq!(ask(&app, "GET", &page, "").await.0, 200, "the first reader need not have signed in");
@@ -1317,7 +1317,7 @@ async fn the_results_of_a_link_are_kept_as_versions_that_never_change() {
 
     // The first to open a link has not signed in: the results are kept as the page of whoever made it asked.
     let keep = json!({"difference": 0.03, "merged": [{"region": "ITS2", "identity": 99.2}]});
-    let made = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": s.shared, "settings": {"first": 1}, "automatic": true, "open": true, "keep": keep}).to_string()).await.1;
+    let made = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": s.shared, "settings": {"first": 1}, "automatic": true, "keep": keep}).to_string()).await.1;
     let theirs = format!("/api/v1/searches/{}/versions", made["id"].as_str().unwrap());
     let (status, _, answer) = ask(&app, "POST", &theirs, &json!({"edition": "versions", "difference": 0.03, "merged": [{"identity": 50}]}).to_string()).await;
     assert_eq!((status, answer.as_str()), (200, r#"{"keeping":true}"#));
@@ -1333,16 +1333,15 @@ async fn the_results_of_a_link_are_kept_as_versions_that_never_change() {
     assert_eq!(list.as_array().unwrap().iter().map(|v| (v["number"].as_i64().unwrap(), v["edition"].as_str().unwrap())).collect::<Vec<_>>(), [(1, "versions"), (2, "versions-later")]);
     assert_eq!(ask(&app, "GET", &file(1, 0), "").await.2, before);
 
-    // A page from before said that a sign-in is needed.
-    let closed = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": s.shared, "settings": {}}).to_string()).await.1;
-    let id = closed["id"].as_str().unwrap();
-    assert_eq!(closed["open"], false);
-    as_person(&app, &ada, "POST", &format!("/api/v1/searches/{id}/versions"), json!({"edition": "versions-later"}).to_string()).await;
+    // A link from before said that a sign-in is needed, and nothing is known of how to keep it. It opens for everyone all the same.
+    let older = as_person(&app, &ada, "POST", "/api/v1/searches", json!({"sequences": s.shared, "settings": {}}).to_string()).await.1;
+    let id = older["id"].as_str().unwrap();
+    assert_eq!(ask(&app, "POST", &format!("/api/v1/searches/{id}/versions"), &json!({"edition": "versions-later", "difference": 0.03}).to_string()).await.0, 200);
     assert_eq!(kept(&app, &ada, id).await["versions"].as_array().unwrap().len(), 1);
-    assert_eq!(ask(&app, "POST", &format!("/api/v1/searches/{id}/versions"), &wish("versions-later", 0.03)).await.0, 401);
     for path in [format!("/search/{id}"), format!("/api/v1/searches/{id}"), format!("/api/v1/searches/{id}/versions/1/0")] {
-        assert!(!opened_to_all(&app, &path).await, "{path}");
+        assert!(opened_to_all(&app, &path).await, "{path}");
     }
+    assert!(!opened_to_all(&app, "/search/AAAAAAAAAAAAAAAA").await, "a link that is none leads to the sign-in");
 }
 
 async fn opened_to_all(app: &Router, path: &str) -> bool {

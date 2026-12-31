@@ -5,8 +5,8 @@
 //! (`results.rs`). Until there is one, whoever opens the link searches again, in the edition of that day, so the edition it was made with is
 //! kept beside it.
 //!
-//! Anyone who was given a link can open its kept results without signing in, so that a link can be cited (Stephen, 2026-12-30). That holds for searches
-//! that were saved by a page that said so. Those from before stay closed to people who have not signed in, because their page promised that.
+//! Anyone who was given a link can open its kept results without signing in, so that a link can be cited (Stephen, 2026-12-30). That holds for older
+//! links too, whose page still said that a sign-in is needed (Stephen, 2026-12-31).
 
 use crate::edition::{Failure, MOST_SEQUENCES};
 use crate::trees::Refused;
@@ -35,10 +35,6 @@ pub(crate) fn broken(e: rusqlite::Error) -> Refused {
     Refused(500, "failed", "Something went wrong on our side.".into())
 }
 
-fn is_open(db: &Connection, id: &str) -> Result<bool, Refused> {
-    db.query_row("select exists (select 1 from for_readers where id = ?)", [id], |r| r.get(0)).map_err(broken)
-}
-
 impl Searches {
     pub fn open(file: &Path) -> Result<Searches, Failure> {
         let db = Connection::open(file)?;
@@ -49,7 +45,6 @@ impl Searches {
             create index if not exists made_by on search (person, made);
             create table if not exists unused (id text primary key, last integer not null);
             create index if not exists unused_last on unused (last);
-            create table if not exists for_readers (id text primary key);
             create table if not exists to_keep (id text primary key, wish text not null);")?;
         Ok(Searches(Some(Mutex::new(db))))
     }
@@ -68,8 +63,7 @@ impl Searches {
         Ok(db.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// Saves a search and answers with its ID. The same search with the same settings has one ID. `automatic` says that nobody asked for the link,
-    /// and `open` that the page told them that anyone with the link can open it.
+    /// Saves a search and answers with its ID. The same search with the same settings has one ID. `automatic` says that nobody asked for the link.
     pub fn save(&self, person: Option<&str>, body: &[u8], edition: &str, now: i64) -> Result<Value, Refused> {
         let bad = |why: String| Refused(400, "bad_request", why);
         let mut db = self.db()?;
@@ -99,11 +93,10 @@ impl Searches {
             } else {
                 db.execute("delete from unused where id = ?", [&id]).map_err(broken)?;
             }
-            let open = is_open(&db, &id)?;
             db.commit().map_err(broken)?;
-            return Ok(json!({"id": id, "open": open}));
+            return Ok(json!({"id": id}));
         }
-        for table in ["search", "for_readers", "to_keep"] {
+        for table in ["search", "to_keep"] {
             db.execute(&format!("delete from {table} where id in (select id from unused where last < ?)"), [now - UNUSED]).map_err(broken)?;
         }
         db.execute("delete from unused where last < ?", [now - UNUSED]).map_err(broken)?;
@@ -125,30 +118,25 @@ impl Searches {
         if let Some(wish) = &wish {
             db.execute("insert into to_keep values (?, ?)", params![id, wish]).map_err(broken)?;
         }
-        let open = ask["open"] == true;
-        if open {
-            db.execute("insert into for_readers values (?)", [&id]).map_err(broken)?;
-        }
         db.commit().map_err(broken)?;
-        Ok(json!({"id": id, "open": open}))
+        Ok(json!({"id": id}))
     }
 
     /// A saved search, which is kept for good once it has been opened. `current` is the edition that the results will come from now.
     pub fn find(&self, id: &str, current: &str) -> Result<Value, Refused> {
         let db = self.db()?;
-        let mut found = db.query_row("select made, edition, sequences, settings from search where id = ?", [id], |r| {
+        let found = db.query_row("select made, edition, sequences, settings from search where id = ?", [id], |r| {
             let settings: String = r.get(3)?;
             Ok(json!({"id": id, "made": r.get::<_, i64>(0)?, "edition": r.get::<_, String>(1)?, "current_edition": current, "sequences": r.get::<_, String>(2)?,
                 "settings": serde_json::from_str::<Value>(&settings).unwrap_or_default()}))
         }).optional().map_err(broken)?.ok_or_else(|| Refused(404, "not_found", "No saved search has this link. Check that all of it was copied. A search whose link nobody used for 90 days is deleted.".into()))?;
-        found["open"] = is_open(&db, id)?.into();
         db.execute("delete from unused where id = ?", [id]).map_err(broken)?;
         Ok(found)
     }
 
-    /// Whether its kept results open without a sign-in.
-    pub fn is_open(&self, id: &str) -> bool {
-        self.db().and_then(|db| is_open(&db, id)).unwrap_or(false)
+    /// Whether there is such a search. Then anyone with its link can open it.
+    pub fn has(&self, id: &str) -> bool {
+        self.db().and_then(|db| db.query_row("select exists (select 1 from search where id = ?)", [id], |r| r.get(0)).map_err(broken)).unwrap_or(false)
     }
 
     /// Who made a search, and what its page sent to have the results kept.

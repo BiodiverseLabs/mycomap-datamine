@@ -234,8 +234,8 @@ up a whole server in a container and uses it.
   `version` of `results-cited.sqlite`, so in the daily copies. From then on the link opens it without a search. "Search again" adds a version and changes none. An address without a version opens the first one with the same
   "Show matches" and the same likely errors and non-fungi, so what a link opens never changes; a later one has `version=` in its address. A search of the same edition with the same settings is not kept twice. The work is done one search at a time, on
   the turns of charts and trees, and goes on after the page is closed. A restart forgets what was waiting; the next person to open the link has it kept. Limits: the results of 300 sequences a day for one person and 50 versions of a search.
-- **Who can open a link.** Making one and searching again need a sign-in. Kept results open for anyone with the link (Stephen, 2026-12-30), if the page said so when the search was made: it sends `open`, and the table `for_readers` has those searches.
-  Links from before promised a sign-in and keep it. If nobody has opened such a link before, its first reader has the results kept without a sign-in,
+- **Who can open a link.** Making one and searching again need a sign-in. Kept results open for anyone with the link (Stephen, 2026-12-30), older links included (2026-12-31).
+  If nobody has opened such a link before, its first reader has the results kept without a sign-in,
   once and as the page of whoever made the search asked for (`to_keep`); it counts as theirs. Readers can't add versions.
 - **A result can be saved whole, to be cited.** MycoBLAST on mycomap.org keeps numbered versions of its results, and DataMine's part of one is a file that `server/src/edition/whole.rs` makes and
   `server/src/results.rs` keeps, in the file that `DATAMINE_RESULTS` names. [saved-results.md](saved-results.md) is the agreement with mycomap.org: ask that project before changing it. A saved result needs no edition, and `web/assets/saved.js`
