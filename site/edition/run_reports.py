@@ -48,7 +48,7 @@ sys.path.insert(0, HERE)  # python -I leaves it out
 import duckdb  # noqa: E402
 
 import build  # noqa: E402
-from carryover import near, wide  # noqa: E402
+from carryover import REPEATED, leaked, near, wide  # noqa: E402
 from update_specimens import samples_of  # noqa: E402
 from whose import OTHER, OWN, READS, differs, kept_after_all, own_of, whose  # noqa: E402
 
@@ -204,7 +204,8 @@ def wells_of(entry):
 class Kinds:
     """Says for DNA that isn't the specimen's where else in the run it is. It may be in several wells, each held by a specimen.
 
-      likely_carryover    exactly the validated sequence of a specimen that shares the plate, or the place on another plate
+      likely_carryover    exactly the validated sequence of a specimen that shares the plate, or the place on another plate, or by the raw reads far more common in the well
+                          at that place, validated or not (`leaked` in carryover.py)
       in_many_wells       in at least 3 wells that carryover can't explain, and more of those than of others
       possible_stray      the main DNA of another well, that shares neither or has no validated sequence like it
       found_with          no other well of the run has it as its main DNA
@@ -369,7 +370,8 @@ def make(entry, edition, named, folder=None):
                 for region, p in pieces[max(held, key=lambda i: (edition.about[i]["reads"] or 0, i))].items():
                     kinds.main[region, p.bases].add(specimen)
     called = named({key for *_, far in found for key in far})
-    finds = [described(f, edition, kinds, own, called) for f in found]
+    leaks = raw_leaks(folder, place_of, owner)
+    finds = [described(f, edition, kinds, own, called, leaks, owner) for f in found]
     finds.sort(key=lambda f: (f["plate"] is None, f["plate"] or 0, f["well"] or "", -(f["reads"] or 0), f["variants"][0]["dm"]))
     group = lambda g: {"finds": sum(f["group"] == g for f in finds), "specimens": len({f["observation"] for f in finds if f["group"] == g})}
     on = lambda plate: {g: sum(f["plate"] == plate and f["group"] == g for f in finds) for g in reversed(GROUPS)}
@@ -377,6 +379,17 @@ def make(entry, edition, named, folder=None):
             "totals": totals, "genera_new": [g for g in genera_new if g["variants_new"]][:GENERA], "first_specimen": first[:FIRST],
             "other_dna": {g: group(g) for g in ("found_with", "in_many_wells", "possible_stray")}, "likely_carryover": group("likely_carryover"),
             "plates": [{"plate": p, **on(p)} for p in sorted({w["plate"] for w in entry["wells"]})], "finds": finds}
+
+
+def raw_leaks(folder, place_of, owner):
+    """{((plate, well), (region, bases)): the (plate, well) that the reads came from}, by all reads of the run."""
+    if not folder or not os.path.exists(f"{folder}/finds.parquet"):
+        return {}
+    at, held = places_in(folder, place_of, owner), collections.defaultdict(list)
+    for well, region, s, reads in duckdb.execute(f"select well, region, sequence, {READS} n from '{folder}/finds.parquet' where n > 0 and (n >= {REPEATED} or standing <> 'few')").fetchall():
+        if well in at:
+            held[region, s].append((at[well], *at[well], reads))
+    return leaked(held)
 
 
 def with_raw(saved, raw, links_of, owner, kinds, own):
@@ -412,9 +425,11 @@ def with_raw(saved, raw, links_of, owner, kinds, own):
     return out
 
 
-def described(found, edition, kinds, own, called):
+def described(found, edition, kinds, own, called, leaks=None, owner=None):
+    """`leaks` is what raw_leaks gives, and `owner` the specimen of each (plate, well)."""
     specimen, (plate, well), mm, reads, far = found
-    group = min((kinds.of(*k, specimen) for k in far), key=GROUPS.index)
+    sources = {leaks[(plate, well), k] for k in far if ((plate, well), k) in leaks} if leaks else set()
+    group = "likely_carryover" if sources else min((kinds.of(*k, specimen) for k in far), key=GROUPS.index)
     main = next((edition.about[i]["name"] for i in edition.by_specimen.get(specimen, ()) if edition.about[i]["main"] and "wrong" not in edition.about[i]["flags"]), None)
     sid = lambda bases: hashlib.sha256(bases.encode()).hexdigest()
     out = {"plate": plate, "well": well, "observation": specimen, "specimen_name": main or None, "mm": mm, "in_trash": bool(mm) and mm not in edition.about, "reads": reads, "group": group,
@@ -422,7 +437,10 @@ def described(found, edition, kinds, own, called):
            "variants": [{"region": r, "dm": dm(sid(s)), "percent_different": round(100 * differs(s, own[specimen, r]), 1), "has_page": edition.has_page(r, sid(s))} for r, s in sorted(far)]}
     if group == "likely_carryover":
         name = lambda o: next((edition.about[i]["name"] for i in edition.by_specimen[o] if edition.about[i]["main"]), None)
-        out["came_from"] = [{"plate": int(p), "well": w, "name": name(o), "observation": o, "mm": i} for o, i, p, w in sorted({c for k in far for c in kinds.came_from(*k, specimen)}, key=lambda c: (int(c[2]), c[3]))]
+        came = {(int(p), w): (o, i) for k in sorted(far) for o, i, p, w in sorted(kinds.came_from(*k, specimen))}
+        # A well that is known only by its reads may have no validated sequence like it, and then no MM number stands for it.
+        came = {at: (owner[at], None) for at in sources if (owner or {}).get(at) in kinds.places} | came
+        out["came_from"] = [{"plate": p, "well": w, "name": name(o), "observation": o, "mm": i} for (p, w), (o, i) in sorted(came.items())]
     return out
 
 

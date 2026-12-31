@@ -39,7 +39,8 @@ A name never goes to the DM number or to the specimen.
 
 Reads of one well turn up in others, mostly on the same plate or at the same place on another plate. A find says:
     stray_of      the other specimens of the run that have exactly this as their validated sequence, or as the commonest one of their well, whatever it is
-    carryover     it is the validated sequence of one that shares a plate, or a place on another plate, with this well, so it most likely came from there. The run's files and report keep
+    carryover     it is the validated sequence of one that shares a plate, or a place on another plate, with this well, so it most likely came from there. So it did if the well at the
+                  same place on another plate has it 10 times as often, validated or not. The run's files and report keep
                   such a find, but it is not listed as found with the specimen. A specimen's own variant is never called carryover, nor is DNA in many wells
                   that this can't explain, such as a mold that is everywhere: see ../site/edition/carryover.py
     in_wells      how many other wells of the run have it 3 times or more without its being their own

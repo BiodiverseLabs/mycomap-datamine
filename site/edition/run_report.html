@@ -59,7 +59,7 @@ const some = (n, one, many = one + "s") => `${N(n)} ${n === 1 ? one : many}`;
 const GAINS = [["variants_new", "New to DataMine", "#4d7c0f", `${N(T.by_region.ITS1.variants_new)} ITS1 and ${N(T.by_region.ITS2.variants_new)} ITS2. ${N(T.variants_new_in_2_specimens)} in two or more specimens of the run`],
   ["variants_first_specimen", "First specimen", "#84b32f", "Public samples have them, but no specimen outside this run did"], ["variants_specimens_only", "Seen in other specimens", "#c5dd97", "In no public sample"], ["variants_known", "Already in both", "#d6d3d1", "In public samples and in other specimens"]];
 const KINDS = {found_with: ["Found with the specimen", "#5f8a1f", "No other well of the run has it as its main DNA"], in_many_wells: ["In many wells", "#2563eb", "In at least 3 wells that sharing a plate or place can't explain"],
-  possible_stray: ["Possible stray", "#eab308", "The main DNA of another well, with no shared plate or place, or not validated there"], likely_carryover: ["Likely from another well", "#d9660f", "The validated sequence of a specimen on the same plate, or at the same place on another. Not listed with a DM number"]};
+  possible_stray: ["Possible stray", "#eab308", "The main DNA of another well, with no shared plate or place, or not validated there"], likely_carryover: ["Likely from another well", "#d9660f", "The validated sequence of a specimen on the same plate, or at the same place on another plate, or far more common in the well there. Not listed with a DM number"]};
 const PRIORITY = ["likely_carryover", "possible_stray", "in_many_wells", "found_with"];
 // As kind_of in run_reports.py says it. The group is still called likely_carryover in the report's data.
 const kindOf = f => {
