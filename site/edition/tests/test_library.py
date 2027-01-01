@@ -2,10 +2,12 @@ import gzip
 import http.server
 import json
 import os
+import socket
 import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -150,3 +152,24 @@ def test_the_studies_of_one_paper_are_listed_with_the_largest_first(edition, loo
     lookup.holds = {DOIS[399]: 8}
     library.update(edition, tmp_path / "works.json", lookup.url)
     assert [s["id"] for s in json.loads((tmp_path / "library-studies.json").read_text())["works"]["8"]] == ["SRP2", "SRP1"]
+
+
+def test_an_address_that_does_not_answer_is_given_up_soon(lookup, monkeypatch):
+    """The first address takes no more connections, as Library's IPv6 address did, and the second is the lookup."""
+    lookup.holds, real = {DOIS[0]: 7}, socket.getaddrinfo
+    with socket.socket() as silent:
+        silent.bind(("127.0.0.1", 0))
+        silent.listen(0)
+        waiting = [socket.socket() for _ in range(4)]
+        try:
+            for s in waiting:
+                s.setblocking(False)
+                s.connect_ex(silent.getsockname())
+            monkeypatch.setattr(library, "SECONDS_TO_CONNECT", 0.5)
+            monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: real("127.0.0.1", silent.getsockname()[1], *a, **k) + real(host, port, *a, **k))
+            began = time.monotonic()
+            assert library.ask(DOIS[:2], lookup.url) == {DOIS[0]: 7}
+            assert 0.4 < time.monotonic() - began < 10
+        finally:
+            for s in waiting:
+                s.close()
