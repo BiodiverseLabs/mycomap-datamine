@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub mod distances;
 pub mod institutions;
@@ -159,6 +159,8 @@ pub struct Base {
     genbank_finds: bool,
     /// What MycoMap.org files the records of earlier names under today (site/edition/synonymy.py).
     synonymy: genbank::Synonymy,
+    /// The same from MycoMap.org's longer list, which is private: it is held here alone, and never in a file of the edition.
+    longer_synonymy: RwLock<genbank::Synonymy>,
     /// The sequences that the raw reads of specimens hold, by region, if the edition has them.
     reads: Option<Apart>,
     /// Each study's sequences in columns (site/edition/study_lists.py), for filters that the table can't answer quickly.
@@ -463,7 +465,7 @@ impl Edition {
         let mut edition = Edition { marks: std::array::from_fn(|r| vouchers[r].0.iter().map(|part| vec![0; part.len]).collect()), vouchers, news: None, connections: Mutex::new(Vec::new()), base: Arc::new(Base {
             flanks: Flanks::parse(&std::fs::read_to_string(folder.join("flanks.tsv"))?)?,
             controls: if folder.join("pages/controls.json").exists() { read_json(folder.join("pages/controls.json"))? } else { Value::Null },
-            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, genbank_finds, synonymy, lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
+            folder, manifest, studies: Vec::new(), samples, shelves, aside, sampled: Vec::new(), studied: Vec::new(), groups: Vec::new(), institutions: Vec::new(), places: Vec::new(), materials: Vec::new(), values: Default::default(), out_of: Default::default(), by_study: false, flags_errors: false, has_ecology, has_chimeras, has_one_sample, set_aside, reads, genbank, genbank_sets, genbank_finds, synonymy, longer_synonymy: Default::default(), lists, neon, not_searched, checked: [(0, 0); ALL], windows, says_fungal: false, kinds,
             names: OnceLock::new(), home: OnceLock::new(), genera: OnceLock::new(), settings: OnceLock::new(), wide: OnceLock::new(), spots: OnceLock::new(), recent: Default::default(),
         }) };
         let (mut studied, mut places, mut materials) = (Listed::new(), Listed::new(), Listed::new());

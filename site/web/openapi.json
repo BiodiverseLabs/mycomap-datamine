@@ -1193,7 +1193,7 @@
     ],
     "responses": {
      "200": {
-      "description": "GenBank's fungal records of ITS, 18S and 28S under a genus or a species, old or current name. name is what the submitter wrote. current says what MycoMap calls it now, where that is another name: by the specimen, if MycoMap has it, or by its list of earlier names. Neither names a sequence.",
+      "description": "GenBank's fungal records of ITS, 18S and 28S under a genus or a species, old or current name. name is what the submitter wrote. current says what MycoMap calls it now, where that is another name: by the specimen, if MycoMap has it, or by its lists of earlier names. Neither names a sequence.",
       "content": {
        "application/json": {
         "schema": {
