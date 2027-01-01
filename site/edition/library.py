@@ -15,6 +15,7 @@ If anything goes wrong both files stay as they were, so the links people have ke
 import contextlib
 import datetime
 import gzip
+import http.client
 import json
 import os
 import sqlite3
@@ -28,6 +29,8 @@ MOST_ASKED = 500  # Library refuses more in one request
 SMALLEST_SHARE = 0.5
 STUDIES = "library-studies.json"
 SHOWN = ("id", "title", "samples", "places", "released", "sampled")
+# Library's name also has an IPv6 address, which did not answer on 2027-01-01. Each request waited a full minute on it before the one that does.
+SECONDS_TO_CONNECT = 3
 LONGEST = 200  # what a submitter typed in place of a DOI can hold anything
 
 
@@ -70,10 +73,40 @@ def genbank_papers(edition):
     return ids
 
 
+class QuickToConnect:
+    """Gives up soon on an address that doesn't answer and tries the next, but waits as long as it was told for the answer itself."""
+    def connect(self):
+        patience, self.timeout = self.timeout, SECONDS_TO_CONNECT
+        super().connect()
+        self.timeout = patience
+        self.sock.settimeout(patience)
+
+
+class Http(QuickToConnect, http.client.HTTPConnection):
+    pass
+
+
+class Https(QuickToConnect, http.client.HTTPSConnection):
+    pass
+
+
+class HttpHandler(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(Http, request)
+
+
+class HttpsHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(Https, request)
+
+
+OPENER = urllib.request.build_opener(HttpHandler, HttpsHandler)
+
+
 def ask(ids, url):
     body = json.dumps({"ids": ids}).encode()
     request = urllib.request.Request(url, body, {"Content-Type": "application/json", "User-Agent": "datamine-server"})
-    with urllib.request.urlopen(request, timeout=60) as r:
+    with OPENER.open(request, timeout=60) as r:
         works = json.load(r)["works"]
     if not (works.keys() <= set(ids) and all(type(number) is int and number > 0 for number in works.values())):
         raise ValueError("Library's answer is not a list of its papers")
