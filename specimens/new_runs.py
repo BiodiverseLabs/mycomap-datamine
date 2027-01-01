@@ -6,6 +6,7 @@ REPORTS_DIR/reports.sqlite holds the list, which ../site/edition/run_reports.py 
 or changed since, and leaves REPORTS_DIR/wells/ID with what the report and the site need of it: finds, links, wells and names as wells.py writes them, and
 reads.json without addresses or bases. Until then the report covers the run's saved sequences. Prints nothing if there is nothing to do.
 --only names the runs it may take, by their numbers on MycoMap.org or their names, with commas between them, or is `all`.
+`Run171+` in it stands for Run171 and every run of that kind with a higher number, also those still to come.
 A run that was read with another list of flanks than the one now comes again, after those that were never read.
 A run that fails goes behind the others, and after 3 tries it is left until its reads change. REPORTS_DIR/wells/.tries.json counts them.
 
@@ -67,6 +68,14 @@ def cut_with(reports, run):
     return json.loads(path.read_text()).get("flanks") if path.exists() else None
 
 
+def may_be_read(run, name, allowed):
+    """Whether the list names this run: by its number on MycoMap.org, by its name, by `all`, or by a name with a plus, from which on all are read."""
+    if {"all", str(run), name} & allowed:
+        return True
+    kind = re.match(r"([^\d]+)(\d+)(?!\d)", name)
+    return bool(kind) and any(first and first[1] == kind[1] and int(first[2]) <= int(kind[2]) for first in (re.fullmatch(r"([^\d]+)(\d+)\+", x) for x in allowed))
+
+
 def next_run(reports, only="all", flanks=None):
     """The run to read now: the one that was tried least, of these one that was never read, and then the oldest. Fails if all that is left was tried too often.
     With `flanks`, the name of the list in use, a run that was read with another one is read again."""
@@ -76,7 +85,7 @@ def next_run(reports, only="all", flanks=None):
     try:
         for run, entry in db.execute("select id, entry from run order by id"):
             entry = json.loads(entry)
-            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not {"all", str(run), entry["name"]} & allowed:
+            if entry.get("removed") or entry.get("reads_status") != "ready" or not files_of(entry) or not may_be_read(run, entry["name"], allowed):
                 continue
             done = f"{reports}/wells/{run}/reads.json"
             had = json.loads(Path(done).read_text()) if os.path.exists(done) else {}
