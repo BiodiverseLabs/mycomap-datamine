@@ -153,6 +153,13 @@ def test_only_the_runs_that_may_be_read_are(place):
     assert new_runs.next_run(reports, f"999,{run}") == run and new_runs.next_run(reports, "1,2") is None, "by its number too"
 
 
+def test_a_name_with_a_plus_allows_that_run_and_all_later_ones_of_its_kind():
+    def allowed(name, only="Run150,Run171+"):
+        return new_runs.may_be_read(300, name, set(only.split(",")))
+    assert [n for n in ("Run150", "Run151", "Run17", "Run170", "Run171", "Run172", "Run200_Summary", "Run1000") if allowed(n)] == ["Run150", "Run171", "Run172", "Run200_Summary", "Run1000"]
+    assert not allowed("Rerun172") and not allowed("Type172") and not allowed("FM_Summary") and allowed("Rerun027", "Rerun026+")
+
+
 def test_a_run_that_was_taken_back_or_is_not_ready_any_more_is_left(place, monkeypatch):
     listed(place, {"id": 12, "removed": True, "version": 2})
     assert clean(place, monkeypatch, entry()) is None
