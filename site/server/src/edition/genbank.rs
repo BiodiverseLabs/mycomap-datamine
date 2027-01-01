@@ -82,14 +82,34 @@ impl Synonymy {
         all
     }
 
-    /// Every way to write the name that someone looks for: itself, what it is called now, and the earlier names of both. Of a genus, those of its species.
-    fn writings(&self, name: &str) -> std::collections::BTreeSet<String> {
-        let name = key_of(name);
-        let within = |other: &str| other == name || other.strip_prefix(&name).is_some_and(|rest| rest.starts_with(' '));
-        let now: Vec<String> = if name.contains(' ') { self.current.get(&name).into_iter().flatten().map(|n| key_of(n)).collect() } else { Vec::new() };
-        let earlier = self.earlier.iter().filter(|(current, _)| within(current) || now.contains(current)).flat_map(|(_, earlier)| earlier.iter().cloned());
-        earlier.chain(now.iter().cloned()).chain([name.clone()]).collect()
+    /// From MycoMap.org's longer list, {"names": [[older, current]]}.
+    fn of_pairs(list: &Value) -> Synonymy {
+        let mut all = Synonymy::default();
+        for pair in list["names"].as_array().into_iter().flatten() {
+            let (Some(earlier), Some(now)) = (pair[0].as_str().map(key_of), pair[1].as_str()) else { continue };
+            if earlier != key_of(now) {
+                all.earlier.entry(key_of(now)).or_default().push(earlier.clone());
+                all.current.insert(earlier, vec![now.to_owned()]);
+            }
+        }
+        all
     }
+}
+
+/// What a name is called now. The list that MycoMap.org publishes goes first, because it says when a name has become two.
+fn now_called<'a>(lists: [&'a Synonymy; 2], written: &str) -> Option<&'a Vec<String>> {
+    lists.into_iter().find_map(|l| l.current.get(written))
+}
+
+/// Every way to write the name that someone looks for: itself, what it is called now, and the earlier names of both. Of a genus, those of its species.
+fn writings(lists: [&Synonymy; 2], name: &str) -> std::collections::BTreeSet<String> {
+    let name = key_of(name);
+    let within = |other: &str| other == name || other.strip_prefix(&name).is_some_and(|rest| rest.starts_with(' '));
+    let now: Vec<String> = if name.contains(' ') { now_called(lists, &name).into_iter().flatten().map(|n| key_of(n)).collect() } else { Vec::new() };
+    let earlier = lists.into_iter().flat_map(|l| &l.earlier).filter(|(current, _)| within(current) || now.contains(current)).flat_map(|(_, earlier)| earlier);
+    // Where the two lists disagree, the record is found under the name that it is shown with.
+    let earlier = earlier.filter(|e| now_called(lists, e).is_some_and(|n| n.iter().map(|n| key_of(n)).any(|n| within(&n) || now.contains(&n))));
+    earlier.cloned().chain(now.iter().cloned()).chain([name.clone()]).collect()
 }
 
 impl Finds {
@@ -104,7 +124,12 @@ impl Finds {
 }
 
 impl Edition {
-    /// Adds what MycoMap calls it now, where that is another name: the specimen's own name if MycoMap has it, or else what its list of earlier names says.
+    /// Takes MycoMap.org's longer list of earlier names, as /api/taxonomy/names there gives it.
+    pub fn use_names(&self, list: &Value) {
+        *self.longer_synonymy.write().expect("no thread stops while holding it") = Synonymy::of_pairs(list);
+    }
+
+    /// Adds what MycoMap calls it now, where that is another name: the specimen's own name if MycoMap has it, or else what its lists of earlier names say.
     /// The submitter's name stays as it is.
     fn with_current(&self, mut r: Value) -> Result<Value, Refusal> {
         let written = key_of(r["name"].as_str().unwrap_or(""));
@@ -113,7 +138,8 @@ impl Edition {
                 .map(|t| serde_json::from_str(&t).expect("facts are JSON")).filter(|m| marks(m) & NAMED != 0),
             None => None,
         };
-        let (names, by) = match (own.as_ref().and_then(|m| m["name"].as_str()), self.synonymy.current.get(&written)) {
+        let longer = self.longer_synonymy.read().expect("no thread stops while holding it");
+        let (names, by) = match (own.as_ref().and_then(|m| m["name"].as_str()), now_called([&self.synonymy, &longer], &written)) {
             (Some(name), _) => (vec![name.to_owned()], "specimen"),
             (None, Some(names)) => (names.clone(), "list"),
             _ => return Ok(r),
@@ -133,7 +159,8 @@ impl Edition {
             return Err(Refusal::Bad("name is a genus or a species, such as Psathyrella candolleana".into()));
         }
         let mut found: Vec<(usize, String, i64, i64)> = Vec::new();
-        for writing in self.synonymy.writings(name) {
+        let written = writings([&self.synonymy, &self.longer_synonymy.read().expect("no thread stops while holding it")], name);
+        for writing in written {
             // "agaricus " to "agaricus!" is every name that starts with that word, because "!" comes right after the space.
             found.extend(self.with(|db| db.prepare_cached("select number, name, records, environmental from gb.name where name = ?1 or name >= ?1 || ' ' and name < ?1 || '!'")?
                 .query_map([&writing], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<Vec<_>, _>>())?);

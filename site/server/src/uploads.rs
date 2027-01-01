@@ -79,11 +79,13 @@ struct Taxonomy {
     key: Option<String>,
     /// The last good list, for when there is no answer.
     kept: PathBuf,
+    asking: Mutex<()>,
 }
 
 impl Taxonomy {
     /// Asked for each pool, so that its report has the newest names. Without an answer that can be used it is the last good list, with that one's date.
     fn latest(&self) -> Option<String> {
+        let _one_at_a_time = self.asking.lock().expect("no thread stops while holding it");
         let before = std::fs::read_to_string(&self.kept).ok();
         let had = before.as_deref().and_then(|text| Self::names(text).ok()).unwrap_or(1);
         match self.ask().and_then(|text| Self::names(&text).map(|n| (text, n))) {
@@ -376,6 +378,7 @@ impl Uploads {
             address: format!("{}/api/taxonomy/names", of("DATAMINE_MYCOBLAST_SITE").unwrap_or_else(|| "https://mycomap.org".into()).trim_end_matches('/')),
             key: of("DATAMINE_MYCOBLAST_KEY"),
             kept: Path::new(&folder).join("taxonomy.json"),
+            asking: Mutex::new(()),
         };
         let references = of("DATAMINE_NAMING").map(PathBuf::from);
         match Self::open(Path::new(&folder), cloud, administrators, people, server, taxonomy, references) {
@@ -786,8 +789,19 @@ impl Uploads {
         self.look(caller, id, now)
     }
 
+    pub fn is_on(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub fn has_references(&self) -> bool {
         self.0.as_ref().is_some_and(|s| s.references.is_some())
+    }
+
+    /// MycoMap.org's list of the names it uses today: the one kept here, or today's. It is private, so only single names of it may be shown.
+    pub fn names_in_use(&self, newest: bool) -> Option<Value> {
+        let taxonomy = &self.0.as_ref()?.taxonomy;
+        let text = if newest { taxonomy.latest() } else { std::fs::read_to_string(&taxonomy.kept).ok() };
+        serde_json::from_str(&text?).ok()
     }
 
     /// What this server does by itself every few minutes: sends a new set of references to the storage, and looks once a month at what finished reports would say with

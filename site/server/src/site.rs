@@ -110,6 +110,8 @@ const LARGEST_REQUEST: usize = 1 << 20;
 /// When the names of eDNA pools are looked after: once the start is over, and then so often.
 const AFTER_START: Duration = Duration::from_secs(60);
 const NAMES_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How often MycoMap.org is asked for the names it uses, for those of GenBank's records.
+const SYNONYMS_EVERY: Duration = Duration::from_secs(6 * 3600);
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://mycomap.org; form-action 'self' https://mycomap.org; base-uri 'none'; frame-ancestors 'none'";
 
 /// What Facebook and others show under the picture of a shared link (web/assets/share.jpg). The tags are in web/layout.html.
@@ -307,6 +309,22 @@ pub fn router(edition: Edition, services: Services, access: Access, web: &Path) 
             let Some(wait) = site.upgrade().map(|s| s.feedback.send_waiting(now)) else { return };
             if woken.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Disconnected) {
                 return;
+            }
+        });
+    }
+    if site.uploads.is_on() {
+        if let Some(list) = site.uploads.names_in_use(false) {
+            site.edition().use_names(&list);
+        }
+        let site = Arc::downgrade(&site);
+        std::thread::spawn(move || {
+            std::thread::sleep(AFTER_START);
+            while let Some(site) = site.upgrade() {
+                if let Some(list) = site.uploads.names_in_use(true) {
+                    site.edition().use_names(&list);
+                }
+                drop(site);
+                std::thread::sleep(SYNONYMS_EVERY);
             }
         });
     }

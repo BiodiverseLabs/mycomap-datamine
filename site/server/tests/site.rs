@@ -3982,6 +3982,38 @@ fn with_genbank(folder: &Path, stem: &str, records: &[(&str, &str, &str, Half, H
     list_again(folder, &[&format!("{stem}.sqlite"), &format!("{stem}.ITS1.seg"), &format!("{stem}.ITS2.seg")], &[]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn genbanks_records_have_the_current_names_of_mycomaps_private_list_too() {
+    let (address, a) = amazon().await;
+    let (one, two) = (bases(61, 150), bases(62, 150));
+    let folder = edition("longer-names");
+    with_genbank(&folder, "genbank", &[("AA1", "specimen", "", Some((&one, 0)), None), ("AA3", "culture", "", Some((&two, 0)), None)]);
+    std::fs::write(folder.join("pages/synonymy.json"), json!({"as_of": "", "names": {"psathyrella oldname": ["Newgenus oldname"]}}).to_string()).unwrap();
+    list_again(&folder, &["pages/synonymy.json"], &[]);
+    let services = uploads("longer-names", &address, "everyone");
+    let list = |names: Value| json!({"taxonomy_of": "today", "names": names, "genera": {}});
+    let names = json!([["Psathyrella 'of Someone'", "Privatus someonei"], ["Psathyrella oldname", "Privatus other"], ["Privatus same", "Privatus Same"]]);
+    a.lock().unwrap().names = Some(list(names.clone()).to_string());
+    let services = tokio::task::spawn_blocking(move || {
+        assert!(services.uploads.names_in_use(false).is_none(), "none is kept yet");
+        assert_eq!(services.uploads.names_in_use(true).unwrap()["names"], names);
+        services
+    }).await.unwrap();
+    a.lock().unwrap().names = None;
+    // The site starts with the list that it kept.
+    let (access, _) = Access::from_env(|k| (k == "DATAMINE_ACCESS").then(|| "open".to_owned()));
+    let app = site::router(Edition::open(&folder).unwrap(), services, access, Path::new(WEB)).unwrap();
+    let current = async |bases: &str| json_of(&app, &format!("/api/v1/sequences/{}", short(bases))).await.1["genbank"]["listed"][0]["current"].clone();
+    assert_eq!(current(&one).await, json!({"names": ["Privatus someonei"], "by": "list"}));
+    assert_eq!(current(&two).await, json!({"names": ["Newgenus oldname"], "by": "list"}), "the published list goes first");
+    for (name, total) in [("Privatus+someonei", 1), ("Privatus", 1), ("Psathyrella+of+someone", 1), ("Newgenus", 1), ("Privatus+other", 0)] {
+        assert_eq!(json_of(&app, &format!("/api/v1/genbank?name={name}")).await.1["total"], total, "{name}");
+    }
+    // The list itself is private: no file of the site has it.
+    assert!(!ask(&app, "GET", "/data/synonymy.json", "").await.2.contains("rivatus"));
+    assert_eq!(ask(&app, "GET", "/data/taxonomy.json", "").await.0, 404);
+}
+
 #[tokio::test]
 async fn genbank_is_a_source_of_its_own_and_its_links_are_counted_apart() {
     let (a, b, d, only) = (bases(61, 150), bases(62, 150), bases(63, 150), bases(64, 150));
