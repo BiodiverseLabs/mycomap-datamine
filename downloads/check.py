@@ -1,9 +1,10 @@
 """Compares the finished download files with the counts an edition of the site was built from (site/edition/public.py).
 
-  python check.py OUT COUNTED [WORK]
+  python check.py OUT COUNTED [WORK [DIGITS]]
 
 COUNTED holds sequences/, found/ and samples.parquet. Both count the same runs, so the number of repeated sequences, their sample counts and their reads must be the same.
 With WORK it also adds up every read: the three kinds together must hold what the observations do, run by run.
+DIGITS is what make.py files was given as --digits in a trial.
 """
 import sys
 
@@ -12,7 +13,7 @@ import duckdb
 REGIONS = {"ITS1": 1, "ITS2": 2}
 
 
-def check(out, counted, work=None):
+def check(out, counted, work=None, digits="0123456789abcdef"):
     con = duckdb.connect()
     con.execute("set enable_progress_bar = false")
     wrong = []
@@ -25,7 +26,7 @@ def check(out, counted, work=None):
     for region, n in REGIONS.items():
         ours = con.execute(f"select count(*), coalesce(sum(samples), 0)::bigint, coalesce(sum(reads), 0)::bigint from '{out}/repeated/{region}/*.parquet'").fetchone()
         theirs = con.execute(f"""select count(distinct key), count(*), coalesce(sum(reads), 0)::bigint from '{counted}/found/*.parquet'
-            semi join (select key from '{counted}/sequences/*.parquet' where region = {n} and open_ends = 0) using (key)""").fetchone()
+            semi join (select key from '{counted}/sequences/*.parquet' where region = {n} and open_ends = 0 and contains('{digits}', lower(hex(id)[1]))) using (key)""").fetchone()
         same(f"{region}: repeated sequences, sequence-sample pairs, reads", ours, theirs)
         held = con.execute(f"select count(distinct seq_no), coalesce(sum(reads), 0)::bigint from '{out}/counts/{region}/*.parquet'").fetchone()
         same(f"{region}: sequences and reads of counts against repeated", held, (ours[0], ours[2]))

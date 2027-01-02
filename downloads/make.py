@@ -177,7 +177,7 @@ def files(a):
             to '{work}/errors.tmp' (format parquet, partition_by (part), overwrite_or_ignore)""")
         os.replace(work / "errors.tmp", work / "errors")
     threads = max(1, os.cpu_count() // a.jobs)
-    parts = [p for p in PARTS if (work / "split" / "parts" / f"part={p}").exists()]
+    parts = [p for p in PARTS if p[0] in a.digits and (work / "split" / "parts" / f"part={p}").exists()]
     each(count_part, [(p, a.work, a.out, a.memory, threads) for p in parts], a.jobs)
     each(join_digit, [(d, r, a.work, a.out, a.memory, threads) for r in REGIONS for d in HEX if any(p[0] == d for p in parts)], a.jobs)
     for region in REGIONS:  # gzip files one after the other are one gzip file
@@ -279,8 +279,8 @@ def finish(a):
         have = sets.setdefault(f["name"].split("/")[0] if "/" in f["name"] else "about", {"files": 0, "bytes": 0})
         have["files"] += 1
         have["bytes"] += f["bytes"]
-    commit = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    (out / "manifest.json").write_text(json.dumps({"edition": a.name, "program": commit or a.program, "license": "CC-BY-4.0", "sets": sets, "counts": counts, "files": listed}, indent=1))
+    commit = a.program or subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    (out / "manifest.json").write_text(json.dumps({"edition": a.name, "program": commit, "license": "CC-BY-4.0", "sets": sets, "counts": counts, "files": listed}, indent=1))
     (out / "SHA256SUMS").write_text("".join(f"{f['sha256']}  {f['name']}\n" for f in listed))
     print(json.dumps(sets, indent=1))
 
@@ -299,8 +299,9 @@ def main():
             s.add_argument("--jobs", type=int, default=6)
         if name == "files":
             s.add_argument("--memory", default="8GB")
+            s.add_argument("--digits", default=HEX, help="for a trial: only the sequences whose SHA-256 starts with one of these, such as 0 for a sixteenth")
         if name == "finish":
-            s.add_argument("--program", help="the commit, where this is not a git checkout")
+            s.add_argument("--program", help="the commit. Needed where this is not a git checkout")
     a = p.parse_args()
     {"split": split, "files": files, "tables": tables, "finish": finish}[a.step](a)
 

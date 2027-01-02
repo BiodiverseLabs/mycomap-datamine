@@ -43,7 +43,7 @@ def test_every_read_is_in_one_file_and_counts_are_the_sites(tmp_path):
     run("split", work, "--observations", f"{tmp_path}/o?.parquet", "--runs", tmp_path / "runs.csv", "--jobs", 2)
     run("files", work, out, "--likely-errors", tmp_path / "errors.parquet", "--jobs", 2, "--memory", "1GB")
     run("tables", work, out, "--catalog", tmp_path, "--terms", tmp_path, "--papers", HERE.parent / "seed")
-    run("finish", work, out, "--name", "test")
+    run("finish", work, out, "--name", "test", "--program", "abc")
 
     def rows(what):
         return con.execute(f"from read_parquet('{out}/{what}/*.parquet')").fetchall()
