@@ -104,5 +104,12 @@
    "covers": "study",
    "source": "10.1038/s41598-025-17349-8"
   }
+ ],
+ "CNP0000490": [
+  {
+   "where": "Cloquet Forestry Center, Minnesota. Fresh wood in 2010, then decaying wood each year from 2011 to 2015 and in 2017.",
+   "covers": "study",
+   "source": "10.1128/msystems.00382-25"
+  }
  ]
 }
