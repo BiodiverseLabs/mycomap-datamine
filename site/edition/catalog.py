@@ -27,7 +27,7 @@ import sys
 
 import duckdb
 
-from geo import covered, xy
+from geo import HUMAN_ELSEWHERE, covered, xy
 from names import center
 
 COPIES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "copies.csv")  # confirmed by comparing all their reads (catalog/copied_studies.py)
@@ -176,9 +176,10 @@ def main(tables, out, loci=None):
     ready = f"from r where k = 0 and {once}"
     # Each dot: x, y, samples, place, and its studies as [position in studies.json, samples there], the largest first.
     at = {s["id"]: i for i, s in enumerate(studies)}
+    HERE = f"region_group is distinct from '{HUMAN_ELSEWHERE}'"
     points = con.execute(f"""select x, y, sum(n)::int, arg_max(place, n), list([study, n::varchar] order by n desc, study) from (
         select round(lat * 3) / 3 as y, round(lon * 3) / 3 as x, study, count(distinct sample) filter (ordinary) as n, mode(coalesce(state, country)) as place
-          {ready} and location_flag is null and lat is not null group by all having n > 0) group by x, y order by 3 desc, y, x""").fetchall()
+          {ready} and location_flag is null and lat is not null and {HERE} group by all having n > 0) group by x, y order by 3 desc, y, x""").fetchall()
     dump(f"{out}/map.json", [[*xy(lon, lat), n, place, [[at[s], int(m)] for s, m in found]] for lon, lat, n, place, found in points])
     one = lambda q: con.execute(q).fetchone()
 
@@ -226,7 +227,10 @@ def main(tables, out, loci=None):
         "terms": shares("sampled", "habitat", "host"),
         "states": con.execute(f"select country, state, count(distinct sample) filter (ordinary) as n {ready} and state is not null and country in {THREE} group by all having n > 0 order by n desc, state").fetchall(),
         # The other countries and territories are listed whole: few of their samples name a part.
-        "countries": con.execute(f"select country, count(distinct sample) filter (ordinary) as n {ready} and country not in {THREE} group by all having n > 0 order by n desc, country").fetchall(),
+        "countries": con.execute(f"select country, count(distinct sample) filter (ordinary) as n {ready} and country not in {THREE} and {HERE} group by all having n > 0 order by n desc, country").fetchall(),
+        # Samples from people in the rest of the world, which are on no map. The totals hold them too.
+        **({"human_elsewhere": dict(zip(("studies", "samples", "countries", "no_place"), people))} if (people := one(f"""select count(distinct study), count(distinct sample) filter (ordinary),
+            count(distinct country), count(distinct sample) filter (ordinary and country is null) {ready} and not {HERE}"""))[1] else {}),
         # A study can use several regions, so studies do not add up to the total. Nor quite do samples: a few were read in two regions.
         "regions": {"all": of_region(None), **{g: of_region(g) for g in REGIONS}},
         # The other loci come from a search of their own, which can be older than that of ITS.

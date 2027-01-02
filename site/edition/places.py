@@ -12,7 +12,7 @@ import collections
 import csv
 import os
 
-from geo import COVERED, xy
+from geo import COVERED, HUMAN_ELSEWHERE, xy
 
 MATS = ["Soil", "Roots and rhizosphere", "Leaves", "Wood and stems", "Litter", "Seeds, fruit and flowers", "Animals", "Water and sediment", "Air", "Not stated"]
 GROUP = {"soil": 0, "root": 1, "rhizosphere soil": 1, "root and soil": 1, "leaf": 2, "stem or bark": 3, "wood": 3, "dead wood": 3, "litter": 4, "seed": 5, "fruit": 5, "flower": 5, "pollen": 5,
@@ -27,7 +27,7 @@ COUNTRIES = [(39.8283, -98.5795), (37.0902, -95.7129), (39.5, -98.35), (38.0, -9
              (-32.5228, -55.7658), (-33.0, -56.0), (-23.4425, -58.4438), (-23.0, -58.0), (4.8604, -58.9302), (5.0, -59.0), (3.9193, -56.0278), (4.0, -56.0), (3.9339, -53.1258), (4.0, -53.0)]
 HOME = ("USA", "Canada", "Mexico")  # the outlines, the sites and the biomes cover these. Every other country is one row among the states
 COUNTS = ["any", "ITS1", "ITS2", "ITS", "18S", "28S", "other"]
-TERMS = "country, state, lat, lon, location_quality, sample_role, setting, habitat, material, material_group, host_kingdom, host_species, collected_from, collected_precision, biome"
+TERMS = "country, state, lat, lon, location_quality, sample_role, setting, habitat, material, material_group, host_kingdom, host_species, collected_from, collected_precision, biome, region_group"
 
 
 def state_centers():
@@ -40,7 +40,7 @@ def setting_of(r):
     animal = r["material_group"] == "Animal or human"
     if r["sample_role"] in ("negative", "mock") or r["sample_role"] == "mixed" and r["named_control"]:
         return "control"
-    if animal and (r["host_kingdom"] == "human" or r["host_species"] in LAB_ANIMALS):
+    if r["region_group"] == HUMAN_ELSEWHERE or animal and (r["host_kingdom"] == "human" or r["host_species"] in LAB_ANIMALS):
         return "people and lab animals"
     if "greenhouse or laboratory" in (r["setting"], r["habitat"]):
         return "greenhouse or lab"

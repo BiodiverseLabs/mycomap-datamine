@@ -44,7 +44,7 @@ import sys
 import catalog
 import controls
 import public
-from geo import BOTTOM, COUNTRIES, LEFT, RIGHT, TOP, xy
+from geo import BOTTOM, COUNTRIES, HUMAN_ELSEWHERE, LEFT, RIGHT, TOP, xy
 from layout import place_catalog, write_manifest
 from names import center
 from regions import NUMBERS
@@ -187,10 +187,10 @@ def described(con, catalog, terms, samples, regions):
         select s.number, s.id, s.run, s.study, nullif(s.study_group, s.study) as study_group, k.instrument, t.country, t.state, t.material, t.material_group, t.material_basis, t.habitat, t.habitat_basis, t.setting,
                t.host, t.host_common_name, t.host_relation, t.collected_from, t.collected_to, t.collected_precision, t.ecoregion, left(t.material_original, 110) as submitted_words,
                case when t.location_quality in {MAPPED} then t.lat end as latitude, case when t.location_quality in {MAPPED} then t.lon end as longitude,
-               {reads}
+               k.region_group, {reads}
           from {samples} s join '{catalog}/runs.parquet' k using (run) left join '{terms}/sample_terms.parquet' t on t.sample = s.biosample order by s.number"""))
     for s in listed:
-        if "latitude" in s:
+        if s.pop("region_group", None) != HUMAN_ELSEWHERE and "latitude" in s:
             s["map"] = xy(s["longitude"], s["latitude"])
     return listed
 

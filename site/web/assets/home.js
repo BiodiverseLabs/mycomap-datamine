@@ -37,7 +37,7 @@ async function showExample(i, asked) {
   $('map').innerHTML = land + checked.spots.map(p => `<circle class="no" cx="${p[0]}" cy="${p[1]}" r="3"/>`).join('')
     + s.samples.filter(r => r.map).map(r => `<circle class="yes" cx="${r.map[0]}" cy="${r.map[1]}" r="${size(r.share)}"/>`).join('');
   view.reset();
-  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples in the Americas, Oceania and Antarctica`;
+  $('scope').textContent = `So far: ${s.region} from ${F(checked.samples)} samples`;
   $('ct').innerHTML = `Example: <a href="/sequences/${s.id}">${short(s.id)}</a>`;
   const c = s.counts, one = c.studies === 1, places = new Set(s.samples.map(r => r.state).filter(Boolean)).size;
   const [group, held] = tally(s.samples.map(r => r.material_group || 'Not stated'))[0], near = s.nearest_vouchers[0];
@@ -198,6 +198,8 @@ function sideBySide({ bins, repeated, complete, fungal, checked }) {
 
 // ---------------------------------------------------------------- the catalog
 
+/** Samples from people in the rest of the world are in all totals, but not in the lists of places nor on the maps. */
+const peopleElsewhere = ({ human_elsewhere: h }) => h ? ` Not listed here: ${many(h.samples, 'sample')} from people in ${many(h.countries, 'other country', 'other countries')}${h.no_place ? `, ${F(h.no_place)} of them with no place stated` : ''}.` : '';
 const OTHERS = 'Other countries and territories';
 function country(facts, name) {
   press($('seg'), b => b.dataset.c === name);
@@ -205,7 +207,7 @@ function country(facts, name) {
   const row = s => `<div class="b"><span>${E(s[1])}</span><span>${F(s[2])}</span>${s[2] / most > .02 ? `<i style="width:${100 * s[2] / most}%"></i>` : ''}</div>`;
   $('hi').innerHTML = list.slice(0, 6).map(row).join('');
   $('lo').innerHTML = list.slice(-6).reverse().map(row).join('');
-  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. ${others ? `The samples come from ${list.length} other countries and territories, from Greenland to Antarctica.` : `Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`}`;
+  $('pn').textContent = `These count samples in the catalog, nearly all of them searched here. They don't show how evenly a place was sampled. ${others ? `The samples come from ${list.length} other countries and territories, from Greenland to Antarctica.` : `Samples name ${list.length} ${name === 'Canada' ? 'provinces and territories' : 'states and districts'} so far.`}${peopleElsewhere(facts)}`;
 }
 /** One of the panels under the search: a total, and what it counts, for all loci together. */
 const total = (name, n, what) => { $(`t-${name}`).innerHTML = `<b>${n}</b><span>${E(what)}</span>`; };
@@ -270,7 +272,7 @@ function catalog(facts) {
   for (const b of $('seg').children) b.onclick = () => country(facts, b.dataset.c);
   country(facts, 'USA');
   const { loci } = facts, { studies, samples, reads } = loci?.all || facts.regions.all;
-  total('studies', F(studies), 'found and screened in the Americas, Oceania and Antarctica');
+  total('studies', F(studies), `found and screened in the Americas, Oceania and Antarctica${facts.human_elsewhere ? ', and of people worldwide' : ''}`);
   total('samples', F(samples), 'in those studies');
   // An edition made before 2026-12-25 doesn't say how large the files are.
   if (facts.raw_bytes) {
