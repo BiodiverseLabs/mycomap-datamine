@@ -123,7 +123,7 @@ function read() {
     const typed = [of[0], ...rest].join(' ');
     return { genus: of[0], species: names.names.find(n => n.toLowerCase() === typed.toLowerCase()) || typed };
   }
-  if (/^([SED]RP\d+|PRJ[A-Z]{2}\d+)$/i.test(raw)) return { study: raw.toUpperCase() };
+  if (/^([SED]RP\d+|PRJ[A-Z]{2}\d+|CNP\d+)$/i.test(raw)) return { study: raw.toUpperCase() };
   if (/^NEON-DP\d\.\d{5}\.\d{3}$/i.test(raw)) return { study: raw.toUpperCase() };
   if (/^(CSIRO-79765|AADC-(3713|5664)|BPA-AUSTRALIAN-MICROBIOME)$/i.test(raw)) return { study: raw.toUpperCase() };
   if (/^(dryad|zenodo|figshare|wyoming|qiita|landcare)\.[\w-]+$/i.test(raw)) return { study: /^wyoming/i.test(raw) ? raw.replace(/^wyoming/i, 'wyoming') : raw.toLowerCase() };
@@ -217,7 +217,7 @@ const brief = n => { for (const [size, letter] of [[1e9, 'B'], [1e6, 'M'], [1e3,
 const SOURCES = { SRA: ['Sequence Read Archive', 'NCBI, ENA and DDBJ, which share their records'], NEON: ['NEON', 'National Ecological Observatory Network, USA'], GSA: ['Genome Sequence Archive', 'National Genomics Data Center, China'],
   Dryad: ['Dryad', 'Research data published with papers'], Zenodo: ['Zenodo', 'Open research repository run by CERN'], figshare: ['figshare', 'Open research repository'], Qiita: ['Qiita', 'Microbiome studies, University of California San Diego'], 'University of Wyoming': ['University of Wyoming', 'The university’s own data repository'],
   'Australian Microbiome': ['Australian Microbiome', 'Bioplatforms Australia’s data portal, soils the archives lack'], 'Landcare Research': ['Landcare Research', 'DataStore of New Zealand’s Manaaki Whenua'], CSIRO: ['CSIRO', 'Data Access Portal, Australia'],
-  'Australian Antarctic Data Centre': ['Australian Antarctic Data Centre', 'Soils of Antarctica and the Arctic'] };
+  'Australian Antarctic Data Centre': ['Australian Antarctic Data Centre', 'Soils of Antarctica and the Arctic'], 'China National GeneBank': ['China National GeneBank', 'Nucleotide Sequence Archive, Shenzhen'] };
 /** What each source brought, as a row of the table, and all of it. `sources` counts the exact sequences of each, as their box does. */
 function bySource(facts, { complete, fungal, sources }) {
   if (!facts.sources) return;
