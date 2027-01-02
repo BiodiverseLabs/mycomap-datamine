@@ -17,13 +17,16 @@ OCEANIA = set("AU NZ PG SB VU NC FJ TV WF WS AS TO NU TK CK PF PN KI NR NF CX CC
 ANTARCTICA = set("AQ GS TF HM BV".split())
 COUNTRIES = NORTH_AMERICA | SOUTH_AMERICA | OCEANIA | ANTARCTICA  # the ones whose specimens are on the maps
 # Places that the catalog counts to Oceania and that the site doesn't cover, being north of the equator.
+# The region_group of samples from people in countries that the site doesn't cover yet, or with no known place. They are searched and counted like all others,
+# but they are on no map. When their region is covered, give them its region_group and add nothing twice.
+HUMAN_ELSEWHERE = "Human studies elsewhere"
 NOT_COVERED = ("Guam", "Marshall Islands", "Micronesia", "Northern Mariana Islands", "Palau", "Palmyra Atoll", "United States Minor Outlying Islands")
 
 
 def covered(table=""):
     """The same for a catalog's columns region_group and country: the runs that the site covers. It is null for runs without a country."""
     region, country = (f"{table}.{c}" if table else c for c in ("region_group", "country"))
-    return (f"({region} like 'USA%' or {region} in ('Rest of North America', 'South America', 'Antarctica')"
+    return (f"({region} like 'USA%' or {region} in ('Rest of North America', 'South America', 'Antarctica', '{HUMAN_ELSEWHERE}')"
             f" or {region} = 'Oceania' and {country} not in {NOT_COVERED})")
 
 

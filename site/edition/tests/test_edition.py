@@ -359,7 +359,7 @@ def test_oceania_and_antarctica_are_in_the_maps_frame_and_apart_from_the_america
 def test_the_catalog_covers_oceania_south_of_the_equator_and_antarctica():
     con = duckdb.connect()
     rows = [("USA, Canada, Mexico", "USA", 1), ("South America", "Chile", 1), ("Oceania", "Australia", 1), ("Oceania", "Kiribati", 1), ("Oceania", "Guam", 0), ("Oceania", "Palau", 0), ("Antarctica", "Antarctica", 1),
-            ("Antarctica", "South Georgia", 1), ("Europe", "Spain", 0), (None, None, 0)]
+            ("Antarctica", "South Georgia", 1), ("Human studies elsewhere", "Spain", 1), ("Human studies elsewhere", None, 1), ("Europe", "Spain", 0), (None, None, 0)]
     con.execute("create table runs (region_group varchar, country varchar, here integer)")
     con.executemany("insert into runs values (?, ?, ?)", rows)
     for where in (COVERED, covered("r")):
@@ -572,3 +572,20 @@ def test_a_newer_catalog_that_lacks_studies_of_the_site_is_refused_however_large
     assert os.listdir(tmp_path / "editions") == ["2026-12-22"], "nothing is left behind"
     pages.write_text(json.dumps(whole))
     assert refresh.refresh(live, tmp_path / "editions", larger), "without them the same catalog goes in"
+
+
+def test_samples_from_people_elsewhere_are_in_the_totals_and_on_no_map(tmp_path):
+    runs = RUNS.replace("'USA east'", "'USA, Canada, Mexico'").replace("'ready', 'Europe', 'ITS1', 'ILLUMINA', 'Spain', null, null, null", "'ready', 'Human studies elsewhere', 'ITS1', 'ILLUMINA', 'Spain', null, 40.4, -3.7")
+    catalog.main(str(tables(tmp_path / "tables", runs=runs)), str(tmp_path / "out"))
+    facts, spots = (json.loads((tmp_path / "out" / f).read_text()) for f in ("facts.json", "map.json"))
+    assert facts["human_elsewhere"] == {"studies": 1, "samples": 1, "countries": 1, "no_place": 0} and facts["countries"] == []
+    assert facts["regions"]["all"]["samples"] == 2 and len(spots) == 1
+    con = duckdb.connect()
+    con.execute("create table s as select 1 as number, 'x' as id, 'SRR4' as run, 'SRP3' as study, 'SRP3' as study_group, 'SAMN4' as biosample")
+    con.execute("create table totals (sample int, region int, reads bigint)")
+    (tmp_path / "terms").mkdir()
+    con.execute(f"""copy (select 'SAMN4' as sample, 'Spain' as country, 'skin' as material_original, 40.4 as lat, -3.7 as lon, 'submitter''s coordinates' as location_quality, {", ".join(f"null::varchar as {c}" for c in
+        "state material material_group material_basis habitat habitat_basis setting host host_common_name host_relation collected_from collected_to collected_precision ecoregion".split())}) to '{tmp_path}/terms/sample_terms.parquet' (format parquet)""")
+    con.execute(f"copy (select *, null::varchar as instrument from '{tmp_path}/tables/runs.parquet') to '{tmp_path}/runs.parquet' (format parquet)")
+    (listed,) = build.described(con, str(tmp_path), str(tmp_path / "terms"), "s", ("ITS1",))
+    assert listed["country"] == "Spain" and "map" not in listed and "region_group" not in listed

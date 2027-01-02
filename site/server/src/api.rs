@@ -704,6 +704,9 @@ fn archive_page(study: &str) -> (String, &'static str) {
         "BPA-AUSTRALIAN-MICROBIOME" => return page("https://data.bioplatforms.com/organization/australian-microbiome", "Australian Microbiome"),
         _ => {}
     }
+    if study.starts_with("CNP") {
+        return (format!("https://db.cngb.org/search/project/{study}/"), "China National GeneBank");
+    }
     match study.split_once('.') {
         Some(("dryad", id)) => (format!("https://doi.org/10.5061/dryad.{id}"), "Dryad"),
         Some(("zenodo", id)) => (format!("https://doi.org/10.5281/zenodo.{id}"), "Zenodo"),
@@ -1039,6 +1042,7 @@ mod tests {
             ("wyoming.za14-6p32", "https://doi.org/10.15786/za14-6p32", "University of Wyoming"),
             ("AADC-3713", "https://doi.org/10.4225/15/526F42ADA05B1", "Australian Antarctic Data Centre"),
             ("landcare.manuka-soils", "https://doi.org/10.7931/zkbm-3985", "Landcare Research"),
+            ("CNP0000490", "https://db.cngb.org/search/project/CNP0000490/", "China National GeneBank"),
         ] {
             assert_eq!(archive_page(study), (page.to_string(), name));
         }

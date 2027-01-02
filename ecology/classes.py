@@ -68,8 +68,8 @@ def primers(found):
 
 
 def continents(column):
-    """South America, Oceania and Antarctica each apart from the rest, which is North America, from a pandas column of region groups: a fungus of one continent only must not look tied to what was sampled there."""
-    apart = {"South America": "south", "Oceania": "oceania", "Antarctica": "antarctica"}
+    """South America, Oceania and Antarctica each apart from the rest, which is North America, and so are the samples from people in all other places, from a pandas column of region groups: a fungus of one continent only must not look tied to what was sampled there."""
+    apart = {"South America": "south", "Oceania": "oceania", "Antarctica": "antarctica", "Human studies elsewhere": "elsewhere"}
     return column.map(apart).fillna("north").to_numpy(dtype=object)
 
 

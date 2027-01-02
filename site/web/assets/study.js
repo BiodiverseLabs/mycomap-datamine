@@ -303,6 +303,6 @@ ${n ? sequencesSection() + samplesSection() : ''}${controlList()}`;
 
 json(`/api/v1/studies/${encodeURIComponent(decodeURIComponent(location.pathname.split('/').pop()))}`).then(study => { s = study; draw(); }).catch(e => {
   const missing = e.code === 'not_found';
-  $('top').innerHTML = `<div class="in wait"><h1 class="long">${missing ? 'No study with that accession' : 'This page did not load'}</h1><p>${missing ? 'The catalog holds public studies from the Americas, Oceania and Antarctica that contain or are likely to contain fungal barcode genes.' : E(e.message)}</p><p><a href="/studies">Browse all studies</a></p></div>`;
+  $('top').innerHTML = `<div class="in wait"><h1 class="long">${missing ? 'No study with that accession' : 'This page did not load'}</h1><p>${missing ? 'The catalog holds public studies from the Americas, Oceania and Antarctica, and of people worldwide, that contain or are likely to contain fungal barcode genes.' : E(e.message)}</p><p><a href="/studies">Browse all studies</a></p></div>`;
 });
 }
