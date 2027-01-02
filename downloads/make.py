@@ -32,7 +32,8 @@ import public  # noqa: E402
 REGIONS = ("ITS1", "ITS2", "ITS")
 HEX = "0123456789abcdef"
 PARTS = [a + b for a in HEX for b in HEX]
-ENDS = "case when whole then 'whole' when starts then 'right open' when stops then 'left open' else 'both open' end"
+# Never cut at both ends in one read, but at the left one in some reads and at the right one in others: either open. The site calls these few whole.
+ENDS = "case when whole then 'whole' when starts and stops then 'either open' when starts then 'right open' when stops then 'left open' else 'both open' end"
 PARQUET = "(format parquet, compression zstd, compression_level 9, row_group_size 250000)"
 STEP = 10**9  # a file's sequences are numbered from its own multiple of this, so numbers never meet
 
@@ -111,9 +112,9 @@ def count_part(task):
     con.execute(f"create table used as from '{work}/used.parquet'")
     con.execute(f"""create table held as select region, sequence, n, sum(reads)::bigint as reads, bool_or(l) as starts, bool_or(e) as stops, bool_or(l and e) as whole
         from read_parquet('{work}/split/parts/part={part}/*.parquet', hive_partitioning = false) group by all""")
-    con.execute("""create table seqs as select region, sequence, bool_or(whole) as whole, bool_or(starts) as starts, bool_or(stops) as stops, sum(reads)::bigint as reads,
+    con.execute(f"""create table seqs as select *, {ENDS} as ends from (select region, sequence, bool_or(whole) as whole, bool_or(starts) as starts, bool_or(stops) as stops, sum(reads)::bigint as reads,
             count(distinct u.s)::int as samples, count(distinct u.study_group)::int as studies
-        from held h join used u using (n) where u.role = 'sample' group by all""")
+        from held h join used u using (n) where u.role = 'sample' group by all)""")
     con.execute("""create table kept as select *, substr(sha256(sequence), 1, 32)::uuid as key from seqs where whole and samples > 1""")
     controls = "(select region, sequence, count(*) filter (role = 'negative')::int as negative_controls, count(*) filter (role = 'mock')::int as mock_communities from held join used using (n) where role in ('negative', 'mock') group by all)"
     errors = f"(select distinct region::varchar as region, sequence_key as key from read_parquet('{work}/errors/part={part}/*.parquet', hive_partitioning = false))"
@@ -127,7 +128,7 @@ def count_part(task):
         write(con, f"""select q.sequence, h.n as run_no, h.reads, {'e.key is not null' if region != 'ITS' else 'null::boolean'} as likely_error
             from seqs q join held h using (region, sequence) join used u using (n) left join {errors} e on e.region = q.region and e.key = substr(sha256(q.sequence), 1, 32)::uuid
             where q.region = '{region}' and q.whole and q.samples = 1 and u.role = 'sample' order by q.sequence, run_no""", out / "one-sample" / region / f"{part}.parquet")
-        write(con, f"""select q.sequence, {ENDS.replace('whole', 'q.whole', 1).replace('starts', 'q.starts').replace('stops', 'q.stops')} as ends, h.n as run_no, h.reads
+        write(con, f"""select q.sequence, q.ends, h.n as run_no, h.reads
             from seqs q join held h using (region, sequence) join used u using (n)
             where q.region = '{region}' and not q.whole and u.role = 'sample' order by q.sequence, run_no""", out / "partial" / region / f"{part}.parquet")
     write(con, f"select region, sequence, {ENDS} as ends, n, reads from held join used using (n) where role <> 'sample'", work / "controls" / f"{part}.parquet")

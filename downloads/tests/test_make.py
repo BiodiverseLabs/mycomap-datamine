@@ -18,6 +18,7 @@ SEEN = [("R1", "ITS1", "ACGTAC", "closed", "closed", 5, 1), ("R2", "ITS1", "ACGT
         ("R2", "ITS1", "ACG", "closed", "missed", 3, 0), ("R4", "ITS1", "ACG", "closed", "open", 1, 0),         # never whole
         ("N1", "ITS1", "ACGTAC", "closed", "closed", 9, 0), ("N1", "ITS1", "TTTT", "open", "closed", 2, 0),     # a negative control
         ("R4", "ITS", "ACGTACGGTT", "closed", "closed", 1, 0), ("R2", "ITS2", "CC", "closed", "closed", 2, 2),  # the last was counted through its mate
+        ("R2", "ITS2", "CCAA", "closed", "open", 1, 0), ("R4", "ITS2", "CCAA", "open", "closed", 1, 0),           # both ends, but never in one read
         ("X9", "ITS1", "ACGTAC", "closed", "closed", 4, 0)]                                                     # a run that is not on the list
 
 
@@ -52,6 +53,7 @@ def test_every_read_is_in_one_file_and_counts_are_the_sites(tmp_path):
     assert sorted(rows("counts/ITS1")) == [(number, 2, 4), (number, 3, 2)]  # runs are numbered by name, N1 first
     assert rows("one-sample/ITS2") == [("GGTT", 2, 1, False), ("GGTT", 4, 7, False)]
     assert sorted(rows("partial/ITS1")) == [("ACG", "right open", 3, 3), ("ACG", "right open", 5, 1)]
+    assert sorted(rows("partial/ITS2")) == [("CCAA", "either open", 3, 1), ("CCAA", "either open", 5, 1)]
     assert sorted(rows("controls/ITS1")) == [("ACGTAC", "whole", 1, 9), ("TTTT", "left open", 1, 2)]
     assert rows("one-sample/ITS") == [("ACGTACGGTT", 5, 1, None)]
     assert gzip.open(out / "fasta" / "ITS1.fasta.gz", "rt").read() == f">DM{key[:12]};size=6;samples=2;studies=1;likely_error=yes\nACGTAC\n"

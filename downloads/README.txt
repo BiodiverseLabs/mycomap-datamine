@@ -32,7 +32,7 @@ reads               Read pairs or single reads, in ordinary samples.
 samples, studies    How many have it. Studies that deposited the same data count as one, and NEON counts once for each site.
 negative_controls, mock_communities   Control runs that have it. Not in the counts above.
 likely_error        True if a sequence one base away has at least 200 times its reads over all samples. Likely a machine error, not surely. Empty for whole ITS.
-ends                whole, left open, right open or both open. An open end is where the read stopped.
+ends                whole, left open, right open, both open, or either open: cut at one end in some reads and at the other in others. An open end is where the read stopped.
 role                sample, negative, mock or unknown.
 sample              What the submitter sampled: its BioSample, or its run where several samples share a BioSample.
 counted_with        The name under which several studies count as one.
