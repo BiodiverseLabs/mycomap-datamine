@@ -11,6 +11,7 @@ The first piece is [`catalog/`](catalog/README.md): finding public fungal ITS ru
 - [`ecology/`](ecology/README.md): where each sequence turns up more often than usual, and the lifestyle predicted from its closest relatives.
 - [`genbank/`](genbank/README.md): GenBank's fungal ITS records, kept as a source of their own.
 - [`specimens/`](specimens/README.md): the variants and other organisms in the raw reads of MycoMap's specimens.
+- [`downloads/`](downloads/make.py): makes the full download files, every sequence with its reads in every run, and checks them against the site's counts.
 - [`preview/`](preview/README.md): a 5 MB preview of the sequence files, from the pilot. Not for citation or analysis.
 - [`site/`](site/README.md): the website, its search and API, and the server it runs on.
 
